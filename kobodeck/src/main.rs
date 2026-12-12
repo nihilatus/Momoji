@@ -1,0 +1,351 @@
+mod app;
+mod bluetooth;
+mod config;
+mod fbink;
+mod hardware;
+mod ime;
+mod input;
+mod render;
+mod ui;
+mod writer;
+
+use app::{RefreshMode, WriterApp};
+use bluetooth::mtk::MtkBluedroidBackend;
+use bluetooth::{BluetoothService, BtCommand};
+use config::AppConfig;
+use fbink::FbInk;
+use hardware::KoboHardware;
+use ime::{
+    EmptyKkcDictionary, JapaneseImeController, KkcDictionary, MozcMmapDictionary,
+    UserDictionaryStore, ViterbiKkcEngine,
+};
+use input::{
+    find_existing_uhid_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent,
+};
+use render::SwashFontEngine;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
+use writer::DraftRepository;
+
+const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/kobodeck";
+const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
+const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn resolve_base_dir() -> PathBuf {
+    env::var("KOBODECK_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_BASE_DIR))
+}
+
+fn load_dictionary(ime_dir: &Path) -> Box<dyn KkcDictionary + Send + Sync> {
+    let dict_path = ime_dir.join("kobodeck_mozc.bin");
+    let conn_path = ime_dir.join("kobodeck_conn.bin");
+    match MozcMmapDictionary::open(&dict_path, &conn_path) {
+        Ok(dict) => {
+            eprintln!(
+                "[ime] mmap-loaded Mozc dictionary ({} POS entries)",
+                dict.pos_count()
+            );
+            Box::new(dict)
+        }
+        Err(e) => {
+            eprintln!(
+                "[ime] Warning: could not load Mozc dictionary from {:?}: {} (running with empty system dict)",
+                ime_dir, e
+            );
+            Box::new(EmptyKkcDictionary)
+        }
+    }
+}
+
+fn run_sleep_cycle(
+    app: &mut WriterApp,
+    fb: &FbInk,
+    hw: &mut KoboHardware,
+    input_rx: &mpsc::Receiver<InputEvent>,
+    running: &AtomicBool,
+) -> Instant {
+    eprintln!("[sleep] Entering KoboDeck sleep...");
+    app.flush_and_save_draft(false);
+    app.did_sleep = true;
+
+    let saved_fl = hw.suspend_frontlight();
+    let sleep_pixels = app.render_sleep_screen();
+    if sleep_pixels.len() == (fb.width as usize) * (fb.height as usize) {
+        let _ = fb.draw_gray(&sleep_pixels, fb.width, fb.height, 0, 0, 2, true);
+    } else {
+        fb.print_status("一行書けば、\n一行進む。");
+    }
+
+    // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
+    app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
+
+    let _ = Command::new("sync").status();
+    thread::sleep(Duration::from_millis(400));
+
+    match hardware::suspend_to_ram() {
+        Ok(()) => {
+            eprintln!("[sleep] Woke from kernel suspend-to-RAM");
+        }
+        Err(e) => {
+            eprintln!("[sleep] Kernel suspend-to-RAM unavailable ({}), holding in soft sleep", e);
+            while running.load(Ordering::Relaxed) {
+                match input_rx.recv_timeout(Duration::from_millis(120)) {
+                    Ok(InputEvent::PowerKey) => break,
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+    }
+
+    // Drain any buffered wake bounce events, but preserve keyboard hotplug state updates
+    while let Ok(ev) = input_rx.try_recv() {
+        if let InputEvent::KeyboardStateChanged { active_name } = ev {
+            app.active_keyboard_name = active_name;
+        }
+    }
+
+    app.device_state = hw.read_state();
+    if app.device_state.is_low_battery_exit() {
+        eprintln!(
+            "[battery] Low battery on wake ({}%, not charging) — exiting...",
+            app.device_state.battery_pct
+        );
+        app.exit_requested = true;
+    } else {
+        hw.resume_frontlight(saved_fl);
+        app.device_state = hw.read_state();
+        let existing_uhid = find_existing_uhid_keyboard(fb.width, fb.height);
+        let evdev_connected = existing_uhid.is_some();
+        if let Some(existing_name) = existing_uhid {
+            eprintln!(
+                "[bt] Existing uhid keyboard detected on wake (\"{}\"); verifying BT stack health",
+                existing_name
+            );
+            app.active_keyboard_name = Some(existing_name);
+        } else {
+            app.active_keyboard_name = None;
+        }
+        app.bt.send(BtCommand::OnWake { evdev_connected });
+        app.render_and_flush(fb, RefreshMode::ForceFull);
+    }
+
+    Instant::now() + WAKE_COOLDOWN
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let probe_only = args.iter().any(|a| a == "--probe-hw");
+
+    let fb = match FbInk::open() {
+        Ok(f) => f,
+        Err(rc) => {
+            eprintln!("[fbink] Failed to initialize FBInk (rc={})", rc);
+            std::process::exit(1);
+        }
+    };
+
+    let mut hw = KoboHardware::detect();
+    if probe_only {
+        println!("[probe] FBInk screen: {}x{}", fb.width, fb.height);
+        hw.print_probe_report();
+        print_input_probe_report(fb.width, fb.height);
+        return;
+    }
+
+    let base_dir = resolve_base_dir();
+    eprintln!(
+        "[kobodeck] Starting standalone Writer Deck (base={}, screen={}x{})",
+        base_dir.display(),
+        fb.width,
+        fb.height
+    );
+
+    let running = Arc::new(AtomicBool::new(true));
+    let input_rx = spawn_input_watchers(Arc::clone(&running), fb.width, fb.height);
+
+    if let Err(rc) = fb.save_screen() {
+        eprintln!("[fbink] save_screen skipped/failed (rc={})", rc);
+    }
+    hw.print_probe_report();
+
+    let config_path = base_dir.join("kobodeck.conf");
+    let config = AppConfig::load_file(&config_path);
+    if config.brightness.is_some() || config.warmth.is_some() {
+        hw.set_frontlight(config.brightness, config.warmth);
+    }
+    let device_state = hw.read_state();
+
+    let fonts = SwashFontEngine::load_from_dir(&base_dir.join("assets/fonts"));
+    let dict = load_dictionary(&base_dir.join("assets/ime"));
+    let user_store = UserDictionaryStore::open(&base_dir.join("dict"));
+    let ime = JapaneseImeController::new(ViterbiKkcEngine::new(dict, user_store));
+    let drafts = DraftRepository::open(base_dir.join("drafts"));
+    let bt = BluetoothService::spawn(Box::new(MtkBluedroidBackend::new()));
+
+    // Take over an already-connected uhid keyboard (e.g. paired/connected in Nickel)
+    // without touching the Bluetooth stack or firing AutoReconnect against a stale MAC.
+    let existing_uhid_kbd = find_existing_uhid_keyboard(fb.width, fb.height);
+    if let Some(ref name) = existing_uhid_kbd {
+        eprintln!(
+            "[bt] Existing uhid keyboard detected at startup (\"{}\"); skipping AutoReconnect",
+            name
+        );
+        bt.send(BtCommand::NotifyEvdevState { connected: true });
+        if config.bt_auto_connect {
+            bt.send(BtCommand::SetReconnectTarget {
+                mac: config.bt_last_mac.clone(),
+                name: config.bt_last_name.clone().or_else(|| Some(name.clone())),
+            });
+        }
+        bt.send(BtCommand::Refresh);
+    } else if config.bt_auto_connect {
+        if let Some(ref mac) = config.bt_last_mac {
+            eprintln!("[bt] Auto-reconnecting remembered keyboard {}...", mac);
+            bt.send(BtCommand::AutoReconnect {
+                mac: mac.clone(),
+                fallback_name: config.bt_last_name.clone(),
+            });
+        }
+    }
+
+    let mut app = WriterApp::new(
+        config,
+        config_path,
+        ime,
+        drafts,
+        fonts,
+        bt,
+        device_state,
+        fb.width as usize,
+        fb.height as usize,
+    );
+    if existing_uhid_kbd.is_some() {
+        app.active_keyboard_name = existing_uhid_kbd;
+    }
+
+    // Initial full-screen render
+    app.render_and_flush(&fb, RefreshMode::ForceFull);
+
+    let mut last_battery_check = Instant::now();
+    let mut wake_cooldown_until: Option<Instant> = None;
+
+    while running.load(Ordering::Relaxed) && !app.exit_requested {
+        let mut pending_refresh = RefreshMode::None;
+
+        // Wait up to 80ms for the first event, then coalesce all queued events before one E-Ink flush
+        match input_rx.recv_timeout(Duration::from_millis(80)) {
+            Ok(first_ev) => {
+                let mut batch = vec![first_ev];
+                while let Ok(more) = input_rx.try_recv() {
+                    batch.push(more);
+                }
+
+                let mut sleep_requested = false;
+                for ev in batch {
+                    match ev {
+                        InputEvent::KeyStroke(stroke) => {
+                            pending_refresh = pending_refresh.merge(app.handle_key_stroke(stroke));
+                        }
+                        InputEvent::TouchTap { x, y } => {
+                            pending_refresh =
+                                pending_refresh.merge(app.handle_touch_tap(x, y, &mut hw));
+                        }
+                        InputEvent::KeyboardStateChanged { active_name } => {
+                            pending_refresh = pending_refresh
+                                .merge(app.handle_keyboard_state_changed(active_name));
+                        }
+                        InputEvent::PowerKey => {
+                            let in_cooldown = wake_cooldown_until
+                                .map(|until| Instant::now() < until)
+                                .unwrap_or(false);
+                            if !in_cooldown {
+                                sleep_requested = true;
+                            }
+                        }
+                    }
+                    if app.exit_requested {
+                        break;
+                    }
+                }
+
+                if sleep_requested && !app.exit_requested {
+                    wake_cooldown_until =
+                        Some(run_sleep_cycle(&mut app, &fb, &mut hw, &input_rx, &running));
+                    last_battery_check = Instant::now();
+                    continue;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        pending_refresh = pending_refresh.merge(app.tick_timers());
+
+        if last_battery_check.elapsed() >= BATTERY_POLL_INTERVAL {
+            app.device_state = hw.read_state();
+            if app.device_state.is_low_battery_exit() {
+                eprintln!(
+                    "[battery] Low battery ({}%, not charging) — saving and exiting...",
+                    app.device_state.battery_pct
+                );
+                app.flush_and_save_draft(false);
+                app.exit_requested = true;
+                break;
+            }
+            pending_refresh = pending_refresh.merge(RefreshMode::QualityGc16);
+            last_battery_check = Instant::now();
+        }
+
+        if !app.exit_requested && pending_refresh != RefreshMode::None {
+            app.render_and_flush(&fb, pending_refresh);
+        }
+    }
+
+    // Clean shutdown
+    running.store(false, Ordering::SeqCst);
+    app.flush_and_save_draft(false);
+    app.bt.send(BtCommand::Shutdown);
+    hw.restore_initial_frontlight();
+
+    // MTK safety protection: reboot cleanly if Bluetooth or Sleep was used to prevent
+    // non-idempotent wlan_drv_gen4m kernel panic or Nickel KEY_POWER ring-buffer desync.
+    if app.did_sleep || app.bt.was_activated() {
+        eprintln!(
+            "[kobodeck] Session used sleep={} / bluetooth={}; rebooting cleanly back to native Kobo...",
+            app.did_sleep,
+            app.bt.was_activated()
+        );
+        fb.print_status("Returning to Kobo...\n\nRebooting cleanly...");
+        // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
+    app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
+
+    let _ = Command::new("sync").status();
+        thread::sleep(Duration::from_millis(300));
+        let rebooted = Command::new("/sbin/reboot")
+            .status()
+            .or_else(|_| Command::new("reboot").status())
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if rebooted {
+            thread::sleep(Duration::from_secs(10));
+        }
+    }
+
+    if fb.restore_screen().is_err() {
+        let _ = fb.clear(0xFF);
+    }
+    drop(fb);
+    eprintln!("[kobodeck] Exited cleanly.");
+    std::process::exit(0);
+}

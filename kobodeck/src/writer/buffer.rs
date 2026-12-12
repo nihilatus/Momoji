@@ -1,0 +1,672 @@
+use crate::ime::ImeRenderState;
+use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start, snap_to_cluster_boundary};
+use std::collections::VecDeque;
+
+const MAX_UNDO_STEPS: usize = 500;
+const MAX_COALESCED_CHARS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbsoluteClauseSpan {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub is_focused: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComposedDisplaySnapshot {
+    pub display_text: String,
+    pub display_cursor_byte: usize,
+    pub clause_spans: Vec<AbsoluteClauseSpan>,
+    pub selection_start_byte: Option<usize>,
+    pub selection_end_byte: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardOpResult {
+    pub text: String,
+    pub is_whole_paragraph: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentEditKind {
+    Insert,
+    Backspace,
+    DeleteForward,
+    Replace,
+    Atomic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Newline,
+    Whitespace,
+    Kanji,
+    Hiragana,
+    Katakana,
+    LatinDigit,
+    Punctuation,
+}
+
+#[derive(Debug, Clone)]
+struct EditRecord {
+    start: usize,
+    removed_text: String,
+    inserted_text: String,
+    before_cursor: usize,
+    before_sel_anchor: Option<usize>,
+    after_cursor: usize,
+    after_sel_anchor: Option<usize>,
+    kind: DocumentEditKind,
+}
+
+/// Pure-Rust manuscript text buffer with UTF-8 cluster safety, diff-based coalescing Undo/Redo,
+/// CJK word-group navigation, paragraph move, and line-level cut/copy.
+pub struct WriterDocumentBuffer {
+    text: String,
+    version: u64,
+    cursor: usize,
+    selection_anchor: Option<usize>,
+    undo_stack: VecDeque<EditRecord>,
+    redo_stack: VecDeque<EditRecord>,
+}
+
+impl WriterDocumentBuffer {
+    pub fn new(initial: impl Into<String>) -> Self {
+        let text = initial.into();
+        let cursor = text.len();
+        Self {
+            text,
+            version: 0,
+            cursor,
+            selection_anchor: None,
+            undo_stack: VecDeque::with_capacity(64),
+            redo_stack: VecDeque::with_capacity(32),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn char_count(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn has_selection(&self) -> bool {
+        matches!(self.selection_anchor, Some(a) if a != self.cursor)
+    }
+
+    pub fn selection_range(&self) -> Option<(usize, usize)> {
+        let a = self.selection_anchor?;
+        if a == self.cursor {
+            None
+        } else {
+            Some((a.min(self.cursor), a.max(self.cursor)))
+        }
+    }
+
+    pub fn selected_text(&self) -> &str {
+        if let Some((s, e)) = self.selection_range() {
+            &self.text[s..e]
+        } else {
+            ""
+        }
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        if self.selection_anchor.is_none() {
+            return false;
+        }
+        self.selection_anchor = None;
+        true
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        if self.text.is_empty() {
+            return false;
+        }
+        if self.selection_anchor == Some(0) && self.cursor == self.text.len() {
+            return false;
+        }
+        self.selection_anchor = Some(0);
+        self.cursor = self.text.len();
+        true
+    }
+
+    pub fn set_text(&mut self, new_text: impl Into<String>, new_cursor: Option<usize>, clear_history: bool) {
+        let new_text = new_text.into();
+        let target_cursor = snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
+        if clear_history {
+            self.text = new_text;
+            self.cursor = target_cursor;
+            self.selection_anchor = None;
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            self.version += 1;
+            return;
+        }
+        let end = self.text.len();
+        self.replace_range(0, end, &new_text, Some(target_cursor), None, DocumentEditKind::Atomic);
+    }
+
+    pub fn preceding_context(&self, max_chars: usize) -> String {
+        let target_end = self.selection_range().map(|(s, _)| s).unwrap_or(self.cursor);
+        let prefix = &self.text[..target_end];
+        let chars: Vec<char> = prefix.chars().rev().take(max_chars).collect();
+        chars.into_iter().rev().collect()
+    }
+
+    pub fn replace_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+        new_cursor: Option<usize>,
+        new_sel_anchor: Option<usize>,
+        kind: DocumentEditKind,
+    ) -> bool {
+        let safe_start = snap_to_cluster_boundary(&self.text, start.min(self.text.len()));
+        let safe_end = snap_to_cluster_boundary(&self.text, end.clamp(safe_start, self.text.len()));
+        let removed = self.text[safe_start..safe_end].to_string();
+        if removed == replacement {
+            return false;
+        }
+
+        let before_cursor = self.cursor;
+        let before_sel_anchor = self.selection_anchor;
+
+        self.text.replace_range(safe_start..safe_end, replacement);
+
+        let after_cursor = snap_to_cluster_boundary(
+            &self.text,
+            new_cursor.unwrap_or(safe_start + replacement.len()),
+        );
+        let after_sel_anchor = new_sel_anchor.map(|a| snap_to_cluster_boundary(&self.text, a));
+
+        self.cursor = after_cursor;
+        self.selection_anchor = after_sel_anchor;
+        self.version += 1;
+
+        let rec = EditRecord {
+            start: safe_start,
+            removed_text: removed,
+            inserted_text: replacement.to_string(),
+            before_cursor,
+            before_sel_anchor,
+            after_cursor,
+            after_sel_anchor,
+            kind,
+        };
+        self.push_undo(rec);
+        self.redo_stack.clear();
+        true
+    }
+
+    fn push_undo(&mut self, rec: EditRecord) {
+        if let Some(last) = self.undo_stack.back_mut() {
+            if let Some(merged) = try_coalesce(last, &rec) {
+                *last = merged;
+                return;
+            }
+        }
+        self.undo_stack.push_back(rec);
+        if self.undo_stack.len() > MAX_UNDO_STEPS {
+            self.undo_stack.pop_front();
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(rec) = self.undo_stack.pop_back() else {
+            return false;
+        };
+        let end = (rec.start + rec.inserted_text.len()).min(self.text.len());
+        self.text.replace_range(rec.start..end, &rec.removed_text);
+        self.cursor = snap_to_cluster_boundary(&self.text, rec.before_cursor);
+        self.selection_anchor = rec
+            .before_sel_anchor
+            .map(|a| snap_to_cluster_boundary(&self.text, a));
+        self.version += 1;
+        self.redo_stack.push_back(rec);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(rec) = self.redo_stack.pop_back() else {
+            return false;
+        };
+        let end = (rec.start + rec.removed_text.len()).min(self.text.len());
+        self.text.replace_range(rec.start..end, &rec.inserted_text);
+        self.cursor = snap_to_cluster_boundary(&self.text, rec.after_cursor);
+        self.selection_anchor = rec
+            .after_sel_anchor
+            .map(|a| snap_to_cluster_boundary(&self.text, a));
+        self.version += 1;
+        self.undo_stack.push_back(rec);
+        true
+    }
+
+    pub fn insert(&mut self, s: &str) -> bool {
+        if s.is_empty() && !self.has_selection() {
+            return false;
+        }
+        let (start, end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        let kind = if start != end {
+            DocumentEditKind::Replace
+        } else {
+            DocumentEditKind::Insert
+        };
+        self.replace_range(start, end, s, None, None, kind)
+    }
+
+    pub fn delete_selection(&mut self) -> bool {
+        let Some((s, e)) = self.selection_range() else {
+            return false;
+        };
+        self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Replace)
+    }
+
+    pub fn apply_ime_commit(&mut self, commit_text: &str, delete_before_chars: usize) -> bool {
+        let (base_start, base_end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        let mut start = base_start;
+        if base_start == base_end && delete_before_chars > 0 {
+            for _ in 0..delete_before_chars {
+                start = prev_cluster_start(&self.text, start);
+            }
+        }
+        if start == base_end && commit_text.is_empty() {
+            return false;
+        }
+        let kind = if start == base_end {
+            DocumentEditKind::Insert
+        } else {
+            DocumentEditKind::Replace
+        };
+        self.replace_range(start, base_end, commit_text, None, None, kind)
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        if self.cursor == 0 {
+            return false;
+        }
+        let prev = prev_cluster_start(&self.text, self.cursor);
+        self.replace_range(prev, self.cursor, "", Some(prev), None, DocumentEditKind::Backspace)
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        if self.cursor >= self.text.len() {
+            return false;
+        }
+        let next = next_cluster_end(&self.text, self.cursor);
+        self.replace_range(
+            self.cursor,
+            next,
+            "",
+            Some(self.cursor),
+            None,
+            DocumentEditKind::DeleteForward,
+        )
+    }
+
+    pub fn move_cursor(&mut self, target_byte: usize, extend_selection: bool) -> bool {
+        let snapped = snap_to_cluster_boundary(&self.text, target_byte.min(self.text.len()));
+        if extend_selection {
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(self.cursor);
+            }
+            if snapped == self.cursor {
+                return false;
+            }
+            self.cursor = snapped;
+            if self.selection_anchor == Some(self.cursor) {
+                self.selection_anchor = None;
+            }
+            return true;
+        }
+        let had_sel = self.selection_anchor.is_some();
+        self.selection_anchor = None;
+        if snapped == self.cursor && !had_sel {
+            return false;
+        }
+        self.cursor = snapped;
+        true
+    }
+
+    pub fn move_left(&mut self, extend_selection: bool) -> bool {
+        if !extend_selection {
+            if let Some((s, _)) = self.selection_range() {
+                self.selection_anchor = None;
+                self.cursor = s;
+                return true;
+            }
+        }
+        let prev = prev_cluster_start(&self.text, self.cursor);
+        self.move_cursor(prev, extend_selection)
+    }
+
+    pub fn move_right(&mut self, extend_selection: bool) -> bool {
+        if !extend_selection {
+            if let Some((_, e)) = self.selection_range() {
+                self.selection_anchor = None;
+                self.cursor = e;
+                return true;
+            }
+        }
+        let next = next_cluster_end(&self.text, self.cursor);
+        self.move_cursor(next, extend_selection)
+    }
+
+    pub fn move_word_left(&mut self, extend_selection: bool) -> bool {
+        let mut pos = self.cursor;
+        if pos == 0 {
+            return self.move_cursor(0, extend_selection);
+        }
+        pos = prev_cluster_start(&self.text, pos);
+        let target_class = char_class_at(&self.text, pos);
+        while pos > 0 {
+            let p = prev_cluster_start(&self.text, pos);
+            if char_class_at(&self.text, p) != target_class {
+                break;
+            }
+            pos = p;
+        }
+        self.move_cursor(pos, extend_selection)
+    }
+
+    pub fn move_word_right(&mut self, extend_selection: bool) -> bool {
+        let len = self.text.len();
+        let mut pos = self.cursor;
+        if pos >= len {
+            return self.move_cursor(len, extend_selection);
+        }
+        let target_class = char_class_at(&self.text, pos);
+        pos = next_cluster_end(&self.text, pos);
+        while pos < len && char_class_at(&self.text, pos) == target_class {
+            pos = next_cluster_end(&self.text, pos);
+        }
+        self.move_cursor(pos, extend_selection)
+    }
+
+    pub fn move_line_start(&mut self, extend_selection: bool) -> bool {
+        let start = self.text[..self.cursor]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        self.move_cursor(start, extend_selection)
+    }
+
+    pub fn move_line_end(&mut self, extend_selection: bool) -> bool {
+        let end = self.text[self.cursor..]
+            .find('\n')
+            .map(|i| self.cursor + i)
+            .unwrap_or(self.text.len());
+        self.move_cursor(end, extend_selection)
+    }
+
+    pub fn copy_selection_or_paragraph(&self) -> Option<ClipboardOpResult> {
+        if let Some((s, e)) = self.selection_range() {
+            return Some(ClipboardOpResult {
+                text: self.text[s..e].to_string(),
+                is_whole_paragraph: false,
+            });
+        }
+        if self.text.is_empty() {
+            return None;
+        }
+        let (p_start, p_end) = self.paragraph_bounds(self.cursor);
+        let mut out = self.text[p_start..p_end].to_string();
+        if p_end < self.text.len() && self.text.as_bytes()[p_end] == b'\n' {
+            out.push('\n');
+        }
+        Some(ClipboardOpResult {
+            text: out,
+            is_whole_paragraph: true,
+        })
+    }
+
+    pub fn cut_selection_or_paragraph(&mut self) -> Option<ClipboardOpResult> {
+        if let Some((s, e)) = self.selection_range() {
+            let cut = self.text[s..e].to_string();
+            self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Atomic);
+            return Some(ClipboardOpResult {
+                text: cut,
+                is_whole_paragraph: false,
+            });
+        }
+        if self.text.is_empty() {
+            return None;
+        }
+        let (p_start, p_end) = self.paragraph_bounds(self.cursor);
+        let del_end = if p_end < self.text.len() && self.text.as_bytes()[p_end] == b'\n' {
+            p_end + 1
+        } else {
+            p_end
+        };
+        let del_start = if del_end == self.text.len() && p_start > 0 && self.text.as_bytes()[p_start - 1] == b'\n' {
+            p_start - 1
+        } else {
+            p_start
+        };
+        let cut = self.text[p_start..del_end].to_string();
+        self.replace_range(del_start, del_end, "", Some(del_start), None, DocumentEditKind::Atomic);
+        Some(ClipboardOpResult {
+            text: cut,
+            is_whole_paragraph: true,
+        })
+    }
+
+    pub fn move_selected_paragraphs(&mut self, direction: isize) -> bool {
+        if direction == 0 || self.text.is_empty() {
+            return false;
+        }
+        let (sel_start, sel_end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        let block_start = self.text[..sel_start]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let eff_end = if sel_end > sel_start && self.text.as_bytes().get(sel_end - 1) == Some(&b'\n') {
+            sel_end - 1
+        } else {
+            sel_end
+        };
+        let block_end = self.text[eff_end..]
+            .find('\n')
+            .map(|i| eff_end + i)
+            .unwrap_or(self.text.len());
+
+        if direction < 0 {
+            if block_start == 0 {
+                return false;
+            }
+            let prev_end = block_start - 1;
+            let prev_start = self.text[..prev_end]
+                .rfind('\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let prev_para = &self.text[prev_start..prev_end];
+            let cur_block = &self.text[block_start..block_end];
+            let replacement = format!("{}\n{}", cur_block, prev_para);
+            let shift = block_start - prev_start;
+            let new_cursor = self.cursor.saturating_sub(shift);
+            let new_anchor = self.selection_anchor.map(|a| a.saturating_sub(shift));
+            return self.replace_range(
+                prev_start,
+                block_end,
+                &replacement,
+                Some(new_cursor),
+                new_anchor,
+                DocumentEditKind::Atomic,
+            );
+        } else {
+            if block_end >= self.text.len() {
+                return false;
+            }
+            let next_start = block_end + 1;
+            let next_end = self.text[next_start..]
+                .find('\n')
+                .map(|i| next_start + i)
+                .unwrap_or(self.text.len());
+            let cur_block = &self.text[block_start..block_end];
+            let next_para = &self.text[next_start..next_end];
+            let replacement = format!("{}\n{}", next_para, cur_block);
+            let shift = next_para.len() + 1;
+            let new_cursor = self.cursor + shift;
+            let new_anchor = self.selection_anchor.map(|a| a + shift);
+            return self.replace_range(
+                block_start,
+                next_end,
+                &replacement,
+                Some(new_cursor),
+                new_anchor,
+                DocumentEditKind::Atomic,
+            );
+        }
+    }
+
+    pub fn build_display_snapshot(&self, ime: &ImeRenderState) -> ComposedDisplaySnapshot {
+        if !ime.is_composing() {
+            let (sel_s, sel_e) = match self.selection_range() {
+                Some((s, e)) => (Some(s), Some(e)),
+                None => (None, None),
+            };
+            return ComposedDisplaySnapshot {
+                display_text: self.text.clone(),
+                display_cursor_byte: self.cursor,
+                clause_spans: Vec::new(),
+                selection_start_byte: sel_s,
+                selection_end_byte: sel_e,
+            };
+        }
+
+        let insert_at = self.cursor;
+        let mut display = String::with_capacity(self.text.len() + ime.inline_text.len());
+        display.push_str(&self.text[..insert_at]);
+        display.push_str(&ime.inline_text);
+        display.push_str(&self.text[insert_at..]);
+
+        let spans = ime
+            .clause_spans
+            .iter()
+            .map(|s| AbsoluteClauseSpan {
+                start_byte: insert_at + s.start_byte,
+                end_byte: insert_at + s.end_byte,
+                is_focused: s.is_focused,
+            })
+            .collect();
+
+        ComposedDisplaySnapshot {
+            display_text: display,
+            display_cursor_byte: insert_at + ime.inline_cursor_byte,
+            clause_spans: spans,
+            selection_start_byte: None,
+            selection_end_byte: None,
+        }
+    }
+
+    fn paragraph_bounds(&self, at: usize) -> (usize, usize) {
+        let start = self.text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let end = self.text[at..]
+            .find('\n')
+            .map(|i| at + i)
+            .unwrap_or(self.text.len());
+        (start, end)
+    }
+}
+
+fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
+    if prev.kind != next.kind {
+        return None;
+    }
+    match prev.kind {
+        DocumentEditKind::Insert => {
+            if prev.removed_text.is_empty()
+                && next.removed_text.is_empty()
+                && next.start == prev.start + prev.inserted_text.len()
+                && !next.inserted_text.contains('\n')
+                && prev.inserted_text.chars().count() + next.inserted_text.chars().count()
+                    <= MAX_COALESCED_CHARS
+            {
+                let mut merged = prev.clone();
+                merged.inserted_text.push_str(&next.inserted_text);
+                merged.after_cursor = next.after_cursor;
+                merged.after_sel_anchor = next.after_sel_anchor;
+                return Some(merged);
+            }
+        }
+        DocumentEditKind::Backspace => {
+            if prev.inserted_text.is_empty()
+                && next.inserted_text.is_empty()
+                && next.start + next.removed_text.len() == prev.start
+                && !next.removed_text.contains('\n')
+                && prev.removed_text.chars().count() + next.removed_text.chars().count()
+                    <= MAX_COALESCED_CHARS
+            {
+                let mut merged = prev.clone();
+                merged.start = next.start;
+                merged.removed_text = format!("{}{}", next.removed_text, prev.removed_text);
+                merged.after_cursor = next.after_cursor;
+                merged.after_sel_anchor = next.after_sel_anchor;
+                return Some(merged);
+            }
+        }
+        DocumentEditKind::DeleteForward => {
+            if prev.inserted_text.is_empty()
+                && next.inserted_text.is_empty()
+                && next.start == prev.start
+                && !next.removed_text.contains('\n')
+                && prev.removed_text.chars().count() + next.removed_text.chars().count()
+                    <= MAX_COALESCED_CHARS
+            {
+                let mut merged = prev.clone();
+                merged.removed_text.push_str(&next.removed_text);
+                merged.after_cursor = next.after_cursor;
+                merged.after_sel_anchor = next.after_sel_anchor;
+                return Some(merged);
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+fn char_class_at(text: &str, byte_idx: usize) -> CharClass {
+    let Some(ch) = text[byte_idx..].chars().next() else {
+        return CharClass::Punctuation;
+    };
+    if ch == '\n' {
+        return CharClass::Newline;
+    }
+    if ch.is_whitespace() || ch == '\u{3000}' {
+        return CharClass::Whitespace;
+    }
+    let cp = ch as u32;
+    if (0x3041..=0x309F).contains(&cp) {
+        return CharClass::Hiragana;
+    }
+    if (0x30A0..=0x30FF).contains(&cp) || (0xFF66..=0xFF9F).contains(&cp) {
+        return CharClass::Katakana;
+    }
+    if (0x4E00..=0x9FFF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0x20000..=0x2EBEF).contains(&cp)
+    {
+        return CharClass::Kanji;
+    }
+    if ch.is_ascii_alphanumeric() {
+        return CharClass::LatinDigit;
+    }
+    CharClass::Punctuation
+}

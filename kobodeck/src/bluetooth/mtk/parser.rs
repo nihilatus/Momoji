@@ -1,0 +1,616 @@
+use crate::ui::BtDeviceRow;
+use std::collections::HashMap;
+
+pub(super) const UUID_CLASSIC_HID: &str = "00001124-0000-1000-8000-00805f9b34fb";
+pub(super) const UUID_BLE_HOGP: &str = "00001812-0000-1000-8000-00805f9b34fb";
+
+#[derive(Debug, Default)]
+pub(super) struct DeviceConnectInfo {
+    pub(super) paired: bool,
+    pub(super) has_ble_hogp: bool,
+    pub(super) has_classic_hid: bool,
+    pub(super) address_type_random: bool,
+}
+
+impl DeviceConnectInfo {
+    pub(super) fn is_ble_hid(&self) -> bool {
+        self.has_ble_hogp || (self.address_type_random && !self.has_classic_hid)
+    }
+}
+
+pub(super) fn parse_connect_info(getall_out: &str) -> DeviceConnectInfo {
+    let mut info = DeviceConnectInfo::default();
+    let mut cur_key: Option<String> = None;
+    let mut in_uuids = false;
+
+    for raw in getall_out.lines() {
+        let line = raw.trim();
+        if in_uuids {
+            if line.starts_with(']') {
+                in_uuids = false;
+            } else if let Some(u) = extract_quoted_string(line) {
+                if u.eq_ignore_ascii_case(UUID_BLE_HOGP) {
+                    info.has_ble_hogp = true;
+                } else if u.eq_ignore_ascii_case(UUID_CLASSIC_HID) {
+                    info.has_classic_hid = true;
+                }
+            }
+            continue;
+        }
+        if let Some(key) = cur_key.take() {
+            match key.as_str() {
+                "UUIDs" => {
+                    if line.contains("array [") && !line.contains(']') {
+                        in_uuids = true;
+                    }
+                }
+                "Paired" => {
+                    info.paired = line.contains("boolean true");
+                }
+                "AddressType" => {
+                    if let Some(val) = extract_quoted_string(line) {
+                        info.address_type_random = val.eq_ignore_ascii_case("random");
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if line.starts_with("string \"") {
+            if let Some(k) = extract_quoted_string(line) {
+                cur_key = Some(k);
+            }
+        }
+    }
+    info
+}
+
+/// Trims long dbus-send error output (`Error org.bluez.Error.Failed: ...`) for the status bar.
+pub(super) fn short_err(e: &str) -> String {
+    let first = e.lines().next().unwrap_or(e).trim();
+    let first = first.strip_prefix("Error ").unwrap_or(first);
+    let first = first.strip_prefix("org.bluez.Error.").unwrap_or(first);
+    first.chars().take(60).collect()
+}
+
+pub(super) fn is_timeout_err(err: &str) -> bool {
+    let lo = err.to_ascii_lowercase();
+    lo.contains("タイムアウト") || lo.contains("noreply") || lo.contains("timed out")
+}
+
+/// Identifies permanent bond/key mismatch errors where retrying auto-reconnect is futile
+/// until the user removes the stale bond and pairs again.
+pub(crate) fn is_auth_failure(err: &str) -> bool {
+    let lo = err.to_ascii_lowercase();
+    lo.contains("authenticationfailed")
+        || lo.contains("authenticationrejected")
+        || lo.contains("authentication failed")
+        || lo.contains("authentication rejected")
+        || lo.contains("pin or key missing")
+        || lo.contains("key missing")
+}
+
+/// Finds a paired candidate for auto-reconnect: exact MAC match first, or a safe BLE RPA
+/// fallback by exact name ONLY among devices that are both `paired` and `is_hid`.
+pub(crate) fn find_reconnect_candidate<'a>(
+    devices: &'a [BtDeviceRow],
+    mac: &str,
+    fallback_name: Option<&str>,
+) -> Option<&'a BtDeviceRow> {
+    if let Some(dev) = devices
+        .iter()
+        .find(|d| d.mac.eq_ignore_ascii_case(mac) && d.paired)
+    {
+        return Some(dev);
+    }
+    if let Some(target_name) = fallback_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dev) = devices
+            .iter()
+            .find(|d| d.paired && d.is_hid && d.name.trim().eq_ignore_ascii_case(target_name))
+        {
+            return Some(dev);
+        }
+    }
+    None
+}
+
+pub(super) fn is_mac_like_name(name: &str, mac: &str) -> bool {
+    let norm_name = name.trim().replace('-', ":");
+    let norm_mac = mac.trim().replace('-', ":");
+    norm_name.eq_ignore_ascii_case(&norm_mac)
+}
+
+pub(super) fn disambiguate_duplicate_names(devices: &mut [BtDeviceRow]) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for d in devices.iter() {
+        *counts.entry(d.name.to_lowercase()).or_insert(0) += 1;
+    }
+    for d in devices.iter_mut() {
+        if counts.get(&d.name.to_lowercase()).copied().unwrap_or(0) > 1
+            && !is_mac_like_name(&d.name, &d.mac)
+        {
+            let tail: String = d
+                .mac
+                .chars()
+                .rev()
+                .take(5)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if !tail.is_empty() {
+                d.name = format!("{} ({})", d.name, tail);
+            }
+        }
+    }
+}
+
+/// Parses `dbus-send --system --print-reply ... GetManagedObjects` output into `BtDeviceRow`s.
+pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
+    let mut devices = Vec::new();
+    let mut cur_mac: Option<String> = None;
+    let mut cur_name: Option<String> = None;
+    let mut cur_paired = false;
+    let mut cur_connected = false;
+    let mut cur_is_hid = false;
+    let mut in_device1 = false;
+    let mut in_uuids = false;
+    let mut expecting_prop: Option<&str> = None;
+
+    let flush = |devices: &mut Vec<BtDeviceRow>,
+                 mac: &mut Option<String>,
+                 name: &mut Option<String>,
+                 paired: &mut bool,
+                 connected: &mut bool,
+                 is_hid: &mut bool| {
+        if let Some(m) = mac.take() {
+            let display_name = name.take().unwrap_or_else(|| m.clone());
+            devices.push(BtDeviceRow {
+                mac: m,
+                name: display_name,
+                paired: *paired,
+                connected: *connected,
+                is_hid: *is_hid,
+            });
+            *paired = false;
+            *connected = false;
+            *is_hid = false;
+        }
+    };
+
+    for raw_line in dbus_output.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("object path \"") {
+            flush(
+                &mut devices,
+                &mut cur_mac,
+                &mut cur_name,
+                &mut cur_paired,
+                &mut cur_connected,
+                &mut cur_is_hid,
+            );
+            in_device1 = false;
+            in_uuids = false;
+            expecting_prop = None;
+
+            // Only accept top-level device objects: `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX`
+            // (skip adapter `/org/bluez/hci0` and GATT child paths `.../service0001`).
+            if let Some(rest) = line.strip_prefix("object path \"/org/bluez/hci0/dev_") {
+                if let Some(mac_under) = rest.strip_suffix('"') {
+                    if !mac_under.is_empty() && !mac_under.contains('/') {
+                        cur_mac = Some(mac_under.replace('_', ":"));
+                    }
+                }
+            }
+            continue;
+        }
+        if cur_mac.is_none() {
+            continue;
+        }
+
+        if in_uuids {
+            if line.starts_with(']') {
+                in_uuids = false;
+            } else if let Some(u) = extract_quoted_string(line) {
+                if u.eq_ignore_ascii_case(UUID_BLE_HOGP) || u.eq_ignore_ascii_case(UUID_CLASSIC_HID)
+                {
+                    cur_is_hid = true;
+                }
+            }
+            continue;
+        }
+
+        // Track interface boundaries so properties on other interfaces (e.g. MediaControl1)
+        // never overwrite org.bluez.Device1 fields.
+        if line.starts_with("string \"org.") || line.starts_with("string \"com.") {
+            if line == "string \"org.bluez.Device1\"" {
+                in_device1 = true;
+            } else if expecting_prop.is_none() {
+                in_device1 = false;
+            }
+            expecting_prop = None;
+            continue;
+        }
+
+        if !in_device1 {
+            continue;
+        }
+
+        if let Some(prop) = expecting_prop.take() {
+            match prop {
+                "Name" | "Alias" => {
+                    if let Some(val) = extract_quoted_string(line) {
+                        if !val.is_empty() && (prop == "Name" || cur_name.is_none()) {
+                            cur_name = Some(val);
+                        }
+                    }
+                }
+                "Address" => {
+                    if let Some(val) = extract_quoted_string(line) {
+                        if !val.is_empty() {
+                            cur_mac = Some(val);
+                        }
+                    }
+                }
+                "Paired" => {
+                    cur_paired = line.contains("boolean true");
+                }
+                "Connected" => {
+                    cur_connected = line.contains("boolean true");
+                }
+                "UUIDs" => {
+                    if line.contains("array [") {
+                        if line.contains(UUID_BLE_HOGP) || line.contains(UUID_CLASSIC_HID) {
+                            cur_is_hid = true;
+                        }
+                        if !line.contains(']') {
+                            in_uuids = true;
+                        }
+                    }
+                }
+                "Icon" => {
+                    if let Some(val) = extract_quoted_string(line) {
+                        if val == "input-keyboard" || val == "input-gaming" {
+                            cur_is_hid = true;
+                        }
+                    }
+                }
+                "Appearance" => {
+                    if let Some(num) = line.split_whitespace().last().and_then(|s| s.parse::<u16>().ok()) {
+                        if num == 960 || num == 961 {
+                            cur_is_hid = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        match line {
+            "string \"Name\"" => expecting_prop = Some("Name"),
+            "string \"Alias\"" => expecting_prop = Some("Alias"),
+            "string \"Address\"" => expecting_prop = Some("Address"),
+            "string \"Paired\"" => expecting_prop = Some("Paired"),
+            "string \"Connected\"" => expecting_prop = Some("Connected"),
+            "string \"UUIDs\"" => expecting_prop = Some("UUIDs"),
+            "string \"Icon\"" => expecting_prop = Some("Icon"),
+            "string \"Appearance\"" => expecting_prop = Some("Appearance"),
+            _ => {}
+        }
+    }
+    flush(
+        &mut devices,
+        &mut cur_mac,
+        &mut cur_name,
+        &mut cur_paired,
+        &mut cur_connected,
+        &mut cur_is_hid,
+    );
+
+    // Sort: connected first, then paired, then HID (0x1812/0x1124), then named devices, then alphabetical.
+    devices.sort_by(|a, b| {
+        let a_named = !is_mac_like_name(&a.name, &a.mac);
+        let b_named = !is_mac_like_name(&b.name, &b.mac);
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| b.is_hid.cmp(&a.is_hid))
+            .then_with(|| b_named.cmp(&a_named))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    devices
+}
+
+pub(super) fn extract_quoted_string(line: &str) -> Option<String> {
+    let first = line.find('"')?;
+    let last = line.rfind('"')?;
+    if last > first {
+        Some(line[first + 1..last].to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_err_strips_dbus_prefixes() {
+        assert_eq!(
+            short_err("Error org.bluez.Error.AuthenticationFailed: Authentication Failed\nmore"),
+            "AuthenticationFailed: Authentication Failed"
+        );
+    }
+
+    #[test]
+    fn parses_mtk_bluedroid_managed_objects() {
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_E4_17_D8_EC_04_1E"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "E4:17:D8:EC:04:1E"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "HHKB-Hybrid_1"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean true
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Alias"
+                     variant                         string "Keychron K3"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devs = parse_managed_objects(sample);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].name, "HHKB-Hybrid_1");
+        assert_eq!(devs[0].mac, "E4:17:D8:EC:04:1E");
+        assert!(devs[0].connected);
+        assert!(devs[0].paired);
+        assert_eq!(devs[1].name, "Keychron K3");
+        assert!(!devs[1].connected);
+    }
+
+    #[test]
+    fn ignores_adapter_and_gatt_children_and_prioritizes_named_devices() {
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "11:22:33:44:55:66"
+                  )
+                  dict entry(
+                     string "Alias"
+                     variant                         string "11-22-33-44-55-66"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66/service0001"
+         array [
+            dict entry(
+               string "org.bluez.GattService1"
+               array [
+                  dict entry(
+                     string "UUID"
+                     variant                         string "00001812-0000-1000-8000-00805f9b34fb"
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Name"
+                     variant                         string "MyAndroidKeyboard"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0"
+         array [
+            dict entry(
+               string "org.bluez.Adapter1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "00:00:00:00:00:01"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "KoboClaraBW"
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devs = parse_managed_objects(sample);
+        assert_eq!(devs.len(), 2);
+        // Named Android keyboard must sort before unnamed MAC-only device and not be overwritten by hci0
+        assert_eq!(devs[0].name, "MyAndroidKeyboard");
+        assert_eq!(devs[0].mac, "AA:BB:CC:DD:EE:FF");
+        assert_eq!(devs[1].mac, "11:22:33:44:55:66");
+    }
+
+    #[test]
+    fn prioritizes_unnamed_ble_hid_devices_and_disambiguates_duplicate_names() {
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "5A:11:22:33:44:55"
+                  )
+                  dict entry(
+                     string "Alias"
+                     variant                         string "5A-11-22-33-44-55"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+                  dict entry(
+                     string "UUIDs"
+                     variant                         array [
+                        string "00001812-0000-1000-8000-00805f9b34fb"
+                     ]
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_BB_CC_DD_EE_FF_01"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Name"
+                     variant                         string "RandomSpeaker"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devs = parse_managed_objects(sample);
+        assert_eq!(devs.len(), 2);
+        // Unnamed BLE HOGP (0x1812) must be detected as HID and sort before non-HID named speaker
+        assert_eq!(devs[0].mac, "5A:11:22:33:44:55");
+        assert!(devs[0].is_hid);
+        assert_eq!(devs[1].name, "RandomSpeaker");
+        assert!(!devs[1].is_hid);
+
+        let mut dup = vec![
+            BtDeviceRow {
+                mac: "5A:11:22:33:44:55".into(),
+                name: "KoboDeck JIS KB".into(),
+                paired: true,
+                connected: false,
+                is_hid: true,
+            },
+            BtDeviceRow {
+                mac: "6B:11:22:33:AA:BB".into(),
+                name: "KoboDeck JIS KB".into(),
+                paired: false,
+                connected: false,
+                is_hid: true,
+            },
+        ];
+        disambiguate_duplicate_names(&mut dup);
+        assert_eq!(dup[0].name, "KoboDeck JIS KB (44:55)");
+        assert_eq!(dup[1].name, "KoboDeck JIS KB (AA:BB)");
+    }
+
+    #[test]
+    fn auth_failure_classification_and_rpa_fallback_matching() {
+        let wrapped = format!(
+            "接続できません: {}",
+            short_err("Error org.bluez.Error.AuthenticationFailed: Authentication Failed")
+        );
+        assert!(is_auth_failure(&wrapped));
+        assert!(is_auth_failure("org.bluez.Error.AuthenticationRejected"));
+        assert!(is_auth_failure("Pin or Key Missing"));
+        assert!(!is_auth_failure("接続できません: タイムアウト"));
+        assert!(!is_auth_failure("org.bluez.Error.Failed: Host is down"));
+
+        let devs = vec![
+            BtDeviceRow {
+                mac: "11:22:33:44:55:66".into(),
+                name: "KoboDeck JIS KB".into(),
+                paired: false,
+                connected: false,
+                is_hid: true,
+            },
+            BtDeviceRow {
+                mac: "77:88:99:AA:BB:CC".into(),
+                name: "KoboDeck JIS KB".into(),
+                paired: true,
+                connected: false,
+                is_hid: false,
+            },
+            BtDeviceRow {
+                mac: "DE:AD:BE:EF:00:01".into(),
+                name: "KoboDeck JIS KB".into(),
+                paired: true,
+                connected: false,
+                is_hid: true,
+            },
+        ];
+        // Unpaired MAC must not match directly; RPA fallback must pick ONLY paired && is_hid
+        let cand = find_reconnect_candidate(&devs, "11:22:33:44:55:66", Some("KoboDeck JIS KB"));
+        assert_eq!(cand.map(|d| d.mac.as_str()), Some("DE:AD:BE:EF:00:01"));
+        // Without fallback name, unpaired MAC yields None
+        assert!(find_reconnect_candidate(&devs, "11:22:33:44:55:66", None).is_none());
+        // Exact paired MAC always wins directly
+        let exact = find_reconnect_candidate(&devs, "77:88:99:AA:BB:CC", Some("Other"));
+        assert_eq!(exact.map(|d| d.mac.as_str()), Some("77:88:99:AA:BB:CC"));
+    }
+}

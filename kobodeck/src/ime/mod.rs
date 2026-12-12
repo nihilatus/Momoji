@@ -1,0 +1,246 @@
+pub mod controller;
+pub mod homophone_notes;
+pub mod key_layout;
+pub mod mozc_dict;
+pub mod romaji;
+pub mod user_dict;
+pub mod viterbi;
+
+pub use controller::{
+    ImeKeyOutcome, ImePhase, ImeRenderState, JapaneseImeController, WritingDirection,
+};
+pub use key_layout::{
+    HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
+};
+pub use mozc_dict::{DictToken, EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary, PosRole};
+pub use user_dict::UserDictionaryStore;
+pub use viterbi::{KkcCandidate, ViterbiKkcEngine};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockDict {
+        entries: Vec<DictToken>,
+    }
+
+    impl KkcDictionary for MockDict {
+        fn pos_count(&self) -> usize {
+            10
+        }
+        fn lookup_exact(&self, yomi: &str, max_results: usize) -> Vec<DictToken> {
+            self.entries
+                .iter()
+                .filter(|t| t.yomi == yomi)
+                .take(max_results)
+                .cloned()
+                .collect()
+        }
+        fn lookup_common_prefixes(
+            &self,
+            text: &str,
+            start_byte: usize,
+            _max_chars: usize,
+            _per_reading_limit: usize,
+        ) -> Vec<DictToken> {
+            let tail = &text[start_byte..];
+            self.entries
+                .iter()
+                .filter(|t| tail.starts_with(&t.yomi))
+                .cloned()
+                .collect()
+        }
+        fn transition_cost(&self, _prev_rid: usize, _next_lid: usize) -> i32 {
+            100
+        }
+        fn pos_role(&self, lid: usize) -> PosRole {
+            if lid == 2 {
+                PosRole::Functional
+            } else {
+                PosRole::Content
+            }
+        }
+    }
+
+    #[test]
+    fn romaji_and_novel_shortcuts_work() {
+        let mut out = String::new();
+        let mut pending = String::new();
+        for ch in "matcha".chars() {
+            let r = romaji::feed(&pending, ch, &out);
+            out.push_str(&r.committed_kana);
+            pending = r.new_pending;
+        }
+        assert_eq!(out, "まっちゃ");
+        assert!(pending.is_empty());
+
+        // -- -> ――
+        let r1 = romaji::feed("", '-', "");
+        assert_eq!(r1.committed_kana, "ー");
+        let r2 = romaji::feed("", '-', "ー");
+        assert_eq!(r2.replace_prev_chars, 1);
+        assert_eq!(r2.committed_kana, "――");
+
+        // ... -> ……
+        let r3 = romaji::feed("", '.', "。。");
+        assert_eq!(r3.replace_prev_chars, 2);
+        assert_eq!(r3.committed_kana, "……");
+
+        // << >> -> 《》
+        let r4 = romaji::feed("", '<', "＜");
+        assert_eq!(r4.replace_prev_chars, 1);
+        assert_eq!(r4.committed_kana, "《");
+    }
+
+    #[test]
+    fn homophone_notes_match_exact_and_conjugated_stems() {
+        assert_eq!(
+            homophone_notes::lookup("ほしょう", "保障", None).as_deref(),
+            Some("権利・生活・安全を守る")
+        );
+        assert_eq!(
+            homophone_notes::lookup("はかった", "測った", None).as_deref(),
+            Some("長さ・高さ・深さ・面積")
+        );
+        assert_eq!(
+            homophone_notes::lookup("あおい", "葵", Some("主人公・姉")).as_deref(),
+            Some("主人公・姉")
+        );
+    }
+
+    #[test]
+    fn two_stage_viterbi_conversion_and_learning() {
+        let dict = MockDict {
+            entries: vec![
+                DictToken {
+                    yomi: "きょう".into(),
+                    surface: "今日".into(),
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "きょう".into(),
+                    surface: "京".into(),
+                    lid: 1,
+                    rid: 1,
+                    cost: 2000,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "は".into(),
+                    surface: "は".into(),
+                    lid: 2,
+                    rid: 2,
+                    cost: 500,
+                    role: PosRole::Functional,
+                    comment: None,
+                },
+            ],
+        };
+        let mut user_store = UserDictionaryStore::in_memory();
+        user_store.import_user_tsv("あおい\t葵\t人名\t主人公・姉\n", true);
+        assert_eq!(user_store.user_word_count(), 1);
+
+        let engine = ViterbiKkcEngine::new(Box::new(dict), user_store);
+        let mut ime = JapaneseImeController::new(engine);
+
+        for key in [KeyCode::K, KeyCode::Y, KeyCode::O, KeyCode::U, KeyCode::H, KeyCode::A] {
+            ime.handle_key(HardwareKeyStroke::simple(key), WritingDirection::VerticalRl, "", None);
+        }
+        assert_eq!(ime.phase(), ImePhase::PreEdit);
+        assert_eq!(ime.render_state().inline_text, "きょうは");
+
+        // First Space -> inline convert (candidate bar still hidden)
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Space),
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        let st1 = ime.render_state();
+        assert_eq!(st1.phase, ImePhase::InlineConvert);
+        assert_eq!(st1.inline_text, "今日は");
+        assert!(!st1.show_candidate_bar());
+
+        // Second Space -> candidate bar opens and steps to candidate #2
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Space),
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        let st2 = ime.render_state();
+        assert_eq!(st2.phase, ImePhase::CandidateBar);
+        assert!(st2.show_candidate_bar());
+
+        // Enter commits and learns
+        let out = ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Enter),
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        assert!(matches!(out, ImeKeyOutcome::Consumed { commit_text, .. } if !commit_text.is_empty()));
+        assert_eq!(ime.phase(), ImePhase::Idle);
+    }
+
+    #[test]
+    fn real_mozc_mmap_and_swash_font_integration() {
+        let assets_root = std::path::Path::new("../target/kobodeck-assets");
+        let dict_path = assets_root.join("ime/kobodeck_mozc.bin");
+        let conn_path = assets_root.join("ime/kobodeck_conn.bin");
+        if dict_path.exists() && conn_path.exists() {
+            let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
+            let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+            let clauses = engine.convert_sentence("きょうはいいてんきですね");
+            let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+            assert!(
+                converted.contains("今日") && converted.contains("天気"),
+                "unexpected Mozc conversion: {}",
+                converted
+            );
+        }
+
+        let fonts_dir = assets_root.join("fonts");
+        if fonts_dir.join("NotoSerifJP-VF.ttf").exists() {
+            let mut fonts = crate::render::SwashFontEngine::load_from_dir(&fonts_dir);
+            let mut c_thin = crate::render::GrayCanvas::new(128, 128);
+            let mut c_bold = crate::render::GrayCanvas::new(128, 128);
+            fonts.draw_text(
+                &mut c_thin,
+                "漢",
+                16.0,
+                96.0,
+                crate::config::WriterFontFamily::Mincho,
+                64.0,
+                -2,
+                0x00,
+                None,
+            );
+            fonts.draw_text(
+                &mut c_bold,
+                "漢",
+                16.0,
+                96.0,
+                crate::config::WriterFontFamily::Mincho,
+                64.0,
+                4,
+                0x00,
+                None,
+            );
+            let ink_thin: u64 = c_thin.pixels.iter().map(|&p| (255 - p) as u64).sum();
+            let ink_bold: u64 = c_bold.pixels.iter().map(|&p| (255 - p) as u64).sum();
+            assert!(ink_thin > 0, "thin kanji glyph must render non-empty ink");
+            assert!(
+                ink_bold > ink_thin,
+                "variable font weight +4 ({}) must be darker than -2 ({})",
+                ink_bold,
+                ink_thin
+            );
+        }
+    }
+}

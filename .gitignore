@@ -1,0 +1,11 @@
+# Rust / Kobo standalone workspace
+/target/
+kobodeck/target/
+kobodeck/vendor/
+
+# OS / Misc
+.DS_Store
+Thumbs.db
+*.zip
+downloads/
+dist/

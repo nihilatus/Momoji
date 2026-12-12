@@ -1,0 +1,92 @@
+name: Build KoboDeck Standalone (ARMv7 Static + FBInk + Mozc Assets)
+
+on:
+  push:
+    paths:
+      - "Cargo.toml"
+      - "kobodeck/**"
+      - "xtask/**"
+      - ".github/workflows/build-kobo.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "kobodeck/**"
+      - "xtask/**"
+      - ".github/workflows/build-kobo.yml"
+  workflow_dispatch:
+
+jobs:
+  test-host:
+    name: Unit Tests (Host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust workspace unit tests (mock FBInk)
+        run: cargo test --workspace
+
+  build-kobo-armv7:
+    name: Build Standalone Release (ARMv7 Static + Fonts + Mozc Dict)
+    needs: test-host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download bundled Japanese fonts & compile mmap Mozc dictionary
+        run: cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/kobodeck/assets
+
+      - name: Clone NiLuJe/FBInk (with submodules)
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/NiLuJe/FBInk.git kobodeck/vendor/FBInk
+
+      - name: Cross-compile libfbink.a + kobodeck (static musl)
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/work" \
+            -w /work \
+            ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main \
+            bash -euo pipefail -c '
+              export PATH="/root/.cargo/bin:$PATH"
+              if ! command -v cargo >/dev/null 2>&1; then
+                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+              fi
+              rustup target add armv7-unknown-linux-musleabihf
+
+              git config --global --add safe.directory "*"
+
+              CROSS_GCC=$(command -v armv7-linux-musleabihf-gcc || command -v arm-linux-musleabihf-gcc || find / -name "*musleabihf-gcc" 2>/dev/null | head -n 1)
+              CROSS_AR=$(command -v armv7-linux-musleabihf-ar || command -v arm-linux-musleabihf-ar || find / -name "*musleabihf-ar" 2>/dev/null | head -n 1)
+              echo "Using CROSS_GCC=$CROSS_GCC CROSS_AR=$CROSS_AR"
+
+              cd /work/kobodeck/vendor/FBInk
+              make KOBO=1 MINIMAL=1 DRAW=1 IMAGE=1 BITMAP=1 \
+                CC="$CROSS_GCC" \
+                AR="$CROSS_AR" \
+                static
+
+              cd /work
+              export FBINK_DIR=/work/kobodeck/vendor/FBInk
+              export CC_armv7_unknown_linux_musleabihf="$CROSS_GCC"
+              export AR_armv7_unknown_linux_musleabihf="$CROSS_AR"
+              export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER="$CROSS_GCC"
+              cargo build --release -p kobodeck --target armv7-unknown-linux-musleabihf
+            '
+
+      - name: Stage kobo-writer-deck-release bundle
+        run: |
+          mkdir -p dist/.adds/kobodeck dist/.adds/nm
+          cp target/armv7-unknown-linux-musleabihf/release/kobodeck dist/.adds/kobodeck/
+          cp kobodeck/scripts/start_kobodeck.sh dist/.adds/kobodeck/
+          cp kobodeck/scripts/nickelmenu_config dist/.adds/nm/kobodeck
+          chmod +x dist/.adds/kobodeck/kobodeck dist/.adds/kobodeck/start_kobodeck.sh
+          ls -lh dist/.adds/kobodeck/ dist/.adds/kobodeck/assets/fonts/ dist/.adds/kobodeck/assets/ime/
+
+      - name: Upload KoboDeck Standalone Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kobo-writer-deck-release
+          path: dist
+          include-hidden-files: true
+          if-no-files-found: error

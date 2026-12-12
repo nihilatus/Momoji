@@ -1,0 +1,324 @@
+use crate::ime::mozc_dict::{DictToken, PosRole};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_LEARNING_ENTRIES: usize = 2000;
+const BASE_LEARNING_BOOST: i32 = 2600;
+const PER_HIT_BOOST: i32 = 350;
+const MAX_HIT_BONUS_STEPS: i32 = 8;
+const USER_DICT_DEFAULT_COST: i32 = 2400;
+
+pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
+# KoboDeck ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
+# 形式: 読み<TAB>単語<TAB>品詞(省略可)<TAB>コメント(省略可)
+# コメント欄は底欄の選字バー上に用法短註として表示されます。
+# 例:
+# あおい\t葵\t人名\t主人公・姉
+# まどうしょ\t魔導書\t名詞\t禁書目録の原典
+";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserWordEntry {
+    pub yomi: String,
+    pub surface: String,
+    pub pos_label: String,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LearnedStat {
+    count: i32,
+    last_seq: u64,
+}
+
+pub fn normalize_reading_to_hiragana(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|ch| {
+            if ('\u{30A1}'..='\u{30F6}').contains(&ch) {
+                char::from_u32(ch as u32 - 0x60).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+pub struct UserDictionaryStore {
+    learning_file: Option<PathBuf>,
+    user_dict_file: Option<PathBuf>,
+    sequence_counter: u64,
+    learned: HashMap<String, LearnedStat>,
+    user_words_by_yomi: HashMap<String, Vec<UserWordEntry>>,
+    total_user_words: usize,
+}
+
+impl UserDictionaryStore {
+    pub fn in_memory() -> Self {
+        Self {
+            learning_file: None,
+            user_dict_file: None,
+            sequence_counter: 0,
+            learned: HashMap::with_capacity(256),
+            user_words_by_yomi: HashMap::with_capacity(128),
+            total_user_words: 0,
+        }
+    }
+
+    pub fn open(dict_dir: &Path) -> Self {
+        let _ = fs::create_dir_all(dict_dir);
+        let user_dict_file = dict_dir.join("user_dict.tsv");
+        if !user_dict_file.exists() {
+            let _ = fs::write(&user_dict_file, DEFAULT_USER_DICT_TEMPLATE);
+        }
+        let learning_file = dict_dir.join("learned_freq.tsv");
+        let mut store = Self {
+            learning_file: Some(learning_file),
+            user_dict_file: Some(user_dict_file),
+            sequence_counter: 0,
+            learned: HashMap::with_capacity(256),
+            user_words_by_yomi: HashMap::with_capacity(128),
+            total_user_words: 0,
+        };
+        store.reload_from_disk();
+        store
+    }
+
+    pub fn user_word_count(&self) -> usize {
+        self.total_user_words
+    }
+
+    pub fn learned_entry_count(&self) -> usize {
+        self.learned.len()
+    }
+
+    pub fn reload_user_dict(&mut self) -> usize {
+        let Some(path) = self.user_dict_file.clone() else {
+            return self.total_user_words;
+        };
+        if let Ok(content) = fs::read_to_string(&path) {
+            self.import_user_tsv(&content, true);
+        }
+        self.total_user_words
+    }
+
+    pub fn reload_from_disk(&mut self) {
+        if let Some(ref path) = self.user_dict_file.clone() {
+            if let Ok(content) = fs::read_to_string(path) {
+                self.import_user_tsv(&content, true);
+            }
+        }
+        if let Some(ref path) = self.learning_file.clone() {
+            if let Ok(content) = fs::read_to_string(path) {
+                self.learned.clear();
+                self.sequence_counter = 0;
+                for line in content.lines() {
+                    let mut parts = line.split('\t');
+                    let Some(yomi) = parts.next() else { continue };
+                    let Some(surface) = parts.next() else { continue };
+                    let Ok(count) = parts.next().unwrap_or("1").parse::<i32>() else {
+                        continue;
+                    };
+                    let Ok(last_seq) = parts.next().unwrap_or("0").parse::<u64>() else {
+                        continue;
+                    };
+                    if yomi.is_empty() || surface.is_empty() {
+                        continue;
+                    }
+                    if last_seq > self.sequence_counter {
+                        self.sequence_counter = last_seq;
+                    }
+                    self.learned.insert(
+                        format!("{}\t{}", yomi, surface),
+                        LearnedStat {
+                            count: count.clamp(1, 9999),
+                            last_seq,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn record_selection(&mut self, yomi: &str, surface: &str) {
+        let norm_yomi = normalize_reading_to_hiragana(yomi);
+        if norm_yomi.is_empty() || surface.is_empty() {
+            return;
+        }
+        self.sequence_counter += 1;
+        let key = format!("{}\t{}", norm_yomi, surface);
+        if let Some(existing) = self.learned.get_mut(&key) {
+            existing.count = (existing.count + 1).min(9999);
+            existing.last_seq = self.sequence_counter;
+        } else {
+            if self.learned.len() >= MAX_LEARNING_ENTRIES {
+                self.evict_oldest_learned();
+            }
+            self.learned.insert(
+                key,
+                LearnedStat {
+                    count: 1,
+                    last_seq: self.sequence_counter,
+                },
+            );
+        }
+        self.save_learning_to_disk();
+    }
+
+    pub fn learning_cost_delta(&self, yomi: &str, surface: &str) -> i32 {
+        let key = format!("{}\t{}", yomi, surface);
+        let Some(stat) = self.learned.get(&key) else {
+            return 0;
+        };
+        let bonus_steps = stat.count.min(MAX_HIT_BONUS_STEPS);
+        let recency_bonus = if self.sequence_counter.saturating_sub(stat.last_seq) <= 20 {
+            300
+        } else {
+            0
+        };
+        -(BASE_LEARNING_BOOST + bonus_steps * PER_HIT_BOOST + recency_bonus)
+    }
+
+    pub fn is_learned(&self, yomi: &str, surface: &str) -> bool {
+        self.learned.contains_key(&format!("{}\t{}", yomi, surface))
+    }
+
+    pub fn lookup_user_exact(&self, yomi: &str) -> Vec<DictToken> {
+        self.user_words_by_yomi
+            .get(yomi)
+            .map(|list| list.iter().map(to_dict_token).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn lookup_user_prefixes(&self, text: &str, start_byte: usize, max_chars: usize) -> Vec<DictToken> {
+        if self.user_words_by_yomi.is_empty() || start_byte >= text.len() || !text.is_char_boundary(start_byte) {
+            return Vec::new();
+        }
+        let tail = &text[start_byte..];
+        let mut out = Vec::new();
+        let mut count = 0usize;
+        for (rel_idx, ch) in tail.char_indices() {
+            count += 1;
+            if count > max_chars {
+                break;
+            }
+            let sub = &tail[..rel_idx + ch.len_utf8()];
+            if let Some(entries) = self.user_words_by_yomi.get(sub) {
+                for e in entries {
+                    out.push(to_dict_token(e));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn custom_comment_for(&self, yomi: &str, surface: &str) -> Option<String> {
+        self.user_words_by_yomi.get(yomi).and_then(|entries| {
+            entries.iter().find_map(|e| {
+                if e.surface == surface {
+                    e.comment.clone().filter(|c| !c.trim().is_empty())
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    pub fn import_user_tsv(&mut self, tsv_content: &str, replace_existing: bool) -> usize {
+        if replace_existing {
+            self.user_words_by_yomi.clear();
+            self.total_user_words = 0;
+        }
+        let mut imported = 0usize;
+        for raw_line in tsv_content.lines() {
+            let line = raw_line.trim().trim_start_matches('\u{FEFF}');
+            if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 2 {
+                continue;
+            }
+            let yomi = normalize_reading_to_hiragana(cols[0]);
+            let surface = cols[1].trim().to_string();
+            if yomi.is_empty() || surface.is_empty() {
+                continue;
+            }
+            let pos_label = cols
+                .get(2)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("名詞")
+                .to_string();
+            let comment = cols
+                .get(3)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+
+            let list = self.user_words_by_yomi.entry(yomi.clone()).or_default();
+            if let Some(existing) = list.iter_mut().find(|e| e.surface == surface) {
+                existing.pos_label = pos_label;
+                if comment.is_some() {
+                    existing.comment = comment;
+                }
+            } else {
+                list.push(UserWordEntry {
+                    yomi,
+                    surface,
+                    pos_label,
+                    comment,
+                });
+                self.total_user_words += 1;
+                imported += 1;
+            }
+        }
+        imported
+    }
+
+    fn evict_oldest_learned(&mut self) {
+        if let Some(oldest_key) = self
+            .learned
+            .iter()
+            .min_by_key(|(_, stat)| stat.last_seq)
+            .map(|(k, _)| k.clone())
+        {
+            self.learned.remove(&oldest_key);
+        }
+    }
+
+    fn save_learning_to_disk(&self) {
+        let Some(ref path) = self.learning_file else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut out = String::with_capacity(self.learned.len() * 28);
+        for (k, stat) in &self.learned {
+            out.push_str(k);
+            out.push('\t');
+            out.push_str(&stat.count.to_string());
+            out.push('\t');
+            out.push_str(&stat.last_seq.to_string());
+            out.push('\n');
+        }
+        let tmp = path.with_extension("tsv.tmp");
+        if fs::write(&tmp, out).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn to_dict_token(entry: &UserWordEntry) -> DictToken {
+    DictToken {
+        yomi: entry.yomi.clone(),
+        surface: entry.surface.clone(),
+        lid: 1851, // Standard Mozc general noun POS fallback
+        rid: 1851,
+        cost: USER_DICT_DEFAULT_COST,
+        role: PosRole::Content,
+        comment: entry.comment.clone(),
+    }
+}

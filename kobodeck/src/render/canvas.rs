@@ -1,0 +1,241 @@
+use crate::config::ScreenOrientation;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectF {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl RectF {
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    pub fn width(self) -> f32 {
+        (self.right - self.left).max(0.0)
+    }
+
+    pub fn height(self) -> f32 {
+        (self.bottom - self.top).max(0.0)
+    }
+
+    pub fn center_x(self) -> f32 {
+        (self.left + self.right) * 0.5
+    }
+
+    pub fn center_y(self) -> f32 {
+        (self.top + self.bottom) * 0.5
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+}
+
+/// 8-bit grayscale logical framebuffer (`0x00` = pure black, `0xFF` = pure white).
+pub struct GrayCanvas {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+
+impl GrayCanvas {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0xFFu8; width * height],
+        }
+    }
+
+    pub fn resize_and_clear(&mut self, width: usize, height: usize, gray: u8) {
+        self.width = width;
+        self.height = height;
+        self.pixels.resize(width * height, gray);
+        self.pixels.fill(gray);
+    }
+
+    pub fn clear(&mut self, gray: u8) {
+        self.pixels.fill(gray);
+    }
+
+    #[inline]
+    pub fn set_pixel(&mut self, x: i32, y: i32, gray: u8) {
+        if x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
+            self.pixels[(y as usize) * self.width + (x as usize)] = gray;
+        }
+    }
+
+    #[inline]
+    pub fn blend_pixel(&mut self, x: i32, y: i32, fg_gray: u8, alpha: u8) {
+        if alpha == 0 || x < 0 || y < 0 {
+            return;
+        }
+        let ux = x as usize;
+        let uy = y as usize;
+        if ux >= self.width || uy >= self.height {
+            return;
+        }
+        let idx = uy * self.width + ux;
+        if alpha == 255 {
+            self.pixels[idx] = fg_gray;
+        } else {
+            let bg = self.pixels[idx] as u32;
+            let a = alpha as u32;
+            let fg = fg_gray as u32;
+            self.pixels[idx] = ((fg * a + bg * (255 - a) + 127) / 255) as u8;
+        }
+    }
+
+    pub fn fill_rect(&mut self, rect: RectF, gray: u8) {
+        let x0 = (rect.left.round() as i32).clamp(0, self.width as i32) as usize;
+        let y0 = (rect.top.round() as i32).clamp(0, self.height as i32) as usize;
+        let x1 = (rect.right.round() as i32).clamp(0, self.width as i32) as usize;
+        let y1 = (rect.bottom.round() as i32).clamp(0, self.height as i32) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for y in y0..y1 {
+            let row = y * self.width;
+            self.pixels[row + x0..row + x1].fill(gray);
+        }
+    }
+
+    pub fn stroke_rect(&mut self, rect: RectF, thickness: f32, gray: u8) {
+        let t = thickness.max(1.0);
+        self.fill_rect(RectF::new(rect.left, rect.top, rect.right, rect.top + t), gray);
+        self.fill_rect(RectF::new(rect.left, rect.bottom - t, rect.right, rect.bottom), gray);
+        self.fill_rect(RectF::new(rect.left, rect.top, rect.left + t, rect.bottom), gray);
+        self.fill_rect(RectF::new(rect.right - t, rect.top, rect.right, rect.bottom), gray);
+    }
+
+    pub fn draw_hline(&mut self, x0: f32, x1: f32, y: f32, thickness: f32, gray: u8) {
+        let half = thickness.max(1.0) * 0.5;
+        self.fill_rect(RectF::new(x0.min(x1), y - half, x0.max(x1), y + half), gray);
+    }
+
+    pub fn draw_vline(&mut self, x: f32, y0: f32, y1: f32, thickness: f32, gray: u8) {
+        let half = thickness.max(1.0) * 0.5;
+        self.fill_rect(RectF::new(x - half, y0.min(y1), x + half, y0.max(y1)), gray);
+    }
+
+    /// Blits an 8-bit alpha glyph bitmap onto the canvas at `(dst_x, dst_y)` with optional clipping.
+    pub fn blit_alpha_bitmap(
+        &mut self,
+        bitmap: &[u8],
+        bw: usize,
+        bh: usize,
+        dst_x: i32,
+        dst_y: i32,
+        fg_gray: u8,
+        clip: Option<RectF>,
+    ) {
+        if bw == 0 || bh == 0 || bitmap.len() < bw * bh {
+            return;
+        }
+        let (cx0, cy0, cx1, cy1) = match clip {
+            Some(c) => (
+                (c.left.floor() as i32).max(0),
+                (c.top.floor() as i32).max(0),
+                (c.right.ceil() as i32).min(self.width as i32),
+                (c.bottom.ceil() as i32).min(self.height as i32),
+            ),
+            None => (0, 0, self.width as i32, self.height as i32),
+        };
+        for sy in 0..bh {
+            let py = dst_y + sy as i32;
+            if py < cy0 || py >= cy1 {
+                continue;
+            }
+            let src_row = sy * bw;
+            for sx in 0..bw {
+                let px = dst_x + sx as i32;
+                if px < cx0 || px >= cx1 {
+                    continue;
+                }
+                let alpha = bitmap[src_row + sx];
+                if alpha != 0 {
+                    self.blend_pixel(px, py, fg_gray, alpha);
+                }
+            }
+        }
+    }
+
+    /// Projects this logical canvas into a native Kobo framebuffer (`native_w × native_h`)
+    /// matching the exact 4-way orientation transform used for touch inverse-projection.
+    pub fn project_to_native(
+        &self,
+        orientation: ScreenOrientation,
+        native_w: usize,
+        native_h: usize,
+        out_native: &mut [u8],
+    ) {
+        debug_assert_eq!(out_native.len(), native_w * native_h);
+        match orientation {
+            ScreenOrientation::Portrait0 => {
+                if self.width == native_w && self.height == native_h {
+                    out_native.copy_from_slice(&self.pixels);
+                }
+            }
+            ScreenOrientation::Landscape90 => {
+                // nx = native_w - 1 - ly, ny = lx
+                for ly in 0..self.height {
+                    let nx = native_w - 1 - ly;
+                    let src_row = ly * self.width;
+                    for lx in 0..self.width {
+                        out_native[lx * native_w + nx] = self.pixels[src_row + lx];
+                    }
+                }
+            }
+            ScreenOrientation::Portrait180 => {
+                // nx = native_w - 1 - lx, ny = native_h - 1 - ly
+                for ly in 0..self.height {
+                    let ny = native_h - 1 - ly;
+                    let src_row = ly * self.width;
+                    let dst_row = ny * native_w;
+                    for lx in 0..self.width {
+                        out_native[dst_row + (native_w - 1 - lx)] = self.pixels[src_row + lx];
+                    }
+                }
+            }
+            ScreenOrientation::Landscape270 => {
+                // nx = ly, ny = native_h - 1 - lx
+                for ly in 0..self.height {
+                    let nx = ly;
+                    let src_row = ly * self.width;
+                    for lx in 0..self.width {
+                        let ny = native_h - 1 - lx;
+                        out_native[ny * native_w + nx] = self.pixels[src_row + lx];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Inverse-projects a native Kobo touch coordinate `(nx, ny)` into logical canvas coordinates `(lx, ly)`.
+pub fn native_touch_to_logical(
+    orientation: ScreenOrientation,
+    native_w: u16,
+    native_h: u16,
+    nx: u16,
+    ny: u16,
+) -> (f32, f32) {
+    let (lx, ly) = match orientation {
+        ScreenOrientation::Portrait0 => (nx, ny),
+        ScreenOrientation::Landscape90 => (ny, native_w.saturating_sub(1).saturating_sub(nx)),
+        ScreenOrientation::Portrait180 => (
+            native_w.saturating_sub(1).saturating_sub(nx),
+            native_h.saturating_sub(1).saturating_sub(ny),
+        ),
+        ScreenOrientation::Landscape270 => (native_h.saturating_sub(1).saturating_sub(ny), nx),
+    };
+    (lx as f32, ly as f32)
+}
