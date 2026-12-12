@@ -1,0 +1,41 @@
+mod discovery;
+mod evdev;
+mod keyboard;
+mod touch;
+mod watcher;
+
+use crate::ime::HardwareKeyStroke;
+
+pub use discovery::{
+    discover_input_devices, find_existing_uhid_keyboard, print_input_probe_report, DiscoveredInput,
+};
+pub use evdev::{parse_input_event_16, parse_input_event_24, RawEvdevEvent};
+pub use keyboard::{linux_keycode_to_ime, KeyboardStateMachine};
+pub use touch::{TouchCalibration, TouchStateMachine};
+pub use watcher::{spawn_input_watchers, PowerKeyStateMachine};
+
+pub(super) const EV_SYN: u16 = 0x00;
+pub(super) const EV_KEY: u16 = 0x01;
+pub(super) const EV_ABS: u16 = 0x03;
+
+pub(super) const SYN_REPORT: u16 = 0x00;
+pub(super) const KEY_POWER: u16 = 116;
+pub(super) const KEY_SLEEP: u16 = 142;
+pub(super) const BTN_TOUCH: u16 = 330;
+
+pub(super) const ABS_X: u16 = 0x00;
+pub(super) const ABS_Y: u16 = 0x01;
+pub(super) const ABS_MT_SLOT: u16 = 0x2F;
+pub(super) const ABS_MT_POSITION_X: u16 = 0x35;
+pub(super) const ABS_MT_POSITION_Y: u16 = 0x36;
+pub(super) const ABS_MT_TRACKING_ID: u16 = 0x39;
+
+pub(super) const MAX_EVENT_INDEX: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputEvent {
+    TouchTap { x: u16, y: u16 },
+    PowerKey,
+    KeyStroke(HardwareKeyStroke),
+    KeyboardStateChanged { active_name: Option<String> },
+}

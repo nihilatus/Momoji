@@ -1,0 +1,324 @@
+use super::{RefreshMode, WriterApp};
+use crate::bluetooth::BtCommand;
+use crate::hardware::KoboHardware;
+use crate::ime::WritingDirection;
+use crate::render::native_touch_to_logical;
+use crate::ui::{
+    bt_badge_rect, hit_test_overlay_menu, menu_trigger_rect, CandidateTapAction, MenuTab,
+    MenuTouchAction, OverlayMenuState, STATUS_BAR_HEIGHT,
+};
+
+impl WriterApp {
+    pub fn handle_touch_tap(
+        &mut self,
+        nx: u16,
+        ny: u16,
+        hw: &mut KoboHardware,
+    ) -> RefreshMode {
+        let (lw, lh) = self.config.orientation.logical_size(self.native_w, self.native_h);
+        let (lx, ly) = native_touch_to_logical(
+            self.config.orientation,
+            self.native_w as u16,
+            self.native_h as u16,
+            nx,
+            ny,
+        );
+
+        if self.menu_open {
+            let state = self.build_menu_state();
+            let action = hit_test_overlay_menu(lw, lh, &state, lx, ly);
+            return self.apply_menu_action(action, hw);
+        }
+
+        // Bottom-right [ ☰ ] trigger
+        if menu_trigger_rect(lw, lh).contains(lx, ly) {
+            self.menu_open = true;
+            self.exit_confirm_armed = false;
+            self.bt.send(BtCommand::Refresh);
+            return RefreshMode::QualityGc16;
+        }
+
+        // Candidate bar tap when active
+        if self.last_candidate_bar.is_some() {
+            if let Some(tap) = self
+                .last_candidate_bar
+                .as_ref()
+                .and_then(|bar| bar.hit_test(lx, ly))
+            {
+                match tap {
+                    CandidateTapAction::PickCandidate(idx) => {
+                        if let Some(committed) = self.ime.pick_candidate_by_index(idx) {
+                            if !committed.is_empty() {
+                                self.doc_buffer.insert(&committed);
+                                self.doc_dirty = true;
+                            }
+                            self.viewport.reset_to_cursor();
+                            return RefreshMode::QualityGc16;
+                        }
+                    }
+                    CandidateTapAction::FocusCandidate(idx) => {
+                        if self.ime.focus_candidate_by_index(idx) {
+                            return RefreshMode::QualityGc16;
+                        }
+                    }
+                }
+            }
+        } else if bt_badge_rect(lw, lh).contains(lx, ly) {
+            // Tapping the KB status badge opens the Bluetooth tab directly
+            self.menu_open = true;
+            self.active_tab = MenuTab::Bluetooth;
+            self.exit_confirm_armed = false;
+            self.bt.send(BtCommand::Refresh);
+            return RefreshMode::QualityGc16;
+        }
+
+        // Body page turning zones (28% / 44% / 28%)
+        let body_bottom = lh as f32 - STATUS_BAR_HEIGHT;
+        if ly < body_bottom {
+            let changed = match self.config.direction {
+                WritingDirection::VerticalRl => {
+                    let ratio_x = lx / (lw as f32);
+                    if ratio_x >= 0.72 {
+                        self.viewport.page_prev()
+                    } else if ratio_x <= 0.28 {
+                        self.viewport.page_next()
+                    } else {
+                        self.viewport.reset_to_cursor()
+                    }
+                }
+                WritingDirection::Horizontal => {
+                    let ratio_y = ly / body_bottom.max(1.0);
+                    if ratio_y <= 0.28 {
+                        self.viewport.page_prev()
+                    } else if ratio_y >= 0.72 {
+                        self.viewport.page_next()
+                    } else {
+                        self.viewport.reset_to_cursor()
+                    }
+                }
+            };
+            if changed {
+                return RefreshMode::QualityGc16;
+            }
+        }
+
+        RefreshMode::None
+    }
+
+    fn apply_menu_action(&mut self, action: MenuTouchAction, hw: &mut KoboHardware) -> RefreshMode {
+        if !matches!(
+            action,
+            MenuTouchAction::ArmExitConfirm | MenuTouchAction::ConfirmExit
+        ) {
+            self.exit_confirm_armed = false;
+        }
+        match action {
+            MenuTouchAction::None => RefreshMode::None,
+            MenuTouchAction::CloseMenu => {
+                self.menu_open = false;
+                RefreshMode::ForceFull
+            }
+            MenuTouchAction::SelectTab(tab) => {
+                self.active_tab = tab;
+                if tab == MenuTab::Bluetooth {
+                    self.bt.send(BtCommand::Refresh);
+                } else if tab == MenuTab::Draft {
+                    self.drafts.refresh_index();
+                }
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetBrightness(pct) => {
+                self.config.brightness = Some(pct);
+                hw.set_frontlight(Some(pct), None);
+                self.device_state = hw.read_state();
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetWarmth(pct) => {
+                self.config.warmth = Some(pct);
+                hw.set_frontlight(None, Some(pct));
+                self.device_state = hw.read_state();
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetDirection(dir) => {
+                self.config.direction = dir;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetOrientation(orient) => {
+                self.config.orientation = orient;
+                self.save_config();
+                RefreshMode::ForceFull
+            }
+            MenuTouchAction::SetFontSize(sz) => {
+                self.config.font_size_px = sz;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetFontWeight(wt) => {
+                self.config.font_weight = wt;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetFontFamily(fam) => {
+                self.config.font_family = fam;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetJapaneseMode(en) => {
+                self.ime.japanese_mode = en;
+                self.config.japanese_mode = en;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetKeyboardLayout(lay) => {
+                self.ime.keyboard_layout = lay;
+                self.config.keyboard_layout = lay;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetSpaceWidthMode(m) => {
+                self.ime.space_width_mode = m;
+                self.config.space_width_mode = m;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetVerticalArrowMode(m) => {
+                self.ime.vertical_arrow_mode = m;
+                self.config.vertical_arrow_mode = m;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetDraftFocusMode(en) => {
+                self.config.draft_focus_mode = en;
+                self.save_config();
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::CreateNewDraft => {
+                self.create_and_switch_new_draft();
+                self.menu_open = false;
+                RefreshMode::ForceFull
+            }
+            MenuTouchAction::SaveCurrentDraft => {
+                self.flush_and_save_draft(true);
+                self.menu_open = false;
+                RefreshMode::ForceFull
+            }
+            MenuTouchAction::ReloadUserDict => {
+                let count = self.ime.kkc_engine.user_store.reload_user_dict();
+                self.set_notice(format!("ユーザー辞書再読込: {}語", count));
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SelectDraft(id) => {
+                if id != self.current_draft_id {
+                    self.clear_phantom_gap();
+                    self.flush_and_save_draft(false);
+                    if let Some(rec) = self.drafts.load_draft(&id) {
+                        self.current_draft_id = rec.summary.id;
+                        self.doc_buffer.set_text(rec.content, None, true);
+                        self.doc_dirty = false;
+                        self.viewport.reset_to_cursor();
+                        self.config.last_draft_id = Some(self.current_draft_id.clone());
+                        self.save_config();
+                    }
+                }
+                self.menu_open = false;
+                RefreshMode::ForceFull
+            }
+            MenuTouchAction::SetDraftPage(p) => {
+                self.draft_page = p;
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtTogglePower(on) => {
+                self.bt.send(BtCommand::SetPowered(on));
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtToggleScan => {
+                self.bt_page = 0;
+                self.bt.send(BtCommand::ToggleScan);
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtConnectDevice(mac) => {
+                self.bt.send(BtCommand::Connect(mac));
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtDisconnectDevice(mac) => {
+                self.bt.send(BtCommand::Disconnect(mac));
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtCancelConnect => {
+                self.bt.send(BtCommand::CancelOp);
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtRemoveDevice(mac) => {
+                if self
+                    .config
+                    .bt_last_mac
+                    .as_deref()
+                    .map(|m| m.eq_ignore_ascii_case(&mac))
+                    .unwrap_or(false)
+                {
+                    self.config.bt_last_mac = None;
+                    self.config.bt_last_name = None;
+                    self.save_config();
+                }
+                self.bt.send(BtCommand::Remove(mac));
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::BtSetPage(p) => {
+                self.bt_page = p;
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::FullRefresh => {
+                self.menu_open = false;
+                RefreshMode::ForceFull
+            }
+            MenuTouchAction::ArmExitConfirm => {
+                self.exit_confirm_armed = true;
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::ConfirmExit => {
+                self.flush_and_save_draft(false);
+                self.exit_requested = true;
+                RefreshMode::None
+            }
+        }
+    }
+
+    pub(super) fn build_menu_state(&self) -> OverlayMenuState {
+        let bt_snap = self.bt.latest();
+        OverlayMenuState {
+            active_tab: self.active_tab,
+            exit_confirm_armed: self.exit_confirm_armed,
+            brightness: self.device_state.brightness,
+            warmth: self.device_state.warmth,
+            has_brightness: self.device_state.has_brightness,
+            has_warmth: self.device_state.has_warmth,
+            battery_pct: self.device_state.battery_pct,
+            is_charging: self.device_state.is_charging,
+            direction: self.config.direction,
+            orientation: self.config.orientation,
+            font_size_px: self.config.font_size_px,
+            font_weight: self.config.font_weight,
+            font_family: self.config.font_family,
+            japanese_mode: self.ime.japanese_mode,
+            keyboard_layout: self.ime.keyboard_layout,
+            space_width_mode: self.ime.space_width_mode,
+            vertical_arrow_mode: self.ime.vertical_arrow_mode,
+            draft_focus_mode: self.config.draft_focus_mode,
+            drafts: self.drafts.summaries().to_vec(),
+            current_draft_id: self.current_draft_id.clone(),
+            draft_page: self.draft_page,
+            user_dict_word_count: self.ime.kkc_engine.user_store.user_word_count(),
+            bt_powered: bt_snap.powered,
+            bt_scanning: bt_snap.scanning,
+            bt_status_text: bt_snap.status_text.clone(),
+            bt_passkey_hint: bt_snap.passkey_hint.clone(),
+            bt_connecting_mac: bt_snap.connecting_mac.clone(),
+            bt_active_keyboard_name: self.active_keyboard_name.clone(),
+            bt_devices: bt_snap.devices.clone(),
+            bt_page: self.bt_page,
+        }
+    }
+}

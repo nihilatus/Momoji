@@ -2,7 +2,9 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-changed=c_shim/kdp_shim.h");
     println!("cargo:rerun-if-changed=c_shim/fbink_shim.c");
+    println!("cargo:rerun-if-changed=c_shim/evdev_shim.c");
     println!("cargo:rerun-if-env-changed=FBINK_DIR");
 
     let mut build = cc::Build::new();
