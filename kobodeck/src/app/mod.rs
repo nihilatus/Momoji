@@ -9,9 +9,12 @@ use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
-use crate::writer::{DraftRepository, PhantomDeletionGap, WriterDocumentBuffer};
+use crate::writer::{
+    DraftRepository, PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
+};
+use std::cmp::Ordering;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
@@ -61,6 +64,8 @@ pub struct WriterApp {
     pub(super) phantom_gap: Option<PhantomDeletionGap>,
     pub(super) phantom_deadline: Option<Instant>,
     pub(super) status_notice: Option<(String, Instant)>,
+    pub(super) save_error_notice: Option<String>,
+    pub(super) pending_recoveries: Vec<RecoveryCandidate>,
     pub(super) last_autosave_at: Instant,
     pub(super) logical_canvas: GrayCanvas,
     pub(super) prev_native_gray: Vec<u8>,
@@ -88,8 +93,37 @@ impl WriterApp {
         ime.space_width_mode = config.space_width_mode;
         ime.vertical_arrow_mode = config.vertical_arrow_mode;
 
-        let initial = drafts.load_or_create_initial(config.last_draft_id.as_deref());
-        let doc_buffer = WriterDocumentBuffer::new(initial.content);
+        let pending_recoveries = drafts.scan_recovery_candidates();
+        if !pending_recoveries.is_empty() {
+            eprintln!(
+                "[recovery] Found {} recovery candidate(s): {:?}",
+                pending_recoveries.len(),
+                pending_recoveries
+                    .iter()
+                    .map(|c| (&c.draft_id, c.kind))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        let (initial_id, initial_content, initial_dirty, initial_save_err) =
+            match drafts.load_or_create_initial(config.last_draft_id.as_deref()) {
+                Ok(rec) => (rec.summary.id, rec.content, false, None),
+                Err(err) => {
+                    eprintln!("[app] Failed to load or create initial draft: {}", err);
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    (
+                        format!("draft_{}_01.txt", now_secs),
+                        String::new(),
+                        true,
+                        Some(format!("原稿作成失敗(未保存): {}", err)),
+                    )
+                }
+            };
+
+        let doc_buffer = WriterDocumentBuffer::new(initial_content);
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
 
         Self {
@@ -98,8 +132,8 @@ impl WriterApp {
             doc_buffer,
             ime,
             drafts,
-            current_draft_id: initial.summary.id,
-            doc_dirty: false,
+            current_draft_id: initial_id,
+            doc_dirty: initial_dirty,
             viewport: WriterViewport::default(),
             fonts,
             bt,
@@ -117,6 +151,8 @@ impl WriterApp {
             phantom_gap: None,
             phantom_deadline: None,
             status_notice: None,
+            save_error_notice: initial_save_err,
+            pending_recoveries,
             last_autosave_at: Instant::now(),
             logical_canvas: GrayCanvas::new(lw, lh),
             prev_native_gray: vec![0xFFu8; native_w * native_h],
@@ -131,34 +167,184 @@ impl WriterApp {
         let _ = self.config.save_file(&self.config_path);
     }
 
-    pub fn flush_and_save_draft(&mut self, show_notice: bool) {
+    pub fn flush_and_save_draft(&mut self, show_notice: bool) -> bool {
         let flushed = self.ime.flush_and_commit_all();
         if !flushed.is_empty() {
             self.doc_buffer.insert(&flushed);
             self.doc_dirty = true;
         }
-        self.drafts
-            .save_draft(&self.current_draft_id, self.doc_buffer.text());
-        self.doc_dirty = false;
+
+        if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
+            eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+        }
+
         self.last_autosave_at = Instant::now();
-        self.config.last_draft_id = Some(self.current_draft_id.clone());
-        self.save_config();
-        if show_notice {
-            self.set_notice(format!("保存しました: {}", self.current_draft_id));
+        match self
+            .drafts
+            .save_draft(&self.current_draft_id, self.doc_buffer.text())
+        {
+            Ok(_) => {
+                self.doc_dirty = false;
+                self.save_error_notice = None;
+                self.config.last_draft_id = Some(self.current_draft_id.clone());
+                self.save_config();
+                if show_notice {
+                    self.set_notice(format!("保存しました: {}", self.current_draft_id));
+                }
+                true
+            }
+            Err(err) => {
+                eprintln!("[save] Failed to save {}: {}", self.current_draft_id, err);
+                self.doc_dirty = true;
+                let msg = format!("保存失敗(未保存): {}", err);
+                self.save_error_notice = Some(msg.clone());
+                self.set_notice(msg);
+                false
+            }
         }
     }
 
-    pub(super) fn create_and_switch_new_draft(&mut self) {
+    pub(super) fn create_and_switch_new_draft(&mut self) -> bool {
         self.clear_phantom_gap();
-        self.flush_and_save_draft(false);
-        let rec = self.drafts.create_new_draft();
-        self.current_draft_id = rec.summary.id;
-        self.doc_buffer.set_text("", Some(0), true);
-        self.doc_dirty = false;
-        self.viewport.reset_to_cursor();
-        self.config.last_draft_id = Some(self.current_draft_id.clone());
-        self.save_config();
-        self.set_notice(format!("新規原稿: {}", self.current_draft_id));
+        if !self.flush_and_save_draft(false) {
+            return false;
+        }
+        match self.drafts.create_new_draft() {
+            Ok(rec) => {
+                self.current_draft_id = rec.summary.id;
+                self.doc_buffer.set_text("", Some(0), true);
+                self.doc_dirty = false;
+                self.save_error_notice = None;
+                self.viewport.reset_to_cursor();
+                self.config.last_draft_id = Some(self.current_draft_id.clone());
+                self.save_config();
+                self.set_notice(format!("新規原稿: {}", self.current_draft_id));
+                true
+            }
+            Err(err) => {
+                eprintln!("[draft] Failed to create new draft: {}", err);
+                let msg = format!("新規原稿の作成失敗: {}", err);
+                self.save_error_notice = Some(msg.clone());
+                self.set_notice(msg);
+                false
+            }
+        }
+    }
+
+    pub fn has_pending_recovery(&self) -> bool {
+        !self.pending_recoveries.is_empty()
+    }
+
+    pub fn current_recovery(&self) -> Option<&RecoveryCandidate> {
+        self.pending_recoveries.first()
+    }
+
+    pub(super) fn recovery_prompt_text(&self) -> Option<String> {
+        let c = self.pending_recoveries.first()?;
+        let text = match c.kind {
+            RecoveryKind::BackupForMissingMain => match &c.main_summary {
+                Some(_) => format!(
+                    "復旧(.bak): {} 本0字/bak{}字 [Y:復旧 N:破棄 Esc:保留]",
+                    c.draft_id, c.recovery_summary.char_count
+                ),
+                None => format!(
+                    "復旧(.bak): {} ({}字) [Y:復旧 N:破棄 Esc:保留]",
+                    c.draft_id, c.recovery_summary.char_count
+                ),
+            },
+            RecoveryKind::TempFile => match &c.main_summary {
+                Some(main) => {
+                    let cmp_label = match c
+                        .recovery_summary
+                        .last_modified_secs
+                        .cmp(&main.last_modified_secs)
+                    {
+                        Ordering::Greater => "tmp新",
+                        Ordering::Less => "tmp旧",
+                        Ordering::Equal => "同時",
+                    };
+                    format!(
+                        "復旧(.tmp/{}): {} tmp{}字/本{}字 [Y:復旧 N:破棄 Esc:保留]",
+                        cmp_label,
+                        c.draft_id,
+                        c.recovery_summary.char_count,
+                        main.char_count
+                    )
+                }
+                None => format!(
+                    "復旧(.tmp): {} ({}字) [Y:復旧 N:破棄 Esc:保留]",
+                    c.draft_id, c.recovery_summary.char_count
+                ),
+            },
+        };
+        Some(text)
+    }
+
+    pub fn accept_current_recovery(&mut self) -> bool {
+        let Some(candidate) = self.pending_recoveries.first().cloned() else {
+            return false;
+        };
+        self.clear_phantom_gap();
+        if self.doc_dirty
+            && self.current_draft_id != candidate.draft_id
+            && !self.flush_and_save_draft(false)
+        {
+            return false;
+        }
+        match self.drafts.apply_recovery(&candidate) {
+            Ok(rec) => {
+                self.pending_recoveries.remove(0);
+                // 正式檔恢復後，移除同檔案已不再適用的 BackupForMissingMain 候選
+                self.pending_recoveries.retain(|c| {
+                    !(c.draft_id == candidate.draft_id
+                        && c.kind == RecoveryKind::BackupForMissingMain)
+                });
+                self.current_draft_id = rec.summary.id;
+                self.doc_buffer.set_text(rec.content, None, true);
+                self.doc_dirty = false;
+                self.save_error_notice = None;
+                self.viewport.reset_to_cursor();
+                self.config.last_draft_id = Some(self.current_draft_id.clone());
+                self.save_config();
+                self.set_notice(format!("復旧しました: {}", self.current_draft_id));
+                true
+            }
+            Err(err) => {
+                eprintln!("[recovery] Failed to apply {}: {}", candidate.draft_id, err);
+                let msg = format!("復旧失敗: {}", err);
+                self.save_error_notice = Some(msg.clone());
+                self.set_notice(msg);
+                false
+            }
+        }
+    }
+
+    pub fn discard_current_recovery(&mut self) -> bool {
+        let Some(candidate) = self.pending_recoveries.first().cloned() else {
+            return false;
+        };
+        match self.drafts.discard_recovery(&candidate) {
+            Ok(()) => {
+                self.pending_recoveries.remove(0);
+                self.set_notice(format!("復旧候補を破棄: {}", candidate.draft_id));
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "[recovery] Failed to discard {}: {}",
+                    candidate.draft_id, err
+                );
+                self.set_notice(format!("破棄失敗: {}", err));
+                false
+            }
+        }
+    }
+
+    pub fn defer_current_recovery(&mut self) {
+        if !self.pending_recoveries.is_empty() {
+            self.pending_recoveries.remove(0);
+            self.set_notice("復旧を保留しました（次回起動時に再確認）");
+        }
     }
 
     pub fn set_notice(&mut self, msg: impl Into<String>) {

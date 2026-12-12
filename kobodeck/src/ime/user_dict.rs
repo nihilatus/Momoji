@@ -1,13 +1,22 @@
 use crate::ime::mozc_dict::{DictToken, PosRole};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const MAX_LEARNING_ENTRIES: usize = 2000;
 const BASE_LEARNING_BOOST: i32 = 2600;
 const PER_HIT_BOOST: i32 = 350;
 const MAX_HIT_BONUS_STEPS: i32 = 8;
 const USER_DICT_DEFAULT_COST: i32 = 2400;
+
+/// 最後一次學習後等待 5 秒才批次寫入，將連續多文節選字合併為單次 I/O
+const LEARNING_FLUSH_DEBOUNCE: Duration = Duration::from_secs(5);
+/// 若持續輸入超過 30 秒仍強制落盤一次
+const LEARNING_FLUSH_MAX_DELAY: Duration = Duration::from_secs(30);
+/// 寫入失敗後的重試間隔
+const LEARNING_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 
 pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
 # KoboDeck ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
@@ -45,6 +54,34 @@ pub fn normalize_reading_to_hiragana(raw: &str) -> String {
         .collect()
 }
 
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let d = File::open(dir)?;
+        match d.sync_all() {
+            Ok(()) => Ok(()),
+            Err(e)
+                if e.kind() == io::ErrorKind::InvalidInput
+                    || e.kind() == io::ErrorKind::Unsupported =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 pub struct UserDictionaryStore {
     learning_file: Option<PathBuf>,
     user_dict_file: Option<PathBuf>,
@@ -52,6 +89,10 @@ pub struct UserDictionaryStore {
     learned: HashMap<String, LearnedStat>,
     user_words_by_yomi: HashMap<String, Vec<UserWordEntry>>,
     total_user_words: usize,
+    learning_dirty: bool,
+    learning_first_dirty_at: Option<Instant>,
+    learning_last_dirty_at: Option<Instant>,
+    last_flush_attempt_at: Option<Instant>,
 }
 
 impl UserDictionaryStore {
@@ -63,6 +104,10 @@ impl UserDictionaryStore {
             learned: HashMap::with_capacity(256),
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
+            learning_dirty: false,
+            learning_first_dirty_at: None,
+            learning_last_dirty_at: None,
+            last_flush_attempt_at: None,
         }
     }
 
@@ -80,6 +125,10 @@ impl UserDictionaryStore {
             learned: HashMap::with_capacity(256),
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
+            learning_dirty: false,
+            learning_first_dirty_at: None,
+            learning_last_dirty_at: None,
+            last_flush_attempt_at: None,
         };
         store.reload_from_disk();
         store
@@ -91,6 +140,10 @@ impl UserDictionaryStore {
 
     pub fn learned_entry_count(&self) -> usize {
         self.learned.len()
+    }
+
+    pub fn is_learning_dirty(&self) -> bool {
+        self.learning_dirty
     }
 
     pub fn reload_user_dict(&mut self) -> usize {
@@ -137,6 +190,7 @@ impl UserDictionaryStore {
                         },
                     );
                 }
+                self.clear_learning_dirty();
             }
         }
     }
@@ -163,7 +217,83 @@ impl UserDictionaryStore {
                 },
             );
         }
-        self.save_learning_to_disk();
+
+        let now = Instant::now();
+        self.learning_dirty = true;
+        if self.learning_first_dirty_at.is_none() {
+            self.learning_first_dirty_at = Some(now);
+        }
+        self.learning_last_dirty_at = Some(now);
+    }
+
+    /// 供主迴圈定期 tick 呼叫：達到 debounce 或最大延遲時才批次落盤
+    pub fn flush_learning_if_due(&mut self) -> io::Result<bool> {
+        if !self.learning_dirty || self.learning_file.is_none() {
+            return Ok(false);
+        }
+        if let Some(last_try) = self.last_flush_attempt_at {
+            if last_try.elapsed() < LEARNING_RETRY_BACKOFF {
+                return Ok(false);
+            }
+        }
+        let debounced = self
+            .learning_last_dirty_at
+            .map_or(true, |t| t.elapsed() >= LEARNING_FLUSH_DEBOUNCE);
+        let max_aged = self
+            .learning_first_dirty_at
+            .map_or(false, |t| t.elapsed() >= LEARNING_FLUSH_MAX_DELAY);
+
+        if !debounced && !max_aged {
+            return Ok(false);
+        }
+
+        self.flush_learning_now()?;
+        Ok(true)
+    }
+
+    /// 立即將髒資料以原子方式落盤（手動存檔、切稿、睡眠／結束前呼叫）
+    pub fn flush_learning_now(&mut self) -> io::Result<()> {
+        if !self.learning_dirty {
+            return Ok(());
+        }
+        let Some(path) = self.learning_file.clone() else {
+            self.clear_learning_dirty();
+            return Ok(());
+        };
+
+        self.last_flush_attempt_at = Some(Instant::now());
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let tmp = append_suffix(&path, ".tmp");
+        let write_res = (|| -> io::Result<()> {
+            let file = File::create(&tmp)?;
+            let mut writer = BufWriter::new(file);
+            for (k, stat) in &self.learned {
+                writeln!(writer, "{}\t{}\t{}", k, stat.count, stat.last_seq)?;
+            }
+            writer.flush()?;
+            writer
+                .into_inner()
+                .map_err(|e| e.into_error())?
+                .sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+
+        fs::rename(&tmp, &path)?;
+        if let Some(parent) = path.parent() {
+            sync_dir(parent)?;
+        }
+
+        self.clear_learning_dirty();
+        Ok(())
     }
 
     pub fn learning_cost_delta(&self, yomi: &str, surface: &str) -> i32 {
@@ -288,25 +418,18 @@ impl UserDictionaryStore {
         }
     }
 
-    fn save_learning_to_disk(&self) {
-        let Some(ref path) = self.learning_file else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let mut out = String::with_capacity(self.learned.len() * 28);
-        for (k, stat) in &self.learned {
-            out.push_str(k);
-            out.push('\t');
-            out.push_str(&stat.count.to_string());
-            out.push('\t');
-            out.push_str(&stat.last_seq.to_string());
-            out.push('\n');
-        }
-        let tmp = path.with_extension("tsv.tmp");
-        if fs::write(&tmp, out).is_ok() {
-            let _ = fs::rename(&tmp, path);
+    fn clear_learning_dirty(&mut self) {
+        self.learning_dirty = false;
+        self.learning_first_dirty_at = None;
+        self.learning_last_dirty_at = None;
+        self.last_flush_attempt_at = None;
+    }
+}
+
+impl Drop for UserDictionaryStore {
+    fn drop(&mut self) {
+        if self.learning_dirty {
+            let _ = self.flush_learning_now();
         }
     }
 }
