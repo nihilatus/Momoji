@@ -332,7 +332,7 @@ fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
                     let is_uhid = target.contains("uhid");
                     let dev_exists = Path::new(&format!("/dev/input/event{}", idx)).exists();
                     eprintln!(
-                        "[input] Sysfs event{} appeared: name="{}" uhid={} dev_exists={} target={}",
+                        "[input] Sysfs event{} appeared: name=\"{}\" uhid={} dev_exists={} target={}",
                         idx, name, is_uhid as u8, dev_exists as u8, target
                     );
                     logged_sysfs.insert(idx, target);

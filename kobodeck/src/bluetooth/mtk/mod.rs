@@ -6,6 +6,7 @@ mod pairing;
 mod parser;
 mod radio;
 
+#[allow(unused_imports)]
 pub use parser::parse_managed_objects;
 
 use crate::bluetooth::agent::PairingAgent;

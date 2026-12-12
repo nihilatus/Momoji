@@ -129,6 +129,7 @@ mod tests {
             file_name: "draft_1.txt",
             doc_dirty: false,
             committed_char_count: 8,
+            committed_genko_cells: 8,
             ime_mode_badge: "あ",
             draft_focus_mode: false,
             battery_pct: 90,

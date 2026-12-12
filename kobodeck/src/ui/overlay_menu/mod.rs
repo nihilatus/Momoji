@@ -5,6 +5,7 @@ mod tab_draft;
 mod tab_input;
 mod tab_text;
 
+#[allow(unused_imports)]
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::config::{ScreenOrientation, WriterFontFamily};
