@@ -22,6 +22,32 @@ impl WriterApp {
             }
         }
 
+        // 1.5 Pending startup recovery confirmation ([Y] recover / [N] discard / [Esc] defer)
+        if self.has_pending_recovery() && !stroke.ctrl && !stroke.alt {
+            return match stroke.key {
+                KeyCode::Y => {
+                    if self.accept_current_recovery() {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    }
+                }
+                KeyCode::N => {
+                    self.discard_current_recovery();
+                    RefreshMode::QualityGc16
+                }
+                KeyCode::Escape => {
+                    self.defer_current_recovery();
+                    RefreshMode::QualityGc16
+                }
+                _ => {
+                    // 清除短暫訊息以確保恢復提示立刻顯示，避免使用者在決定前誤輸入
+                    self.status_notice = None;
+                    RefreshMode::QualityGc16
+                }
+            };
+        }
+
         // 2. Route through Japanese IME
         let was_idle_with_sel =
             self.ime.phase() == ImePhase::Idle && self.doc_buffer.has_selection();
@@ -102,8 +128,11 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             KeyCode::N => {
-                self.create_and_switch_new_draft();
-                RefreshMode::ForceFull
+                if self.create_and_switch_new_draft() {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                }
             }
             KeyCode::D => {
                 self.config.draft_focus_mode = !self.config.draft_focus_mode;

@@ -196,9 +196,13 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::CreateNewDraft => {
-                self.create_and_switch_new_draft();
+                let created = self.create_and_switch_new_draft();
                 self.menu_open = false;
-                RefreshMode::ForceFull
+                if created {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                }
             }
             MenuTouchAction::SaveCurrentDraft => {
                 self.flush_and_save_draft(true);
@@ -213,14 +217,25 @@ impl WriterApp {
             MenuTouchAction::SelectDraft(id) => {
                 if id != self.current_draft_id {
                     self.clear_phantom_gap();
-                    self.flush_and_save_draft(false);
-                    if let Some(rec) = self.drafts.load_draft(&id) {
-                        self.current_draft_id = rec.summary.id;
-                        self.doc_buffer.set_text(rec.content, None, true);
-                        self.doc_dirty = false;
-                        self.viewport.reset_to_cursor();
-                        self.config.last_draft_id = Some(self.current_draft_id.clone());
-                        self.save_config();
+                    if !self.flush_and_save_draft(false) {
+                        self.menu_open = false;
+                        return RefreshMode::QualityGc16;
+                    }
+                    match self.drafts.load_draft(&id) {
+                        Some(rec) => {
+                            self.current_draft_id = rec.summary.id;
+                            self.doc_buffer.set_text(rec.content, None, true);
+                            self.doc_dirty = false;
+                            self.save_error_notice = None;
+                            self.viewport.reset_to_cursor();
+                            self.config.last_draft_id = Some(self.current_draft_id.clone());
+                            self.save_config();
+                        }
+                        None => {
+                            self.set_notice(format!("原稿の読込失敗: {}", id));
+                            self.menu_open = false;
+                            return RefreshMode::QualityGc16;
+                        }
                     }
                 }
                 self.menu_open = false;
@@ -279,7 +294,14 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::ConfirmExit => {
-                self.flush_and_save_draft(false);
+                let had_save_err = self.save_error_notice.is_some();
+                let saved = self.flush_and_save_draft(false);
+                if !saved && !had_save_err {
+                    self.exit_confirm_armed = false;
+                    self.menu_open = false;
+                    self.set_notice("保存失敗！再度終了すると未保存のまま終了します");
+                    return RefreshMode::QualityGc16;
+                }
                 self.exit_requested = true;
                 RefreshMode::None
             }

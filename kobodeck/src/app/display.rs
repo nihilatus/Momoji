@@ -16,7 +16,13 @@ impl WriterApp {
         let ime_state = self.ime.render_state();
         let snap = self.doc_buffer.build_display_snapshot(&ime_state);
         let metrics = self.doc_buffer.text_metrics();
-        let notice_str = self.status_notice.as_ref().map(|(s, _)| s.as_str());
+        let recovery_banner = self.recovery_prompt_text();
+        let notice_str = self
+            .status_notice
+            .as_ref()
+            .map(|(s, _)| s.as_str())
+            .or(recovery_banner.as_deref())
+            .or(self.save_error_notice.as_deref());
 
         let model = WriterRenderModel {
             content: &snap.display_text,
