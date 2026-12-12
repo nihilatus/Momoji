@@ -1,6 +1,9 @@
 use crate::ime::ImeRenderState;
-use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start, snap_to_cluster_boundary};
+use crate::writer::cjk_rules::{
+    self, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary, TextMetrics,
+};
 use std::collections::VecDeque;
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_UNDO_STEPS: usize = 500;
 const MAX_COALESCED_CHARS: usize = 32;
@@ -88,8 +91,34 @@ impl WriterDocumentBuffer {
         &self.text
     }
 
+    /// Internal storage length in UTF-8 bytes (matches byte-offset cursor & selection APIs).
+    pub fn byte_len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// User-perceived character count (Unicode Extended Grapheme Clusters).
+    pub fn grapheme_count(&self) -> usize {
+        cjk_rules::grapheme_count(&self.text)
+    }
+
+    /// User-perceived character count excluding line breaks (`\n`, `\r\n`, `\r`).
+    pub fn visible_grapheme_count(&self) -> usize {
+        cjk_rules::visible_grapheme_count(&self.text)
+    }
+
+    /// Equivalent cell count on standard 20×20 genkō-yōshi (400字詰原稿用紙).
+    pub fn genko_cells(&self) -> usize {
+        cjk_rules::genko_cells(&self.text)
+    }
+
+    /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one pass.
+    pub fn text_metrics(&self) -> TextMetrics {
+        cjk_rules::measure_text(&self.text)
+    }
+
+    /// Backward-compatible alias for user-perceived character count (Extended Grapheme Clusters).
     pub fn char_count(&self) -> usize {
-        self.text.chars().count()
+        self.grapheme_count()
     }
 
     pub fn version(&self) -> u64 {
@@ -141,9 +170,15 @@ impl WriterDocumentBuffer {
         true
     }
 
-    pub fn set_text(&mut self, new_text: impl Into<String>, new_cursor: Option<usize>, clear_history: bool) {
+    pub fn set_text(
+        &mut self,
+        new_text: impl Into<String>,
+        new_cursor: Option<usize>,
+        clear_history: bool,
+    ) {
         let new_text = new_text.into();
-        let target_cursor = snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
+        let target_cursor =
+            snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
         if clear_history {
             self.text = new_text;
             self.cursor = target_cursor;
@@ -154,14 +189,25 @@ impl WriterDocumentBuffer {
             return;
         }
         let end = self.text.len();
-        self.replace_range(0, end, &new_text, Some(target_cursor), None, DocumentEditKind::Atomic);
+        self.replace_range(
+            0,
+            end,
+            &new_text,
+            Some(target_cursor),
+            None,
+            DocumentEditKind::Atomic,
+        );
     }
 
-    pub fn preceding_context(&self, max_chars: usize) -> String {
+    pub fn preceding_context(&self, max_graphemes: usize) -> String {
         let target_end = self.selection_range().map(|(s, _)| s).unwrap_or(self.cursor);
         let prefix = &self.text[..target_end];
-        let chars: Vec<char> = prefix.chars().rev().take(max_chars).collect();
-        chars.into_iter().rev().collect()
+        let clusters: Vec<&str> = prefix.graphemes(true).rev().take(max_graphemes).collect();
+        let mut out = String::new();
+        for cluster in clusters.into_iter().rev() {
+            out.push_str(cluster);
+        }
+        out
     }
 
     pub fn replace_range(
@@ -300,7 +346,14 @@ impl WriterDocumentBuffer {
             return false;
         }
         let prev = prev_cluster_start(&self.text, self.cursor);
-        self.replace_range(prev, self.cursor, "", Some(prev), None, DocumentEditKind::Backspace)
+        self.replace_range(
+            prev,
+            self.cursor,
+            "",
+            Some(prev),
+            None,
+            DocumentEditKind::Backspace,
+        )
     }
 
     pub fn delete_forward(&mut self) -> bool {
@@ -455,13 +508,23 @@ impl WriterDocumentBuffer {
         } else {
             p_end
         };
-        let del_start = if del_end == self.text.len() && p_start > 0 && self.text.as_bytes()[p_start - 1] == b'\n' {
+        let del_start = if del_end == self.text.len()
+            && p_start > 0
+            && self.text.as_bytes()[p_start - 1] == b'\n'
+        {
             p_start - 1
         } else {
             p_start
         };
         let cut = self.text[p_start..del_end].to_string();
-        self.replace_range(del_start, del_end, "", Some(del_start), None, DocumentEditKind::Atomic);
+        self.replace_range(
+            del_start,
+            del_end,
+            "",
+            Some(del_start),
+            None,
+            DocumentEditKind::Atomic,
+        );
         Some(ClipboardOpResult {
             text: cut,
             is_whole_paragraph: true,
@@ -477,11 +540,12 @@ impl WriterDocumentBuffer {
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
-        let eff_end = if sel_end > sel_start && self.text.as_bytes().get(sel_end - 1) == Some(&b'\n') {
-            sel_end - 1
-        } else {
-            sel_end
-        };
+        let eff_end =
+            if sel_end > sel_start && self.text.as_bytes().get(sel_end - 1) == Some(&b'\n') {
+                sel_end - 1
+            } else {
+                sel_end
+            };
         let block_end = self.text[eff_end..]
             .find('\n')
             .map(|i| eff_end + i)
@@ -596,7 +660,8 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
                 && next.removed_text.is_empty()
                 && next.start == prev.start + prev.inserted_text.len()
                 && !next.inserted_text.contains('\n')
-                && prev.inserted_text.chars().count() + next.inserted_text.chars().count()
+                && cjk_rules::grapheme_count(&prev.inserted_text)
+                    + cjk_rules::grapheme_count(&next.inserted_text)
                     <= MAX_COALESCED_CHARS
             {
                 let mut merged = prev.clone();
@@ -611,7 +676,8 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
                 && next.inserted_text.is_empty()
                 && next.start + next.removed_text.len() == prev.start
                 && !next.removed_text.contains('\n')
-                && prev.removed_text.chars().count() + next.removed_text.chars().count()
+                && cjk_rules::grapheme_count(&prev.removed_text)
+                    + cjk_rules::grapheme_count(&next.removed_text)
                     <= MAX_COALESCED_CHARS
             {
                 let mut merged = prev.clone();
@@ -627,7 +693,8 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
                 && next.inserted_text.is_empty()
                 && next.start == prev.start
                 && !next.removed_text.contains('\n')
-                && prev.removed_text.chars().count() + next.removed_text.chars().count()
+                && cjk_rules::grapheme_count(&prev.removed_text)
+                    + cjk_rules::grapheme_count(&next.removed_text)
                     <= MAX_COALESCED_CHARS
             {
                 let mut merged = prev.clone();

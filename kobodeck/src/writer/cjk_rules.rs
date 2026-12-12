@@ -1,79 +1,118 @@
-/// Unicode Variation Selector (SVS / IVS) cluster boundary helpers using UTF-8 byte indices.
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
+
+/// Standard 400-character Japanese manuscript paper (400字詰原稿用紙: 20 chars × 20 lines).
+pub const GENKO_COLS: usize = 20;
+pub const GENKO_LINES_PER_SHEET: usize = 20;
+pub const GENKO_CELLS_PER_SHEET: usize = GENKO_COLS * GENKO_LINES_PER_SHEET;
+
+/// Unicode Variation Selector (SVS / IVS) predicate.
 pub fn is_variation_selector(ch: char) -> bool {
     let cp = ch as u32;
     (0xFE00..=0xFE0F).contains(&cp) || (0xE0100..=0xE01EF).contains(&cp)
 }
 
-pub fn snap_to_cluster_boundary(text: &str, byte_idx: usize) -> usize {
-    if byte_idx == 0 {
-        return 0;
-    }
-    if byte_idx >= text.len() {
-        return text.len();
-    }
-    let mut i = byte_idx;
-    while i > 0 && !text.is_char_boundary(i) {
-        i -= 1;
-    }
-    if i > 0 {
-        if let Some(ch) = text[i..].chars().next() {
-            if is_variation_selector(ch) {
-                return prev_cluster_start(text, i);
-            }
-        }
-    }
-    i
-}
-
-pub fn next_cluster_end(text: &str, byte_idx: usize) -> usize {
-    if byte_idx >= text.len() {
-        return text.len();
-    }
-    let mut i = snap_to_cluster_boundary(text, byte_idx);
-    let Some(first) = text[i..].chars().next() else {
-        return text.len();
-    };
-    i += first.len_utf8();
-    while i < text.len() {
-        let Some(ch) = text[i..].chars().next() else {
-            break;
-        };
-        if is_variation_selector(ch) {
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    i
-}
-
-pub fn prev_cluster_start(text: &str, byte_idx: usize) -> usize {
-    if byte_idx == 0 || text.is_empty() {
-        return 0;
-    }
+fn floor_char_boundary(text: &str, byte_idx: usize) -> usize {
     let mut i = byte_idx.min(text.len());
     while i > 0 && !text.is_char_boundary(i) {
         i -= 1;
     }
+    i
+}
+
+fn is_extended_grapheme_boundary(text: &str, byte_idx: usize) -> bool {
+    if byte_idx == 0 || byte_idx == text.len() {
+        return true;
+    }
+    if byte_idx > text.len() || !text.is_char_boundary(byte_idx) {
+        return false;
+    }
+    let mut cursor = GraphemeCursor::new(byte_idx, text.len(), true);
+    loop {
+        match cursor.is_boundary(text, 0) {
+            Ok(is_bound) => return is_bound,
+            Err(GraphemeIncomplete::PreContext(n)) if n > 0 => {
+                cursor.provide_context(&text[..n], 0);
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Returns true if `byte_idx` lies on a Unicode Extended Grapheme Cluster boundary.
+pub fn is_cluster_boundary(text: &str, byte_idx: usize) -> bool {
+    is_extended_grapheme_boundary(text, byte_idx)
+}
+
+/// Snaps an arbitrary UTF-8 byte index backward to the start of its containing
+/// Unicode Extended Grapheme Cluster (or `text.len()` if past the end).
+pub fn snap_to_cluster_boundary(text: &str, byte_idx: usize) -> usize {
+    if byte_idx == 0 || text.is_empty() {
+        return 0;
+    }
+    if byte_idx >= text.len() {
+        return text.len();
+    }
+    let i = floor_char_boundary(text, byte_idx);
+    if i == 0 || is_extended_grapheme_boundary(text, i) {
+        return i;
+    }
+    let mut cursor = GraphemeCursor::new(i, text.len(), true);
+    loop {
+        match cursor.prev_boundary(text, 0) {
+            Ok(Some(prev)) => return prev,
+            Ok(None) => return 0,
+            Err(GraphemeIncomplete::PreContext(n)) if n > 0 => {
+                cursor.provide_context(&text[..n], 0);
+            }
+            Err(_) => return i,
+        }
+    }
+}
+
+/// Returns the exclusive UTF-8 byte end of the Extended Grapheme Cluster containing `byte_idx`.
+pub fn next_cluster_end(text: &str, byte_idx: usize) -> usize {
+    if byte_idx >= text.len() {
+        return text.len();
+    }
+    let start = snap_to_cluster_boundary(text, byte_idx);
+    let mut cursor = GraphemeCursor::new(start, text.len(), true);
+    loop {
+        match cursor.next_boundary(text, 0) {
+            Ok(Some(next)) => return next,
+            Ok(None) => return text.len(),
+            Err(GraphemeIncomplete::PreContext(n)) if n > 0 => {
+                cursor.provide_context(&text[..n], 0);
+            }
+            Err(_) => return text.len(),
+        }
+    }
+}
+
+/// Returns the UTF-8 byte start of the Extended Grapheme Cluster preceding `byte_idx`
+/// (or the start of the current cluster if `byte_idx` is inside a multi-codepoint cluster).
+pub fn prev_cluster_start(text: &str, byte_idx: usize) -> usize {
+    if byte_idx == 0 || text.is_empty() {
+        return 0;
+    }
+    let i = floor_char_boundary(text, byte_idx);
     if i == 0 {
         return 0;
     }
-    let Some((prev_pos, _)) = text[..i].char_indices().next_back() else {
-        return 0;
-    };
-    i = prev_pos;
-    while i > 0 {
-        if let Some(ch) = text[i..].chars().next() {
-            if is_variation_selector(ch) {
-                if let Some((p, _)) = text[..i].char_indices().next_back() {
-                    i = p;
-                    continue;
-                }
+    let mut cursor = GraphemeCursor::new(i, text.len(), true);
+    loop {
+        match cursor.prev_boundary(text, 0) {
+            Ok(Some(prev)) => return prev,
+            Ok(None) => return 0,
+            Err(GraphemeIncomplete::PreContext(n)) if n > 0 => {
+                cursor.provide_context(&text[..n], 0);
             }
+            Err(_) => return 0,
         }
-        break;
     }
-    i
+}
+
+fn is_newline_cluster(cluster: &str) -> bool {
+    matches!(cluster, "\n" | "\r\n" | "\r")
 }
 
 pub fn is_breaking_space(text: &str, start: usize, end: usize) -> bool {
@@ -150,8 +189,11 @@ pub fn next_word_unit_end(text: &str, start: usize) -> usize {
         return len;
     }
     let first_end = next_cluster_end(text, start);
+    if is_newline_cluster(&text[start..first_end]) {
+        return first_end;
+    }
     if let Some(ch) = single_char_of(text, start, first_end) {
-        if matches!(ch, '\n' | ' ' | '\t') {
+        if matches!(ch, ' ' | '\t') {
             return first_end;
         }
     }
@@ -253,7 +295,7 @@ pub struct VerticalGlyph {
 pub fn is_line_start_prohibited(cluster: &str) -> bool {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else { return false };
-    if it.next().is_some() {
+    if !it.all(is_variation_selector) {
         return false;
     }
     matches!(
@@ -333,8 +375,135 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph {
     }
 }
 
-pub fn format_genko_sheets(char_count: usize) -> String {
-    format!("{:.1}", char_count as f64 / 400.0)
+/// Separated text measurements distinguishing internal UTF-8 bytes,
+/// user-perceived grapheme clusters, and 400-char genkō-yōshi grid cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextMetrics {
+    /// Internal storage length in UTF-8 bytes.
+    pub utf8_bytes: usize,
+    /// User-perceived character count (Extended Grapheme Clusters, including line breaks).
+    pub grapheme_count: usize,
+    /// User-perceived character count excluding line breaks (`\n`, `\r\n`, `\r`).
+    pub visible_grapheme_count: usize,
+    /// Equivalent cells on 20×20 genkō-yōshi (including newline padding and half-width pairing).
+    pub genko_cells: usize,
+    /// Occupied lines on 20-column genkō-yōshi.
+    pub genko_lines: usize,
+}
+
+/// Counts user-perceived characters (Unicode Extended Grapheme Clusters).
+pub fn grapheme_count(text: &str) -> usize {
+    text.graphemes(true).count()
+}
+
+/// Counts user-perceived characters excluding line breaks (`\n`, `\r\n`, `\r`).
+pub fn visible_grapheme_count(text: &str) -> usize {
+    text.graphemes(true)
+        .filter(|g| !is_newline_cluster(g))
+        .count()
+}
+
+fn is_halfwidth_grapheme(cluster: &str) -> bool {
+    let mut it = cluster.chars();
+    let Some(ch) = it.next() else {
+        return false;
+    };
+    if it.next().is_some() {
+        return false;
+    }
+    let cp = ch as u32;
+    (0x20..=0x7E).contains(&cp) || (0xFF61..=0xFF9F).contains(&cp)
+}
+
+fn line_genko_cells(line: &str, pair_halfwidth: bool) -> usize {
+    if !pair_halfwidth {
+        return line.graphemes(true).count();
+    }
+    let mut cells = 0usize;
+    let mut half_run = 0usize;
+    for g in line.graphemes(true) {
+        if is_halfwidth_grapheme(g) {
+            half_run += 1;
+        } else {
+            if half_run > 0 {
+                cells += half_run.div_ceil(2);
+                half_run = 0;
+            }
+            cells += 1;
+        }
+    }
+    if half_run > 0 {
+        cells += half_run.div_ceil(2);
+    }
+    cells
+}
+
+/// Computes `(genko_cells, genko_lines)` for a genkō-yōshi grid of `cols` columns per line.
+///
+/// - Each line terminated by a newline consumes full rows (`ceil(line_cells / cols)`, min 1 row).
+/// - The final line without a trailing newline adds its occupied cells without padding empty trailing cells.
+/// - When `pair_halfwidth` is true, consecutive single-codepoint half-width graphemes pack 2 per cell.
+pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let cols = cols.max(1);
+    let mut total_cells = 0usize;
+    let mut total_lines = 0usize;
+
+    let mut iter = text.split('\n').peekable();
+    while let Some(raw_line) = iter.next() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line_cells = line_genko_cells(line, pair_halfwidth);
+        let has_next_line = iter.peek().is_some();
+
+        if has_next_line {
+            let rows = line_cells.div_ceil(cols).max(1);
+            total_lines += rows;
+            total_cells += rows * cols;
+        } else if line_cells > 0 {
+            let rows = line_cells.div_ceil(cols);
+            total_lines += rows;
+            total_cells += line_cells;
+        }
+    }
+
+    (total_cells, total_lines)
+}
+
+/// Computes occupied cells on standard 20×20 genkō-yōshi (with 2-per-cell half-width packing).
+pub fn genko_cells(text: &str) -> usize {
+    compute_genko_grid(text, GENKO_COLS, true).0
+}
+
+/// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one call.
+pub fn measure_text(text: &str) -> TextMetrics {
+    let mut total_graphemes = 0usize;
+    let mut visible_graphemes = 0usize;
+    for g in text.graphemes(true) {
+        total_graphemes += 1;
+        if !is_newline_cluster(g) {
+            visible_graphemes += 1;
+        }
+    }
+    let (cells, lines) = compute_genko_grid(text, GENKO_COLS, true);
+    TextMetrics {
+        utf8_bytes: text.len(),
+        grapheme_count: total_graphemes,
+        visible_grapheme_count: visible_graphemes,
+        genko_cells: cells,
+        genko_lines: lines,
+    }
+}
+
+/// Formats 400-character genkō-yōshi sheets from a **genkō-yōshi cell count** (not raw `chars().count()`).
+pub fn format_genko_sheets(genko_cells: usize) -> String {
+    format!("{:.1}", genko_cells as f64 / GENKO_CELLS_PER_SHEET as f64)
+}
+
+/// Formats 400-character genkō-yōshi sheets directly from manuscript text.
+pub fn format_genko_sheets_for_text(text: &str) -> String {
+    format_genko_sheets(genko_cells(text))
 }
 
 pub fn page_step_prev(current_start: usize, units_per_page: usize) -> usize {
@@ -358,4 +527,74 @@ pub fn compute_page_numbers(
     let total_pages = safe_total.div_ceil(safe_per_page).max(1);
     let current_page = ((start_unit / safe_per_page) + 1).clamp(1, total_pages);
     (current_page, total_pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grapheme_boundaries_handle_nfd_ivs_emoji_flags_and_crlf() {
+        // NFD Japanese dakuten: か + U+3099
+        let nfd = "か\u{3099}あ";
+        assert_eq!(next_cluster_end(nfd, 0), 6);
+        assert_eq!(snap_to_cluster_boundary(nfd, 3), 0);
+        assert_eq!(prev_cluster_start(nfd, 6), 0);
+        assert_eq!(prev_cluster_start(nfd, 9), 6);
+        assert_eq!(grapheme_count(nfd), 2);
+
+        // IVS kanji
+        let ivs = "葛\u{E0100}飾";
+        assert_eq!(next_cluster_end(ivs, 0), 7);
+        assert_eq!(snap_to_cluster_boundary(ivs, 3), 0);
+        assert_eq!(prev_cluster_start(ivs, 7), 0);
+        assert_eq!(grapheme_count(ivs), 2);
+
+        // Emoji skin tone modifier
+        let skin = "👍\u{1F3FD}a";
+        assert_eq!(next_cluster_end(skin, 0), 8);
+        assert_eq!(snap_to_cluster_boundary(skin, 4), 0);
+        assert_eq!(prev_cluster_start(skin, 8), 0);
+        assert_eq!(grapheme_count(skin), 2);
+
+        // ZWJ emoji sequence
+        let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦!";
+        let emoji_len = family.len() - 1;
+        assert_eq!(next_cluster_end(family, 0), emoji_len);
+        assert_eq!(snap_to_cluster_boundary(family, 4), 0);
+        assert_eq!(prev_cluster_start(family, emoji_len), 0);
+        assert_eq!(grapheme_count(family), 2);
+
+        // Regional indicator flags
+        let flags = "🇯🇵🇹🇼";
+        assert_eq!(next_cluster_end(flags, 0), 8);
+        assert_eq!(snap_to_cluster_boundary(flags, 4), 0);
+        assert_eq!(snap_to_cluster_boundary(flags, 12), 8);
+        assert_eq!(prev_cluster_start(flags, 16), 8);
+        assert_eq!(grapheme_count(flags), 2);
+
+        // CRLF stays atomic
+        let crlf = "a\r\nb";
+        assert_eq!(next_cluster_end(crlf, 1), 3);
+        assert_eq!(snap_to_cluster_boundary(crlf, 2), 1);
+        assert_eq!(prev_cluster_start(crlf, 3), 1);
+        assert_eq!(grapheme_count(crlf), 3);
+        assert_eq!(visible_grapheme_count(crlf), 2);
+    }
+
+    #[test]
+    fn text_metrics_separates_bytes_graphemes_and_genko_cells() {
+        let doc = "「はい」\nか\u{3099}2026年";
+        let m = measure_text(doc);
+        assert_eq!(m.utf8_bytes, doc.len());
+        // 「 は い 」 \n が 2 0 2 6 年 => 11 graphemes (10 excluding newline)
+        assert_eq!(m.grapheme_count, 11);
+        assert_eq!(m.visible_grapheme_count, 10);
+        // Line 1: 4 chars + newline => 20 cells; Line 2: が(1) + 2026(2) + 年(1) = 4 cells
+        assert_eq!(m.genko_cells, 24);
+        assert_eq!(m.genko_lines, 2);
+
+        assert_eq!(format_genko_sheets(200), "0.5");
+        assert_eq!(format_genko_sheets_for_text(&"あ".repeat(400)), "1.0");
+    }
 }

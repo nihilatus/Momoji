@@ -73,7 +73,10 @@ pub struct WriterRenderModel<'a> {
     pub selection_end_byte: Option<usize>,
     pub file_name: &'a str,
     pub doc_dirty: bool,
+    /// User-perceived grapheme count shown as `{}字`.
     pub committed_char_count: usize,
+    /// 400-char genkō-yōshi occupied cell count shown as `({}枚)`.
+    pub committed_genko_cells: usize,
     pub ime_mode_badge: &'a str,
     pub draft_focus_mode: bool,
     pub battery_pct: u8,
@@ -423,7 +426,12 @@ fn render_horizontal(
         };
         let fg_gray = if is_selected {
             canvas.fill_rect(
-                RectF::new(gx, baseline_y - font_size_px * 0.92, gx + item.w, baseline_y + font_size_px * 0.22),
+                RectF::new(
+                    gx,
+                    baseline_y - font_size_px * 0.92,
+                    gx + item.w,
+                    baseline_y + font_size_px * 0.22,
+                ),
                 0x00,
             );
             0xFF
@@ -566,7 +574,7 @@ fn render_status_bar(
         model.file_name,
         dirty_mark,
         model.committed_char_count,
-        format_genko_sheets(model.committed_char_count),
+        format_genko_sheets(model.committed_genko_cells),
         cur_page,
         total_pages,
         focus_tag,
@@ -818,7 +826,17 @@ pub fn render_sleep_screen_native(
                 let tw = fonts.measure_text(line, family, fsize, weight_level);
                 let x = (lw as f32 - tw) * 0.5;
                 let y = start_y + (li as f32) * line_step;
-                fonts.draw_text(&mut canvas, line, x, y, family, fsize, weight_level, 0x00, None);
+                fonts.draw_text(
+                    &mut canvas,
+                    line,
+                    x,
+                    y,
+                    family,
+                    fsize,
+                    weight_level,
+                    0x00,
+                    None,
+                );
             }
         }
     }
