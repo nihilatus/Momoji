@@ -99,7 +99,7 @@ impl MtkBluedroidBackend {
             .filter(|d| d.paired || d.connected || d.mac.eq_ignore_ascii_case(original_mac))
             .map(|d| {
                 format!(
-                    "{}(name="{}",paired={},conn={},hid={})",
+                    "{}(name=\"{}\",paired={},conn={},hid={})",
                     d.mac, d.name, d.paired, d.connected, d.is_hid
                 )
             })

@@ -4,6 +4,7 @@ pub mod drafts;
 pub mod layout;
 
 pub use buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
+#[allow(unused_imports)]
 pub use cjk_rules::{
     compute_genko_grid, compute_page_numbers, format_genko_sheets, format_genko_sheets_for_text,
     genko_cells, grapheme_count, is_cluster_boundary, map_for_vertical, measure_text,
@@ -36,7 +37,7 @@ mod tests {
     #[test]
     fn grapheme_navigation_and_separated_text_metrics() {
         let initial = "か\u{3099}葛\u{E0100}👍\u{1F3FD}👨\u{200D}👩\u{200D}👧\u{200D}👦🇯🇵\n2026年";
-        let mut buf = WriterDocumentBuffer::new(initial);
+        let buf = WriterDocumentBuffer::new(initial);
 
         let m = buf.text_metrics();
         assert_eq!(m.utf8_bytes, initial.len());

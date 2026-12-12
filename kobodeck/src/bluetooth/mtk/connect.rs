@@ -171,7 +171,7 @@ impl MtkBluedroidBackend {
             if let Some(cand) = find_reconnect_candidate(&managed, mac, fallback_name) {
                 if !cand.mac.eq_ignore_ascii_case(mac) {
                     eprintln!(
-                        "[bt-mtk] AutoReconnect RPA fallback matched paired HID "{}" ({} -> {})",
+                        "[bt-mtk] AutoReconnect RPA fallback matched paired HID \"{}\" ({} -> {})",
                         cand.name, mac, cand.mac
                     );
                 }
