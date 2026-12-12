@@ -15,6 +15,7 @@ impl WriterApp {
 
         let ime_state = self.ime.render_state();
         let snap = self.doc_buffer.build_display_snapshot(&ime_state);
+        let metrics = self.doc_buffer.text_metrics();
         let notice_str = self.status_notice.as_ref().map(|(s, _)| s.as_str());
 
         let model = WriterRenderModel {
@@ -25,7 +26,8 @@ impl WriterApp {
             selection_end_byte: snap.selection_end_byte,
             file_name: &self.current_draft_id,
             doc_dirty: self.doc_dirty,
-            committed_char_count: self.doc_buffer.char_count(),
+            committed_char_count: metrics.visible_grapheme_count,
+            committed_genko_cells: metrics.genko_cells,
             ime_mode_badge: ime_state.mode_badge(),
             draft_focus_mode: self.config.draft_focus_mode,
             battery_pct: self.device_state.battery_pct,
