@@ -1,0 +1,227 @@
+mod layout;
+mod tab_basic;
+mod tab_bluetooth;
+mod tab_draft;
+mod tab_input;
+mod tab_text;
+
+pub use layout::{compute_menu_layout, MenuLayout};
+
+use crate::config::{ScreenOrientation, WriterFontFamily};
+use crate::ime::{
+    PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
+};
+use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::writer::DraftSummary;
+use layout::draw_button;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTab {
+    Basic,
+    Text,
+    Input,
+    Draft,
+    Bluetooth,
+}
+
+impl MenuTab {
+    pub const ALL: [Self; 5] = [
+        Self::Basic,
+        Self::Text,
+        Self::Input,
+        Self::Draft,
+        Self::Bluetooth,
+    ];
+
+    pub fn jp_label(self) -> &'static str {
+        match self {
+            Self::Basic => "基本",
+            Self::Text => "文字",
+            Self::Input => "入力",
+            Self::Draft => "原稿",
+            Self::Bluetooth => "接続",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtDeviceRow {
+    pub mac: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub is_hid: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OverlayMenuState {
+    pub active_tab: MenuTab,
+    pub exit_confirm_armed: bool,
+    pub brightness: u8,
+    pub warmth: u8,
+    pub has_brightness: bool,
+    pub has_warmth: bool,
+    pub battery_pct: u8,
+    pub is_charging: bool,
+    pub direction: WritingDirection,
+    pub orientation: ScreenOrientation,
+    pub font_size_px: u16,
+    pub font_weight: i8,
+    pub font_family: WriterFontFamily,
+    pub japanese_mode: bool,
+    pub keyboard_layout: PhysicalKeyboardLayout,
+    pub space_width_mode: SpaceWidthMode,
+    pub vertical_arrow_mode: VerticalImeArrowMode,
+    pub draft_focus_mode: bool,
+    pub drafts: Vec<DraftSummary>,
+    pub current_draft_id: String,
+    pub draft_page: usize,
+    pub user_dict_word_count: usize,
+    // Bluetooth tab state
+    pub bt_powered: bool,
+    pub bt_scanning: bool,
+    pub bt_status_text: String,
+    pub bt_passkey_hint: Option<String>,
+    pub bt_connecting_mac: Option<String>,
+    pub bt_active_keyboard_name: Option<String>,
+    pub bt_devices: Vec<BtDeviceRow>,
+    pub bt_page: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuTouchAction {
+    None,
+    CloseMenu,
+    SelectTab(MenuTab),
+    SetBrightness(u8),
+    SetWarmth(u8),
+    SetDirection(WritingDirection),
+    SetOrientation(ScreenOrientation),
+    SetFontSize(u16),
+    SetFontWeight(i8),
+    SetFontFamily(WriterFontFamily),
+    SetJapaneseMode(bool),
+    SetKeyboardLayout(PhysicalKeyboardLayout),
+    SetSpaceWidthMode(SpaceWidthMode),
+    SetVerticalArrowMode(VerticalImeArrowMode),
+    SetDraftFocusMode(bool),
+    CreateNewDraft,
+    SaveCurrentDraft,
+    ReloadUserDict,
+    SelectDraft(String),
+    SetDraftPage(usize),
+    BtTogglePower(bool),
+    BtToggleScan,
+    BtConnectDevice(String),
+    BtDisconnectDevice(String),
+    BtCancelConnect,
+    BtRemoveDevice(String),
+    BtSetPage(usize),
+    FullRefresh,
+    ArmExitConfirm,
+    ConfirmExit,
+}
+
+pub fn render_overlay_menu(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    state: &OverlayMenuState,
+) {
+    let layout = compute_menu_layout(canvas.width, canvas.height);
+    let c = layout.card;
+
+    // Crisp E-Ink card with double border
+    canvas.fill_rect(c, 0xFF);
+    canvas.stroke_rect(c, 4.0, 0x00);
+
+    fonts.draw_text(
+        canvas,
+        "設定メニュー",
+        c.left + 24.0,
+        c.top + 48.0,
+        WriterFontFamily::Gothic,
+        28.0,
+        2,
+        0x00,
+        None,
+    );
+    if state.battery_pct <= 100 {
+        let bat = if state.is_charging {
+            format!("充電中 {}%", state.battery_pct)
+        } else {
+            format!("電池 {}%", state.battery_pct)
+        };
+        let bw = fonts.measure_text(&bat, WriterFontFamily::Gothic, 22.0, 0);
+        fonts.draw_text(
+            canvas,
+            &bat,
+            layout.close_btn.left - bw - 18.0,
+            c.top + 46.0,
+            WriterFontFamily::Gothic,
+            22.0,
+            0,
+            0x00,
+            None,
+        );
+    }
+    draw_button(canvas, fonts, layout.close_btn, "✕", false, 26.0);
+    canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.header_div_y, 2.0, 0x00);
+
+    for &(tab, rect) in &layout.tab_btns {
+        draw_button(canvas, fonts, rect, tab.jp_label(), state.active_tab == tab, 23.0);
+    }
+    canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.tab_div_y, 2.0, 0x00);
+
+    match state.active_tab {
+        MenuTab::Basic => tab_basic::render(canvas, fonts, &layout, state),
+        MenuTab::Text => tab_text::render(canvas, fonts, &layout, state),
+        MenuTab::Input => tab_input::render(canvas, fonts, &layout, state),
+        MenuTab::Draft => tab_draft::render(canvas, fonts, &layout, state),
+        MenuTab::Bluetooth => tab_bluetooth::render(canvas, fonts, &layout, state),
+    }
+
+    canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.bottom_div_y, 2.0, 0x00);
+    draw_button(canvas, fonts, layout.refresh_btn, "画面リフレッシュ", false, 23.0);
+    let exit_label = if state.exit_confirm_armed {
+        "もう一度タップで終了"
+    } else {
+        "Koboに戻る"
+    };
+    draw_button(canvas, fonts, layout.exit_btn, exit_label, state.exit_confirm_armed, 23.0);
+}
+
+pub fn hit_test_overlay_menu(
+    logical_w: usize,
+    logical_h: usize,
+    state: &OverlayMenuState,
+    x: f32,
+    y: f32,
+) -> MenuTouchAction {
+    let layout = compute_menu_layout(logical_w, logical_h);
+    if !layout.card.contains(x, y) || layout.close_btn.contains(x, y) {
+        return MenuTouchAction::CloseMenu;
+    }
+    for &(tab, rect) in &layout.tab_btns {
+        if rect.contains(x, y) {
+            return MenuTouchAction::SelectTab(tab);
+        }
+    }
+    if layout.refresh_btn.contains(x, y) {
+        return MenuTouchAction::FullRefresh;
+    }
+    if layout.exit_btn.contains(x, y) {
+        return if state.exit_confirm_armed {
+            MenuTouchAction::ConfirmExit
+        } else {
+            MenuTouchAction::ArmExitConfirm
+        };
+    }
+
+    match state.active_tab {
+        MenuTab::Basic => tab_basic::hit_test(&layout, state, x, y),
+        MenuTab::Text => tab_text::hit_test(&layout, state, x, y),
+        MenuTab::Input => tab_input::hit_test(&layout, x, y),
+        MenuTab::Draft => tab_draft::hit_test(&layout, state, x, y),
+        MenuTab::Bluetooth => tab_bluetooth::hit_test(&layout, state, x, y),
+    }
+}

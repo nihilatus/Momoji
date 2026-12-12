@@ -1,0 +1,414 @@
+use super::{RefreshMode, WriterApp};
+use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
+use crate::writer::{move_cursor_horizontal, move_cursor_vertical_rl};
+
+impl WriterApp {
+    pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
+        // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
+        if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
+            return mode;
+        }
+        if let Some(mode) = self.handle_alt_paragraph_move(stroke) {
+            return mode;
+        }
+
+        // Close overlay menu when typing starts
+        let was_menu_open = self.menu_open;
+        if was_menu_open {
+            self.menu_open = false;
+            self.exit_confirm_armed = false;
+            if stroke.key == KeyCode::Escape {
+                return RefreshMode::ForceFull;
+            }
+        }
+
+        // 2. Route through Japanese IME
+        let was_idle_with_sel =
+            self.ime.phase() == ImePhase::Idle && self.doc_buffer.has_selection();
+        let prev_jp_mode = self.ime.japanese_mode;
+        let preceding = self.doc_buffer.preceding_context(4);
+        let vis_range = self
+            .last_candidate_bar
+            .as_ref()
+            .map(|b| b.visible_range.clone());
+
+        let outcome = self
+            .ime
+            .handle_key(stroke, self.config.direction, &preceding, vis_range);
+        if self.ime.japanese_mode != prev_jp_mode {
+            self.config.japanese_mode = self.ime.japanese_mode;
+            self.save_config();
+        }
+
+        match outcome {
+            ImeKeyOutcome::Consumed {
+                commit_text,
+                delete_before_chars,
+            } => {
+                self.clear_phantom_gap();
+                if !commit_text.is_empty() || delete_before_chars > 0 {
+                    self.doc_buffer
+                        .apply_ime_commit(&commit_text, delete_before_chars);
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                } else if was_idle_with_sel && self.ime.phase() != ImePhase::Idle {
+                    self.doc_buffer.delete_selection();
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                } else {
+                    self.viewport.reset_to_cursor();
+                }
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                }
+            }
+            ImeKeyOutcome::NotHandled => self.handle_direct_edit(stroke, was_menu_open),
+        }
+    }
+
+    fn handle_global_ctrl_shortcut(&mut self, stroke: HardwareKeyStroke) -> Option<RefreshMode> {
+        if !stroke.ctrl || stroke.alt {
+            return None;
+        }
+        let is_idle = self.ime.phase() == ImePhase::Idle;
+        let allow_edit = is_idle && !self.config.draft_focus_mode;
+
+        let mode = match stroke.key {
+            KeyCode::R => {
+                self.clear_phantom_gap();
+                RefreshMode::ForceFull
+            }
+            KeyCode::O => {
+                self.clear_phantom_gap();
+                self.config.orientation = self.config.orientation.next();
+                self.save_config();
+                self.set_notice(format!("画面の向き: {}", self.config.orientation.jp_label()));
+                RefreshMode::ForceFull
+            }
+            KeyCode::L => {
+                self.clear_phantom_gap();
+                self.config.direction = match self.config.direction {
+                    WritingDirection::VerticalRl => WritingDirection::Horizontal,
+                    WritingDirection::Horizontal => WritingDirection::VerticalRl,
+                };
+                self.save_config();
+                RefreshMode::ForceFull
+            }
+            KeyCode::S => {
+                self.clear_phantom_gap();
+                self.flush_and_save_draft(true);
+                RefreshMode::QualityGc16
+            }
+            KeyCode::N => {
+                self.create_and_switch_new_draft();
+                RefreshMode::ForceFull
+            }
+            KeyCode::D => {
+                self.config.draft_focus_mode = !self.config.draft_focus_mode;
+                self.save_config();
+                self.set_notice(if self.config.draft_focus_mode {
+                    "集中打稿モード ON"
+                } else {
+                    "通常編集モード"
+                });
+                RefreshMode::QualityGc16
+            }
+            KeyCode::A if allow_edit => {
+                if self.doc_buffer.select_all() {
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::C if allow_edit => {
+                if let Some(res) = self.doc_buffer.copy_selection_or_paragraph() {
+                    self.clipboard = res.text;
+                    self.set_notice(if res.is_whole_paragraph {
+                        "段落をコピーしました"
+                    } else {
+                        "コピーしました"
+                    });
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::X if allow_edit => {
+                self.clear_phantom_gap();
+                if let Some(res) = self.doc_buffer.cut_selection_or_paragraph() {
+                    self.clipboard = res.text;
+                    self.doc_dirty = true;
+                    self.set_notice(if res.is_whole_paragraph {
+                        "段落を切り取りました"
+                    } else {
+                        "切り取りました"
+                    });
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::V if allow_edit => {
+                self.clear_phantom_gap();
+                if !self.clipboard.is_empty() {
+                    let text = self.clipboard.clone();
+                    self.doc_buffer.insert(&text);
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::Z if allow_edit => {
+                self.clear_phantom_gap();
+                let ok = if stroke.shift {
+                    self.doc_buffer.redo()
+                } else {
+                    self.doc_buffer.undo()
+                };
+                if ok {
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::Y if allow_edit => {
+                self.clear_phantom_gap();
+                if self.doc_buffer.redo() {
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            _ => return None,
+        };
+        Some(mode)
+    }
+
+    fn handle_alt_paragraph_move(&mut self, stroke: HardwareKeyStroke) -> Option<RefreshMode> {
+        if !stroke.alt
+            || stroke.ctrl
+            || self.ime.phase() != ImePhase::Idle
+            || self.config.draft_focus_mode
+        {
+            return None;
+        }
+        let dir = match self.config.direction {
+            WritingDirection::Horizontal => match stroke.key {
+                KeyCode::Up => -1,
+                KeyCode::Down => 1,
+                _ => 0,
+            },
+            WritingDirection::VerticalRl => match stroke.key {
+                KeyCode::Right | KeyCode::Up => -1,
+                KeyCode::Left | KeyCode::Down => 1,
+                _ => 0,
+            },
+        };
+        if dir == 0 {
+            return None;
+        }
+        self.clear_phantom_gap();
+        if self.doc_buffer.move_selected_paragraphs(dir) {
+            self.doc_dirty = true;
+            self.viewport.reset_to_cursor();
+            Some(RefreshMode::QualityGc16)
+        } else {
+            Some(RefreshMode::None)
+        }
+    }
+
+    fn handle_direct_edit(&mut self, stroke: HardwareKeyStroke, was_menu_open: bool) -> RefreshMode {
+        if self.config.draft_focus_mode
+            && matches!(
+                stroke.key,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::ForwardDelete
+            )
+        {
+            return if was_menu_open {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::None
+            };
+        }
+
+        let had_sel = self.doc_buffer.has_selection();
+        match stroke.key {
+            KeyCode::Escape => {
+                if self.doc_buffer.clear_selection() {
+                    if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    }
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::Backspace => {
+                let prev_cursor = self.doc_buffer.cursor();
+                let prev_text = if !had_sel && prev_cursor > 0 {
+                    Some(self.doc_buffer.text().to_string())
+                } else {
+                    None
+                };
+                if self.doc_buffer.backspace() {
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                    if let Some(old_text) = prev_text {
+                        let new_cursor = self.doc_buffer.cursor();
+                        if new_cursor < self.doc_buffer.text().len() && new_cursor < prev_cursor {
+                            let deleted = &old_text[new_cursor..prev_cursor];
+                            self.record_phantom_delete(new_cursor, deleted, false);
+                        } else {
+                            self.clear_phantom_gap();
+                        }
+                    } else {
+                        self.clear_phantom_gap();
+                    }
+                    if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    }
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::ForwardDelete => {
+                let prev_cursor = self.doc_buffer.cursor();
+                let prev_text = if !had_sel && prev_cursor < self.doc_buffer.text().len() {
+                    Some(self.doc_buffer.text().to_string())
+                } else {
+                    None
+                };
+                if self.doc_buffer.delete_forward() {
+                    self.doc_dirty = true;
+                    self.viewport.reset_to_cursor();
+                    if let Some(old_text) = prev_text {
+                        let del_len = old_text.len() - self.doc_buffer.text().len();
+                        if prev_cursor < self.doc_buffer.text().len() && del_len > 0 {
+                            let deleted = &old_text[prev_cursor..prev_cursor + del_len];
+                            self.record_phantom_delete(prev_cursor, deleted, true);
+                        } else {
+                            self.clear_phantom_gap();
+                        }
+                    } else {
+                        self.clear_phantom_gap();
+                    }
+                    if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    }
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::Tab => {
+                self.clear_phantom_gap();
+                self.doc_buffer.insert("\u{3000}");
+                self.doc_dirty = true;
+                self.viewport.reset_to_cursor();
+                RefreshMode::QualityGc16
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
+                self.clear_phantom_gap();
+                let moved = if stroke.ctrl {
+                    match stroke.key {
+                        KeyCode::Left | KeyCode::Up => self.doc_buffer.move_word_left(stroke.shift),
+                        _ => self.doc_buffer.move_word_right(stroke.shift),
+                    }
+                } else {
+                    let target = match self.config.direction {
+                        WritingDirection::VerticalRl => move_cursor_vertical_rl(
+                            self.doc_buffer.text(),
+                            self.doc_buffer.cursor(),
+                            self.viewport.last_rows_per_col,
+                            stroke.key,
+                        ),
+                        WritingDirection::Horizontal => {
+                            let fam = self.config.font_family;
+                            let sz = self.config.font_size_px as f32;
+                            let wt = self.config.font_weight;
+                            let fonts = &mut self.fonts;
+                            move_cursor_horizontal(
+                                self.doc_buffer.text(),
+                                self.doc_buffer.cursor(),
+                                self.viewport.last_horizontal_max_width,
+                                sz,
+                                stroke.key,
+                                |cl| fonts.measure_text(cl, fam, sz, wt),
+                            )
+                        }
+                    };
+                    self.doc_buffer.move_cursor(target, stroke.shift)
+                };
+                if moved {
+                    self.viewport.reset_to_cursor();
+                    if stroke.shift || had_sel {
+                        RefreshMode::QualityGc16
+                    } else {
+                        RefreshMode::FastDu
+                    }
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::Home => {
+                self.clear_phantom_gap();
+                if self.doc_buffer.move_line_start(stroke.shift) {
+                    self.viewport.reset_to_cursor();
+                    if stroke.shift || had_sel {
+                        RefreshMode::QualityGc16
+                    } else {
+                        RefreshMode::FastDu
+                    }
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::End => {
+                self.clear_phantom_gap();
+                if self.doc_buffer.move_line_end(stroke.shift) {
+                    self.viewport.reset_to_cursor();
+                    if stroke.shift || had_sel {
+                        RefreshMode::QualityGc16
+                    } else {
+                        RefreshMode::FastDu
+                    }
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::PageUp => {
+                if self.viewport.page_prev() {
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyCode::PageDown => {
+                if self.viewport.page_next() {
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            _ => RefreshMode::None,
+        }
+    }
+}
