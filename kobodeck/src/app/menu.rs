@@ -4,8 +4,9 @@ use crate::hardware::KoboHardware;
 use crate::ime::WritingDirection;
 use crate::render::native_touch_to_logical;
 use crate::ui::{
-    bt_badge_rect, hit_test_overlay_menu, menu_trigger_rect, CandidateTapAction, MenuTab,
-    MenuTouchAction, OverlayMenuState, STATUS_BAR_HEIGHT,
+    bt_badge_rect, hit_test_overlay_menu, hit_test_recovery_dialog, menu_trigger_rect,
+    CandidateTapAction, MenuTab, MenuTouchAction, OverlayMenuState, RecoveryDialogAction,
+    STATUS_BAR_HEIGHT,
 };
 
 impl WriterApp {
@@ -28,6 +29,25 @@ impl WriterApp {
             let state = self.build_menu_state();
             let action = hit_test_overlay_menu(lw, lh, &state, lx, ly);
             return self.apply_menu_action(action, hw);
+        }
+
+        // Touch-friendly startup recovery modal dialog (works without a keyboard)
+        if self.has_pending_recovery() {
+            return match hit_test_recovery_dialog(lw, lh, lx, ly) {
+                RecoveryDialogAction::Accept => {
+                    self.accept_current_recovery();
+                    RefreshMode::ForceFull
+                }
+                RecoveryDialogAction::Discard => {
+                    self.discard_current_recovery();
+                    RefreshMode::ForceFull
+                }
+                RecoveryDialogAction::Defer => {
+                    self.defer_current_recovery();
+                    RefreshMode::ForceFull
+                }
+                RecoveryDialogAction::None => RefreshMode::None,
+            };
         }
 
         // Bottom-right [ ☰ ] trigger

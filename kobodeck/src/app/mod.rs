@@ -12,7 +12,6 @@ use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
 use crate::writer::{
     DraftRepository, PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
 };
-use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -239,47 +238,6 @@ impl WriterApp {
         self.pending_recoveries.first()
     }
 
-    pub(super) fn recovery_prompt_text(&self) -> Option<String> {
-        let c = self.pending_recoveries.first()?;
-        let text = match c.kind {
-            RecoveryKind::BackupForMissingMain => match &c.main_summary {
-                Some(_) => format!(
-                    "復旧(.bak): {} 本0字/bak{}字 [Y:復旧 N:破棄 Esc:保留]",
-                    c.draft_id, c.recovery_summary.char_count
-                ),
-                None => format!(
-                    "復旧(.bak): {} ({}字) [Y:復旧 N:破棄 Esc:保留]",
-                    c.draft_id, c.recovery_summary.char_count
-                ),
-            },
-            RecoveryKind::TempFile => match &c.main_summary {
-                Some(main) => {
-                    let cmp_label = match c
-                        .recovery_summary
-                        .last_modified_secs
-                        .cmp(&main.last_modified_secs)
-                    {
-                        Ordering::Greater => "tmp新",
-                        Ordering::Less => "tmp旧",
-                        Ordering::Equal => "同時",
-                    };
-                    format!(
-                        "復旧(.tmp/{}): {} tmp{}字/本{}字 [Y:復旧 N:破棄 Esc:保留]",
-                        cmp_label,
-                        c.draft_id,
-                        c.recovery_summary.char_count,
-                        main.char_count
-                    )
-                }
-                None => format!(
-                    "復旧(.tmp): {} ({}字) [Y:復旧 N:破棄 Esc:保留]",
-                    c.draft_id, c.recovery_summary.char_count
-                ),
-            },
-        };
-        Some(text)
-    }
-
     pub fn accept_current_recovery(&mut self) -> bool {
         let Some(candidate) = self.pending_recoveries.first().cloned() else {
             return false;
@@ -294,7 +252,7 @@ impl WriterApp {
         match self.drafts.apply_recovery(&candidate) {
             Ok(rec) => {
                 self.pending_recoveries.remove(0);
-                // 正式檔恢復後，移除同檔案已不再適用的 BackupForMissingMain 候選
+                // 正式ファイル復旧済みとなった同原稿の BackupForMissingMain 候補は重複させない
                 self.pending_recoveries.retain(|c| {
                     !(c.draft_id == candidate.draft_id
                         && c.kind == RecoveryKind::BackupForMissingMain)

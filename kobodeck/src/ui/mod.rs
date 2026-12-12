@@ -6,8 +6,9 @@ pub use overlay_menu::{
     MenuTouchAction, OverlayMenuState,
 };
 pub use writer_view::{
-    bt_badge_rect, menu_trigger_rect, render_sleep_screen_native, render_writer_screen,
-    CandidateBarLayout, CandidateTapAction, WriterRenderModel, WriterViewport, STATUS_BAR_HEIGHT,
+    bt_badge_rect, hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
+    render_sleep_screen_native, render_writer_screen, CandidateBarLayout, CandidateTapAction,
+    RecoveryDialogAction, WriterRenderModel, WriterViewport, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]
@@ -19,6 +20,8 @@ mod tests {
         WritingDirection,
     };
     use crate::render::{GrayCanvas, SwashFontEngine};
+    use crate::writer::{DraftSummary, RecoveryCandidate, RecoveryKind};
+    use std::path::PathBuf;
 
     #[test]
     fn five_tab_menu_hit_tests_bluetooth_tab_and_buttons() {
@@ -69,7 +72,13 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!(
-            hit_test_overlay_menu(1448, 1072, &state, bt_tab_rect.center_x(), bt_tab_rect.center_y()),
+            hit_test_overlay_menu(
+                1448,
+                1072,
+                &state,
+                bt_tab_rect.center_x(),
+                bt_tab_rect.center_y()
+            ),
             MenuTouchAction::SelectTab(MenuTab::Bluetooth)
         );
 
@@ -91,12 +100,24 @@ mod tests {
 
         // Two-stage exit confirmation
         assert_eq!(
-            hit_test_overlay_menu(1448, 1072, &state, layout.exit_btn.center_x(), layout.exit_btn.center_y()),
+            hit_test_overlay_menu(
+                1448,
+                1072,
+                &state,
+                layout.exit_btn.center_x(),
+                layout.exit_btn.center_y()
+            ),
             MenuTouchAction::ArmExitConfirm
         );
         state.exit_confirm_armed = true;
         assert_eq!(
-            hit_test_overlay_menu(1448, 1072, &state, layout.exit_btn.center_x(), layout.exit_btn.center_y()),
+            hit_test_overlay_menu(
+                1448,
+                1072,
+                &state,
+                layout.exit_btn.center_x(),
+                layout.exit_btn.center_y()
+            ),
             MenuTouchAction::ConfirmExit
         );
     }
@@ -154,5 +175,50 @@ mod tests {
         .expect("candidate bar layout should be produced");
         assert_eq!(bar.slots.len(), 2);
         assert!(bar.note_rect.is_some());
+    }
+
+    #[test]
+    fn recovery_dialog_renders_and_hit_tests_buttons() {
+        let mut canvas = GrayCanvas::new(1448, 1072);
+        let mut fonts = SwashFontEngine::empty();
+        let candidate = RecoveryCandidate {
+            draft_id: "draft_1.txt".into(),
+            kind: RecoveryKind::TempFile,
+            recovery_path: PathBuf::from("draft_1.txt.tmp"),
+            recovery_summary: DraftSummary {
+                id: "draft_1.txt".into(),
+                file_name: "draft_1.txt".into(),
+                title_preview: "第一章".into(),
+                char_count: 420,
+                last_modified_secs: 2000,
+            },
+            main_summary: Some(DraftSummary {
+                id: "draft_1.txt".into(),
+                file_name: "draft_1.txt".into(),
+                title_preview: "第一章".into(),
+                char_count: 350,
+                last_modified_secs: 1800,
+            }),
+        };
+
+        render_recovery_dialog(&mut canvas, &mut fonts, &candidate, 2);
+
+        // Card is centered at (724, 536) with size 820x560 => card.bottom = 816
+        assert_eq!(
+            hit_test_recovery_dialog(1448, 1072, 500.0, 680.0),
+            RecoveryDialogAction::Accept
+        );
+        assert_eq!(
+            hit_test_recovery_dialog(1448, 1072, 950.0, 680.0),
+            RecoveryDialogAction::Discard
+        );
+        assert_eq!(
+            hit_test_recovery_dialog(1448, 1072, 724.0, 760.0),
+            RecoveryDialogAction::Defer
+        );
+        assert_eq!(
+            hit_test_recovery_dialog(1448, 1072, 10.0, 10.0),
+            RecoveryDialogAction::None
+        );
     }
 }

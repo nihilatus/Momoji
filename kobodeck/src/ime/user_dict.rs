@@ -11,11 +11,11 @@ const PER_HIT_BOOST: i32 = 350;
 const MAX_HIT_BONUS_STEPS: i32 = 8;
 const USER_DICT_DEFAULT_COST: i32 = 2400;
 
-/// 最後一次學習後等待 5 秒才批次寫入，將連續多文節選字合併為單次 I/O
+/// 最後の学習から 5 秒後にまとめて書き出し、複数文節の連続確定を 1 回の I/O に統合する
 const LEARNING_FLUSH_DEBOUNCE: Duration = Duration::from_secs(5);
-/// 若持續輸入超過 30 秒仍強制落盤一次
+/// 連続入力が続く場合でも最大 30 秒ごとに一度書き出す
 const LEARNING_FLUSH_MAX_DELAY: Duration = Duration::from_secs(30);
-/// 寫入失敗後的重試間隔
+/// 書き込み失敗時の再試行バックオフ
 const LEARNING_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 
 pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
@@ -142,10 +142,6 @@ impl UserDictionaryStore {
         self.learned.len()
     }
 
-    pub fn is_learning_dirty(&self) -> bool {
-        self.learning_dirty
-    }
-
     pub fn reload_user_dict(&mut self) -> usize {
         let Some(path) = self.user_dict_file.clone() else {
             return self.total_user_words;
@@ -226,7 +222,7 @@ impl UserDictionaryStore {
         self.learning_last_dirty_at = Some(now);
     }
 
-    /// 供主迴圈定期 tick 呼叫：達到 debounce 或最大延遲時才批次落盤
+    /// 定期 tick から呼び出し、debounce または最大遅延に達したときのみバッチ書き出しする
     pub fn flush_learning_if_due(&mut self) -> io::Result<bool> {
         if !self.learning_dirty || self.learning_file.is_none() {
             return Ok(false);
@@ -251,7 +247,7 @@ impl UserDictionaryStore {
         Ok(true)
     }
 
-    /// 立即將髒資料以原子方式落盤（手動存檔、切稿、睡眠／結束前呼叫）
+    /// 学習データを原子的にディスクへ書き出す（手動保存・原稿切替・終了前用）
     pub fn flush_learning_now(&mut self) -> io::Result<()> {
         if !self.learning_dirty {
             return Ok(());

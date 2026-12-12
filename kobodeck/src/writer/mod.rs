@@ -12,7 +12,11 @@ pub use cjk_rules::{
     page_step_next, page_step_prev, visible_grapheme_count, TextMetrics, GENKO_CELLS_PER_SHEET,
     GENKO_COLS, GENKO_LINES_PER_SHEET,
 };
-pub use drafts::{DraftRecord, DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind};
+
+pub use drafts::{
+    DraftRecord, DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind,
+};
+
 pub use layout::{
     move_cursor_horizontal, move_cursor_vertical_rl, place_horizontal, place_vertical,
     PhantomDeletionGap, PhantomLayoutView,
