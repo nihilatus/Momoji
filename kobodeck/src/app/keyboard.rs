@@ -4,6 +4,31 @@ use crate::writer::{move_cursor_horizontal, move_cursor_vertical_rl};
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
+        // 0. Startup recovery modal confirmation ([Y] recover / [N] discard / [Esc] defer)
+        if !self.menu_open && self.has_pending_recovery() {
+            if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {
+                return RefreshMode::ForceFull;
+            }
+            if !stroke.ctrl && !stroke.alt {
+                return match stroke.key {
+                    KeyCode::Y => {
+                        self.accept_current_recovery();
+                        RefreshMode::ForceFull
+                    }
+                    KeyCode::N => {
+                        self.discard_current_recovery();
+                        RefreshMode::ForceFull
+                    }
+                    KeyCode::Escape => {
+                        self.defer_current_recovery();
+                        RefreshMode::ForceFull
+                    }
+                    _ => RefreshMode::None,
+                };
+            }
+            return RefreshMode::None;
+        }
+
         // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
         if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
             return mode;
@@ -20,32 +45,6 @@ impl WriterApp {
             if stroke.key == KeyCode::Escape {
                 return RefreshMode::ForceFull;
             }
-        }
-
-        // 1.5 Pending startup recovery confirmation ([Y] recover / [N] discard / [Esc] defer)
-        if self.has_pending_recovery() && !stroke.ctrl && !stroke.alt {
-            return match stroke.key {
-                KeyCode::Y => {
-                    if self.accept_current_recovery() {
-                        RefreshMode::ForceFull
-                    } else {
-                        RefreshMode::QualityGc16
-                    }
-                }
-                KeyCode::N => {
-                    self.discard_current_recovery();
-                    RefreshMode::QualityGc16
-                }
-                KeyCode::Escape => {
-                    self.defer_current_recovery();
-                    RefreshMode::QualityGc16
-                }
-                _ => {
-                    // 清除短暫訊息以確保恢復提示立刻顯示，避免使用者在決定前誤輸入
-                    self.status_notice = None;
-                    RefreshMode::QualityGc16
-                }
-            };
         }
 
         // 2. Route through Japanese IME

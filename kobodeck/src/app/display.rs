@@ -2,7 +2,8 @@ use super::{RefreshMode, WriterApp};
 use crate::fbink::FbInk;
 use crate::render::plan_dirty_rects;
 use crate::ui::{
-    render_overlay_menu, render_sleep_screen_native, render_writer_screen, WriterRenderModel,
+    render_overlay_menu, render_recovery_dialog, render_sleep_screen_native, render_writer_screen,
+    WriterRenderModel,
 };
 
 impl WriterApp {
@@ -16,12 +17,10 @@ impl WriterApp {
         let ime_state = self.ime.render_state();
         let snap = self.doc_buffer.build_display_snapshot(&ime_state);
         let metrics = self.doc_buffer.text_metrics();
-        let recovery_banner = self.recovery_prompt_text();
         let notice_str = self
             .status_notice
             .as_ref()
             .map(|(s, _)| s.as_str())
-            .or(recovery_banner.as_deref())
             .or(self.save_error_notice.as_deref());
 
         let model = WriterRenderModel {
@@ -41,7 +40,9 @@ impl WriterApp {
             bt_keyboard_connected: self.active_keyboard_name.is_some(),
             status_notice: notice_str,
             phantom_gap: self.phantom_gap.as_ref(),
-            show_candidate_bar: !self.menu_open && ime_state.show_candidate_bar(),
+            show_candidate_bar: !self.menu_open
+                && !self.has_pending_recovery()
+                && ime_state.show_candidate_bar(),
             candidates: &ime_state.active_candidates,
             selected_candidate_index: ime_state.selected_candidate_index,
         };
@@ -60,6 +61,13 @@ impl WriterApp {
         if self.menu_open {
             let menu_state = self.build_menu_state();
             render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
+        } else if let Some(candidate) = self.current_recovery().cloned() {
+            render_recovery_dialog(
+                &mut self.logical_canvas,
+                &mut self.fonts,
+                &candidate,
+                self.pending_recoveries.len(),
+            );
         }
 
         self.logical_canvas.project_to_native(

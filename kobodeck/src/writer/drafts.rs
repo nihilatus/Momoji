@@ -23,9 +23,9 @@ pub struct DraftRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryKind {
-    /// 正式文件不存在（或無法讀取／異常為空），但存在可用 .bak 備份
+    /// 正式ファイルが存在しない（または読込不能／異常に空）が、有効な .bak バックアップが存在する
     BackupForMissingMain,
-    /// 存在殘留的 .tmp 暫存檔（且與正式檔內容不同，或正式檔不存在）
+    /// 正式ファイルと内容が異なる（または正式ファイルが無い）.tmp 暫定ファイルが残っている
     TempFile,
 }
 
@@ -35,10 +35,8 @@ pub struct RecoveryCandidate {
     pub kind: RecoveryKind,
     pub recovery_path: PathBuf,
     pub recovery_summary: DraftSummary,
-    /// 若正式文件存在且可讀，提供其摘要供 UI 比較字數與修改時間
+    /// 正式ファイルが存在して読める場合、比較用の要約を保持する
     pub main_summary: Option<DraftSummary>,
-    /// 恢復來源時間戳是否不早於正式文件（若無正式文件則為 true）
-    pub is_recovery_newer: bool,
 }
 
 pub fn is_draft_file_name(name: &str) -> bool {
@@ -87,14 +85,14 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// 同步父目錄，盡可能確保 rename / remove 目錄項已持久化
+/// 親ディレクトリを同期し、rename / remove の永続性を可能な限り保証する
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         let d = File::open(dir)?;
         match d.sync_all() {
             Ok(()) => Ok(()),
-            // 部分嵌入式檔案系統（例如特定 FAT32 / FUSE 掛載）不支援對目錄執行 fsync
+            // 一部の組み込みファイルシステム（FAT32 / FUSE 等）ではディレクトリの fsync が未対応
             Err(e)
                 if e.kind() == io::ErrorKind::InvalidInput
                     || e.kind() == io::ErrorKind::Unsupported =>
@@ -111,7 +109,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// 以原子方式更新 .bak 備份；失敗不阻斷已完成的 .tmp 主存檔，避免磁碟緊繃時救不回新內容
+/// .bak バックアップを原子的に更新する（失敗してもメイン保存自体は止めない）
 fn write_backup_best_effort(target: &Path, backup: &Path) {
     let backup_tmp = append_suffix(backup, ".tmp");
     let res = (|| -> io::Result<()> {
@@ -131,7 +129,7 @@ fn write_backup_best_effort(target: &Path, backup: &Path) {
 }
 
 /// Local manuscript draft storage under `/mnt/onboard/.adds/kobodeck/drafts/`.
-/// Uses atomic `.tmp` + `sync_all` + rename + dir sync and rolling `.bak` backups.
+/// Uses atomic `.tmp` + `sync_all` + rename + parent directory sync and rolling `.bak` backups.
 pub struct DraftRepository {
     drafts_dir: PathBuf,
     cached_summaries: Vec<DraftSummary>,
@@ -250,20 +248,20 @@ impl DraftRepository {
         })
     }
 
-    /// 原子存檔：
-    /// 1. 寫入 `.tmp`
-    /// 2. `sync_all()` 確保暫存檔寫入儲存裝置
-    /// 3. （若有舊檔）更新 `.bak` 備份
-    /// 4. `rename` 替換正式文件
-    /// 5. 同步父目錄，全部成功後才更新快取並回傳 `Ok(DraftSummary)`
+    /// 原子保存:
+    /// 1. `.tmp` へ書き込む
+    /// 2. `sync_all()` で暫定ファイルの内容をストレージへ同期する
+    /// 3. 既存ファイルがあれば `.bak` を原子更新する
+    /// 4. `rename` で正式ファイルを置き換える
+    /// 5. 親ディレクトリを同期し、すべて成功してからキャッシュを更新して `Ok` を返す
     pub fn save_draft(&mut self, id: &str, content: &str) -> io::Result<DraftSummary> {
         self.write_and_replace_target(id, content, true)
     }
 
-    /// 啟動時掃描需要提示使用者恢復的檔案：
-    /// - 正式文件正常且無相異 `.tmp`：不會回傳候選
-    /// - 正式文件不存在（或損毀／異常為空）但 `.bak` 存在：回傳 `BackupForMissingMain`
-    /// - `.tmp` 存在且內容與正式檔不同（或正式檔不存在）：回傳 `TempFile`（含雙方版本與時間比較）
+    /// 起動時に復旧確認が必要な候補を走査する:
+    /// - 正式ファイルが正常で差分 .tmp も無い場合: 候補なし
+    /// - 正式ファイルが存在しない（または読込不能／異常に空）かつ .bak が存在する場合: `BackupForMissingMain`
+    /// - .tmp が存在し、正式ファイルと内容が異なる（または正式ファイルが無い）場合: `TempFile`
     pub fn scan_recovery_candidates(&self) -> Vec<RecoveryCandidate> {
         let mut tmp_ids = BTreeSet::new();
         let mut bak_ids = BTreeSet::new();
@@ -291,7 +289,7 @@ impl DraftRepository {
 
         let mut candidates = Vec::new();
 
-        // 1. 檢查殘留的 .tmp 暫存檔
+        // 1. 残留した .tmp 暫定ファイルを検査
         for id in tmp_ids {
             let tmp_path = self.drafts_dir.join(format!("{}.tmp", id));
             let Ok(tmp_content) = fs::read_to_string(&tmp_path) else {
@@ -300,7 +298,7 @@ impl DraftRepository {
             let main_record = self.load_draft(&id);
             if let Some(ref main) = main_record {
                 if main.content == tmp_content {
-                    // 與正式檔完全一致的殘留 .tmp 直接靜默清理，不干擾使用者
+                    // 正式ファイルと完全一致する残留 .tmp は静かに削除する
                     let _ = fs::remove_file(&tmp_path);
                     continue;
                 }
@@ -315,9 +313,6 @@ impl DraftRepository {
                 last_modified_secs: tmp_mtime,
             };
             let main_summary = main_record.map(|r| r.summary);
-            let is_recovery_newer = main_summary
-                .as_ref()
-                .map_or(true, |m| tmp_mtime >= m.last_modified_secs);
 
             candidates.push(RecoveryCandidate {
                 draft_id: id,
@@ -325,11 +320,10 @@ impl DraftRepository {
                 recovery_path: tmp_path,
                 recovery_summary,
                 main_summary,
-                is_recovery_newer,
             });
         }
 
-        // 2. 檢查正式檔遺失／異常但 .bak 存在的情況
+        // 2. 正式ファイル欠損／異常かつ .bak が存在するケースを検査
         for id in bak_ids {
             let bak_path = self.drafts_dir.join(format!("{}.bak", id));
             let Ok(bak_content) = fs::read_to_string(&bak_path) else {
@@ -370,9 +364,6 @@ impl DraftRepository {
                 char_count: bak_content.chars().count(),
                 last_modified_secs: bak_mtime,
             };
-            let is_recovery_newer = main_summary
-                .as_ref()
-                .map_or(true, |m| bak_mtime >= m.last_modified_secs);
 
             candidates.push(RecoveryCandidate {
                 draft_id: id,
@@ -380,7 +371,6 @@ impl DraftRepository {
                 recovery_path: bak_path,
                 recovery_summary,
                 main_summary,
-                is_recovery_newer,
             });
         }
 
@@ -394,7 +384,7 @@ impl DraftRepository {
         candidates
     }
 
-    /// 執行使用者確認後的恢復動作，並更新索引快取
+    /// ユーザーの承認後に復旧を適用し、キャッシュを更新する
     pub fn apply_recovery(&mut self, candidate: &RecoveryCandidate) -> io::Result<DraftRecord> {
         fs::create_dir_all(&self.drafts_dir)?;
         let content = fs::read_to_string(&candidate.recovery_path)?;
@@ -406,7 +396,6 @@ impl DraftRepository {
                     let backup = self.drafts_dir.join(format!("{}.bak", candidate.draft_id));
                     write_backup_best_effort(&target, &backup);
                 }
-                // 直接同步並原子 rename 該 .tmp，避免重新覆寫時若空間不足反而毀掉暫存檔
                 {
                     let f = OpenOptions::new()
                         .write(true)
@@ -420,7 +409,7 @@ impl DraftRepository {
                 Ok(DraftRecord { summary, content })
             }
             RecoveryKind::BackupForMissingMain => {
-                // 不覆蓋現有 .bak，避免把損毀／空白的正式檔覆寫進唯一備份
+                // 唯一の有効バックアップである .bak を壊れた正式ファイルで上書きしない
                 let summary =
                     self.write_and_replace_target(&candidate.draft_id, &content, false)?;
                 Ok(DraftRecord { summary, content })
@@ -428,7 +417,7 @@ impl DraftRepository {
         }
     }
 
-    /// 使用者選擇放棄恢復時，清理該恢復來源檔
+    /// ユーザーが破棄を選んだ場合、復旧候補ファイルを削除する
     pub fn discard_recovery(&self, candidate: &RecoveryCandidate) -> io::Result<()> {
         if candidate.recovery_path.exists() {
             fs::remove_file(&candidate.recovery_path)?;
@@ -447,7 +436,7 @@ impl DraftRepository {
         let target = self.drafts_dir.join(id);
         let tmp = self.drafts_dir.join(format!("{}.tmp", id));
 
-        // 1. 寫入 .tmp 並 2. sync_all() 確保暫存檔刷入磁碟
+        // 1. .tmp へ書き込み、2. sync_all() で内容をストレージへ同期
         let write_res = (|| -> io::Result<()> {
             let mut f = File::create(&tmp)?;
             f.write_all(content.as_bytes())?;
@@ -465,13 +454,13 @@ impl DraftRepository {
             write_backup_best_effort(&target, &backup);
         }
 
-        // 3. 原子 rename 替換正式文件
+        // 3. rename で正式ファイルを原子置換
         fs::rename(&tmp, &target)?;
 
-        // 4. 同步父目錄確保 rename 持久性
+        // 4. 親ディレクトリを同期して rename の永続性を確保
         sync_dir(&self.drafts_dir)?;
 
-        // 5. 全部成功才更新快取狀態
+        // 5. 成功した場合のみキャッシュを更新
         let summary = self.update_cached_summary(id, content, &target);
         Ok(summary)
     }
@@ -521,10 +510,16 @@ mod tests {
         assert!(!dir.join("note.txt.tmp").exists());
         assert!(!dir.join("note.txt.bak").exists());
 
-        let s2 = repo.save_draft("note.txt", "第二版內容").unwrap();
+        let s2 = repo.save_draft("note.txt", "第二版内容").unwrap();
         assert_eq!(s2.char_count, 5);
-        assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), "第二版內容");
-        assert_eq!(fs::read_to_string(dir.join("note.txt.bak")).unwrap(), "第一版");
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt")).unwrap(),
+            "第二版内容"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
+            "第一版"
+        );
         assert!(repo.scan_recovery_candidates().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
@@ -533,7 +528,7 @@ mod tests {
     #[test]
     fn recovery_detects_missing_main_with_backup() {
         let dir = temp_test_dir("bak");
-        fs::write(dir.join("lost.txt.bak"), "遺失草稿的備份").unwrap();
+        fs::write(dir.join("lost.txt.bak"), "失われた原稿のバックアップ").unwrap();
 
         let mut repo = DraftRepository::open(&dir);
         let candidates = repo.scan_recovery_candidates();
@@ -542,10 +537,10 @@ mod tests {
         assert!(candidates[0].main_summary.is_none());
 
         let rec = repo.apply_recovery(&candidates[0]).unwrap();
-        assert_eq!(rec.content, "遺失草稿的備份");
+        assert_eq!(rec.content, "失われた原稿のバックアップ");
         assert_eq!(
             fs::read_to_string(dir.join("lost.txt")).unwrap(),
-            "遺失草稿的備份"
+            "失われた原稿のバックアップ"
         );
         assert!(repo.scan_recovery_candidates().is_empty());
 
@@ -555,10 +550,10 @@ mod tests {
     #[test]
     fn recovery_detects_temp_conflict_and_ignores_identical_tmp() {
         let dir = temp_test_dir("tmp");
-        fs::write(dir.join("doc.txt"), "正式版本").unwrap();
-        fs::write(dir.join("doc.txt.tmp"), "未完成的暫存版本").unwrap();
-        fs::write(dir.join("same.txt"), "相同內容").unwrap();
-        fs::write(dir.join("same.txt.tmp"), "相同內容").unwrap();
+        fs::write(dir.join("doc.txt"), "正式版").unwrap();
+        fs::write(dir.join("doc.txt.tmp"), "未完了の暫定版").unwrap();
+        fs::write(dir.join("same.txt"), "同一内容").unwrap();
+        fs::write(dir.join("same.txt.tmp"), "同一内容").unwrap();
 
         let mut repo = DraftRepository::open(&dir);
         let candidates = repo.scan_recovery_candidates();
@@ -569,9 +564,12 @@ mod tests {
         assert!(!dir.join("same.txt.tmp").exists());
 
         let rec = repo.apply_recovery(&candidates[0]).unwrap();
-        assert_eq!(rec.content, "未完成的暫存版本");
+        assert_eq!(rec.content, "未完了の暫定版");
         assert!(!dir.join("doc.txt.tmp").exists());
-        assert_eq!(fs::read_to_string(dir.join("doc.txt.bak")).unwrap(), "正式版本");
+        assert_eq!(
+            fs::read_to_string(dir.join("doc.txt.bak")).unwrap(),
+            "正式版"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
