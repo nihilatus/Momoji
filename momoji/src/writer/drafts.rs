@@ -339,7 +339,8 @@ impl DraftRepository {
             });
         }
 
-        // 2. 正式ファイル欠損／異常かつ .bak が存在するケースを検査
+        // 2. 正式ファイル欠損、または読込不能かつ .bak が存在するケースを検査。
+        // 空の正式ファイルは、ユーザーが意図的に原稿を空にした有効な保存状態として扱う。
         for id in bak_ids {
             let bak_path = self.drafts_dir.join(format!("{}.bak", id));
             let Ok(bak_content) = fs::read_to_string(&bak_path) else {
@@ -350,20 +351,7 @@ impl DraftRepository {
                 (true, None)
             } else {
                 match fs::read_to_string(&main_path) {
-                    Ok(main_content) => {
-                        if main_content.is_empty() && !bak_content.is_empty() {
-                            let summary = DraftSummary {
-                                id: id.clone(),
-                                file_name: id.clone(),
-                                title_preview: extract_title_preview(&id, &main_content),
-                                char_count: 0,
-                                last_modified_secs: file_mtime_secs(&main_path),
-                            };
-                            (true, Some(summary))
-                        } else {
-                            (false, None)
-                        }
-                    }
+                    Ok(_) => (false, None),
                     Err(_) => (true, None),
                 }
             };
@@ -456,19 +444,22 @@ impl DraftRepository {
         let tmp = self.drafts_dir.join(format!("{}.tmp", id));
 
         if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
+            sync_dir(&self.drafts_dir)?;
             return Ok(self.update_cached_summary(id, content, &target));
         }
 
         // 1. .tmp へ書き込み、2. sync_all() で内容をストレージへ同期
+        let staging = self.drafts_dir.join(format!("{}.tmp.save", id));
+        let _ = fs::remove_file(&staging);
         let write_res = (|| -> io::Result<()> {
-            let mut f = File::create(&tmp)?;
+            let mut f = File::create(&staging)?;
             f.write_all(content.as_bytes())?;
             f.sync_all()?;
             Ok(())
         })();
 
         if let Err(e) = write_res {
-            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(&staging);
             return Err(e);
         }
 
@@ -479,7 +470,12 @@ impl DraftRepository {
             }
         }
 
-        // 3. rename で正式ファイルを原子置換
+        // staging を .tmp に昇格してから正式ファイルへ置換する。
+        // 書き込み失敗時は既存 .tmp を残し、失敗した staging のみ削除する。
+        if let Err(e) = fs::rename(&staging, &tmp) {
+            let _ = fs::remove_file(&staging);
+            return Err(e);
+        }
         fs::rename(&tmp, &target)?;
 
         // 4. 親ディレクトリを同期して rename の永続性を確保
@@ -589,6 +585,63 @@ mod tests {
             "失われた原稿のバックアップ"
         );
         assert!(repo.scan_recovery_candidates().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn intentional_empty_main_is_not_recovered_from_older_backup() {
+        let dir = temp_test_dir("intentional_empty");
+        fs::write(dir.join("empty.txt"), "").unwrap();
+        fs::write(dir.join("empty.txt.bak"), "以前の長い原稿").unwrap();
+
+        let repo = DraftRepository::open(&dir);
+        let candidates = repo.scan_recovery_candidates();
+        assert!(candidates.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_nonempty_main_with_backup_is_not_corrupted() {
+        let dir = temp_test_dir("valid_main_backup");
+        fs::write(dir.join("doc.txt"), "現在の原稿").unwrap();
+        fs::write(dir.join("doc.txt.bak"), "古い原稿").unwrap();
+
+        let repo = DraftRepository::open(&dir);
+        assert!(repo.scan_recovery_candidates().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_write_failure_preserves_existing_tmp() {
+        let dir = temp_test_dir("staging_write_failure");
+        fs::write(dir.join("doc.txt"), "正式版").unwrap();
+        fs::write(dir.join("doc.txt.tmp"), "復旧可能な暫定版").unwrap();
+        fs::create_dir(dir.join("doc.txt.tmp.save")).unwrap();
+
+        let mut repo = DraftRepository::open(&dir);
+        assert!(repo.save_draft("doc.txt", "新しい版").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("doc.txt.tmp")).unwrap(),
+            "復旧可能な暫定版"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_rename_preserves_recoverable_tmp() {
+        let dir = temp_test_dir("rename_failure");
+        fs::create_dir(dir.join("doc.txt")).unwrap();
+
+        let mut repo = DraftRepository::open(&dir);
+        assert!(repo.save_draft("doc.txt", "新しい版").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("doc.txt.tmp")).unwrap(),
+            "新しい版"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

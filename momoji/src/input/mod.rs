@@ -38,8 +38,24 @@ pub(super) const MAX_EVENT_INDEX: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
-    TouchTap { x: u16, y: u16 },
+    TouchTap {
+        x: u16,
+        y: u16,
+    },
     PowerKey,
     KeyStroke(HardwareKeyStroke),
-    KeyboardStateChanged { active_name: Option<String> },
+    KeyboardStateChanged {
+        active_name: Option<String>,
+    },
+    KeyboardLifecycleChanged {
+        active_name: Option<String>,
+        lifecycle: KeyboardLifecycle,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardLifecycle {
+    ReaderAttached,
+    InputObserved,
+    Disconnected,
 }

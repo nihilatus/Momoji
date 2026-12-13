@@ -4,8 +4,8 @@ use super::evdev::{
     ungrab_evdev_device, EvdevPollResult, RawEvdevEvent,
 };
 use super::{
-    InputEvent, KeyboardStateMachine, TouchCalibration, TouchStateMachine, EV_KEY, KEY_POWER,
-    KEY_SLEEP, MAX_EVENT_INDEX,
+    InputEvent, KeyboardLifecycle, KeyboardStateMachine, TouchCalibration, TouchStateMachine,
+    EV_KEY, KEY_POWER, KEY_SLEEP, MAX_EVENT_INDEX,
 };
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -299,7 +299,11 @@ fn spawn_keyboard_hotplug_watcher(
                         Arc::clone(&cancel_flag),
                     );
                     let _ = tx_hotplug.send(InputEvent::KeyboardStateChanged {
+                        active_name: primary.clone(),
+                    });
+                    let _ = tx_hotplug.send(InputEvent::KeyboardLifecycleChanged {
                         active_name: primary,
+                        lifecycle: KeyboardLifecycle::ReaderAttached,
                     });
                     kbd_gen
                 } else {
@@ -378,6 +382,7 @@ fn spawn_keyboard_reader_thread(
     thread::spawn(move || {
         let mut ksm = KeyboardStateMachine::new();
         let mut logged_first_key = false;
+        let mut input_observed_sent = false;
         let mut detach_reason = String::from("shutdown");
 
         while run_k.load(Ordering::Relaxed) && !cancel_flag.load(Ordering::Relaxed) {
@@ -396,6 +401,13 @@ fn spawn_keyboard_reader_thread(
                                 ev.value,
                                 stroke.as_ref().map(|s| s.key)
                             );
+                            if !input_observed_sent {
+                                input_observed_sent = true;
+                                let _ = tx_k.send(InputEvent::KeyboardLifecycleChanged {
+                                    active_name: Some(name_c.clone()),
+                                    lifecycle: KeyboardLifecycle::InputObserved,
+                                });
+                            }
                         }
                         if let Some(stroke) = stroke {
                             let _ = tx_k.send(InputEvent::KeyStroke(stroke));
@@ -443,7 +455,11 @@ fn spawn_keyboard_reader_thread(
         if let Ok(mut reg) = reg_c.lock() {
             if let Some(primary) = reg.unregister_if_gen(&path_c, generation) {
                 let _ = tx_k.send(InputEvent::KeyboardStateChanged {
+                    active_name: primary.clone(),
+                });
+                let _ = tx_k.send(InputEvent::KeyboardLifecycleChanged {
                     active_name: primary,
+                    lifecycle: KeyboardLifecycle::Disconnected,
                 });
             }
         }
