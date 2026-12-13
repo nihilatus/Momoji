@@ -117,6 +117,7 @@ impl MtkBluedroidBackend {
         if kbd_ready {
             self.status_text = format!("接続済（入力可能）: {}", display);
             Ok(ConnectOutcome {
+                mac: target_mac,
                 name,
                 paired: paired_now,
             })
@@ -195,7 +196,7 @@ impl MtkBluedroidBackend {
 
         match self.connect_device_inner(&target_mac) {
             Ok(outcome) => AutoReconnectOutcome::Connected {
-                mac: target_mac,
+                mac: outcome.mac.clone(),
                 outcome,
             },
             Err(_) if self.is_cancelled() => AutoReconnectOutcome::Cancelled,

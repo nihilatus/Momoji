@@ -45,7 +45,7 @@ impl BtWorker {
                 mac: resolved_mac,
                 outcome,
             } => {
-                let name = outcome.name.clone().unwrap_or_else(|| resolved_mac.clone());
+                let name = outcome.name.unwrap_or_else(|| resolved_mac.clone());
                 self.reconnect.evdev_connected = true;
                 if outcome.paired {
                     self.reconnect.want_mac = Some(resolved_mac.clone());
@@ -195,15 +195,16 @@ impl BtWorker {
                     let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
                     match self.backend.connect_device(&mac) {
                         Ok(outcome) => {
-                            let name = outcome.name.unwrap_or_else(|| mac.clone());
+                            let connected_mac = outcome.mac;
+                            let name = outcome.name.unwrap_or_else(|| connected_mac.clone());
                             self.reconnect.evdev_connected = true;
                             if outcome.paired {
-                                self.reconnect.want_mac = Some(mac.clone());
+                                self.reconnect.want_mac = Some(connected_mac.clone());
                                 self.reconnect.want_name = Some(name.clone());
                             }
                             self.reconnect.clear_timer();
                             let _ = self.evt_tx.send(BtEvent::DeviceConnected {
-                                mac: mac.clone(),
+                                mac: connected_mac,
                                 name: name.clone(),
                                 paired: outcome.paired,
                             });
@@ -475,6 +476,8 @@ mod tests {
         wake_calls: Arc<AtomicUsize>,
         suspend_calls: Arc<AtomicUsize>,
         next_outcome: Arc<Mutex<AutoReconnectOutcome>>,
+        connect_mac: Option<String>,
+        reconnect_mac: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeBackend {
@@ -494,6 +497,8 @@ mod tests {
                 wake_calls: Arc::clone(&wake_calls),
                 suspend_calls: Arc::clone(&suspend_calls),
                 next_outcome: Arc::new(Mutex::new(outcome)),
+                connect_mac: None,
+                reconnect_mac: Arc::new(Mutex::new(None)),
             };
             (backend, reconnect_calls, wake_calls, suspend_calls)
         }
@@ -516,17 +521,20 @@ mod tests {
             Ok(())
         }
         fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+            let mac = self.connect_mac.clone().unwrap_or_else(|| mac.to_string());
             Ok(ConnectOutcome {
-                name: Some(mac.to_string()),
+                mac: mac.clone(),
+                name: Some(mac),
                 paired: true,
             })
         }
         fn auto_reconnect_device(
             &mut self,
-            _mac: &str,
+            mac: &str,
             _fallback_name: Option<&str>,
         ) -> AutoReconnectOutcome {
             self.reconnect_calls.fetch_add(1, Ordering::SeqCst);
+            *self.reconnect_mac.lock().unwrap() = Some(mac.to_string());
             self.next_outcome.lock().unwrap().clone()
         }
         fn disconnect_device(&mut self, _mac: &str) -> Result<(), String> {
@@ -547,6 +555,46 @@ mod tests {
         fn was_activated(&self) -> bool {
             self.powered
         }
+    }
+
+    #[test]
+    fn connect_publishes_resolved_mac_instead_of_requested_mac() {
+        let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        backend.connect_mac = Some("11:22:33:44:55:66".into());
+        let reconnect_mac = Arc::clone(&backend.reconnect_mac);
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        svc.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut connected_mac = None;
+        while Instant::now() < deadline {
+            for ev in svc.poll_events() {
+                if let BtEvent::DeviceConnected { mac, .. } = ev {
+                    connected_mac = Some(mac);
+                    break;
+                }
+            }
+            if connected_mac.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert_eq!(connected_mac.as_deref(), Some("11:22:33:44:55:66"));
+
+        svc.send(BtCommand::OnWake {
+            evdev_connected: false,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && reconnect_mac.lock().unwrap().is_none() {
+            let _ = svc.poll_events();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            reconnect_mac.lock().unwrap().as_deref(),
+            Some("11:22:33:44:55:66")
+        );
+        svc.send(BtCommand::Shutdown);
     }
 
     #[test]

@@ -37,6 +37,7 @@ impl Default for BtStatusSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct ConnectOutcome {
+    pub mac: String,
     pub name: Option<String>,
     pub paired: bool,
 }
@@ -101,7 +102,7 @@ pub trait BluetoothBackend: Send {
         }
         match self.connect_device(mac) {
             Ok(outcome) => AutoReconnectOutcome::Connected {
-                mac: mac.to_string(),
+                mac: outcome.mac.clone(),
                 outcome,
             },
             Err(e) => AutoReconnectOutcome::NotReady(e),
