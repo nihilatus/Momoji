@@ -9,6 +9,7 @@ fn main() {
 
     let mut build = cc::Build::new();
     build.file("c_shim/fbink_shim.c");
+    build.file("c_shim/evdev_shim.c");
 
     if let Ok(fbink_dir) = env::var("FBINK_DIR") {
         let dir = PathBuf::from(&fbink_dir);
