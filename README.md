@@ -1,6 +1,6 @@
 # Momoji — Kobo Clara BW × 藍牙鍵盤 單機純 Rust 日文電子紙 Writer Deck
 
-將封閉式 **Kobo Clara BW（韌體 4.46，6 吋 300 PPI Carta 1300）** 直接化身為**完全免手機、免 Wi-Fi、零分心**的日文小說與原稿寫作專用終端。只需攜帶 **Kobo 本體 ＋ 一把實體藍牙鍵盤**（亦相容 USB-C OTG 鍵盤），即可獲得超越 **King Jim Pomera** 的純粹寫作體驗：
+將封閉式 **Kobo Clara BW（韌體 4.46，6 吋 300 PPI Carta 1300）** 直接化身為**完全免手機、免 Wi-Fi、零分心**的日文小說與原稿寫作專用終端。只需攜帶 **Kobo 本體 ＋ 一把實體藍牙鍵盤**（硬體限制，絕對無法相容 USB-C OTG 鍵盤），即可獲得超越 **King Jim Pomera** 的純粹寫作體驗：
 
 - **100% Kobo 本機純 Rust 靜態執行檔（免手機、免 Wi-Fi）**：
   - 透過 `mmap` 零拷貝直接載入內建的 **150 萬詞 Google Mozc 開源辭典＋品詞連接矩陣**，啟動時間 `< 0.5 秒`、常駐記憶體極低、全程關閉 Wi-Fi 極致省電。
