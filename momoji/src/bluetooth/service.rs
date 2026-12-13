@@ -76,6 +76,13 @@ impl BtWorker {
             AutoReconnectOutcome::Cancelled => {
                 self.reconnect.clear_timer();
             }
+            AutoReconnectOutcome::HidNotEstablished { mac: hid_mac } => {
+                eprintln!(
+                    "[bt-retry] HID not established for {}; stopping automatic retries until the phone connects",
+                    hid_mac
+                );
+                self.reconnect.clear_timer();
+            }
             AutoReconnectOutcome::NotReady(reason) => {
                 if let Some(delay) = self.reconnect.schedule_next(Instant::now()) {
                     eprintln!(
@@ -623,6 +630,28 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(got_bond_invalid);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        svc.send(BtCommand::Shutdown);
+    }
+
+    #[test]
+    fn hid_not_established_stops_automatic_retries() {
+        let (backend, calls, _, _) = FakeBackend::new(
+            AutoReconnectOutcome::HidNotEstablished {
+                mac: "AA:BB:CC:DD:EE:FF".into(),
+            },
+        );
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        svc.send(BtCommand::AutoReconnect {
+            mac: "AA:BB:CC:DD:EE:FF".into(),
+            fallback_name: Some("Momoji JIS KB".into()),
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let _ = svc.poll_events();
+            thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         svc.send(BtCommand::Shutdown);
     }

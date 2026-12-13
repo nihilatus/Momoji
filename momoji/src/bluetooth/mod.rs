@@ -50,6 +50,9 @@ pub enum AutoReconnectOutcome {
     },
     AlreadyActive,
     NotReady(String),
+    HidNotEstablished {
+        mac: String,
+    },
     BondInvalid {
         mac: String,
         reason: String,

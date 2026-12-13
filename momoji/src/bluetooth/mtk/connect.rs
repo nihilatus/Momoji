@@ -207,6 +207,9 @@ impl MtkBluedroidBackend {
                     reason: short_err(&e),
                 }
             }
+            Err(e) if e.starts_with("HID未確立") => {
+                AutoReconnectOutcome::HidNotEstablished { mac: target_mac }
+            }
             Err(e) => AutoReconnectOutcome::NotReady(e),
         }
     }
