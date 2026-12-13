@@ -5,8 +5,9 @@ use super::evdev::{
 };
 use super::{
     InputEvent, KeyboardLifecycle, KeyboardStateMachine, TouchCalibration, TouchStateMachine,
-    EV_KEY, KEY_POWER, KEY_SLEEP, MAX_EVENT_INDEX,
+    EV_KEY, KEY_POWER, KEY_SLEEP,
 };
+use crate::bluetooth::evdev_probe::enumerate_event_indices;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -335,7 +336,8 @@ fn spawn_keyboard_hotplug_watcher(
 }
 
 fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
-    for idx in 0..MAX_EVENT_INDEX {
+    let event_indices = enumerate_event_indices(Path::new("/sys"));
+    for idx in event_indices.iter().copied() {
         match read_sysfs_target(idx) {
             Some(target) => {
                 let changed = logged_sysfs
@@ -361,6 +363,16 @@ fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
                     eprintln!("[input] Sysfs event{} vanished (was {})", idx, prev_target);
                 }
             }
+        }
+    }
+    let vanished = logged_sysfs
+        .keys()
+        .copied()
+        .filter(|idx| !event_indices.contains(idx))
+        .collect::<Vec<_>>();
+    for idx in vanished {
+        if let Some(prev_target) = logged_sysfs.remove(&idx) {
+            eprintln!("[input] Sysfs event{} vanished (was {})", idx, prev_target);
         }
     }
 }

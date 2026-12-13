@@ -35,8 +35,6 @@ pub(super) const ABS_MT_POSITION_X: u16 = 0x35;
 pub(super) const ABS_MT_POSITION_Y: u16 = 0x36;
 pub(super) const ABS_MT_TRACKING_ID: u16 = 0x39;
 
-pub(super) const MAX_EVENT_INDEX: usize = 24;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
     TouchTap {
