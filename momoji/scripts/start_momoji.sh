@@ -48,7 +48,10 @@ if [ -f "$PID_FILE" ]; then
     OLD_PID=$(cat "$PID_FILE")
     if kill -0 "$OLD_PID" 2>/dev/null; then
         kill "$OLD_PID" 2>/dev/null
-        restore_native
+        while kill -0 "$OLD_PID" 2>/dev/null; do
+            sleep 1
+        done
+        # The original launcher restores the native system in its EXIT trap.
         exit 0
     fi
     rm -f "$PID_FILE"
