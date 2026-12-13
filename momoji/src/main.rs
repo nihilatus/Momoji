@@ -36,6 +36,11 @@ const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
 const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_termination(_: libc::c_int) {
+    TERMINATION_REQUESTED.store(true, Ordering::Relaxed);
+}
 
 fn resolve_base_dir() -> PathBuf {
     env::var("MOMOJI_HOME")
@@ -74,7 +79,12 @@ fn run_sleep_cycle(
     running: &AtomicBool,
 ) -> Instant {
     eprintln!("[sleep] Entering Momoji sleep...");
-    app.flush_and_save_draft(false);
+    if !app.flush_and_save_draft(false) {
+        eprintln!("[sleep] Flush failed; aborting suspend to protect unsaved data");
+        app.set_notice("保存失敗のため休眠を中止しました");
+        app.render_and_flush(fb, RefreshMode::QualityGc16);
+        return Instant::now() + WAKE_COOLDOWN;
+    }
     app.did_sleep = true;
 
     let saved_fl = hw.suspend_frontlight();
@@ -96,8 +106,12 @@ fn run_sleep_cycle(
             eprintln!("[sleep] Woke from kernel suspend-to-RAM");
         }
         Err(e) => {
-            eprintln!("[sleep] Kernel suspend-to-RAM unavailable ({}), holding in soft sleep", e);
-            while running.load(Ordering::Relaxed) {
+            eprintln!(
+                "[sleep] Kernel suspend-to-RAM unavailable ({}), holding in soft sleep",
+                e
+            );
+            while running.load(Ordering::Relaxed) && !TERMINATION_REQUESTED.load(Ordering::Relaxed)
+            {
                 match input_rx.recv_timeout(Duration::from_millis(120)) {
                     Ok(InputEvent::PowerKey) => break,
                     Ok(_) => {}
@@ -234,13 +248,27 @@ fn main() {
         app.active_keyboard_name = existing_uhid_kbd;
     }
 
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            request_termination as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            request_termination as *const () as libc::sighandler_t,
+        );
+    }
+
     // Initial full-screen render
     app.render_and_flush(&fb, RefreshMode::ForceFull);
 
     let mut last_battery_check = Instant::now();
     let mut wake_cooldown_until: Option<Instant> = None;
 
-    while running.load(Ordering::Relaxed) && !app.exit_requested {
+    while running.load(Ordering::Relaxed)
+        && !app.exit_requested
+        && !TERMINATION_REQUESTED.load(Ordering::Relaxed)
+    {
         let mut pending_refresh = RefreshMode::None;
 
         // Wait up to 80ms for the first event, then coalesce all queued events before one E-Ink flush
@@ -328,9 +356,9 @@ fn main() {
         );
         fb.print_status("Returning to Kobo...\n\nRebooting cleanly...");
         // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
-    app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
+        app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
 
-    let _ = Command::new("sync").status();
+        let _ = Command::new("sync").status();
         thread::sleep(Duration::from_millis(300));
         let rebooted = Command::new("/sbin/reboot")
             .status()

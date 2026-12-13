@@ -16,8 +16,26 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+const FLUSH_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
 const NOTICE_DURATION: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy)]
+pub(super) struct FlushOptions {
+    pub commit_ime: bool,
+    pub show_notice: bool,
+    pub respect_backoff: bool,
+}
+
+impl FlushOptions {
+    pub fn forced(show_notice: bool) -> Self {
+        Self {
+            commit_ime: true,
+            show_notice,
+            respect_backoff: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshMode {
@@ -46,6 +64,9 @@ pub struct WriterApp {
     pub drafts: DraftRepository,
     pub current_draft_id: String,
     pub doc_dirty: bool,
+    pub config_dirty: bool,
+    last_saved_content: String,
+    last_saved_config: AppConfig,
     pub viewport: WriterViewport,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
@@ -66,7 +87,8 @@ pub struct WriterApp {
     pub(super) status_notice: Option<(String, Instant)>,
     pub(super) save_error_notice: Option<String>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
-    pub(super) last_autosave_at: Instant,
+    pub(super) dirty_since: Option<Instant>,
+    pub(super) flush_retry_after: Option<Instant>,
     pub(super) logical_canvas: GrayCanvas,
     pub(super) prev_native_gray: Vec<u8>,
     pub(super) curr_native_gray: Vec<u8>,
@@ -125,6 +147,8 @@ impl WriterApp {
 
         let doc_buffer = WriterDocumentBuffer::new(initial_content);
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
+        let last_saved_content = doc_buffer.text().to_string();
+        let last_saved_config = config.clone();
 
         Self {
             config,
@@ -134,6 +158,9 @@ impl WriterApp {
             drafts,
             current_draft_id: initial_id,
             doc_dirty: initial_dirty,
+            config_dirty: false,
+            last_saved_content,
+            last_saved_config,
             viewport: WriterViewport::default(),
             fonts,
             bt,
@@ -154,7 +181,8 @@ impl WriterApp {
             status_notice: None,
             save_error_notice: initial_save_err,
             pending_recoveries,
-            last_autosave_at: Instant::now(),
+            dirty_since: initial_dirty.then(Instant::now),
+            flush_retry_after: None,
             logical_canvas: GrayCanvas::new(lw, lh),
             prev_native_gray: vec![0xFFu8; native_w * native_h],
             curr_native_gray: vec![0xFFu8; native_w * native_h],
@@ -164,52 +192,149 @@ impl WriterApp {
         }
     }
 
-    pub fn save_config(&self) {
-        if let Err(err) = self.config.save_file(&self.config_path) {
-            eprintln!(
-                "[config] Failed to save {}: {}",
-                self.config_path.display(),
-                err
-            );
+    pub fn mark_config_dirty(&mut self) {
+        self.config_dirty = true;
+        self.ensure_dirty_since();
+    }
+
+    pub fn mark_doc_dirty(&mut self) {
+        self.doc_dirty = true;
+        self.ensure_dirty_since();
+    }
+
+    pub(super) fn update_config(&mut self, update: impl FnOnce(&mut AppConfig)) {
+        update(&mut self.config);
+        if self.config != self.last_saved_config {
+            self.mark_config_dirty();
+        } else {
+            self.config_dirty = false;
+            self.clear_dirty_since_if_clean();
         }
     }
 
-    pub fn flush_and_save_draft(&mut self, show_notice: bool) -> bool {
-        let flushed = self.ime.flush_and_commit_all();
-        if !flushed.is_empty() {
-            self.doc_buffer.insert(&flushed);
-            self.doc_dirty = true;
+    fn ensure_dirty_since(&mut self) {
+        if self.dirty_since.is_none() {
+            self.dirty_since = Some(Instant::now());
         }
+    }
 
-        if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
-            eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+    fn sync_learning_dirty(&mut self) {
+        if let Some(learning_since) = self.ime.kkc_engine.user_store.learning_dirty_since() {
+            self.dirty_since = Some(self.dirty_since.map_or(learning_since, |dirty_since| {
+                dirty_since.min(learning_since)
+            }));
         }
+    }
 
-        self.last_autosave_at = Instant::now();
-        match self
-            .drafts
-            .save_draft(&self.current_draft_id, self.doc_buffer.text())
+    fn clear_dirty_since_if_clean(&mut self) {
+        if !self.doc_dirty
+            && !self.config_dirty
+            && !self.ime.kkc_engine.user_store.is_learning_dirty()
         {
-            Ok(_) => {
-                self.doc_dirty = false;
-                self.save_error_notice = None;
-                self.exit_save_failure_confirmed = false;
-                self.config.last_draft_id = Some(self.current_draft_id.clone());
-                self.save_config();
-                if show_notice {
-                    self.set_notice(format!("保存しました: {}", self.current_draft_id));
-                }
+            self.dirty_since = None;
+            self.flush_retry_after = None;
+        }
+    }
+
+    pub fn save_config(&mut self) -> bool {
+        if !self.config_dirty {
+            return true;
+        }
+        match self.config.save_file(&self.config_path) {
+            Ok(()) => {
+                self.config_dirty = false;
+                self.last_saved_config = self.config.clone();
                 true
             }
             Err(err) => {
-                eprintln!("[save] Failed to save {}: {}", self.current_draft_id, err);
-                self.doc_dirty = true;
-                let msg = format!("保存失敗(未保存): {}", err);
-                self.save_error_notice = Some(msg.clone());
-                self.set_notice(msg);
+                eprintln!(
+                    "[config] Failed to save {}: {}",
+                    self.config_path.display(),
+                    err
+                );
                 false
             }
         }
+    }
+
+    pub(super) fn flush_all_dirty(&mut self, options: FlushOptions) -> bool {
+        let now = Instant::now();
+        if options.respect_backoff
+            && self
+                .flush_retry_after
+                .map_or(false, |retry_after| now < retry_after)
+        {
+            return false;
+        }
+
+        if options.commit_ime {
+            let flushed = self.ime.flush_and_commit_all();
+            if !flushed.is_empty() {
+                self.doc_buffer.insert(&flushed);
+                self.mark_doc_dirty();
+            }
+        }
+        self.sync_learning_dirty();
+
+        let mut succeeded = true;
+        if self.doc_dirty {
+            let content = self.doc_buffer.text().to_string();
+            if content == self.last_saved_content {
+                self.doc_dirty = false;
+            } else {
+                match self.drafts.save_draft(&self.current_draft_id, &content) {
+                    Ok(_) => {
+                        self.last_saved_content = content;
+                        self.doc_dirty = false;
+                        self.save_error_notice = None;
+                        self.exit_save_failure_confirmed = false;
+                        eprintln!("[save] Persisted {}", self.current_draft_id);
+                    }
+                    Err(err) => {
+                        eprintln!("[save] Failed to save {}: {}", self.current_draft_id, err);
+                        self.doc_dirty = true;
+                        let msg = format!("保存失敗(未保存): {}", err);
+                        self.save_error_notice = Some(msg.clone());
+                        self.set_notice(msg);
+                        succeeded = false;
+                    }
+                }
+            }
+        }
+
+        if self.doc_buffer.text() == self.last_saved_content {
+            self.doc_dirty = false;
+        }
+        let current_draft_id = self.current_draft_id.clone();
+        self.update_config(|config| config.last_draft_id = Some(current_draft_id));
+
+        if self.ime.kkc_engine.user_store.is_learning_dirty() {
+            if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
+                eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+                succeeded = false;
+            }
+        }
+        if !self.save_config() {
+            succeeded = false;
+        }
+
+        self.sync_learning_dirty();
+        self.clear_dirty_since_if_clean();
+        if succeeded {
+            if options.show_notice {
+                self.set_notice(format!("保存しました: {}", self.current_draft_id));
+            }
+        } else {
+            self.flush_retry_after = Some(Instant::now() + FLUSH_RETRY_BACKOFF);
+            if options.show_notice && self.save_error_notice.is_none() {
+                self.set_notice("保存に失敗しました。次回の再試行まで変更を保持します");
+            }
+        }
+        succeeded
+    }
+
+    pub fn flush_and_save_draft(&mut self, show_notice: bool) -> bool {
+        self.flush_all_dirty(FlushOptions::forced(show_notice))
     }
 
     pub(super) fn create_and_switch_new_draft(&mut self) -> bool {
@@ -221,11 +346,12 @@ impl WriterApp {
             Ok(rec) => {
                 self.current_draft_id = rec.summary.id;
                 self.doc_buffer.set_text("", Some(0), true);
+                self.last_saved_content.clear();
                 self.doc_dirty = false;
                 self.save_error_notice = None;
                 self.viewport.reset_to_cursor();
-                self.config.last_draft_id = Some(self.current_draft_id.clone());
-                self.save_config();
+                let current_draft_id = self.current_draft_id.clone();
+                self.update_config(|config| config.last_draft_id = Some(current_draft_id));
                 self.set_notice(format!("新規原稿: {}", self.current_draft_id));
                 true
             }
@@ -252,10 +378,7 @@ impl WriterApp {
             return false;
         };
         self.clear_phantom_gap();
-        if self.doc_dirty
-            && self.current_draft_id != candidate.draft_id
-            && !self.flush_and_save_draft(false)
-        {
+        if !self.flush_and_save_draft(false) {
             return false;
         }
         match self.drafts.apply_recovery(&candidate) {
@@ -268,11 +391,12 @@ impl WriterApp {
                 });
                 self.current_draft_id = rec.summary.id;
                 self.doc_buffer.set_text(rec.content, None, true);
+                self.last_saved_content = self.doc_buffer.text().to_string();
                 self.doc_dirty = false;
                 self.save_error_notice = None;
                 self.viewport.reset_to_cursor();
-                self.config.last_draft_id = Some(self.current_draft_id.clone());
-                self.save_config();
+                let current_draft_id = self.current_draft_id.clone();
+                self.update_config(|config| config.last_draft_id = Some(current_draft_id));
                 self.set_notice(format!("復旧しました: {}", self.current_draft_id));
                 true
             }
@@ -339,7 +463,12 @@ impl WriterApp {
         RefreshMode::QualityGc16
     }
 
-    pub(super) fn record_phantom_delete(&mut self, anchor_byte: usize, deleted: &str, forward: bool) {
+    pub(super) fn record_phantom_delete(
+        &mut self,
+        anchor_byte: usize,
+        deleted: &str,
+        forward: bool,
+    ) {
         if deleted.contains('\n') {
             self.clear_phantom_gap();
             return;
@@ -368,5 +497,230 @@ impl WriterApp {
     pub(super) fn clear_phantom_gap(&mut self) {
         self.phantom_gap = None;
         self.phantom_deadline = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bluetooth::{BluetoothBackend, BtStatusSnapshot, ConnectOutcome};
+    use crate::ime::{EmptyKkcDictionary, UserDictionaryStore, ViterbiKkcEngine};
+    use crate::render::SwashFontEngine;
+    use std::fs;
+
+    struct TestBluetoothBackend;
+
+    impl BluetoothBackend for TestBluetoothBackend {
+        fn refresh_status(&mut self) -> BtStatusSnapshot {
+            BtStatusSnapshot::default()
+        }
+
+        fn set_powered(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+            Ok(ConnectOutcome {
+                mac: mac.to_string(),
+                name: None,
+                paired: false,
+            })
+        }
+
+        fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn was_activated(&self) -> bool {
+            false
+        }
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "momoji_app_{}_{}_{}",
+            tag,
+            std::process::id(),
+            unique
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn test_app(tag: &str) -> (WriterApp, PathBuf) {
+        let root = test_dir(tag);
+        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(EmptyKkcDictionary),
+            user_store,
+        ));
+        let app = WriterApp::new(
+            AppConfig::default(),
+            root.join("momoji.conf"),
+            ime,
+            DraftRepository::open(root.join("drafts")),
+            SwashFontEngine::empty(),
+            BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+            DeviceState {
+                brightness: 0,
+                warmth: 0,
+                battery_pct: 100,
+                has_brightness: false,
+                has_warmth: false,
+                is_charging: true,
+            },
+            600,
+            800,
+        );
+        (app, root)
+    }
+
+    fn stop_test_app(app: WriterApp, root: &PathBuf) {
+        app.bt.send(BtCommand::Shutdown);
+        drop(app);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
+        let (mut app, root) = test_app("config_dirty");
+        let saved_font_size = app.config.font_size_px;
+
+        app.update_config(|config| {
+            config.brightness = Some(60);
+            config.font_size_px = saved_font_size + 2;
+            config.japanese_mode = false;
+        });
+        assert!(app.config_dirty);
+        assert!(!app.config_path.exists());
+
+        app.update_config(|config| {
+            config.brightness = None;
+            config.font_size_px = saved_font_size;
+            config.japanese_mode = true;
+        });
+        assert!(!app.config_dirty);
+        assert!(app.dirty_since.is_none());
+
+        app.update_config(|config| config.font_size_px = saved_font_size);
+        assert!(!app.config_dirty);
+        assert!(!app.config_path.exists());
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn first_edit_after_idle_waits_for_a_full_autosave_period() {
+        let (mut app, root) = test_app("autosave_period");
+        let draft_path = root.join("drafts").join(&app.current_draft_id);
+        app.dirty_since = None;
+        app.doc_buffer.insert("first");
+        app.mark_doc_dirty();
+
+        app.tick_timers();
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
+        assert!(app.doc_dirty);
+
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers();
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "first");
+        assert!(!app.doc_dirty);
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn flushing_an_edit_undone_to_the_saved_content_skips_disk_write() {
+        let (mut app, root) = test_app("undo_to_saved");
+        let draft_path = root.join("drafts").join(&app.current_draft_id);
+        let modified = fs::metadata(&draft_path).unwrap().modified().unwrap();
+        app.doc_buffer.insert("temporary");
+        app.mark_doc_dirty();
+        assert!(app.doc_buffer.undo());
+        app.mark_doc_dirty();
+
+        assert!(app.flush_all_dirty(FlushOptions::forced(false)));
+        assert!(!app.doc_dirty);
+        assert_eq!(
+            fs::metadata(&draft_path).unwrap().modified().unwrap(),
+            modified
+        );
+        assert!(!draft_path.with_extension("txt.bak").exists());
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
+        let (mut app, root) = test_app("flush_all");
+        app.doc_buffer.insert("manuscript");
+        app.mark_doc_dirty();
+        app.update_config(|config| config.font_size_px += 2);
+        app.ime
+            .kkc_engine
+            .user_store
+            .record_selection("かな", "仮名");
+
+        assert!(app.flush_all_dirty(FlushOptions::forced(false)));
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&app.current_draft_id)).unwrap(),
+            "manuscript"
+        );
+        assert!(
+            fs::read_to_string(root.join("dict").join("learned_freq.tsv"))
+                .unwrap()
+                .contains("かな\t仮名")
+        );
+        assert!(fs::read_to_string(&app.config_path)
+            .unwrap()
+            .contains(&format!("font_size_px={}", app.config.font_size_px)));
+        assert!(!app.doc_dirty);
+        assert!(!app.config_dirty);
+        assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+        assert!(app.dirty_since.is_none());
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn unified_flush_retains_only_the_failed_config_dirty_flag() {
+        let (mut app, root) = test_app("flush_failure");
+        fs::create_dir(&app.config_path).unwrap();
+        app.doc_buffer.insert("saved despite config error");
+        app.mark_doc_dirty();
+        app.update_config(|config| config.font_size_px += 2);
+
+        assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
+        assert!(!app.doc_dirty);
+        assert!(app.config_dirty);
+        assert!(app.dirty_since.is_some());
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&app.current_draft_id)).unwrap(),
+            "saved despite config error"
+        );
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn unified_flush_keeps_learning_dirty_when_learning_file_cannot_be_replaced() {
+        let (mut app, root) = test_app("learning_failure");
+        let learning_path = root.join("dict").join("learned_freq.tsv");
+        fs::create_dir(&learning_path).unwrap();
+        app.ime
+            .kkc_engine
+            .user_store
+            .record_selection("かな", "仮名");
+
+        assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
+        assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+        assert!(app.dirty_since.is_some());
+
+        fs::remove_dir(&learning_path).unwrap();
+        assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
+        stop_test_app(app, &root);
     }
 }

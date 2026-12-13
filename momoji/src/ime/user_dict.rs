@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const MAX_LEARNING_ENTRIES: usize = 2000;
 const BASE_LEARNING_BOOST: i32 = 2600;
@@ -12,13 +12,6 @@ const MAX_HIT_BONUS_STEPS: i32 = 8;
 const USER_DICT_DEFAULT_COST: i32 = 2400;
 const MOZC_POS_GENERAL_NOUN: usize = 1851;
 const MOZC_POS_PERSON_NAME: usize = 1921;
-
-/// 最後の学習から 5 秒後にまとめて書き出し、複数文節の連続確定を 1 回の I/O に統合する
-const LEARNING_FLUSH_DEBOUNCE: Duration = Duration::from_secs(5);
-/// 連続入力が続く場合でも最大 30 秒ごとに一度書き出す
-const LEARNING_FLUSH_MAX_DELAY: Duration = Duration::from_secs(30);
-/// 書き込み失敗時の再試行バックオフ
-const LEARNING_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 
 pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
 # Momoji ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
@@ -92,9 +85,7 @@ pub struct UserDictionaryStore {
     user_words_by_yomi: HashMap<String, Vec<UserWordEntry>>,
     total_user_words: usize,
     learning_dirty: bool,
-    learning_first_dirty_at: Option<Instant>,
-    learning_last_dirty_at: Option<Instant>,
-    last_flush_attempt_at: Option<Instant>,
+    learning_dirty_at: Option<Instant>,
 }
 
 impl UserDictionaryStore {
@@ -107,9 +98,7 @@ impl UserDictionaryStore {
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
             learning_dirty: false,
-            learning_first_dirty_at: None,
-            learning_last_dirty_at: None,
-            last_flush_attempt_at: None,
+            learning_dirty_at: None,
         }
     }
 
@@ -128,9 +117,7 @@ impl UserDictionaryStore {
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
             learning_dirty: false,
-            learning_first_dirty_at: None,
-            learning_last_dirty_at: None,
-            last_flush_attempt_at: None,
+            learning_dirty_at: None,
         };
         store.reload_from_disk();
         store
@@ -142,6 +129,14 @@ impl UserDictionaryStore {
 
     pub fn learned_entry_count(&self) -> usize {
         self.learned.len()
+    }
+
+    pub fn is_learning_dirty(&self) -> bool {
+        self.learning_dirty
+    }
+
+    pub fn learning_dirty_since(&self) -> Option<Instant> {
+        self.learning_dirty_at
     }
 
     pub fn reload_user_dict(&mut self) -> usize {
@@ -167,7 +162,9 @@ impl UserDictionaryStore {
                 for line in content.lines() {
                     let mut parts = line.split('\t');
                     let Some(yomi) = parts.next() else { continue };
-                    let Some(surface) = parts.next() else { continue };
+                    let Some(surface) = parts.next() else {
+                        continue;
+                    };
                     let Ok(count) = parts.next().unwrap_or("1").parse::<i32>() else {
                         continue;
                     };
@@ -216,37 +213,10 @@ impl UserDictionaryStore {
             );
         }
 
-        let now = Instant::now();
         self.learning_dirty = true;
-        if self.learning_first_dirty_at.is_none() {
-            self.learning_first_dirty_at = Some(now);
+        if self.learning_dirty_at.is_none() {
+            self.learning_dirty_at = Some(Instant::now());
         }
-        self.learning_last_dirty_at = Some(now);
-    }
-
-    /// 定期 tick から呼び出し、debounce または最大遅延に達したときのみバッチ書き出しする
-    pub fn flush_learning_if_due(&mut self) -> io::Result<bool> {
-        if !self.learning_dirty || self.learning_file.is_none() {
-            return Ok(false);
-        }
-        if let Some(last_try) = self.last_flush_attempt_at {
-            if last_try.elapsed() < LEARNING_RETRY_BACKOFF {
-                return Ok(false);
-            }
-        }
-        let debounced = self
-            .learning_last_dirty_at
-            .map_or(true, |t| t.elapsed() >= LEARNING_FLUSH_DEBOUNCE);
-        let max_aged = self
-            .learning_first_dirty_at
-            .map_or(false, |t| t.elapsed() >= LEARNING_FLUSH_MAX_DELAY);
-
-        if !debounced && !max_aged {
-            return Ok(false);
-        }
-
-        self.flush_learning_now()?;
-        Ok(true)
     }
 
     /// 学習データを原子的にディスクへ書き出す（手動保存・原稿切替・終了前用）
@@ -258,8 +228,6 @@ impl UserDictionaryStore {
             self.clear_learning_dirty();
             return Ok(());
         };
-
-        self.last_flush_attempt_at = Some(Instant::now());
 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -322,8 +290,16 @@ impl UserDictionaryStore {
             .unwrap_or_default()
     }
 
-    pub fn lookup_user_prefixes(&self, text: &str, start_byte: usize, max_chars: usize) -> Vec<DictToken> {
-        if self.user_words_by_yomi.is_empty() || start_byte >= text.len() || !text.is_char_boundary(start_byte) {
+    pub fn lookup_user_prefixes(
+        &self,
+        text: &str,
+        start_byte: usize,
+        max_chars: usize,
+    ) -> Vec<DictToken> {
+        if self.user_words_by_yomi.is_empty()
+            || start_byte >= text.len()
+            || !text.is_char_boundary(start_byte)
+        {
             return Vec::new();
         }
         let tail = &text[start_byte..];
@@ -421,16 +397,19 @@ impl UserDictionaryStore {
 
     fn clear_learning_dirty(&mut self) {
         self.learning_dirty = false;
-        self.learning_first_dirty_at = None;
-        self.learning_last_dirty_at = None;
-        self.last_flush_attempt_at = None;
+        self.learning_dirty_at = None;
     }
 }
 
 impl Drop for UserDictionaryStore {
     fn drop(&mut self) {
         if self.learning_dirty {
-            let _ = self.flush_learning_now();
+            if let Err(err) = self.flush_learning_now() {
+                eprintln!(
+                    "[user_dict] Failed to flush learned_freq.tsv on drop: {}",
+                    err
+                );
+            }
         }
     }
 }

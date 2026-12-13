@@ -64,9 +64,10 @@ impl WriterApp {
             .ime
             .handle_key(stroke, self.config.direction, &preceding, vis_range);
         if self.ime.japanese_mode != prev_jp_mode {
-            self.config.japanese_mode = self.ime.japanese_mode;
-            self.save_config();
+            let japanese_mode = self.ime.japanese_mode;
+            self.update_config(|config| config.japanese_mode = japanese_mode);
         }
+        self.sync_learning_dirty();
 
         match outcome {
             ImeKeyOutcome::Consumed {
@@ -77,11 +78,11 @@ impl WriterApp {
                 if !commit_text.is_empty() || delete_before_chars > 0 {
                     self.doc_buffer
                         .apply_ime_commit(&commit_text, delete_before_chars);
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                 } else if was_idle_with_sel && self.ime.phase() != ImePhase::Idle {
                     self.doc_buffer.delete_selection();
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                 } else {
                     self.viewport.reset_to_cursor();
@@ -117,18 +118,21 @@ impl WriterApp {
             }
             KeyCode::O => {
                 self.clear_phantom_gap();
-                self.config.orientation = self.config.orientation.next();
-                self.save_config();
-                self.set_notice(format!("画面の向き: {}", self.config.orientation.jp_label()));
+                let orientation = self.config.orientation.next();
+                self.update_config(|config| config.orientation = orientation);
+                self.set_notice(format!(
+                    "画面の向き: {}",
+                    self.config.orientation.jp_label()
+                ));
                 RefreshMode::ForceFull
             }
             KeyCode::L => {
                 self.clear_phantom_gap();
-                self.config.direction = match self.config.direction {
+                let direction = match self.config.direction {
                     WritingDirection::VerticalRl => WritingDirection::Horizontal,
                     WritingDirection::Horizontal => WritingDirection::VerticalRl,
                 };
-                self.save_config();
+                self.update_config(|config| config.direction = direction);
                 RefreshMode::ForceFull
             }
             KeyCode::S => {
@@ -144,8 +148,8 @@ impl WriterApp {
                 }
             }
             KeyCode::D => {
-                self.config.draft_focus_mode = !self.config.draft_focus_mode;
-                self.save_config();
+                let focus_mode = !self.config.draft_focus_mode;
+                self.update_config(|config| config.draft_focus_mode = focus_mode);
                 self.set_notice(if self.config.draft_focus_mode {
                     "集中打稿モード ON"
                 } else {
@@ -177,7 +181,7 @@ impl WriterApp {
                 self.clear_phantom_gap();
                 if let Some(res) = self.doc_buffer.cut_selection_or_paragraph() {
                     self.clipboard = res.text;
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.set_notice(if res.is_whole_paragraph {
                         "段落を切り取りました"
                     } else {
@@ -193,7 +197,7 @@ impl WriterApp {
                 if !self.clipboard.is_empty() {
                     let text = self.clipboard.clone();
                     self.doc_buffer.insert(&text);
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                     RefreshMode::QualityGc16
                 } else {
@@ -208,7 +212,7 @@ impl WriterApp {
                     self.doc_buffer.undo()
                 };
                 if ok {
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                     RefreshMode::QualityGc16
                 } else {
@@ -218,7 +222,7 @@ impl WriterApp {
             KeyCode::Y if allow_edit => {
                 self.clear_phantom_gap();
                 if self.doc_buffer.redo() {
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                     RefreshMode::QualityGc16
                 } else {
@@ -255,7 +259,7 @@ impl WriterApp {
         }
         self.clear_phantom_gap();
         if self.doc_buffer.move_selected_paragraphs(dir) {
-            self.doc_dirty = true;
+            self.mark_doc_dirty();
             self.viewport.reset_to_cursor();
             Some(RefreshMode::QualityGc16)
         } else {
@@ -263,7 +267,11 @@ impl WriterApp {
         }
     }
 
-    fn handle_direct_edit(&mut self, stroke: HardwareKeyStroke, was_menu_open: bool) -> RefreshMode {
+    fn handle_direct_edit(
+        &mut self,
+        stroke: HardwareKeyStroke,
+        was_menu_open: bool,
+    ) -> RefreshMode {
         if self.config.draft_focus_mode
             && matches!(
                 stroke.key,
@@ -304,7 +312,7 @@ impl WriterApp {
                     None
                 };
                 if self.doc_buffer.backspace() {
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                     if let Some(old_text) = prev_text {
                         let new_cursor = self.doc_buffer.cursor();
@@ -334,7 +342,7 @@ impl WriterApp {
                     None
                 };
                 if self.doc_buffer.delete_forward() {
-                    self.doc_dirty = true;
+                    self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
                     if let Some(old_text) = prev_text {
                         let del_len = old_text.len() - self.doc_buffer.text().len();
@@ -359,7 +367,7 @@ impl WriterApp {
             KeyCode::Tab => {
                 self.clear_phantom_gap();
                 self.doc_buffer.insert("\u{3000}");
-                self.doc_dirty = true;
+                self.mark_doc_dirty();
                 self.viewport.reset_to_cursor();
                 RefreshMode::QualityGc16
             }

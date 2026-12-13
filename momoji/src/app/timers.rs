@@ -1,4 +1,4 @@
-use super::{RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
+use super::{FlushOptions, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
 use crate::bluetooth::BtEvent;
 use crate::ui::MenuTab;
 use std::time::Instant;
@@ -26,47 +26,28 @@ impl WriterApp {
             }
         }
 
-        // 4. 30-second silent background autosave (zero screen flash on success!)
-        if self.doc_dirty && self.last_autosave_at.elapsed() >= AUTOSAVE_INTERVAL {
-            let text_snapshot = self.doc_buffer.text().to_string();
-            self.last_autosave_at = Instant::now();
-            match self
-                .drafts
-                .save_draft(&self.current_draft_id, &text_snapshot)
-            {
-                Ok(_) => {
-                    self.doc_dirty = false;
-                    let cleared_error = self.save_error_notice.take().is_some();
-                    self.exit_save_failure_confirmed = false;
-                    eprintln!("[autosave] Silently saved {}", self.current_draft_id);
-                    if cleared_error && !self.menu_open {
-                        refresh = refresh.merge(RefreshMode::QualityGc16);
-                    }
+        // All persistent state shares a quiet period measured from its first dirty change.
+        self.sync_learning_dirty();
+        let retry_ready = self
+            .flush_retry_after
+            .map_or(true, |retry_after| now >= retry_after);
+        if retry_ready
+            && self.dirty_since.map_or(false, |dirty_since| {
+                now.duration_since(dirty_since) >= AUTOSAVE_INTERVAL
+            })
+        {
+            let had_error = self.save_error_notice.is_some();
+            if !self.flush_all_dirty(FlushOptions {
+                commit_ime: false,
+                show_notice: false,
+                respect_backoff: true,
+            }) {
+                if !self.menu_open {
+                    refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
-                Err(err) => {
-                    self.doc_dirty = true;
-                    let msg = format!("自動保存失敗(未保存): {}", err);
-                    eprintln!(
-                        "[autosave] Failed to save {}: {}",
-                        self.current_draft_id, err
-                    );
-                    self.save_error_notice = Some(msg.clone());
-                    self.set_notice(msg);
-                    if !self.menu_open {
-                        refresh = refresh.merge(RefreshMode::QualityGc16);
-                    }
-                }
-            }
-        }
-
-        // 5. Deferred batch flush for IME learned frequencies (learned_freq.tsv)
-        match self.ime.kkc_engine.user_store.flush_learning_if_due() {
-            Ok(true) => {
-                eprintln!("[user_dict] Flushed learned_freq.tsv");
-            }
-            Ok(false) => {}
-            Err(err) => {
-                eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+            } else if had_error && !self.menu_open {
+                self.save_error_notice = None;
+                refresh = refresh.merge(RefreshMode::QualityGc16);
             }
         }
 
@@ -85,9 +66,10 @@ impl WriterApp {
                 }
                 BtEvent::DeviceConnected { mac, name, paired } => {
                     if paired {
-                        self.config.bt_last_mac = Some(mac);
-                        self.config.bt_last_name = Some(name);
-                        self.save_config();
+                        self.update_config(|config| {
+                            config.bt_last_mac = Some(mac);
+                            config.bt_last_name = Some(name);
+                        });
                     } else {
                         eprintln!(
                             "[app] Skipping bt_last_mac persistence for unbonded device {} ({})",

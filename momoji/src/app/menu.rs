@@ -10,13 +10,11 @@ use crate::ui::{
 };
 
 impl WriterApp {
-    pub fn handle_touch_tap(
-        &mut self,
-        nx: u16,
-        ny: u16,
-        hw: &mut KoboHardware,
-    ) -> RefreshMode {
-        let (lw, lh) = self.config.orientation.logical_size(self.native_w, self.native_h);
+    pub fn handle_touch_tap(&mut self, nx: u16, ny: u16, hw: &mut KoboHardware) -> RefreshMode {
+        let (lw, lh) = self
+            .config
+            .orientation
+            .logical_size(self.native_w, self.native_h);
         let (lx, ly) = native_touch_to_logical(
             self.config.orientation,
             self.native_w as u16,
@@ -70,7 +68,7 @@ impl WriterApp {
                         if let Some(committed) = self.ime.pick_candidate_by_index(idx) {
                             if !committed.is_empty() {
                                 self.doc_buffer.insert(&committed);
-                                self.doc_dirty = true;
+                                self.mark_doc_dirty();
                             }
                             self.viewport.reset_to_cursor();
                             return RefreshMode::QualityGc16;
@@ -148,71 +146,59 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetBrightness(pct) => {
-                self.config.brightness = Some(pct);
+                self.update_config(|config| config.brightness = Some(pct));
                 hw.set_frontlight(Some(pct), None);
                 self.device_state = hw.read_state();
-                self.save_config();
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetWarmth(pct) => {
-                self.config.warmth = Some(pct);
+                self.update_config(|config| config.warmth = Some(pct));
                 hw.set_frontlight(None, Some(pct));
                 self.device_state = hw.read_state();
-                self.save_config();
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetDirection(dir) => {
-                self.config.direction = dir;
-                self.save_config();
+                self.update_config(|config| config.direction = dir);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetOrientation(orient) => {
-                self.config.orientation = orient;
-                self.save_config();
+                self.update_config(|config| config.orientation = orient);
                 RefreshMode::ForceFull
             }
             MenuTouchAction::SetFontSize(sz) => {
-                self.config.font_size_px = sz;
-                self.save_config();
+                self.update_config(|config| config.font_size_px = sz);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetFontWeight(wt) => {
-                self.config.font_weight = wt;
-                self.save_config();
+                self.update_config(|config| config.font_weight = wt);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetFontFamily(fam) => {
-                self.config.font_family = fam;
-                self.save_config();
+                self.update_config(|config| config.font_family = fam);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetJapaneseMode(en) => {
                 self.ime.japanese_mode = en;
-                self.config.japanese_mode = en;
-                self.save_config();
+                self.update_config(|config| config.japanese_mode = en);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetKeyboardLayout(lay) => {
                 self.ime.keyboard_layout = lay;
-                self.config.keyboard_layout = lay;
-                self.save_config();
+                self.update_config(|config| config.keyboard_layout = lay);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetSpaceWidthMode(m) => {
                 self.ime.space_width_mode = m;
-                self.config.space_width_mode = m;
-                self.save_config();
+                self.update_config(|config| config.space_width_mode = m);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetVerticalArrowMode(m) => {
                 self.ime.vertical_arrow_mode = m;
-                self.config.vertical_arrow_mode = m;
-                self.save_config();
+                self.update_config(|config| config.vertical_arrow_mode = m);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetDraftFocusMode(en) => {
-                self.config.draft_focus_mode = en;
-                self.save_config();
+                self.update_config(|config| config.draft_focus_mode = en);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::CreateNewDraft => {
@@ -245,11 +231,14 @@ impl WriterApp {
                         Some(rec) => {
                             self.current_draft_id = rec.summary.id;
                             self.doc_buffer.set_text(rec.content, None, true);
+                            self.last_saved_content = self.doc_buffer.text().to_string();
                             self.doc_dirty = false;
                             self.save_error_notice = None;
                             self.viewport.reset_to_cursor();
-                            self.config.last_draft_id = Some(self.current_draft_id.clone());
-                            self.save_config();
+                            let current_draft_id = self.current_draft_id.clone();
+                            self.update_config(|config| {
+                                config.last_draft_id = Some(current_draft_id);
+                            });
                         }
                         None => {
                             self.set_notice(format!("原稿の読込失敗: {}", id));
@@ -294,9 +283,10 @@ impl WriterApp {
                     .map(|m| m.eq_ignore_ascii_case(&mac))
                     .unwrap_or(false)
                 {
-                    self.config.bt_last_mac = None;
-                    self.config.bt_last_name = None;
-                    self.save_config();
+                    self.update_config(|config| {
+                        config.bt_last_mac = None;
+                        config.bt_last_name = None;
+                    });
                 }
                 self.bt.send(BtCommand::Remove(mac));
                 RefreshMode::QualityGc16
