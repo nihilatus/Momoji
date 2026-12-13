@@ -332,9 +332,11 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                         .last()
                         .and_then(|s| s.parse::<u16>().ok())
                     {
-                        if num == 960 || num == 961 {
+                        if (0x03C0..=0x03FF).contains(&num) {
                             cur_is_hid_candidate = true;
-                            cur_is_keyboard_hint = true;
+                            if num == 0x03C1 {
+                                cur_is_keyboard_hint = true;
+                            }
                         }
                     }
                 }
@@ -523,6 +525,52 @@ mod tests {
         assert_eq!(devs.len(), 1);
         assert!(devs[0].is_hid_candidate);
         assert!(devs[0].is_keyboard_hint);
+    }
+
+    #[test]
+    fn classifies_hid_appearance_values_without_overstating_keyboard_hints() {
+        let cases = [
+            (960, true, false),
+            (961, true, true),
+            (962, true, false),
+            (963, true, false),
+            (964, true, false),
+        ];
+
+        for (appearance, expected_candidate, expected_keyboard_hint) in cases {
+            let sample = format!(
+                r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant string "11:22:33:44:55:66"
+                  )
+                  dict entry(
+                     string "Appearance"
+                     variant uint16 {appearance}
+                  )
+               ]
+            )
+         ]
+      )
+"#
+            );
+            let devices = parse_managed_objects(&sample);
+            assert_eq!(devices.len(), 1, "Appearance {appearance}");
+            assert_eq!(
+                devices[0].is_hid_candidate, expected_candidate,
+                "Appearance {appearance}"
+            );
+            assert_eq!(
+                devices[0].is_keyboard_hint, expected_keyboard_hint,
+                "Appearance {appearance}"
+            );
+        }
     }
 
     #[test]

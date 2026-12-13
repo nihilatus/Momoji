@@ -83,7 +83,7 @@ pub(crate) fn has_evdev_keyboard() -> bool {
 }
 
 pub(crate) fn evdev_keyboard_nodes() -> Vec<EvdevKeyboardNode> {
-    evdev_keyboard_nodes_from_sysfs(Path::new("/sys"))
+    evdev_keyboard_nodes_from_roots(Path::new("/sys"), Path::new("/dev/input"))
 }
 
 pub(crate) fn parse_event_index(name: &str) -> Option<usize> {
@@ -107,10 +107,13 @@ pub(crate) fn enumerate_event_indices(sysfs_root: &Path) -> Vec<usize> {
     indices
 }
 
-fn evdev_keyboard_nodes_from_sysfs(sysfs_root: &Path) -> Vec<EvdevKeyboardNode> {
+fn evdev_keyboard_nodes_from_roots(
+    sysfs_root: &Path,
+    device_root: &Path,
+) -> Vec<EvdevKeyboardNode> {
     let mut nodes = Vec::new();
     for idx in enumerate_event_indices(sysfs_root) {
-        let event_path = PathBuf::from(format!("/dev/input/event{}", idx));
+        let event_path = device_root.join(format!("event{}", idx));
         if !event_path.exists() {
             continue;
         }
@@ -377,8 +380,8 @@ fn log_input_devices_from_sysfs(tag: &str, sysfs_root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        enumerate_event_indices, has_keyboard_for_device, input_caps_have_keyboard,
-        parse_event_index, sysfs_key_cap_has_keyboard, EvdevKeyboardNode,
+        enumerate_event_indices, evdev_keyboard_nodes_from_roots, has_keyboard_for_device,
+        input_caps_have_keyboard, parse_event_index, sysfs_key_cap_has_keyboard, EvdevKeyboardNode,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -424,6 +427,39 @@ mod tests {
             .join(" ")
     }
 
+    fn temp_root(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("momoji-{label}-{nonce}"))
+    }
+
+    fn add_event_fixture(
+        root: &Path,
+        index: usize,
+        target: &str,
+        device_node_exists: bool,
+        ev_cap: &str,
+        key_cap: &str,
+        name: &str,
+    ) {
+        let class_input = root.join("sys/class/input");
+        let target_path = root.join("sys/devices").join(target);
+        fs::create_dir_all(target_path.join("device/capabilities")).unwrap();
+        fs::create_dir_all(&class_input).unwrap();
+        std::os::unix::fs::symlink(&target_path, class_input.join(format!("event{index}")))
+            .unwrap();
+        fs::write(target_path.join("device/capabilities/ev"), ev_cap).unwrap();
+        fs::write(target_path.join("device/capabilities/key"), key_cap).unwrap();
+        fs::write(target_path.join("device/name"), name).unwrap();
+        if device_node_exists {
+            let device_input = root.join("dev/input");
+            fs::create_dir_all(&device_input).unwrap();
+            fs::write(device_input.join(format!("event{index}")), []).unwrap();
+        }
+    }
+
     #[test]
     fn parses_only_exact_event_names() {
         for (name, expected) in [
@@ -443,11 +479,7 @@ mod tests {
 
     #[test]
     fn enumerates_all_valid_events_numerically_without_a_fixed_maximum() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("momoji-sysfs-{}", nonce));
+        let root = temp_root("sysfs");
         let input = root.join("class/input");
         fs::create_dir_all(&input).unwrap();
         for name in [
@@ -460,6 +492,54 @@ mod tests {
             enumerate_event_indices(Path::new(&root)),
             vec![0, 3, 23, 24, 31, 128]
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn discovers_only_present_uhid_keyboard_nodes_including_high_indices() {
+        let root = temp_root("evdev");
+        let mouse_keys = sysfs_bitmap_with_bits(&[0x110, 0x111]);
+        add_event_fixture(
+            &root,
+            128,
+            "virtual/misc/uhid/keyboard/input/input1/event128",
+            true,
+            "2",
+            "50010000",
+            "UHID Keyboard",
+        );
+        add_event_fixture(
+            &root,
+            129,
+            "devices/platform/physical-keyboard/input/input2/event129",
+            true,
+            "2",
+            "50010000",
+            "Physical Keyboard",
+        );
+        add_event_fixture(
+            &root,
+            130,
+            "virtual/misc/uhid/mouse/input/input3/event130",
+            true,
+            "2",
+            &mouse_keys,
+            "UHID Mouse",
+        );
+        add_event_fixture(
+            &root,
+            131,
+            "virtual/misc/uhid/missing-node/input/input4/event131",
+            false,
+            "2",
+            "50010000",
+            "Missing Device Node",
+        );
+
+        let nodes = evdev_keyboard_nodes_from_roots(&root.join("sys"), &root.join("dev/input"));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "UHID Keyboard");
+        assert!(nodes[0].sysfs_path.to_string_lossy().contains("uhid"));
         let _ = fs::remove_dir_all(root);
     }
 
