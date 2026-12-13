@@ -64,7 +64,7 @@ pub(super) fn render(
             "{}  ({}字 / {}枚)",
             draft.title_preview,
             draft.char_count,
-            format_genko_sheets(draft.char_count)
+            format_genko_sheets(draft.genko_cells)
         );
         draw_button(canvas, fonts, rect, &label, is_cur, 22.0);
     }

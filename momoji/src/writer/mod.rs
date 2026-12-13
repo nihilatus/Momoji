@@ -62,14 +62,44 @@ mod tests {
     fn vertical_layout_kinsoku_and_western_word_wrap() {
         let p = place_vertical("あいう。え", 3);
         // '。' is line-start prohibited so it hangs at row 3 of col 0
-        let period = p.placed.iter().find(|c| c.text == "。").unwrap();
+        let period = p
+            .placed
+            .iter()
+            .find(|c| c.as_str("あいう。え") == "。")
+            .unwrap();
         assert_eq!(period.col, 0);
         assert_eq!(period.row, 3);
 
         // Western word wrapping in horizontal layout
         let hp = place_horizontal("hello world", 70.0, 20.0, |s| s.chars().count() as f32 * 10.0);
-        let w_char = hp.placed.iter().find(|c| c.text == "w").unwrap();
+        let w_char = hp
+            .placed
+            .iter()
+            .find(|c| c.as_str("hello world") == "w")
+            .unwrap();
         assert_eq!(w_char.line, 1);
+    }
+
+    #[test]
+    fn both_layout_directions_handle_all_line_endings() {
+        let content = "甲\r\n乙\r丙";
+        let vertical = place_vertical(content, 20);
+        assert_eq!(vertical.total_cols, 3);
+        assert_eq!(vertical.stop_cols.len(), content.len() + 1);
+        assert_eq!(vertical.stop_rows.len(), content.len() + 1);
+        assert!(vertical
+            .stop_cols
+            .iter()
+            .all(|&col| col < vertical.total_cols));
+
+        let horizontal = place_horizontal(content, 1000.0, 20.0, |_| 20.0);
+        assert_eq!(horizontal.total_lines, 3);
+        assert_eq!(horizontal.stop_lines.len(), content.len() + 1);
+        assert_eq!(horizontal.stop_x.len(), content.len() + 1);
+        assert!(horizontal
+            .stop_lines
+            .iter()
+            .all(|&line| line < horizontal.total_lines));
     }
 
     #[test]

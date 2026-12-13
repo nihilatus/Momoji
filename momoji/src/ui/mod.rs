@@ -191,6 +191,7 @@ mod tests {
                 file_name: "draft_1.txt".into(),
                 title_preview: "第一章".into(),
                 char_count: 420,
+                genko_cells: 420,
                 last_modified_secs: 2000,
             },
             main_summary: Some(DraftSummary {
@@ -198,6 +199,7 @@ mod tests {
                 file_name: "draft_1.txt".into(),
                 title_preview: "第一章".into(),
                 char_count: 350,
+                genko_cells: 350,
                 last_modified_secs: 1800,
             }),
         };

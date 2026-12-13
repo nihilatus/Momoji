@@ -180,6 +180,15 @@ pub fn find_existing_uhid_keyboard(screen_w: u16, screen_h: u16) -> Option<Strin
         .map(|d| d.name)
 }
 
+pub fn find_existing_keyboard(screen_w: u16, screen_h: u16) -> Option<(String, bool)> {
+    let devices = discover_input_devices(screen_w, screen_h);
+    devices
+        .iter()
+        .find(|device| device.is_uhid && device.has_keyboard)
+        .or_else(|| devices.iter().find(|device| device.has_keyboard))
+        .map(|device| (device.name.clone(), device.is_uhid))
+}
+
 pub fn print_input_probe_report(screen_w: u16, screen_h: u16) {
     let devices = discover_input_devices(screen_w, screen_h);
     if devices.is_empty() {

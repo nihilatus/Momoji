@@ -19,7 +19,7 @@ use ime::{
     EmptyKkcDictionary, JapaneseImeController, KkcDictionary, MozcMmapDictionary,
     UserDictionaryStore, ViterbiKkcEngine,
 };
-use input::{print_input_probe_report, spawn_input_watchers, InputEvent};
+use input::{find_existing_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent};
 use render::SwashFontEngine;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -32,9 +32,22 @@ use writer::DraftRepository;
 
 const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const SOFT_SLEEP_RETRY_SECS: &[u64] = &[15, 30, 60];
+const SOFT_SLEEP_BATTERY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
 const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(4);
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+fn trim_tmp_log_if_needed(path: &Path, max_bytes: u64, keep_lines: usize) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.len() <= max_bytes {
+        return Ok(());
+    }
+
+    let contents = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = contents.split_inclusive('\n').collect();
+    let start = lines.len().saturating_sub(keep_lines);
+    std::fs::write(path, lines[start..].concat())
+}
 
 extern "C" fn request_termination(_: libc::c_int) {
     TERMINATION_REQUESTED.store(true, Ordering::Relaxed);
@@ -77,6 +90,11 @@ fn run_sleep_cycle(
     running: &AtomicBool,
 ) -> Instant {
     eprintln!("[sleep] Entering Momoji sleep...");
+    if env::var("MOMOJI_MANAGED_LAUNCHER").ok().as_deref() == Some("1") {
+        if let Err(e) = trim_tmp_log_if_needed(Path::new("/tmp/momoji.log"), 512 * 1024, 300) {
+            eprintln!("[sleep] Could not trim /tmp/momoji.log: {}", e);
+        }
+    }
     let sleep_flush = app.flush_and_save_draft_result(false);
     if !sleep_flush.manuscript_saved() {
         eprintln!(
@@ -110,16 +128,70 @@ fn run_sleep_cycle(
                 "[sleep] Kernel suspend-to-RAM unavailable ({}), holding in soft sleep",
                 e
             );
-            while running.load(Ordering::Relaxed) && !TERMINATION_REQUESTED.load(Ordering::Relaxed)
+            let mut last_battery_check = Instant::now();
+            let mut retry_step = 1usize;
+            let mut suspend_failures = 0usize;
+            let mut next_suspend_retry =
+                Instant::now() + Duration::from_secs(SOFT_SLEEP_RETRY_SECS[0]);
+            while running.load(Ordering::Relaxed)
+                && !TERMINATION_REQUESTED.load(Ordering::Relaxed)
+                && !app.exit_requested
             {
-                match input_rx.recv_timeout(Duration::from_millis(120)) {
+                match input_rx.recv_timeout(Duration::from_millis(150)) {
                     Ok(InputEvent::PowerKey) => break,
+                    Ok(InputEvent::KeyboardStateChanged { active_name }) => {
+                        app.active_keyboard_name = active_name;
+                    }
                     Ok(_) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
+
+                if last_battery_check.elapsed() >= SOFT_SLEEP_BATTERY_CHECK_INTERVAL {
+                    app.device_state = hw.read_state();
+                    last_battery_check = Instant::now();
+                    if app.device_state.is_low_battery_exit() {
+                        eprintln!(
+                            "[sleep] Low battery during soft sleep ({}%, not charging) — exiting...",
+                            app.device_state.battery_pct
+                        );
+                        app.request_exit(ExitReason::LowBattery);
+                        break;
+                    }
+                }
+
+                if Instant::now() >= next_suspend_retry {
+                    match hardware::suspend_to_ram() {
+                        Ok(()) => {
+                            eprintln!(
+                                "[sleep] Woke from kernel suspend-to-RAM (after soft-sleep retry)"
+                            );
+                            break;
+                        }
+                        Err(retry_err) => {
+                            suspend_failures += 1;
+                            if suspend_failures <= 3 || suspend_failures % 10 == 0 {
+                                eprintln!(
+                                    "[sleep] suspend-to-RAM retry {} failed ({}); remaining in soft sleep",
+                                    suspend_failures, retry_err
+                                );
+                            }
+                            let retry_secs = SOFT_SLEEP_RETRY_SECS
+                                [retry_step.min(SOFT_SLEEP_RETRY_SECS.len() - 1)];
+                            retry_step = (retry_step + 1).min(SOFT_SLEEP_RETRY_SECS.len() - 1);
+                            next_suspend_retry = Instant::now() + Duration::from_secs(retry_secs);
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if TERMINATION_REQUESTED.load(Ordering::Relaxed)
+        || !running.load(Ordering::Relaxed)
+        || app.exit_requested
+    {
+        return Instant::now() + WAKE_COOLDOWN;
     }
 
     thread::sleep(Duration::from_millis(300));
@@ -141,6 +213,9 @@ fn run_sleep_cycle(
         }
     }
 
+    let existing_keyboard = find_existing_keyboard(fb.width, fb.height);
+    app.active_keyboard_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());
+
     app.device_state = hw.read_state();
     if app.device_state.is_low_battery_exit() {
         eprintln!(
@@ -149,11 +224,13 @@ fn run_sleep_cycle(
         );
         app.request_exit(ExitReason::LowBattery);
     } else {
+        app.drafts.reset_backup_cycle();
         hw.resume_frontlight(saved_fl);
         app.device_state = hw.read_state();
-        // Raw UHID sysfs presence is not used as keyboard health. Only reader lifecycle
-        // events update active_keyboard_name and this reconciliation signal.
-        let evdev_connected = app.active_keyboard_name.is_some();
+        let evdev_connected = existing_keyboard
+            .as_ref()
+            .map(|(_, is_uhid)| *is_uhid)
+            .unwrap_or(false);
         app.bt.send(BtCommand::OnWake { evdev_connected });
         app.render_and_flush(fb, RefreshMode::ForceFull);
     }
@@ -312,7 +389,11 @@ fn main() {
         pending_refresh = pending_refresh.merge(app.tick_timers());
 
         if last_battery_check.elapsed() >= BATTERY_POLL_INTERVAL {
-            app.device_state = hw.read_state();
+            let new_state = hw.read_state();
+            if new_state != app.device_state {
+                app.device_state = new_state;
+                pending_refresh = pending_refresh.merge(RefreshMode::QualityGc16);
+            }
             if app.device_state.is_low_battery_exit() {
                 eprintln!(
                     "[battery] Low battery ({}%, not charging) — saving and exiting...",
@@ -321,7 +402,6 @@ fn main() {
                 app.request_exit(ExitReason::LowBattery);
                 break;
             }
-            pending_refresh = pending_refresh.merge(RefreshMode::QualityGc16);
             last_battery_check = Instant::now();
         }
 
@@ -409,4 +489,37 @@ fn main() {
         let _ = Command::new(fallback).status();
     }
     std::process::exit(exit_code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_log_path() -> PathBuf {
+        env::temp_dir().join(format!(
+            "momoji-log-trim-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn trim_tmp_log_keeps_small_files_and_exact_tail_lines() {
+        let path = temp_log_path();
+        std::fs::write(&path, "small\nfile\n").unwrap();
+        trim_tmp_log_if_needed(&path, 100, 1).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "small\nfile\n");
+
+        let contents = "line1\nline2\nline3\nline4\nline5\n";
+        std::fs::write(&path, contents).unwrap();
+        trim_tmp_log_if_needed(&path, 1, 3).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "line3\nline4\nline5\n"
+        );
+        let _ = std::fs::remove_file(path);
+    }
 }

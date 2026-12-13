@@ -8,7 +8,8 @@ use crate::ime::HardwareKeyStroke;
 
 #[allow(unused_imports)]
 pub use discovery::{
-    discover_input_devices, find_existing_uhid_keyboard, print_input_probe_report, DiscoveredInput,
+    discover_input_devices, find_existing_keyboard, find_existing_uhid_keyboard,
+    print_input_probe_report, DiscoveredInput,
 };
 #[allow(unused_imports)]
 pub use evdev::{parse_input_event_16, parse_input_event_24, RawEvdevEvent};

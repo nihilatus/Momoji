@@ -263,13 +263,13 @@ pub fn render_recovery_dialog(
         "復旧候補 [{}]: {}字 ({}枚)",
         src_tag,
         candidate.recovery_summary.char_count,
-        format_genko_sheets(candidate.recovery_summary.char_count)
+        format_genko_sheets(candidate.recovery_summary.genko_cells)
     );
     let line2 = match &candidate.main_summary {
         Some(main) => format!(
             "正式ファイル: {}字 ({}枚)",
             main.char_count,
-            format_genko_sheets(main.char_count)
+            format_genko_sheets(main.genko_cells)
         ),
         None => "正式ファイル: なし（復旧すると復元されます）".to_string(),
     };
@@ -611,7 +611,7 @@ fn render_vertical_rl(
             0x00
         };
 
-        let glyph = map_for_vertical(&item.text);
+        let glyph = map_for_vertical(item.as_str(content));
         if let Some(ch) = glyph.text.chars().next() {
             let (gx, gy) = if glyph.shift_upper_right {
                 (center_x + font_size_px * 0.28, center_y - font_size_px * 0.28)
@@ -750,7 +750,7 @@ fn render_horizontal(
 
         fonts.draw_text(
             canvas,
-            &item.text,
+            item.as_str(content),
             gx,
             baseline_y,
             family,
@@ -1101,7 +1101,8 @@ pub fn render_sleep_screen_native(
                 let cx = right_center_x - (ci as f32) * col_x;
                 for (ri, ch) in line.chars().enumerate() {
                     let cy = start_y + (ri as f32) * cell_y;
-                    let g = map_for_vertical(&ch.to_string());
+                    let glyph_text = ch.to_string();
+                    let g = map_for_vertical(&glyph_text);
                     let (gx, gy) = if g.shift_upper_right {
                         (cx + fsize * 0.28, cy - fsize * 0.28)
                     } else {

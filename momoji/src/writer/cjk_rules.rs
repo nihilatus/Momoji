@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 
 /// Standard 400-character Japanese manuscript paper (400字詰原稿用紙: 20 chars × 20 lines).
@@ -280,8 +281,8 @@ pub fn next_word_unit_end(text: &str, start: usize) -> usize {
 }
 
 #[derive(Debug, Clone)]
-pub struct VerticalGlyph {
-    pub text: String,
+pub struct VerticalGlyph<'a> {
+    pub text: Cow<'a, str>,
     pub rotate90: bool,
     pub shift_upper_right: bool,
     pub shift_small_kana: bool,
@@ -302,11 +303,11 @@ pub fn is_line_start_prohibited(cluster: &str) -> bool {
     )
 }
 
-pub fn map_for_vertical(cluster: &str) -> VerticalGlyph {
+pub fn map_for_vertical(cluster: &str) -> VerticalGlyph<'_> {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else {
         return VerticalGlyph {
-            text: String::new(),
+            text: Cow::Borrowed(""),
             rotate90: false,
             shift_upper_right: false,
             shift_small_kana: false,
@@ -314,7 +315,7 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph {
     };
     if it.next().is_some() {
         return VerticalGlyph {
-            text: cluster.to_string(),
+            text: Cow::Borrowed(cluster),
             rotate90: false,
             shift_upper_right: false,
             shift_small_kana: false,
@@ -342,7 +343,7 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph {
     };
     if let Some(p) = mapped_punct {
         return VerticalGlyph {
-            text: p.to_string(),
+            text: Cow::Borrowed(p),
             rotate90: false,
             shift_upper_right: false,
             shift_small_kana: false,
@@ -363,7 +364,7 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph {
     );
 
     VerticalGlyph {
-        text: ch.to_string(),
+        text: Cow::Borrowed(cluster),
         rotate90: rotate,
         shift_upper_right,
         shift_small_kana,

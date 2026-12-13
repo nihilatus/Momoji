@@ -2,6 +2,7 @@ use crate::ime::ImeRenderState;
 use crate::writer::cjk_rules::{
     self, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary, TextMetrics,
 };
+use std::cell::Cell;
 use std::collections::VecDeque;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -66,6 +67,7 @@ struct EditRecord {
 /// CJK word-group navigation, paragraph move, and line-level cut/copy.
 pub struct WriterDocumentBuffer {
     text: String,
+    cached_metrics: Cell<Option<TextMetrics>>,
     cursor: usize,
     selection_anchor: Option<usize>,
     undo_stack: VecDeque<EditRecord>,
@@ -78,6 +80,7 @@ impl WriterDocumentBuffer {
         let cursor = text.len();
         Self {
             text,
+            cached_metrics: Cell::new(None),
             cursor,
             selection_anchor: None,
             undo_stack: VecDeque::with_capacity(64),
@@ -91,7 +94,12 @@ impl WriterDocumentBuffer {
 
     /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one pass.
     pub fn text_metrics(&self) -> TextMetrics {
-        cjk_rules::measure_text(&self.text)
+        if let Some(metrics) = self.cached_metrics.get() {
+            return metrics;
+        }
+        let metrics = cjk_rules::measure_text(&self.text);
+        self.cached_metrics.set(Some(metrics));
+        metrics
     }
 
     pub fn cursor(&self) -> usize {
@@ -142,6 +150,7 @@ impl WriterDocumentBuffer {
             snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
         if clear_history {
             self.text = new_text;
+            self.cached_metrics.set(None);
             self.cursor = target_cursor;
             self.selection_anchor = None;
             self.undo_stack.clear();
@@ -190,6 +199,7 @@ impl WriterDocumentBuffer {
         let before_sel_anchor = self.selection_anchor;
 
         self.text.replace_range(safe_start..safe_end, replacement);
+        self.cached_metrics.set(None);
 
         let after_cursor = snap_to_cluster_boundary(
             &self.text,
@@ -233,6 +243,7 @@ impl WriterDocumentBuffer {
         };
         let end = (rec.start + rec.inserted_text.len()).min(self.text.len());
         self.text.replace_range(rec.start..end, &rec.removed_text);
+        self.cached_metrics.set(None);
         self.cursor = snap_to_cluster_boundary(&self.text, rec.before_cursor);
         self.selection_anchor = rec
             .before_sel_anchor
@@ -247,6 +258,7 @@ impl WriterDocumentBuffer {
         };
         let end = (rec.start + rec.removed_text.len()).min(self.text.len());
         self.text.replace_range(rec.start..end, &rec.inserted_text);
+        self.cached_metrics.set(None);
         self.cursor = snap_to_cluster_boundary(&self.text, rec.after_cursor);
         self.selection_anchor = rec
             .after_sel_anchor
@@ -256,7 +268,11 @@ impl WriterDocumentBuffer {
     }
 
     pub fn insert(&mut self, s: &str) -> bool {
-        if s.is_empty() && !self.has_selection() {
+        let normalized = s
+            .contains('\r')
+            .then(|| crate::writer::drafts::normalize_line_endings(s));
+        let inserted = normalized.as_deref().unwrap_or(s);
+        if inserted.is_empty() && !self.has_selection() {
             return false;
         }
         let (start, end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
@@ -265,7 +281,7 @@ impl WriterDocumentBuffer {
         } else {
             DocumentEditKind::Insert
         };
-        self.replace_range(start, end, s, None, None, kind)
+        self.replace_range(start, end, inserted, None, None, kind)
     }
 
     pub fn delete_selection(&mut self) -> bool {
@@ -681,4 +697,39 @@ fn char_class_at(text: &str, byte_idx: usize) -> CharClass {
         return CharClass::LatinDigit;
     }
     CharClass::Punctuation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_metrics_match_text(buf: &WriterDocumentBuffer) {
+        assert_eq!(buf.text_metrics(), cjk_rules::measure_text(buf.text()));
+    }
+
+    #[test]
+    fn cached_text_metrics_follow_document_edits() {
+        let mut buf = WriterDocumentBuffer::new("あ");
+        assert_metrics_match_text(&buf);
+
+        assert!(buf.insert("い"));
+        assert_metrics_match_text(&buf);
+        assert!(buf.backspace());
+        assert_metrics_match_text(&buf);
+        assert!(buf.undo());
+        assert_metrics_match_text(&buf);
+        assert!(buf.redo());
+        assert_metrics_match_text(&buf);
+
+        buf.set_text("か\nき", None, true);
+        assert_metrics_match_text(&buf);
+    }
+
+    #[test]
+    fn inserted_windows_line_endings_are_normalized() {
+        let mut buf = WriterDocumentBuffer::new("");
+        assert!(buf.insert("甲\r\n乙\r丙"));
+        assert_eq!(buf.text(), "甲\n乙\n丙");
+        assert_metrics_match_text(&buf);
+    }
 }
