@@ -1,6 +1,5 @@
 # Rust / Kobo standalone workspace
 /target/
-/pack_for_llm.py
 momoji/target/
 momoji/vendor/
 
