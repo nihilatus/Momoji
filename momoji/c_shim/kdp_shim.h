@@ -17,16 +17,6 @@ enum kdp_wfm_code {
 };
 
 /* =========================================================================
- * Linux evdev input / ioctl / poll FFI shim (evdev_shim.c)
- * ========================================================================= */
-int kdp_evdev_probe_caps(int fd, int *has_mt_touch, int *has_power_key, int *has_keyboard);
-int kdp_evdev_get_abs_range(int fd, int axis, int *out_min, int *out_max);
-int kdp_evdev_grab(int fd, int grab);
-int kdp_evdev_read_power_key_state(int fd);
-int kdp_evdev_stat_rdev(const char *path, unsigned int *out_major, unsigned int *out_minor);
-int kdp_evdev_poll_read(int fd, int timeout_ms, int *out_revents);
-
-/* =========================================================================
  * FBInk e-ink framebuffer display FFI shim (fbink_shim.c)
  * ========================================================================= */
 int  kdp_fb_init(int *out_w, int *out_h);
