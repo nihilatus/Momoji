@@ -16,6 +16,8 @@ extern "C" {
     fn kdp_fb_print_status(msg: *const std::os::raw::c_char) -> i32;
     fn kdp_fb_save_screen() -> i32;
     fn kdp_fb_restore_screen() -> i32;
+    fn kdp_fb_full_refresh() -> i32;
+    fn kdp_fb_soft_refresh() -> i32;
 }
 
 pub struct FbInk {
@@ -47,6 +49,11 @@ impl FbInk {
         wfm_code: i32,
         is_flashing: bool,
     ) -> Result<(), i32> {
+        let required_len = usize::from(w).checked_mul(usize::from(h)).ok_or(-1)?;
+        if data.len() < required_len {
+            return Err(-1);
+        }
+
         let rc = unsafe {
             kdp_fb_draw_gray(
                 data.as_ptr(),
@@ -58,12 +65,20 @@ impl FbInk {
                 if is_flashing { 1 } else { 0 },
             )
         };
-        if rc < 0 { Err(rc) } else { Ok(()) }
+        if rc < 0 {
+            Err(rc)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn clear(&self, gray: u8) -> Result<(), i32> {
         let rc = unsafe { kdp_fb_clear(gray) };
-        if rc < 0 { Err(rc) } else { Ok(()) }
+        if rc < 0 {
+            Err(rc)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn print_status(&self, msg: &str) {
@@ -76,12 +91,38 @@ impl FbInk {
 
     pub fn save_screen(&self) -> Result<(), i32> {
         let rc = unsafe { kdp_fb_save_screen() };
-        if rc < 0 { Err(rc) } else { Ok(()) }
+        if rc < 0 {
+            Err(rc)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn restore_screen(&self) -> Result<(), i32> {
         let rc = unsafe { kdp_fb_restore_screen() };
-        if rc < 0 { Err(rc) } else { Ok(()) }
+        if rc < 0 {
+            Err(rc)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn full_refresh(&self) -> Result<(), i32> {
+        let rc = unsafe { kdp_fb_full_refresh() };
+        if rc < 0 {
+            Err(rc)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn soft_refresh(&self) -> Result<(), i32> {
+        let rc = unsafe { kdp_fb_soft_refresh() };
+        if rc < 0 {
+            Err(rc)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -90,5 +131,20 @@ impl Drop for FbInk {
         unsafe {
             kdp_fb_close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FbInk;
+
+    #[test]
+    fn draw_gray_rejects_a_buffer_shorter_than_its_dimensions() {
+        let fb = FbInk {
+            width: 2,
+            height: 2,
+        };
+
+        assert_eq!(fb.draw_gray(&[0; 3], 2, 2, 0, 0, 2, false), Err(-1));
     }
 }
