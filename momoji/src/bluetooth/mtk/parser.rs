@@ -1,5 +1,5 @@
 use crate::ui::BtDeviceRow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const UUID_CLASSIC_HID: &str = "00001124-0000-1000-8000-00805f9b34fb";
 pub(super) const UUID_BLE_HOGP: &str = "00001812-0000-1000-8000-00805f9b34fb";
@@ -90,8 +90,8 @@ pub(crate) fn is_auth_failure(err: &str) -> bool {
         || lo.contains("key missing")
 }
 
-/// Finds a paired candidate for auto-reconnect: exact MAC match first, or a safe BLE RPA
-/// fallback by exact name ONLY among devices that are both `paired` and `is_hid`.
+/// Finds a paired candidate for auto-reconnect: exact MAC match first, or a unique exact-name
+/// fallback. Final connection success is still gated on a matching operational keyboard node.
 pub(crate) fn find_reconnect_candidate<'a>(
     devices: &'a [BtDeviceRow],
     mac: &str,
@@ -104,14 +104,30 @@ pub(crate) fn find_reconnect_candidate<'a>(
         return Some(dev);
     }
     if let Some(target_name) = fallback_name.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(dev) = devices
+        let mut candidates = devices
             .iter()
-            .find(|d| d.paired && d.is_hid && d.name.trim().eq_ignore_ascii_case(target_name))
-        {
-            return Some(dev);
+            .filter(|d| d.paired && d.name.trim().eq_ignore_ascii_case(target_name));
+        if let Some(candidate) = candidates.next() {
+            if candidates.next().is_none() {
+                return Some(candidate);
+            }
         }
     }
     None
+}
+
+pub(super) fn find_newly_paired_candidate<'a>(
+    devices: &'a [BtDeviceRow],
+    original_mac: &str,
+    pre_pair_paired: &HashSet<String>,
+) -> Option<&'a BtDeviceRow> {
+    let mut candidates = devices.iter().filter(|device| {
+        device.paired
+            && !device.mac.eq_ignore_ascii_case(original_mac)
+            && !pre_pair_paired.contains(&device.mac.to_ascii_uppercase())
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then_some(candidate)
 }
 
 pub(super) fn is_mac_like_name(name: &str, mac: &str) -> bool {
@@ -689,7 +705,7 @@ mod tests {
             },
             BtDeviceRow {
                 mac: "77:88:99:AA:BB:CC".into(),
-                name: "Momoji JIS KB".into(),
+                name: "Paired peripheral".into(),
                 paired: true,
                 connected: false,
                 is_hid: false,
@@ -702,7 +718,7 @@ mod tests {
                 is_hid: true,
             },
         ];
-        // Unpaired MAC must not match directly; RPA fallback must pick ONLY paired && is_hid
+        // Unpaired MAC must not match directly; RPA fallback must pick a unique paired name.
         let cand = find_reconnect_candidate(&devs, "11:22:33:44:55:66", Some("Momoji JIS KB"));
         assert_eq!(cand.map(|d| d.mac.as_str()), Some("DE:AD:BE:EF:00:01"));
         // Without fallback name, unpaired MAC yields None
@@ -710,5 +726,68 @@ mod tests {
         // Exact paired MAC always wins directly
         let exact = find_reconnect_candidate(&devs, "77:88:99:AA:BB:CC", Some("Other"));
         assert_eq!(exact.map(|d| d.mac.as_str()), Some("77:88:99:AA:BB:CC"));
+
+        let class_zero_ble = [BtDeviceRow {
+            mac: "AA:BB:CC:DD:EE:FF".into(),
+            name: "BLE Keyboard".into(),
+            paired: true,
+            connected: false,
+            is_hid: false,
+        }];
+        assert_eq!(
+            find_reconnect_candidate(&class_zero_ble, "11:22:33:44:55:66", Some("BLE Keyboard"))
+                .map(|device| device.mac.as_str()),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+
+        let duplicate_name = BtDeviceRow {
+            mac: "12:34:56:78:9A:BC".into(),
+            name: "Momoji JIS KB".into(),
+            paired: true,
+            connected: false,
+            is_hid: true,
+        };
+        let mut ambiguous = devs.clone();
+        ambiguous.push(duplicate_name);
+        assert!(
+            find_reconnect_candidate(&ambiguous, "11:22:33:44:55:66", Some("Momoji JIS KB"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn newly_paired_rpa_resolution_requires_one_candidate() {
+        let devices = vec![
+            BtDeviceRow {
+                mac: "11:22:33:44:55:66".into(),
+                name: "RPA".into(),
+                paired: true,
+                connected: false,
+                is_hid: true,
+            },
+            BtDeviceRow {
+                mac: "AA:BB:CC:DD:EE:FF".into(),
+                name: "Keyboard".into(),
+                paired: true,
+                connected: false,
+                is_hid: true,
+            },
+        ];
+        let before = HashSet::from(["11:22:33:44:55:66".to_string()]);
+        assert_eq!(
+            find_newly_paired_candidate(&devices, "11:22:33:44:55:66", &before)
+                .map(|device| device.mac.as_str()),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+
+        let mut ambiguous = devices.clone();
+        ambiguous.push(BtDeviceRow {
+            mac: "12:34:56:78:9A:BC".into(),
+            name: "Other".into(),
+            paired: true,
+            connected: false,
+            is_hid: true,
+        });
+        assert!(find_newly_paired_candidate(&ambiguous, "11:22:33:44:55:66", &before).is_none());
     }
 }

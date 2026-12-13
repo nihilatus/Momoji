@@ -1,6 +1,9 @@
 use super::dbus_cli::{dbus_call, dbus_call_cancellable, dbus_call_timeout};
 use super::diag::log_device_props;
-use super::parser::{is_timeout_err, parse_managed_objects, short_err, DeviceConnectInfo};
+use super::parser::{
+    find_newly_paired_candidate, is_timeout_err, parse_managed_objects, short_err,
+    DeviceConnectInfo,
+};
 use super::{
     MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
 };
@@ -113,14 +116,8 @@ impl MtkBluedroidBackend {
             .collect();
         eprintln!("[bt-mtk] post-pair managed: [{}]", summary.join(", "));
 
-        managed
-            .iter()
-            .find(|d| {
-                d.paired
-                    && !d.mac.eq_ignore_ascii_case(original_mac)
-                    && !pre_pair_paired.contains(&d.mac.to_ascii_uppercase())
-            })
-            .map(|d| d.mac.clone())
+        find_newly_paired_candidate(&managed, original_mac, pre_pair_paired)
+            .map(|device| device.mac.clone())
     }
 
     /// Fast path for BLE HOGP (0x1812) devices that are not yet bonded:
@@ -177,8 +174,7 @@ impl MtkBluedroidBackend {
                 is_timeout_err(e)
             }
         };
-        let direct_ok = self.wait_device_bool(dev_path, "Connected", Duration::from_secs(5))
-            || has_evdev_keyboard();
+        let direct_ok = self.wait_device_bool(dev_path, "Connected", Duration::from_secs(5));
         if direct_ok {
             return Ok(true);
         }

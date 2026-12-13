@@ -1,8 +1,13 @@
 use std::fs;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub(crate) struct EvdevKeyboardNode {
+    pub(crate) name: String,
+    pub(crate) uniq: Option<String>,
+    pub(crate) phys: Option<String>,
+    pub(crate) sysfs_path: PathBuf,
+}
 
 pub(crate) fn sysfs_key_cap_has_keyboard(cap: &str) -> bool {
     // KEY_Q (16), KEY_ENTER (28), KEY_A (30)
@@ -74,9 +79,14 @@ fn sysfs_bitmap_has_bits(cap: &str, required_bits: &[usize]) -> bool {
 }
 
 pub(crate) fn has_evdev_keyboard() -> bool {
+    !evdev_keyboard_nodes().is_empty()
+}
+
+pub(crate) fn evdev_keyboard_nodes() -> Vec<EvdevKeyboardNode> {
+    let mut nodes = Vec::new();
     for idx in 3..24 {
-        let dev_path = format!("/dev/input/event{}", idx);
-        if !Path::new(&dev_path).exists() {
+        let event_path = PathBuf::from(format!("/dev/input/event{}", idx));
+        if !event_path.exists() {
             continue;
         }
         let base = format!("/sys/class/input/event{}", idx);
@@ -89,8 +99,151 @@ pub(crate) fn has_evdev_keyboard() -> bool {
         let ev_path = format!("{}/device/capabilities/ev", base);
         let ev_cap = fs::read_to_string(&ev_path).unwrap_or_default();
         let cap_path = format!("/sys/class/input/event{}/device/capabilities/key", idx);
-        if let Ok(cap) = fs::read_to_string(&cap_path) {
-            if input_caps_have_keyboard(&ev_cap, &cap) {
+        let Ok(key_cap) = fs::read_to_string(&cap_path) else {
+            continue;
+        };
+        if !input_caps_have_keyboard(&ev_cap, &key_cap) {
+            continue;
+        }
+        let device_path = format!("{}/device", base);
+        let sysfs_path = fs::canonicalize(&base).unwrap_or_else(|_| PathBuf::from(&base));
+        nodes.push(EvdevKeyboardNode {
+            name: read_sysfs_attribute(&format!("{}/name", device_path)).unwrap_or_default(),
+            uniq: read_sysfs_attribute(&format!("{}/uniq", device_path)),
+            phys: read_sysfs_attribute(&format!("{}/phys", device_path)),
+            sysfs_path,
+        });
+    }
+    nodes
+}
+
+pub(crate) fn has_keyboard_for_device(
+    target_mac: &str,
+    connected_devices: &[(String, String)],
+    nodes: &[EvdevKeyboardNode],
+) -> bool {
+    let Some(target_address) = parse_mac(target_mac) else {
+        return false;
+    };
+    let mut targets = connected_devices
+        .iter()
+        .filter(|(mac, _)| parse_mac(mac).is_some_and(|address| address == target_address));
+    let Some((_, target_name)) = targets.next() else {
+        return false;
+    };
+    if targets.next().is_some() {
+        return false;
+    }
+
+    if nodes.iter().any(|node| node_has_mac(node, target_address)) {
+        return true;
+    }
+
+    let target_name = target_name.trim();
+    if target_name.is_empty()
+        || connected_devices
+            .iter()
+            .filter(|(_, name)| name.trim() == target_name)
+            .count()
+            != 1
+    {
+        return false;
+    }
+
+    let mut matching_nodes = nodes.iter().filter(|node| node.name.trim() == target_name);
+    let Some(node) = matching_nodes.next() else {
+        return false;
+    };
+    matching_nodes.next().is_none() && !node_has_any_mac(node)
+}
+
+fn read_sysfs_attribute(path: &str) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_mac(value: &str) -> Option<[u8; 6]> {
+    let mut nibbles = Vec::with_capacity(12);
+    for byte in value.bytes() {
+        if let Some(value) = hex_nibble(byte) {
+            nibbles.push(value);
+        } else if !matches!(byte, b':' | b'-' | b'_') {
+            return None;
+        }
+    }
+    if nibbles.len() != 12 {
+        return None;
+    }
+    Some(std::array::from_fn(|index| {
+        (nibbles[index * 2] << 4) | nibbles[index * 2 + 1]
+    }))
+}
+
+fn node_has_mac(node: &EvdevKeyboardNode, target: [u8; 6]) -> bool {
+    node_identity_fields(node).any(|field| identity_contains_mac(field, Some(target)))
+}
+
+fn node_has_any_mac(node: &EvdevKeyboardNode) -> bool {
+    node_identity_fields(node).any(|field| identity_contains_mac(field, None))
+}
+
+fn node_identity_fields(node: &EvdevKeyboardNode) -> impl Iterator<Item = &str> {
+    node.uniq
+        .as_deref()
+        .into_iter()
+        .chain(node.phys.as_deref())
+        .chain(std::iter::once(
+            node.sysfs_path.to_str().unwrap_or_default(),
+        ))
+}
+
+fn identity_contains_mac(identity: &str, expected: Option<[u8; 6]>) -> bool {
+    let bytes = identity.as_bytes();
+    for start in 0..bytes.len() {
+        if start > 0 && hex_nibble(bytes[start - 1]).is_some() {
+            continue;
+        }
+        for separator in [None, Some(b':'), Some(b'-'), Some(b'_')] {
+            let mut cursor = start;
+            let mut address = [0; 6];
+            let mut valid = true;
+            for index in 0..address.len() {
+                let Some(high) = bytes.get(cursor).and_then(|byte| hex_nibble(*byte)) else {
+                    valid = false;
+                    break;
+                };
+                let Some(low) = bytes.get(cursor + 1).and_then(|byte| hex_nibble(*byte)) else {
+                    valid = false;
+                    break;
+                };
+                address[index] = (high << 4) | low;
+                cursor += 2;
+                if index < address.len() - 1 {
+                    match separator {
+                        Some(separator) if bytes.get(cursor) == Some(&separator) => cursor += 1,
+                        Some(_) => {
+                            valid = false;
+                            break;
+                        }
+                        None if bytes
+                            .get(cursor)
+                            .is_some_and(|byte| matches!(byte, b':' | b'-' | b'_')) =>
+                        {
+                            valid = false;
+                            break;
+                        }
+                        None => {}
+                    }
+                }
+            }
+            if valid
+                && bytes
+                    .get(cursor)
+                    .is_none_or(|byte| hex_nibble(*byte).is_none())
+                && expected.is_none_or(|expected| expected == address)
+            {
                 return true;
             }
         }
@@ -98,21 +251,12 @@ pub(crate) fn has_evdev_keyboard() -> bool {
     false
 }
 
-pub(crate) fn wait_evdev_keyboard(total: Duration, cancel: Option<&AtomicBool>) -> bool {
-    let step = Duration::from_millis(300);
-    let mut waited = Duration::ZERO;
-    loop {
-        if has_evdev_keyboard() {
-            return true;
-        }
-        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-            return false;
-        }
-        if waited >= total {
-            return false;
-        }
-        thread::sleep(step);
-        waited += step;
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -142,7 +286,29 @@ pub(crate) fn log_input_devices(tag: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{input_caps_have_keyboard, sysfs_key_cap_has_keyboard};
+    use super::{
+        has_keyboard_for_device, input_caps_have_keyboard, sysfs_key_cap_has_keyboard,
+        EvdevKeyboardNode,
+    };
+    use std::path::PathBuf;
+
+    fn keyboard_node(name: &str, uniq: Option<&str>) -> EvdevKeyboardNode {
+        EvdevKeyboardNode {
+            name: name.to_string(),
+            uniq: uniq.map(str::to_string),
+            phys: None,
+            sysfs_path: PathBuf::from(
+                "/sys/devices/virtual/misc/uhid/0005:1D6B:0101.0001/input/input3/event3",
+            ),
+        }
+    }
+
+    fn connected_devices(devices: &[(&str, &str)]) -> Vec<(String, String)> {
+        devices
+            .iter()
+            .map(|(mac, name)| (mac.to_string(), name.to_string()))
+            .collect()
+    }
 
     fn sysfs_bitmap_with_bits(bits: &[usize]) -> String {
         let last_word = bits.iter().copied().max().unwrap_or(0) / 32;
@@ -201,5 +367,105 @@ mod tests {
     #[test]
     fn checks_bits_at_their_bitmap_positions() {
         assert!(!sysfs_key_cap_has_keyboard("50010000 00000000"));
+    }
+
+    #[test]
+    fn unrelated_keyboard_does_not_confirm_direct_ble_target() {
+        let connected = connected_devices(&[("AA:AA:AA:AA:AA:AA", "Keyboard A")]);
+        let nodes = [keyboard_node("Keyboard A", None)];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn connected_non_keyboard_peripheral_is_not_operational_keyboard() {
+        let connected = connected_devices(&[
+            ("AA:AA:AA:AA:AA:AA", "Keyboard A"),
+            ("BB:BB:BB:BB:BB:BB", "Mouse B"),
+        ]);
+        let nodes = [keyboard_node("Keyboard A", None)];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn matching_unique_keyboard_name_confirms_target() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node("Keyboard B", None)];
+        assert!(has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn target_without_input_node_fails_while_another_keyboard_is_active() {
+        let connected = connected_devices(&[
+            ("AA:AA:AA:AA:AA:AA", "Keyboard A"),
+            ("BB:BB:BB:BB:BB:BB", "Keyboard B"),
+        ]);
+        let nodes = [keyboard_node("Keyboard A", None)];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn duplicate_names_fail_closed_without_mac_identity() {
+        let connected = connected_devices(&[
+            ("AA:AA:AA:AA:AA:AA", "Twin Keyboard"),
+            ("BB:BB:BB:BB:BB:BB", "Twin Keyboard"),
+        ]);
+        let nodes = [keyboard_node("Twin Keyboard", None)];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn explicit_sysfs_mac_identity_resolves_duplicate_names() {
+        let connected = connected_devices(&[
+            ("AA:AA:AA:AA:AA:AA", "Twin Keyboard"),
+            ("BB:BB:BB:BB:BB:BB", "Twin Keyboard"),
+        ]);
+        let nodes = [keyboard_node("Twin Keyboard", Some("bb:bb:bb:bb:bb:bb"))];
+        assert!(has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn conflicting_sysfs_mac_blocks_name_fallback() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node("Keyboard B", Some("AA:AA:AA:AA:AA:AA"))];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn auto_reconnect_is_not_suppressed_by_an_unrelated_peripheral() {
+        let connected = connected_devices(&[("AA:AA:AA:AA:AA:AA", "Mouse A")]);
+        let nodes = [keyboard_node("Keyboard A", None)];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
     }
 }
