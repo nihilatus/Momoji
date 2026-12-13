@@ -4,7 +4,8 @@
 
 MOMOJI_DIR="/mnt/onboard/.adds/momoji"
 APP_BIN="$MOMOJI_DIR/momoji"
-LOG_FILE="$MOMOJI_DIR/momoji.log"
+LOG_FILE="/tmp/momoji.log"
+PERSIST_LOG_FILE="$MOMOJI_DIR/momoji.log"
 PID_FILE="/tmp/momoji.pid"
 
 RESTORED=0
@@ -33,6 +34,13 @@ restore_native() {
         return
     fi
     RESTORED=1
+    if [ -f "$LOG_FILE" ]; then
+        tail -n 500 "$LOG_FILE" > "$LOG_FILE.restore" 2>/dev/null
+        if [ -f "$LOG_FILE.restore" ]; then
+            cat "$LOG_FILE.restore" > "$PERSIST_LOG_FILE" 2>/dev/null
+            rm -f "$LOG_FILE.restore"
+        fi
+    fi
     rm -f "$PID_FILE"
     sync 2>/dev/null
     # 先恢復 Nickel 並等 1 秒讓其重新回應，再恢復 sickel 避免誤判超時重啟

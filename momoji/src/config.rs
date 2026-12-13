@@ -1,6 +1,4 @@
-use crate::ime::{
-    PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
-};
+use crate::ime::{PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -165,7 +163,7 @@ pub fn font_weight_jp_label(level: i8) -> String {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub orientation: ScreenOrientation,
     pub direction: WritingDirection,
@@ -257,7 +255,9 @@ impl AppConfig {
                     }
                 }
                 "japanese_mode" => self.japanese_mode = parse_bool(v, true),
-                "keyboard_layout" => self.keyboard_layout = PhysicalKeyboardLayout::from_conf_str(v),
+                "keyboard_layout" => {
+                    self.keyboard_layout = PhysicalKeyboardLayout::from_conf_str(v)
+                }
                 "space_width_mode" => self.space_width_mode = SpaceWidthMode::from_conf_str(v),
                 "vertical_arrow_mode" => {
                     self.vertical_arrow_mode = VerticalImeArrowMode::from_conf_str(v)
@@ -277,8 +277,14 @@ impl AppConfig {
         s.push_str(&format!("orientation={}\n", self.orientation.degrees()));
         s.push_str(&format!("direction={}\n", self.direction.as_conf_str()));
         s.push_str(&format!("font_family={}\n", self.font_family.as_conf_str()));
-        s.push_str(&format!("font_size_px={}\n", clamp_font_size(self.font_size_px)));
-        s.push_str(&format!("font_weight={}\n", clamp_font_weight(self.font_weight)));
+        s.push_str(&format!(
+            "font_size_px={}\n",
+            clamp_font_size(self.font_size_px)
+        ));
+        s.push_str(&format!(
+            "font_weight={}\n",
+            clamp_font_weight(self.font_weight)
+        ));
         if let Some(b) = self.brightness {
             s.push_str(&format!("brightness={}\n", b.min(100)));
         }
@@ -313,16 +319,16 @@ impl AppConfig {
     }
 
     pub fn save_file(&self, path: &Path) -> std::io::Result<()> {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-
         let mut tmp = path.as_os_str().to_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
         let result = (|| -> io::Result<()> {
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(parent)?;
+
             let mut file = File::create(&tmp)?;
             file.write_all(self.to_conf_string().as_bytes())?;
             file.sync_all()?;
@@ -331,8 +337,17 @@ impl AppConfig {
             Ok(())
         })();
 
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
+        if let Err(ref err) = result {
+            eprintln!("[config] Failed to save {}: {}", path.display(), err);
+            if let Err(cleanup_err) = fs::remove_file(&tmp) {
+                if cleanup_err.kind() != io::ErrorKind::NotFound {
+                    eprintln!(
+                        "[config] Failed to remove temporary file {}: {}",
+                        tmp.display(),
+                        cleanup_err
+                    );
+                }
+            }
         }
         result
     }

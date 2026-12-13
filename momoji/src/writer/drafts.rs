@@ -110,7 +110,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// .bak バックアップを原子的に更新する（失敗してもメイン保存自体は止めない）
-fn write_backup_best_effort(target: &Path, backup: &Path) {
+fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
     let backup_tmp = append_suffix(backup, ".tmp");
     let res = (|| -> io::Result<()> {
         let bytes = fs::read(target)?;
@@ -120,19 +120,31 @@ fn write_backup_best_effort(target: &Path, backup: &Path) {
             f.sync_all()?;
         }
         fs::rename(&backup_tmp, backup)?;
+        if let Some(parent) = backup.parent() {
+            sync_dir(parent)?;
+        }
         Ok(())
     })();
 
-    if res.is_err() {
+    if let Err(err) = res {
+        eprintln!(
+            "[draft] Failed to update backup {}: {}",
+            backup.display(),
+            err
+        );
         let _ = fs::remove_file(&backup_tmp);
+        false
+    } else {
+        true
     }
 }
 
 /// Local manuscript draft storage under `/mnt/onboard/.adds/momoji/drafts/`.
-/// Uses atomic `.tmp` + `sync_all` + rename + parent directory sync and rolling `.bak` backups.
+/// Uses atomic replacement and creates at most one backup per draft per repository session.
 pub struct DraftRepository {
     drafts_dir: PathBuf,
     cached_summaries: Vec<DraftSummary>,
+    backed_up_this_session: BTreeSet<String>,
 }
 
 impl DraftRepository {
@@ -142,6 +154,7 @@ impl DraftRepository {
         let mut repo = Self {
             drafts_dir: dir,
             cached_summaries: Vec::new(),
+            backed_up_this_session: BTreeSet::new(),
         };
         repo.refresh_index();
         repo
@@ -192,7 +205,10 @@ impl DraftRepository {
         self.cached_summaries = list;
     }
 
-    pub fn load_or_create_initial(&mut self, preferred_id: Option<&str>) -> io::Result<DraftRecord> {
+    pub fn load_or_create_initial(
+        &mut self,
+        preferred_id: Option<&str>,
+    ) -> io::Result<DraftRecord> {
         if let Some(id) = preferred_id {
             if let Some(rec) = self.load_draft(id) {
                 return Ok(rec);
@@ -251,7 +267,7 @@ impl DraftRepository {
     /// 原子保存:
     /// 1. `.tmp` へ書き込む
     /// 2. `sync_all()` で暫定ファイルの内容をストレージへ同期する
-    /// 3. 既存ファイルがあれば `.bak` を原子更新する
+    /// 3. セッション中の初回更新時のみ既存ファイルから `.bak` を原子更新する
     /// 4. `rename` で正式ファイルを置き換える
     /// 5. 親ディレクトリを同期し、すべて成功してからキャッシュを更新して `Ok` を返す
     pub fn save_draft(&mut self, id: &str, content: &str) -> io::Result<DraftSummary> {
@@ -394,7 +410,10 @@ impl DraftRepository {
             RecoveryKind::TempFile => {
                 if target.is_file() && fs::read_to_string(&target).is_ok() {
                     let backup = self.drafts_dir.join(format!("{}.bak", candidate.draft_id));
-                    write_backup_best_effort(&target, &backup);
+                    if write_backup_best_effort(&target, &backup) {
+                        self.backed_up_this_session
+                            .insert(candidate.draft_id.clone());
+                    }
                 }
                 {
                     let f = OpenOptions::new()
@@ -436,6 +455,10 @@ impl DraftRepository {
         let target = self.drafts_dir.join(id);
         let tmp = self.drafts_dir.join(format!("{}.tmp", id));
 
+        if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
+            return Ok(self.update_cached_summary(id, content, &target));
+        }
+
         // 1. .tmp へ書き込み、2. sync_all() で内容をストレージへ同期
         let write_res = (|| -> io::Result<()> {
             let mut f = File::create(&tmp)?;
@@ -449,9 +472,11 @@ impl DraftRepository {
             return Err(e);
         }
 
-        if create_backup && target.is_file() {
+        if create_backup && target.is_file() && !self.backed_up_this_session.contains(id) {
             let backup = self.drafts_dir.join(format!("{}.bak", id));
-            write_backup_best_effort(&target, &backup);
+            if write_backup_best_effort(&target, &backup) {
+                self.backed_up_this_session.insert(id.to_string());
+            }
         }
 
         // 3. rename で正式ファイルを原子置換
@@ -501,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn save_draft_persists_and_rotates_backup() {
+    fn save_draft_persists_and_creates_one_backup_per_session() {
         let dir = temp_test_dir("save");
         let mut repo = DraftRepository::open(&dir);
 
@@ -520,8 +545,29 @@ mod tests {
             fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
             "第一版"
         );
+        repo.save_draft("note.txt", "第三版").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
+            "第一版"
+        );
         assert!(repo.scan_recovery_candidates().is_empty());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_unchanged_content_does_not_rewrite_the_draft() {
+        let dir = temp_test_dir("unchanged");
+        let mut repo = DraftRepository::open(&dir);
+        repo.save_draft("note.txt", "同じ内容").unwrap();
+        let target = dir.join("note.txt");
+        let modified = fs::metadata(&target).unwrap().modified().unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        repo.save_draft("note.txt", "同じ内容").unwrap();
+
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+        assert!(!dir.join("note.txt.bak").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
