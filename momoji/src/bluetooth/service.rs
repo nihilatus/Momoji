@@ -1,3 +1,4 @@
+use super::evdev_probe::evdev_keyboard_nodes;
 use super::reconnect::{ReconnectState, RetrySchedule};
 use super::{
     AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingSink,
@@ -73,7 +74,11 @@ impl BtWorker {
         if !self.scanning {
             self.scan_started = None;
         }
-        if let Some(device) = self.reconnect.adopt_connected_device(&snap.devices) {
+        let keyboard_nodes = evdev_keyboard_nodes();
+        if let Some(device) = self
+            .reconnect
+            .adopt_connected_device(&snap.devices, &keyboard_nodes)
+        {
             let _ = self.evt_tx.send(BtEvent::DeviceConnected {
                 mac: device.mac,
                 name: device.name,

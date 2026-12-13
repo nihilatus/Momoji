@@ -169,7 +169,10 @@ impl MtkBluedroidBackend {
                         d
                     })
                     .filter(|d| {
-                        d.paired || d.connected || d.is_hid || !is_mac_like_name(&d.name, &d.mac)
+                        d.paired
+                            || d.connected
+                            || d.is_hid_candidate
+                            || !is_mac_like_name(&d.name, &d.mac)
                     })
                     .collect();
                 disambiguate_duplicate_names(&mut devs);
