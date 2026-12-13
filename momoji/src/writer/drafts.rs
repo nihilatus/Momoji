@@ -1,10 +1,31 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_TITLE_CHARS: usize = 15;
+const BACKUP_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 3600);
+
+pub(crate) fn normalize_line_endings(s: &str) -> String {
+    if !s.contains('\r') {
+        return s.to_string();
+    }
+
+    let mut normalized = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            normalized.push('\n');
+        } else {
+            normalized.push(ch);
+        }
+    }
+    normalized
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSummary {
@@ -12,6 +33,7 @@ pub struct DraftSummary {
     pub file_name: String,
     pub title_preview: String,
     pub char_count: usize,
+    pub genko_cells: usize,
     pub last_modified_secs: u64,
 }
 
@@ -112,8 +134,30 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// .bak バックアップを原子的に更新する（失敗してもメイン保存自体は止めない）
 fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
     let backup_tmp = append_suffix(backup, ".tmp");
+    let bytes = match fs::read(target) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            eprintln!(
+                "[draft] Failed to read source for backup {}: {}",
+                target.display(),
+                err
+            );
+            return false;
+        }
+    };
+    if bytes.is_empty()
+        && fs::metadata(backup)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false)
+    {
+        eprintln!(
+            "[draft] Skipping empty backup update to preserve {}",
+            backup.display()
+        );
+        return false;
+    }
+
     let res = (|| -> io::Result<()> {
-        let bytes = fs::read(target)?;
         {
             let mut f = File::create(&backup_tmp)?;
             f.write_all(&bytes)?;
@@ -140,11 +184,11 @@ fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
 }
 
 /// Local manuscript draft storage under `/mnt/onboard/.adds/momoji/drafts/`.
-/// Uses atomic replacement and creates at most one backup per draft per repository session.
+/// Uses atomic replacement and periodically refreshes backups while the device is awake.
 pub struct DraftRepository {
     drafts_dir: PathBuf,
     cached_summaries: Vec<DraftSummary>,
-    backed_up_this_session: BTreeSet<String>,
+    last_backup_at: BTreeMap<String, Instant>,
 }
 
 impl DraftRepository {
@@ -154,7 +198,7 @@ impl DraftRepository {
         let mut repo = Self {
             drafts_dir: dir,
             cached_summaries: Vec::new(),
-            backed_up_this_session: BTreeSet::new(),
+            last_backup_at: BTreeMap::new(),
         };
         repo.refresh_index();
         repo
@@ -178,9 +222,10 @@ impl DraftRepository {
                 if !is_draft_file_name(name) {
                     continue;
                 }
-                let Ok(content) = fs::read_to_string(&path) else {
+                let Ok(raw_content) = fs::read_to_string(&path) else {
                     continue;
                 };
+                let content = normalize_line_endings(&raw_content);
                 let mtime = entry
                     .metadata()
                     .ok()
@@ -188,11 +233,13 @@ impl DraftRepository {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
+                let metrics = crate::writer::cjk_rules::measure_text(&content);
                 list.push(DraftSummary {
                     id: name.to_string(),
                     file_name: name.to_string(),
                     title_preview: extract_title_preview(name, &content),
-                    char_count: content.chars().count(),
+                    char_count: metrics.visible_grapheme_count,
+                    genko_cells: metrics.genko_cells,
                     last_modified_secs: mtime,
                 });
             }
@@ -227,14 +274,16 @@ impl DraftRepository {
         if !path.is_file() {
             return None;
         }
-        let content = fs::read_to_string(&path).ok()?;
+        let content = normalize_line_endings(&fs::read_to_string(&path).ok()?);
         let mtime = file_mtime_secs(&path);
+        let metrics = crate::writer::cjk_rules::measure_text(&content);
         Some(DraftRecord {
             summary: DraftSummary {
                 id: id.to_string(),
                 file_name: id.to_string(),
                 title_preview: extract_title_preview(id, &content),
-                char_count: content.chars().count(),
+                char_count: metrics.visible_grapheme_count,
+                genko_cells: metrics.genko_cells,
                 last_modified_secs: mtime,
             },
             content,
@@ -267,11 +316,15 @@ impl DraftRepository {
     /// 原子保存:
     /// 1. `.tmp` へ書き込む
     /// 2. `sync_all()` で暫定ファイルの内容をストレージへ同期する
-    /// 3. セッション中の初回更新時のみ既存ファイルから `.bak` を原子更新する
+    /// 3. 2時間以上経過していれば既存ファイルから `.bak` を原子更新する
     /// 4. `rename` で正式ファイルを置き換える
     /// 5. 親ディレクトリを同期し、すべて成功してからキャッシュを更新して `Ok` を返す
     pub fn save_draft(&mut self, id: &str, content: &str) -> io::Result<DraftSummary> {
         self.write_and_replace_target(id, content, true)
+    }
+
+    pub fn reset_backup_cycle(&mut self) {
+        self.last_backup_at.clear();
     }
 
     /// 起動時に復旧確認が必要な候補を走査する:
@@ -308,9 +361,10 @@ impl DraftRepository {
         // 1. 残留した .tmp 暫定ファイルを検査
         for id in tmp_ids {
             let tmp_path = self.drafts_dir.join(format!("{}.tmp", id));
-            let Ok(tmp_content) = fs::read_to_string(&tmp_path) else {
+            let Ok(raw_tmp_content) = fs::read_to_string(&tmp_path) else {
                 continue;
             };
+            let tmp_content = normalize_line_endings(&raw_tmp_content);
             let main_record = self.load_draft(&id);
             if let Some(ref main) = main_record {
                 if main.content == tmp_content {
@@ -321,11 +375,13 @@ impl DraftRepository {
             }
 
             let tmp_mtime = file_mtime_secs(&tmp_path);
+            let metrics = crate::writer::cjk_rules::measure_text(&tmp_content);
             let recovery_summary = DraftSummary {
                 id: id.clone(),
                 file_name: id.clone(),
                 title_preview: extract_title_preview(&id, &tmp_content),
-                char_count: tmp_content.chars().count(),
+                char_count: metrics.visible_grapheme_count,
+                genko_cells: metrics.genko_cells,
                 last_modified_secs: tmp_mtime,
             };
             let main_summary = main_record.map(|r| r.summary);
@@ -343,9 +399,10 @@ impl DraftRepository {
         // 空の正式ファイルは、ユーザーが意図的に原稿を空にした有効な保存状態として扱う。
         for id in bak_ids {
             let bak_path = self.drafts_dir.join(format!("{}.bak", id));
-            let Ok(bak_content) = fs::read_to_string(&bak_path) else {
+            let Ok(raw_bak_content) = fs::read_to_string(&bak_path) else {
                 continue;
             };
+            let bak_content = normalize_line_endings(&raw_bak_content);
             let main_path = self.drafts_dir.join(&id);
             let (main_broken, main_summary) = if !main_path.is_file() {
                 (true, None)
@@ -361,11 +418,13 @@ impl DraftRepository {
             }
 
             let bak_mtime = file_mtime_secs(&bak_path);
+            let metrics = crate::writer::cjk_rules::measure_text(&bak_content);
             let recovery_summary = DraftSummary {
                 id: id.clone(),
                 file_name: id.clone(),
                 title_preview: extract_title_preview(&id, &bak_content),
-                char_count: bak_content.chars().count(),
+                char_count: metrics.visible_grapheme_count,
+                genko_cells: metrics.genko_cells,
                 last_modified_secs: bak_mtime,
             };
 
@@ -391,7 +450,7 @@ impl DraftRepository {
     /// ユーザーの承認後に復旧を適用し、キャッシュを更新する
     pub fn apply_recovery(&mut self, candidate: &RecoveryCandidate) -> io::Result<DraftRecord> {
         fs::create_dir_all(&self.drafts_dir)?;
-        let content = fs::read_to_string(&candidate.recovery_path)?;
+        let content = normalize_line_endings(&fs::read_to_string(&candidate.recovery_path)?);
         let target = self.drafts_dir.join(&candidate.draft_id);
 
         match candidate.kind {
@@ -399,8 +458,8 @@ impl DraftRepository {
                 if target.is_file() && fs::read_to_string(&target).is_ok() {
                     let backup = self.drafts_dir.join(format!("{}.bak", candidate.draft_id));
                     if write_backup_best_effort(&target, &backup) {
-                        self.backed_up_this_session
-                            .insert(candidate.draft_id.clone());
+                        self.last_backup_at
+                            .insert(candidate.draft_id.clone(), Instant::now());
                     }
                 }
                 {
@@ -463,10 +522,16 @@ impl DraftRepository {
             return Err(e);
         }
 
-        if create_backup && target.is_file() && !self.backed_up_this_session.contains(id) {
+        let now = Instant::now();
+        let backup_due = self
+            .last_backup_at
+            .get(id)
+            .map(|previous| now.duration_since(*previous) >= BACKUP_REFRESH_INTERVAL)
+            .unwrap_or(true);
+        if create_backup && target.is_file() && backup_due {
             let backup = self.drafts_dir.join(format!("{}.bak", id));
             if write_backup_best_effort(&target, &backup) {
-                self.backed_up_this_session.insert(id.to_string());
+                self.last_backup_at.insert(id.to_string(), now);
             }
         }
 
@@ -488,11 +553,13 @@ impl DraftRepository {
 
     fn update_cached_summary(&mut self, id: &str, content: &str, target: &Path) -> DraftSummary {
         let mtime = file_mtime_secs(target);
+        let metrics = crate::writer::cjk_rules::measure_text(content);
         let summary = DraftSummary {
             id: id.to_string(),
             file_name: id.to_string(),
             title_preview: extract_title_preview(id, content),
-            char_count: content.chars().count(),
+            char_count: metrics.visible_grapheme_count,
+            genko_cells: metrics.genko_cells,
             last_modified_secs: mtime,
         };
 
@@ -548,6 +615,94 @@ mod tests {
         );
         assert!(repo.scan_recovery_candidates().is_empty());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resetting_backup_cycle_refreshes_backup_on_next_change() {
+        let dir = temp_test_dir("backup_cycle");
+        let mut repo = DraftRepository::open(&dir);
+        repo.save_draft("note.txt", "第一版").unwrap();
+        repo.save_draft("note.txt", "第二版").unwrap();
+        repo.reset_backup_cycle();
+        repo.save_draft("note.txt", "第三版").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
+            "第二版"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_refreshes_after_the_interval() {
+        let dir = temp_test_dir("backup_interval");
+        let mut repo = DraftRepository::open(&dir);
+        repo.save_draft("note.txt", "第一版").unwrap();
+        repo.save_draft("note.txt", "第二版").unwrap();
+        repo.last_backup_at.insert(
+            "note.txt".to_string(),
+            Instant::now() - BACKUP_REFRESH_INTERVAL,
+        );
+        repo.save_draft("note.txt", "第三版").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
+            "第二版"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_main_does_not_replace_nonempty_backup() {
+        let dir = temp_test_dir("preserve_backup");
+        fs::write(dir.join("note.txt"), "").unwrap();
+        fs::write(dir.join("note.txt.bak"), "有效備份").unwrap();
+        let mut repo = DraftRepository::open(&dir);
+
+        repo.save_draft("note.txt", "新原稿").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
+            "有效備份"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_and_recovering_normalizes_crlf_and_lone_cr() {
+        let dir = temp_test_dir("line_endings");
+        fs::write(dir.join("note.txt"), "甲\r\n乙\r丙").unwrap();
+        let mut repo = DraftRepository::open(&dir);
+
+        let loaded = repo.load_draft("note.txt").unwrap();
+        assert_eq!(loaded.content, "甲\n乙\n丙");
+        let expected = crate::writer::cjk_rules::measure_text(&loaded.content);
+        assert_eq!(loaded.summary.char_count, expected.visible_grapheme_count);
+        assert_eq!(loaded.summary.genko_cells, expected.genko_cells);
+
+        fs::write(dir.join("note.txt.tmp"), "丁\r\n戊\r己").unwrap();
+        let candidate = repo
+            .scan_recovery_candidates()
+            .into_iter()
+            .find(|candidate| candidate.kind == RecoveryKind::TempFile)
+            .unwrap();
+        let recovered = repo.apply_recovery(&candidate).unwrap();
+        assert_eq!(recovered.content, "丁\n戊\n己");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summary_counts_match_text_metrics() {
+        let dir = temp_test_dir("summary_metrics");
+        let content = "か\u{3099}🇯🇵\n2026";
+        let expected = crate::writer::cjk_rules::measure_text(content);
+        let mut repo = DraftRepository::open(&dir);
+
+        let summary = repo.save_draft("note.txt", content).unwrap();
+
+        assert_eq!(summary.char_count, expected.visible_grapheme_count);
+        assert_eq!(summary.genko_cells, expected.genko_cells);
         let _ = fs::remove_dir_all(&dir);
     }
 

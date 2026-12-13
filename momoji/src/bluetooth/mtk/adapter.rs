@@ -15,6 +15,14 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+struct WifiOffGuard;
+
+impl Drop for WifiOffGuard {
+    fn drop(&mut self) {
+        let _ = fs::write("/dev/wmtWifi", "0\n");
+    }
+}
+
 impl MtkBluedroidBackend {
     fn ask_mtk_power_on(&self) -> Result<(), String> {
         let _ = dbus_call("/", "com.kobo.bluetooth.BluedroidManager1.On", &[]);
@@ -208,6 +216,7 @@ impl MtkBluedroidBackend {
             let already_powered = self.query_powered();
             if !already_powered {
                 ensure_wmt_loaded(&mut self.status_text)?;
+                let _wifi_off_guard = WifiOffGuard;
                 self.ask_mtk_power_on()?;
                 if !self.powered_within(MTK_POWER_SETTLE) {
                     if self.is_cancelled() {
@@ -228,8 +237,6 @@ impl MtkBluedroidBackend {
                         return Err("Bluetooth を起動できません（Powered=false）".to_string());
                     }
                 }
-                // Ensure Wi-Fi function stays off for maximum battery life
-                let _ = fs::write("/dev/wmtWifi", "0\n");
             }
             self.was_activated = true;
             self.set_adapter_bool("Pairable", true);

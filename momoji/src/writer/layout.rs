@@ -8,9 +8,14 @@ use crate::writer::cjk_rules::{
 pub struct PlacedVerticalChar {
     pub col: usize,
     pub row: usize,
-    pub text: String,
     pub start_byte: usize,
     pub end_byte: usize,
+}
+
+impl PlacedVerticalChar {
+    pub fn as_str<'a>(&self, content: &'a str) -> &'a str {
+        &content[self.start_byte..self.end_byte]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -25,10 +30,15 @@ pub struct VerticalPlacement {
 pub struct PlacedHorizontalChar {
     pub line: usize,
     pub x: f32,
-    pub text: String,
     pub w: f32,
     pub start_byte: usize,
     pub end_byte: usize,
+}
+
+impl PlacedHorizontalChar {
+    pub fn as_str<'a>(&self, content: &'a str) -> &'a str {
+        &content[self.start_byte..self.end_byte]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -111,9 +121,11 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
 
     while i < len {
         let unit_end = next_word_unit_end(content, i);
-        if unit_end == i + 1 && content.as_bytes()[i] == b'\n' {
-            stop_cols[i] = col;
-            stop_rows[i] = row.min(safe_rows);
+        if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
+            for k in i..unit_end {
+                stop_cols[k] = col;
+                stop_rows[k] = row.min(safe_rows);
+            }
             col += 1;
             row = 0;
             i = unit_end;
@@ -121,14 +133,12 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
         }
 
         if is_breaking_space(content, i, unit_end) {
-            let cluster = content[i..unit_end].to_string();
             if row >= safe_rows {
                 stop_cols[i] = col;
                 stop_rows[i] = safe_rows;
                 placed.push(PlacedVerticalChar {
                     col,
                     row,
-                    text: cluster,
                     start_byte: i,
                     end_byte: unit_end,
                 });
@@ -138,7 +148,6 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                 placed.push(PlacedVerticalChar {
                     col,
                     row,
-                    text: cluster,
                     start_byte: i,
                     end_byte: unit_end,
                 });
@@ -159,7 +168,6 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                 placed.push(PlacedVerticalChar {
                     col,
                     row,
-                    text: cluster.to_string(),
                     start_byte: i,
                     end_byte: first_end,
                 });
@@ -177,7 +185,6 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                 placed.push(PlacedVerticalChar {
                     col,
                     row,
-                    text: cluster.to_string(),
                     start_byte: i,
                     end_byte: first_end,
                 });
@@ -213,7 +220,6 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
             placed.push(PlacedVerticalChar {
                 col,
                 row,
-                text: content[cs..ce].to_string(),
                 start_byte: cs,
                 end_byte: ce,
             });
@@ -254,9 +260,11 @@ where
 
     while i < len {
         let unit_end = next_word_unit_end(content, i);
-        if unit_end == i + 1 && content.as_bytes()[i] == b'\n' {
-            stop_lines[i] = line;
-            stop_x[i] = x;
+        if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
+            for k in i..unit_end {
+                stop_lines[k] = line;
+                stop_x[k] = x;
+            }
             line += 1;
             x = 0.0;
             i = unit_end;
@@ -271,7 +279,6 @@ where
             placed.push(PlacedHorizontalChar {
                 line,
                 x,
-                text: cluster.to_string(),
                 w,
                 start_byte: i,
                 end_byte: unit_end,
@@ -296,7 +303,6 @@ where
             placed.push(PlacedHorizontalChar {
                 line,
                 x,
-                text: cluster.to_string(),
                 w,
                 start_byte: i,
                 end_byte: first_end,
@@ -335,7 +341,6 @@ where
             placed.push(PlacedHorizontalChar {
                 line,
                 x,
-                text: content[cs..ce].to_string(),
                 w: cw,
                 start_byte: cs,
                 end_byte: ce,

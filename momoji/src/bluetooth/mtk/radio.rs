@@ -61,6 +61,7 @@ pub(super) fn ensure_wmt_loaded(status_text: &mut String) -> Result<(), String> 
     if is_wmt_ready() {
         Ok(())
     } else {
+        let _ = fs::write("/dev/wmtWifi", "0\n");
         Err("WMT ドライバ (/dev/stpbt) を起動できません".to_string())
     }
 }
