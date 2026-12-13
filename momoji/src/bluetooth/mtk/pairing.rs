@@ -194,11 +194,10 @@ impl MtkBluedroidBackend {
         Ok(false)
     }
 
-    /// Pairs the device if not yet bonded and waits for post-pair `ServicesResolved`.
+    /// Pairs the device if not yet bonded. MTK Bluedroid never reliably exposes ServicesResolved.
     /// Returns `Ok(true)` if a new bond was just created.
     pub(super) fn ensure_paired(&mut self, mac: &str, dev_path: &str) -> Result<bool, String> {
         let mut just_paired = false;
-        let mut pair_was_fast = false;
         if !self.get_device_bool(dev_path, "Paired") {
             self.status_text = format!("ペアリング中 ({})...", mac);
             let pair_t0 = Instant::now();
@@ -241,7 +240,6 @@ impl MtkBluedroidBackend {
                 return Err(format!("ペアリング失敗: {}", short_err(&reason)));
             }
             let elapsed = pair_t0.elapsed();
-            pair_was_fast = elapsed < Duration::from_secs(2);
             eprintln!(
                 "[bt-mtk] Pair({}) OK (elapsed={:.2}s)",
                 mac,
@@ -251,17 +249,9 @@ impl MtkBluedroidBackend {
         }
 
         if just_paired {
-            // MTK Pair() may return asynchronously before user confirms on phone.
-            // Keep any passkey confirmation banner visible while waiting so the user can read it.
-            let wait_secs = if pair_was_fast { 8 } else { 4 };
-            self.status_text = format!("スマホ側でペア確認待機中 ({}秒)...", wait_secs);
-            let resolved =
-                self.wait_device_bool(dev_path, "ServicesResolved", Duration::from_secs(wait_secs));
+            // MTK Bluedroid leaves ServicesResolved=false on working HID keyboards.
+            // Paired=true and evdev readiness are the only pairing/connection completion signals.
             self.clear_pairing_prompt();
-            eprintln!(
-                "[bt-mtk] Post-pair ServicesResolved={} (waited up to {}s)",
-                resolved, wait_secs
-            );
             let _ = log_device_props("post-pair", dev_path);
             if self.is_cancelled() {
                 self.status_text = "接続を中止しました".to_string();

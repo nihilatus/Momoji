@@ -17,7 +17,27 @@ pub(crate) fn sysfs_key_cap_has_keyboard(cap: &str) -> bool {
 }
 
 pub(crate) fn has_evdev_keyboard() -> bool {
-    for idx in 0..24 {
+    for idx in 3..24 {
+        let dev_path = format!("/dev/input/event{}", idx);
+        if !Path::new(&dev_path).exists() {
+            continue;
+        }
+        let base = format!("/sys/class/input/event{}", idx);
+        let uhid = fs::read_link(&base)
+            .map(|p| p.to_string_lossy().contains("uhid"))
+            .unwrap_or(false);
+        if !uhid {
+            continue;
+        }
+        let ev_path = format!("{}/device/capabilities/ev", base);
+        let ev_cap = fs::read_to_string(&ev_path).unwrap_or_default();
+        if let Some(last) = ev_cap.split_whitespace().last() {
+            if let Ok(mask) = u64::from_str_radix(last, 16) {
+                if (mask & (1 << 1)) != 0 {
+                    return true;
+                }
+            }
+        }
         let cap_path = format!("/sys/class/input/event{}/device/capabilities/key", idx);
         if let Ok(cap) = fs::read_to_string(&cap_path) {
             if sysfs_key_cap_has_keyboard(&cap) {
@@ -59,8 +79,8 @@ pub(crate) fn log_input_devices(tag: &str) {
         let uhid = fs::read_link(&base)
             .map(|p| p.to_string_lossy().contains("uhid"))
             .unwrap_or(false);
-        let key_cap = fs::read_to_string(format!("{}/device/capabilities/key", base))
-            .unwrap_or_default();
+        let key_cap =
+            fs::read_to_string(format!("{}/device/capabilities/key", base)).unwrap_or_default();
         let is_kbd = sysfs_key_cap_has_keyboard(&key_cap);
         items.push(format!(
             "event{}({},uhid={},kbd={})",
