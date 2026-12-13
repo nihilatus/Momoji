@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 pub(super) const MTK_DBUS_DEST: &str = "com.kobo.mtk.bluedroid";
 pub(super) const ADAPTER_PATH: &str = "/org/bluez/hci0";
 const NAME_OWNER_TIMEOUT_MS: u32 = 3_000;
+const DEFAULT_REPLY_TIMEOUT_MS: u32 = 3_000;
 
 pub(super) fn dbus_call(
     object_path: &str,
     method: &str,
     extra_args: &[&str],
 ) -> Result<String, String> {
-    dbus_call_timeout(object_path, method, extra_args, None)
+    dbus_call_timeout(object_path, method, extra_args, Some(DEFAULT_REPLY_TIMEOUT_MS))
 }
 
 pub(super) fn dbus_call_timeout(
@@ -22,28 +23,13 @@ pub(super) fn dbus_call_timeout(
     extra_args: &[&str],
     timeout_ms: Option<u32>,
 ) -> Result<String, String> {
-    let mut cmd = Command::new("dbus-send");
-    cmd.arg("--system").arg("--print-reply");
-    if let Some(ms) = timeout_ms {
-        cmd.arg(format!("--reply-timeout={}", ms));
-    }
-    cmd.arg(format!("--dest={}", MTK_DBUS_DEST))
-        .arg(object_path)
-        .arg(method);
-    cmd.args(extra_args);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("dbus-send 実行失敗: {}", e))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err(if err.is_empty() {
-            format!("D-Bus error ({:?})", output.status.code())
-        } else {
-            err
-        })
-    }
+    dbus_call_cancellable(
+        object_path,
+        method,
+        extra_args,
+        timeout_ms.unwrap_or(DEFAULT_REPLY_TIMEOUT_MS),
+        None,
+    )
 }
 
 /// Spawns `dbus-send` for slow calls (`Pair`/`Connect`) with a hard wall-clock deadline,
