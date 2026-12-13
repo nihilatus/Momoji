@@ -1,6 +1,6 @@
 # Kobo Clara BW Hardware & OS Ground-Truth Spec
 
-> **Status:** Verified on physical device (2026-12-13, including live connected BLE HID keyboard dump)  
+> **Status:** Verified on physical device (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix)  
 > **Rule for AI Agents:** Treat this file as read-only empirical ground truth. Do not override these paths, D-Bus behaviors, or kernel limitations with generic Linux/BlueZ assumptions.
 
 ---
@@ -107,11 +107,28 @@ RSSI:             -50
 
 - **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON)
 - **Frontlight & Warmth (direct sysfs control, independent of `nickel`):**
-  - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — verified master frontlight level and preferred brightness control.
-  - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — LED channel A control, not the master brightness axis.
-  - `/sys/class/backlight/lm3630a_ledb/brightness` (`0..255`) — LED channel B control, not the master brightness axis.
+  - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — verified master frontlight level (matches native UI `0..100%` slider) and master off gate (`0` turns off frontlight).
+  - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — **cool/white LED channel** (active alone at native warmth `0`; observed native max `251` at 100% brightness).
+  - `/sys/class/backlight/lm3630a_ledb/brightness` (`0..255`) — **warm/amber LED channel** (active alone at native warmth `10`; observed native max `254` at 100% brightness).
   - Ignore `/sys/class/backlight/mxc_msp430.0/brightness` and `leds/lcd-backlight`; they stay at `0` on this board.
-  - **Warmth control is unresolved:** no `color` attribute path, range, or inversion semantics have been physically verified. The LED channel controls are not warmth substitutes. Momoji therefore does not automatically detect a warmth axis; a validated `MOMOJI_WARMTH_PATH` override is required until hardware validation establishes the correct control.
+  - **Verified Warmth Architecture (no single `color` sysfs node):** Warmth is controlled by dual-channel mixing of `lm3630a_leda` (cool white) and `lm3630a_ledb` (warm amber), not a standalone `color` attribute.
+  - **Mandatory Current Safety Guardrail (NEVER drive both channels to `255`):** LM3630A uses an **exponential current curve** ($k pprox 36.0$ steps per $e$-fold, ~25 steps per halving). Native `nickel` keeps total LED current constant across warmth steps: at 100% brightness and 50/50 warmth (step 5/10), native writes `leda = 226`, `ledb = 228` (~25 steps below single-channel max). Setting both `leda = 255` and `ledb = 255` simultaneously produces ~2.15× the native 100% total current budget and must be forbidden.
+  - **Empirical Mixing Formula (matches native within ~1–2 steps):** Given pure-white baseline `A0` and pure-warm baseline `B0` for a target brightness level, and normalized warmth `t` in `[0.0, 1.0]` (`0.0` = coolest white, `1.0` = warmest amber):
+    - `leda = 0` if `t == 1.0`, else `round(A0 + 36.0 * ln(1.0 - t))` (clamped to `0..A0`)
+    - `ledb = 0` if `t == 0.0`, else `round(B0 + 36.0 * ln(t))` (clamped to `0..B0`)
+  - **Empirical Native Reference Matrix (`lm3630a_led` vs. `leda` / `ledb` across native warmth steps `0..10`):**
+
+    | `lm3630a_led` (%) | Warmth `0` (White) | Warmth `1` | Warmth `3` | Warmth `5` (50/50) | Warmth `7` | Warmth `10` (Amber) |
+    | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+    | **10%** | `130` / `0` | `126` / `47` | `117` / `90` | `106` / `108` | `87` / `119` | `0` / `131` |
+    | **30%** | `178` / `0` | `175` / `106` | `170` / `143` | `159` / `160` | `142` / `172` | `0` / `180` |
+    | **50%** | `202` / `0` | `198` / `128` | `189` / `165` | `177` / `179` | `164` / `192` | `0` / `205` |
+    | **70%** | `221` / `0` | `218` / `146` | `209` / `180` | `196`* / `198` | `177` / `211` | `0` / `224` |
+    | **100%** | `251` / `0` | `247` / `173` | `238` / `210` | `226` / `228` | `208` / `241` | `0` / `254` |
+
+    *\*Note: `70%` warmth `5` `leda` was corrected from manual transcription typo `796` to `196` (`221 - 25 = 196`), consistent with the `-25` step delta observed across brightness levels.*
+  - **Power-Off Register Retention Quirk:** Setting `lm3630a_led = 0` turns off the frontlight, but `lm3630a_leda` / `lm3630a_ledb` can retain prior non-zero values until warmth is changed (observed: `led=0, leda=0, ledb=254`). When turning off the frontlight in `momoji`, write `0` to all three nodes (`lm3630a_led`, `lm3630a_leda`, `lm3630a_ledb`) to avoid stale channel flash.
+  - **Direct-Write Ordering (Pending On-Device Confirmation):** Because the matrix above was captured via native `nickel` UI adjustments, verify on-device whether writing `lm3630a_led` overwrites `leda`/`ledb` in the kernel driver and whether writing `leda`/`ledb` alone lights the panel when `lm3630a_led == 0` before finalizing direct warmth write order in `momoji`.
 - **Battery & AC Supply:**
   - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`)
   - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`)
