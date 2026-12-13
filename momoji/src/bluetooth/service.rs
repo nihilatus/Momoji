@@ -1,4 +1,4 @@
-use super::reconnect::ReconnectState;
+use super::reconnect::{ReconnectState, RetrySchedule};
 use super::{
     AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingSink,
 };
@@ -12,9 +12,6 @@ use std::time::{Duration, Instant};
 const SCAN_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Discovery is stopped automatically after this long to save battery.
 const SCAN_MAX_DURATION: Duration = Duration::from_secs(60);
-/// Brief wait after wake when evdev is absent so the keyboard can self-reconnect before host retry.
-const WAKE_RECONNECT_INITIAL_DELAY: Duration = Duration::from_secs(2);
-
 struct BtWorker {
     backend: Box<dyn BluetoothBackend>,
     cmd_rx: mpsc::Receiver<BtCommand>,
@@ -27,12 +24,62 @@ struct BtWorker {
 }
 
 impl BtWorker {
+    fn prepare_suspend(&mut self) {
+        self.worker_cancel.store(false, Ordering::SeqCst);
+        self.reconnect.clear_timer();
+        self.scanning = false;
+        self.scan_started = None;
+        self.backend.prepare_suspend();
+    }
+
+    fn on_wake(&mut self, evdev_connected: bool) {
+        self.worker_cancel.store(false, Ordering::SeqCst);
+        self.reconnect.evdev_connected = evdev_connected;
+        let report = self.backend.on_wake_health_check();
+        eprintln!(
+            "[bt-wake] health: powered={} any_connected={} agent_re_registered={} evdev={}",
+            report.powered, report.any_connected, report.agent_re_registered, evdev_connected
+        );
+        let mut snap = self.backend.refresh_status();
+        snap.connecting_mac = None;
+        self.publish(snap);
+        if evdev_connected && report.powered {
+            self.reconnect.clear_timer();
+            if !report.any_connected {
+                eprintln!(
+                    "[bt-wake] uhid active while D-Bus Connected=false (BLE RPA lag?); keeping existing uhid"
+                );
+            }
+        } else if evdev_connected && !report.powered {
+            eprintln!(
+                "[bt-wake] WARNING: uhid node present while BT Powered=false; scheduling reconnect"
+            );
+            self.reconnect.evdev_connected = false;
+            self.reconnect.begin_schedule(RetrySchedule::Wake);
+            self.reconnect.schedule_next(Instant::now());
+        } else if self.reconnect.want_mac.is_some() && !self.scanning {
+            self.reconnect.begin_schedule(RetrySchedule::Wake);
+            if let Some(delay) = self.reconnect.schedule_next(Instant::now()) {
+                eprintln!(
+                    "[bt-wake] No uhid keyboard on wake; scheduling host reconnect in {}s",
+                    delay.as_secs()
+                );
+            }
+        }
+    }
+
     fn publish(&mut self, snap: BtStatusSnapshot) {
         self.scanning = snap.scanning;
         if !self.scanning {
             self.scan_started = None;
         }
-        self.reconnect.adopt_connected_device_if_missing(&snap.devices);
+        if let Some(device) = self.reconnect.adopt_connected_device(&snap.devices) {
+            let _ = self.evt_tx.send(BtEvent::DeviceConnected {
+                mac: device.mac,
+                name: device.name,
+                paired: true,
+            });
+        }
         self.last_devices = snap.devices.clone();
         let _ = self.evt_tx.send(BtEvent::StatusUpdated(snap));
     }
@@ -62,7 +109,10 @@ impl BtWorker {
                 self.reconnect.evdev_connected = true;
                 self.reconnect.clear_timer();
             }
-            AutoReconnectOutcome::BondInvalid { mac: bad_mac, reason } => {
+            AutoReconnectOutcome::BondInvalid {
+                mac: bad_mac,
+                reason,
+            } => {
                 eprintln!(
                     "[bt-retry] Bond invalid for {} ({}); stopping auto-reconnect",
                     bad_mac, reason
@@ -77,11 +127,13 @@ impl BtWorker {
                 self.reconnect.clear_timer();
             }
             AutoReconnectOutcome::HidNotEstablished { mac: hid_mac } => {
-                eprintln!(
-                    "[bt-retry] HID not established for {}; stopping automatic retries until the phone connects",
-                    hid_mac
-                );
-                self.reconnect.clear_timer();
+                if let Some(delay) = self.reconnect.schedule_next(Instant::now()) {
+                    eprintln!(
+                        "[bt-retry] HID not established for {}; retrying in {}s",
+                        hid_mac,
+                        delay.as_secs()
+                    );
+                }
             }
             AutoReconnectOutcome::NotReady(reason) => {
                 if let Some(delay) = self.reconnect.schedule_next(Instant::now()) {
@@ -171,7 +223,9 @@ impl BtWorker {
                         "Bluetooth を停止中...".to_string()
                     }));
                     if let Err(e) = self.backend.set_powered(on) {
-                        let _ = self.evt_tx.send(BtEvent::Notice(format!("BT エラー: {}", e)));
+                        let _ = self
+                            .evt_tx
+                            .send(BtEvent::Notice(format!("BT エラー: {}", e)));
                     }
                     self.worker_cancel.store(false, Ordering::SeqCst);
                     let snap = self.backend.refresh_status();
@@ -186,7 +240,9 @@ impl BtWorker {
                         self.scan_started = None;
                     }
                     if let Err(e) = self.backend.set_scanning(target) {
-                        let _ = self.evt_tx.send(BtEvent::Notice(format!("スキャン失敗: {}", e)));
+                        let _ = self
+                            .evt_tx
+                            .send(BtEvent::Notice(format!("スキャン失敗: {}", e)));
                     }
                     let snap = self.backend.refresh_status();
                     self.publish(snap);
@@ -194,7 +250,9 @@ impl BtWorker {
                 BtCommand::Connect(mac) => {
                     self.worker_cancel.store(false, Ordering::SeqCst);
                     self.reconnect.clear_timer();
-                    let _ = self.evt_tx.send(BtEvent::Notice(format!("接続中 ({})...", mac)));
+                    let _ = self
+                        .evt_tx
+                        .send(BtEvent::Notice(format!("接続中 ({})...", mac)));
                     // Show the connecting state in the menu immediately so tapping again can cancel.
                     let mut pre = self.backend.refresh_status();
                     pre.status_text = format!("ペアリング/接続中 ({})...", mac);
@@ -215,10 +273,14 @@ impl BtWorker {
                                 name: name.clone(),
                                 paired: outcome.paired,
                             });
-                            let _ = self.evt_tx.send(BtEvent::Notice(format!("接続完了: {}", name)));
+                            let _ = self
+                                .evt_tx
+                                .send(BtEvent::Notice(format!("接続完了: {}", name)));
                         }
                         Err(e) => {
-                            let _ = self.evt_tx.send(BtEvent::Notice(format!("接続失敗: {}", e)));
+                            let _ = self
+                                .evt_tx
+                                .send(BtEvent::Notice(format!("接続失敗: {}", e)));
                         }
                     }
                     self.worker_cancel.store(false, Ordering::SeqCst);
@@ -229,7 +291,9 @@ impl BtWorker {
                 BtCommand::CancelOp => {
                     self.worker_cancel.store(false, Ordering::SeqCst);
                     self.reconnect.clear_target();
-                    let _ = self.evt_tx.send(BtEvent::Notice("接続を中止しました".to_string()));
+                    let _ = self
+                        .evt_tx
+                        .send(BtEvent::Notice("接続を中止しました".to_string()));
                     let mut snap = self.backend.refresh_status();
                     snap.connecting_mac = None;
                     self.publish(snap);
@@ -252,20 +316,31 @@ impl BtWorker {
                     {
                         self.reconnect.clear_target();
                     }
-                    let _ = self.evt_tx.send(BtEvent::Notice(format!("ペア解除中 ({})...", mac)));
+                    let _ = self
+                        .evt_tx
+                        .send(BtEvent::Notice(format!("ペア解除中 ({})...", mac)));
                     match self.backend.remove_device(&mac) {
                         Ok(()) => {
-                            let _ = self.evt_tx.send(BtEvent::Notice("ペア解除しました".to_string()));
+                            let _ = self
+                                .evt_tx
+                                .send(BtEvent::Notice("ペア解除しました".to_string()));
                         }
                         Err(e) => {
-                            let _ = self.evt_tx.send(BtEvent::Notice(format!("解除失敗: {}", e)));
+                            let _ = self
+                                .evt_tx
+                                .send(BtEvent::Notice(format!("解除失敗: {}", e)));
                         }
                     }
                     let snap = self.backend.refresh_status();
                     self.publish(snap);
                 }
-                BtCommand::SetReconnectTarget { mac, name } => {
+                BtCommand::SetReconnectTarget {
+                    mac,
+                    name,
+                    prefer_live_adoption,
+                } => {
                     self.reconnect.allow_adopt = mac.is_none() && name.is_some();
+                    self.reconnect.prefer_live_adoption = prefer_live_adoption;
                     self.reconnect.want_mac = mac;
                     self.reconnect.want_name = name;
                     if self.reconnect.want_mac.is_none() {
@@ -284,7 +359,7 @@ impl BtWorker {
                         self.reconnect.clear_timer();
                     } else if was_connected && !self.scanning {
                         if let Some(mac) = self.reconnect.want_mac.clone() {
-                            self.reconnect.retry_step = 0;
+                            self.reconnect.begin_schedule(RetrySchedule::Disconnect);
                             if let Some(delay) = self.reconnect.schedule_next(Instant::now()) {
                                 eprintln!(
                                     "[bt-retry] Keyboard disconnected; waiting {}s before host reconnect ({})",
@@ -298,53 +373,16 @@ impl BtWorker {
                 BtCommand::AutoReconnect { mac, fallback_name } => {
                     self.reconnect.want_mac = Some(mac.clone());
                     self.reconnect.want_name = fallback_name.clone();
-                    self.reconnect.clear_timer();
+                    self.reconnect.begin_schedule(RetrySchedule::Wake);
                     self.run_auto_reconnect(&mac, fallback_name.as_deref());
                 }
                 BtCommand::PrepareSuspend(ack_tx) => {
-                    self.worker_cancel.store(false, Ordering::SeqCst);
                     // Keep want_mac across suspend, only pause timers & stop discovery.
-                    self.reconnect.clear_timer();
-                    self.scanning = false;
-                    self.scan_started = None;
-                    self.backend.prepare_suspend();
+                    self.prepare_suspend();
                     let _ = ack_tx.send(());
                 }
                 BtCommand::OnWake { evdev_connected } => {
-                    self.worker_cancel.store(false, Ordering::SeqCst);
-                    self.reconnect.evdev_connected = evdev_connected;
-                    let report = self.backend.on_wake_health_check();
-                    eprintln!(
-                        "[bt-wake] health: powered={} any_connected={} agent_re_registered={} evdev={}",
-                        report.powered,
-                        report.any_connected,
-                        report.agent_re_registered,
-                        evdev_connected
-                    );
-                    let mut snap = self.backend.refresh_status();
-                    snap.connecting_mac = None;
-                    self.publish(snap);
-                    if evdev_connected && report.powered {
-                        self.reconnect.clear_timer();
-                        if !report.any_connected {
-                            eprintln!(
-                                "[bt-wake] uhid active while D-Bus Connected=false (BLE RPA lag?); keeping existing uhid"
-                            );
-                        }
-                    } else if evdev_connected && !report.powered {
-                        eprintln!(
-                            "[bt-wake] WARNING: uhid node present while BT Powered=false; scheduling reconnect"
-                        );
-                        self.reconnect.evdev_connected = false;
-                        self.reconnect.schedule_after(Instant::now(), Duration::from_secs(1));
-                    } else if self.reconnect.want_mac.is_some() && !self.scanning {
-                        eprintln!(
-                            "[bt-wake] No uhid keyboard on wake; scheduling host reconnect in {}s",
-                            WAKE_RECONNECT_INITIAL_DELAY.as_secs()
-                        );
-                        self.reconnect
-                            .schedule_after(Instant::now(), WAKE_RECONNECT_INITIAL_DELAY);
-                    }
+                    self.on_wake(evdev_connected);
                 }
             }
         }
@@ -488,12 +526,9 @@ mod tests {
     }
 
     impl FakeBackend {
-        fn new(outcome: AutoReconnectOutcome) -> (
-            Self,
-            Arc<AtomicUsize>,
-            Arc<AtomicUsize>,
-            Arc<AtomicUsize>,
-        ) {
+        fn new(
+            outcome: AutoReconnectOutcome,
+        ) -> (Self, Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
             let reconnect_calls = Arc::new(AtomicUsize::new(0));
             let wake_calls = Arc::new(AtomicUsize::new(0));
             let suspend_calls = Arc::new(AtomicUsize::new(0));
@@ -509,6 +544,25 @@ mod tests {
             };
             (backend, reconnect_calls, wake_calls, suspend_calls)
         }
+    }
+
+    fn test_worker(outcome: AutoReconnectOutcome) -> (BtWorker, Arc<AtomicUsize>) {
+        let (backend, reconnect_calls, _, _) = FakeBackend::new(outcome);
+        let (_, cmd_rx) = mpsc::channel();
+        let (evt_tx, _) = mpsc::channel();
+        (
+            BtWorker {
+                backend: Box::new(backend),
+                cmd_rx,
+                evt_tx,
+                worker_cancel: Arc::new(AtomicBool::new(false)),
+                scanning: false,
+                scan_started: None,
+                last_devices: Vec::new(),
+                reconnect: ReconnectState::default(),
+            },
+            reconnect_calls,
+        )
     }
 
     impl BluetoothBackend for FakeBackend {
@@ -635,25 +689,56 @@ mod tests {
     }
 
     #[test]
-    fn hid_not_established_stops_automatic_retries() {
-        let (backend, calls, _, _) = FakeBackend::new(
-            AutoReconnectOutcome::HidNotEstablished {
-                mac: "AA:BB:CC:DD:EE:FF".into(),
-            },
-        );
-        let mut svc = BluetoothService::spawn(Box::new(backend));
-        svc.send(BtCommand::AutoReconnect {
+    fn hid_not_established_follows_finite_wake_schedule() {
+        let (mut worker, calls) = test_worker(AutoReconnectOutcome::HidNotEstablished {
             mac: "AA:BB:CC:DD:EE:FF".into(),
-            fallback_name: Some("Momoji JIS KB".into()),
         });
+        worker.reconnect.want_mac = Some("AA:BB:CC:DD:EE:FF".into());
+        worker.reconnect.begin_schedule(RetrySchedule::Wake);
 
-        let deadline = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < deadline {
-            let _ = svc.poll_events();
-            thread::sleep(Duration::from_millis(20));
-        }
+        worker.run_auto_reconnect("AA:BB:CC:DD:EE:FF", None);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        svc.send(BtCommand::Shutdown);
+        assert_eq!(worker.reconnect.retry_step, 1);
+        assert!(worker.reconnect.next_retry_at.is_some());
+
+        worker.reconnect.next_retry_at = None;
+        worker.run_auto_reconnect("AA:BB:CC:DD:EE:FF", None);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(worker.reconnect.retry_step, 2);
+        assert!(worker.reconnect.next_retry_at.is_some());
+
+        worker.reconnect.next_retry_at = None;
+        worker.run_auto_reconnect("AA:BB:CC:DD:EE:FF", None);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(worker.reconnect.next_retry_at.is_none());
+        assert_eq!(
+            worker.reconnect.want_mac.as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+    }
+
+    #[test]
+    fn on_wake_schedules_two_seconds_and_prepare_suspend_preserves_target() {
+        let (mut worker, _) = test_worker(AutoReconnectOutcome::NotReady("offline".into()));
+        worker.reconnect.want_mac = Some("AA:BB:CC:DD:EE:FF".into());
+
+        worker.prepare_suspend();
+        assert_eq!(
+            worker.reconnect.want_mac.as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+        assert!(worker.reconnect.next_retry_at.is_none());
+
+        worker.on_wake(false);
+        let scheduled_at = Instant::now();
+        let delay = worker
+            .reconnect
+            .next_retry_at
+            .unwrap()
+            .saturating_duration_since(scheduled_at);
+        assert!(delay <= Duration::from_secs(2));
+        assert!(delay > Duration::from_millis(1_500));
+        assert_eq!(worker.reconnect.retry_step, 1);
     }
 
     #[test]

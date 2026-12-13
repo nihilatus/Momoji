@@ -9,7 +9,7 @@ mod render;
 mod ui;
 mod writer;
 
-use app::{RefreshMode, WriterApp};
+use app::{ExitReason, RefreshMode, WriterApp};
 use bluetooth::mtk::MtkBluedroidBackend;
 use bluetooth::{BluetoothService, BtCommand};
 use config::AppConfig;
@@ -35,7 +35,7 @@ use writer::DraftRepository;
 const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
-const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(4);
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_termination(_: libc::c_int) {
@@ -85,8 +85,6 @@ fn run_sleep_cycle(
         app.render_and_flush(fb, RefreshMode::QualityGc16);
         return Instant::now() + WAKE_COOLDOWN;
     }
-    app.did_sleep = true;
-
     let saved_fl = hw.suspend_frontlight();
     let sleep_pixels = app.render_sleep_screen();
     if sleep_pixels.len() == (fb.width as usize) * (fb.height as usize) {
@@ -122,7 +120,9 @@ fn run_sleep_cycle(
         }
     }
 
-    // Drain any buffered wake bounce events, but preserve keyboard hotplug state updates
+    thread::sleep(Duration::from_millis(300));
+
+    // Drain buffered wake bounce events before checking whether a fresh uhid keyboard appeared.
     while let Ok(ev) = input_rx.try_recv() {
         if let InputEvent::KeyboardStateChanged { active_name } = ev {
             app.active_keyboard_name = active_name;
@@ -135,7 +135,7 @@ fn run_sleep_cycle(
             "[battery] Low battery on wake ({}%, not charging) — exiting...",
             app.device_state.battery_pct
         );
-        app.exit_requested = true;
+        app.request_exit(ExitReason::LowBattery);
     } else {
         hw.resume_frontlight(saved_fl);
         app.device_state = hw.read_state();
@@ -188,9 +188,6 @@ fn main() {
     let running = Arc::new(AtomicBool::new(true));
     let input_rx = spawn_input_watchers(Arc::clone(&running), fb.width, fb.height);
 
-    if let Err(rc) = fb.save_screen() {
-        eprintln!("[fbink] save_screen skipped/failed (rc={})", rc);
-    }
     hw.print_probe_report();
 
     let config_path = base_dir.join("momoji.conf");
@@ -207,21 +204,20 @@ fn main() {
     let drafts = DraftRepository::open(base_dir.join("drafts"));
     let bt = BluetoothService::spawn(Box::new(MtkBluedroidBackend::new()));
 
-    // Take over an already-connected uhid keyboard (e.g. paired/connected in Nickel)
-    // without touching the Bluetooth stack or firing AutoReconnect against a stale MAC.
+    // Take over an already-connected uhid keyboard and calibrate the reconnect target from
+    // the live paired HID device instead of trusting a possibly stale saved MAC.
     let existing_uhid_kbd = find_existing_uhid_keyboard(fb.width, fb.height);
     if let Some(ref name) = existing_uhid_kbd {
         eprintln!(
-            "[bt] Existing uhid keyboard detected at startup (\"{}\"); skipping AutoReconnect",
+            "[bt] Existing uhid keyboard detected at startup (\"{}\"); adopting live BT device",
             name
         );
         bt.send(BtCommand::NotifyEvdevState { connected: true });
-        if config.bt_auto_connect {
-            bt.send(BtCommand::SetReconnectTarget {
-                mac: config.bt_last_mac.clone(),
-                name: config.bt_last_name.clone().or_else(|| Some(name.clone())),
-            });
-        }
+        bt.send(BtCommand::SetReconnectTarget {
+            mac: config.bt_last_mac.clone(),
+            name: config.bt_last_name.clone().or_else(|| Some(name.clone())),
+            prefer_live_adoption: true,
+        });
         bt.send(BtCommand::Refresh);
     } else if config.bt_auto_connect {
         if let Some(ref mac) = config.bt_last_mac {
@@ -327,8 +323,7 @@ fn main() {
                     "[battery] Low battery ({}%, not charging) — saving and exiting...",
                     app.device_state.battery_pct
                 );
-                app.flush_and_save_draft(false);
-                app.exit_requested = true;
+                app.request_exit(ExitReason::LowBattery);
                 break;
             }
             pending_refresh = pending_refresh.merge(RefreshMode::QualityGc16);
@@ -340,40 +335,54 @@ fn main() {
         }
     }
 
-    // Clean shutdown
+    if app.exit_reason.is_none() {
+        app.request_exit(ExitReason::ReturnToKobo);
+    }
+
+    // Clean shutdown: quiesce Bluetooth before stopping its worker.
     running.store(false, Ordering::SeqCst);
     app.flush_and_save_draft(false);
+    app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
     app.bt.send(BtCommand::Shutdown);
     hw.restore_initial_frontlight();
 
-    // MTK safety protection: reboot cleanly if Bluetooth or Sleep was used to prevent
-    // non-idempotent wlan_drv_gen4m kernel panic or Nickel KEY_POWER ring-buffer desync.
-    if app.did_sleep || app.bt.was_activated() {
-        eprintln!(
-            "[momoji] Session used sleep={} / bluetooth={}; rebooting cleanly back to native Kobo...",
-            app.did_sleep,
-            app.bt.was_activated()
-        );
-        fb.print_status("Returning to Kobo...\n\nRebooting cleanly...");
-        // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
-        app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
+    let exit_reason = app.exit_reason.unwrap_or(ExitReason::ReturnToKobo);
+    let (status, exit_code, command, fallback) = match exit_reason {
+        ExitReason::LowBattery => (
+            "Low battery.\nDraft saved. Powering off...",
+            42,
+            "/sbin/poweroff",
+            "poweroff",
+        ),
+        ExitReason::ReturnToKobo => (
+            "Returning to Kobo...\n\nRebooting cleanly...",
+            0,
+            "/sbin/reboot",
+            "reboot",
+        ),
+    };
+    eprintln!(
+        "[momoji] Exit reason={:?}, Bluetooth activated={}",
+        exit_reason,
+        app.bt.was_activated()
+    );
+    eprintln!("[momoji] {}", status.replace('\n', " "));
+    fb.print_status(status);
+    let _ = Command::new("sync").status();
+    thread::sleep(Duration::from_millis(300));
 
-        let _ = Command::new("sync").status();
-        thread::sleep(Duration::from_millis(300));
-        let rebooted = Command::new("/sbin/reboot")
-            .status()
-            .or_else(|_| Command::new("reboot").status())
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if rebooted {
-            thread::sleep(Duration::from_secs(10));
-        }
-    }
-
-    if fb.restore_screen().is_err() {
-        let _ = fb.clear(0xFF);
-    }
     drop(fb);
-    eprintln!("[momoji] Exited cleanly.");
-    std::process::exit(0);
+
+    if env::var("MOMOJI_MANAGED_LAUNCHER").ok().as_deref() == Some("1") {
+        std::process::exit(exit_code);
+    }
+
+    let succeeded = Command::new(command)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !succeeded {
+        let _ = Command::new(fallback).status();
+    }
+    std::process::exit(exit_code);
 }

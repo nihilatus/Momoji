@@ -12,10 +12,7 @@ extern "C" {
         wfm_code: i32,
         is_flashing: i32,
     ) -> i32;
-    fn kdp_fb_clear(gray: u8) -> i32;
     fn kdp_fb_print_status(msg: *const std::os::raw::c_char) -> i32;
-    fn kdp_fb_save_screen() -> i32;
-    fn kdp_fb_restore_screen() -> i32;
     fn kdp_fb_full_refresh() -> i32;
     fn kdp_fb_soft_refresh() -> i32;
 }
@@ -72,38 +69,11 @@ impl FbInk {
         }
     }
 
-    pub fn clear(&self, gray: u8) -> Result<(), i32> {
-        let rc = unsafe { kdp_fb_clear(gray) };
-        if rc < 0 {
-            Err(rc)
-        } else {
-            Ok(())
-        }
-    }
-
     pub fn print_status(&self, msg: &str) {
         if let Ok(c_str) = CString::new(msg) {
             unsafe {
                 let _ = kdp_fb_print_status(c_str.as_ptr());
             }
-        }
-    }
-
-    pub fn save_screen(&self) -> Result<(), i32> {
-        let rc = unsafe { kdp_fb_save_screen() };
-        if rc < 0 {
-            Err(rc)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub fn restore_screen(&self) -> Result<(), i32> {
-        let rc = unsafe { kdp_fb_restore_screen() };
-        if rc < 0 {
-            Err(rc)
-        } else {
-            Ok(())
         }
     }
 

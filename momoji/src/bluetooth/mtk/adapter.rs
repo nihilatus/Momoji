@@ -44,8 +44,7 @@ impl MtkBluedroidBackend {
     }
 
     /// Exports + registers our `org.bluez.Agent1` as default agent on the MTK stack.
-    /// Nickel's own agent is frozen (SIGSTOP) while Momoji runs, so without this every
-    /// SSP confirmation is rejected and the peer reports "key mismatch".
+    /// Momoji owns the foreground while Nickel is stopped, so register our own agent for SSP.
     pub(super) fn ensure_agent(&mut self) {
         if self.agent_registered {
             return;
@@ -90,7 +89,7 @@ impl MtkBluedroidBackend {
         log_introspection();
     }
 
-    fn query_powered(&self) -> bool {
+    pub(super) fn query_powered(&self) -> bool {
         if !is_wmt_ready() || !is_mtk_bus_running() {
             return false;
         }
@@ -116,8 +115,8 @@ impl MtkBluedroidBackend {
     /// Stops any active discovery loop — including one left behind by another process —
     /// without waking `mtkbtd` if the bus is not running.
     pub(super) fn settle_discovery(&mut self) {
-        let should_stop = self.scanning
-            || (is_mtk_bus_running() && self.query_discovering_default(false));
+        let should_stop =
+            self.scanning || (is_mtk_bus_running() && self.query_discovering_default(false));
         if should_stop {
             let _ = dbus_call_timeout(
                 ADAPTER_PATH,
@@ -144,7 +143,11 @@ impl MtkBluedroidBackend {
         if !self.powered {
             return Vec::new();
         }
-        match dbus_call("/", "org.freedesktop.DBus.ObjectManager.GetManagedObjects", &[]) {
+        match dbus_call(
+            "/",
+            "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+            &[],
+        ) {
             Ok(out) => {
                 let mut devs: Vec<BtDeviceRow> = parse_managed_objects(&out)
                     .into_iter()

@@ -15,8 +15,9 @@ use crate::bluetooth::{
     WakeHealthReport,
 };
 use crate::ui::BtDeviceRow;
-use dbus_cli::ADAPTER_PATH;
+use dbus_cli::{dbus_call_timeout, is_mtk_bus_running, ADAPTER_PATH};
 use diag::log_device_introspection_once;
+use radio::is_wmt_ready;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use std::time::Duration;
 pub(super) const BLE_CONNECT_TIMEOUT_MS: u32 = 25_000;
 pub(super) const PAIR_TIMEOUT_MS: u32 = 25_000;
 pub(super) const CONNECT_TIMEOUT_MS: u32 = 18_000;
+pub(super) const AUTO_RECONNECT_CONNECT_TIMEOUT_MS: u32 = 8_000;
 pub(super) const CANCEL_PAIR_TIMEOUT_MS: u32 = 3_000;
 pub(super) const ABORT_DISCONNECT_TIMEOUT_MS: u32 = 3_000;
 /// How long to wait for Adapter1.Powered to flip true after BluedroidManager1.On.
@@ -127,7 +129,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
     }
 
     fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
-        self.connect_device_inner(mac)
+        self.connect_device_inner(mac, CONNECT_TIMEOUT_MS, BLE_CONNECT_TIMEOUT_MS)
     }
 
     fn auto_reconnect_device(
@@ -140,6 +142,49 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
     fn prepare_suspend(&mut self) {
         self.settle_discovery();
+        if !is_wmt_ready() || !is_mtk_bus_running() || !self.query_powered() {
+            return;
+        }
+
+        self.powered = true;
+        for device in self
+            .query_devices()
+            .into_iter()
+            .filter(|device| device.connected)
+        {
+            let path = device_path(&device.mac);
+            match dbus_call_timeout(&path, "org.bluez.Device1.Disconnect", &[], Some(2_000)) {
+                Ok(_) => eprintln!(
+                    "[bt-suspend] Disconnected {} ({}) before suspend",
+                    device.name, device.mac
+                ),
+                Err(e) => eprintln!(
+                    "[bt-suspend] Disconnect({}) failed before suspend: {}",
+                    device.mac, e
+                ),
+            }
+        }
+
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_millis(1_500) {
+            if !crate::bluetooth::evdev_probe::has_evdev_keyboard() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        if crate::bluetooth::evdev_probe::has_evdev_keyboard() {
+            eprintln!("[bt-suspend] Timed out waiting for evdev keyboard removal");
+        }
+
+        if std::env::var("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
+            if let Err(e) = self.set_powered_inner(false) {
+                eprintln!("[bt-suspend] Strategy B Bluetooth power-off failed: {}", e);
+            }
+        }
     }
 
     fn on_wake_health_check(&mut self) -> WakeHealthReport {

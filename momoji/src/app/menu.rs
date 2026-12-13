@@ -312,7 +312,7 @@ impl WriterApp {
                     self.set_notice("保存失敗！再度終了すると未保存のまま終了します");
                     return RefreshMode::ForceFull;
                 }
-                self.exit_requested = true;
+                self.request_exit(super::ExitReason::ReturnToKobo);
                 RefreshMode::None
             }
         }
