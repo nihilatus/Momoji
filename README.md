@@ -92,10 +92,16 @@ momoji/
 
 ## 打包 LLM 閱讀上下文
 
-在專案根目錄執行以下命令，將 Git 已追蹤的文字程式碼、設定與文件合併成單一 Markdown：
+在專案根目錄執行以下命令，將 Git 已追蹤的文字程式碼、設定與文件合併成 Markdown 分卷：
 
 ```sh
 python pack_for_llm.py
 ```
 
-輸出位置為 `target/llm-context.md`。二進位檔、非 UTF-8 檔案、符號連結及 `target/`、`vendor/` 等產物目錄會略過；未追蹤的新檔案不會納入。腳本本身與打包結果都已從 Git 追蹤中排除。分享前請先檢查輸出內容，確認不含憑證或私人資料。
+一般分卷約在 8000 行換下一份，且不會讓單一分卷超過 10000 行；每個程式碼或文件會保留完整，不會從中間截斷。`Cargo.lock` 與 `THIRD_PARTY_NOTICES.md` 分別輸出成獨立的 Markdown 檔案：
+
+- `target/llm-context-cargo-lock.md`
+- `target/llm-context-third-party-notices.md`
+- `target/llm-context-001.md`、`target/llm-context-002.md` 等一般分卷
+
+二進位檔、非 UTF-8 檔案、符號連結及 `target/`、`vendor/` 等產物目錄會略過；未追蹤的新檔案不會納入。腳本本身與打包結果都已從 Git 追蹤中排除。分享前請先檢查輸出內容，確認不含憑證或私人資料。
