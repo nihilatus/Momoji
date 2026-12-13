@@ -172,6 +172,7 @@ pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInp
 /// Checks whether a Bluetooth (`uhid`) keyboard is already attached in sysfs/evdev.
 /// Used at startup and wake-from-sleep to take over an existing connection without
 /// disrupting the MTK Bluetooth stack via `AutoReconnect`.
+#[allow(dead_code)]
 pub fn find_existing_uhid_keyboard(screen_w: u16, screen_h: u16) -> Option<String> {
     discover_input_devices(screen_w, screen_h)
         .into_iter()

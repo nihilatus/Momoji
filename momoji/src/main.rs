@@ -19,9 +19,7 @@ use ime::{
     EmptyKkcDictionary, JapaneseImeController, KkcDictionary, MozcMmapDictionary,
     UserDictionaryStore, ViterbiKkcEngine,
 };
-use input::{
-    find_existing_uhid_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent,
-};
+use input::{print_input_probe_report, spawn_input_watchers, InputEvent};
 use render::SwashFontEngine;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -79,8 +77,12 @@ fn run_sleep_cycle(
     running: &AtomicBool,
 ) -> Instant {
     eprintln!("[sleep] Entering Momoji sleep...");
-    if !app.flush_and_save_draft(false) {
-        eprintln!("[sleep] Flush failed; aborting suspend to protect unsaved data");
+    let sleep_flush = app.flush_and_save_draft_result(false);
+    if !sleep_flush.manuscript_saved() {
+        eprintln!(
+            "[sleep] Manuscript flush failed ({:?}); aborting suspend to protect unsaved data",
+            sleep_flush.manuscript
+        );
         app.set_notice("保存失敗のため休眠を中止しました");
         app.render_and_flush(fb, RefreshMode::QualityGc16);
         return Instant::now() + WAKE_COOLDOWN;
@@ -122,10 +124,20 @@ fn run_sleep_cycle(
 
     thread::sleep(Duration::from_millis(300));
 
-    // Drain buffered wake bounce events before checking whether a fresh uhid keyboard appeared.
+    // Give the input hotplug watcher one bounded pass to re-register real readers.
+    thread::sleep(Duration::from_millis(500));
     while let Ok(ev) = input_rx.try_recv() {
-        if let InputEvent::KeyboardStateChanged { active_name } = ev {
-            app.active_keyboard_name = active_name;
+        match ev {
+            InputEvent::KeyboardStateChanged { active_name } => {
+                app.active_keyboard_name = active_name;
+            }
+            InputEvent::KeyboardLifecycleChanged {
+                active_name,
+                lifecycle,
+            } => {
+                let _ = app.handle_keyboard_lifecycle_changed(active_name, lifecycle);
+            }
+            _ => {}
         }
     }
 
@@ -139,17 +151,9 @@ fn run_sleep_cycle(
     } else {
         hw.resume_frontlight(saved_fl);
         app.device_state = hw.read_state();
-        let existing_uhid = find_existing_uhid_keyboard(fb.width, fb.height);
-        let evdev_connected = existing_uhid.is_some();
-        if let Some(existing_name) = existing_uhid {
-            eprintln!(
-                "[bt] Existing uhid keyboard detected on wake (\"{}\"); verifying BT stack health",
-                existing_name
-            );
-            app.active_keyboard_name = Some(existing_name);
-        } else {
-            app.active_keyboard_name = None;
-        }
+        // Raw UHID sysfs presence is not used as keyboard health. Only reader lifecycle
+        // events update active_keyboard_name and this reconciliation signal.
+        let evdev_connected = app.active_keyboard_name.is_some();
         app.bt.send(BtCommand::OnWake { evdev_connected });
         app.render_and_flush(fb, RefreshMode::ForceFull);
     }
@@ -204,22 +208,8 @@ fn main() {
     let drafts = DraftRepository::open(base_dir.join("drafts"));
     let bt = BluetoothService::spawn(Box::new(MtkBluedroidBackend::new()));
 
-    // Take over an already-connected uhid keyboard and calibrate the reconnect target from
-    // the live paired HID device instead of trusting a possibly stale saved MAC.
-    let existing_uhid_kbd = find_existing_uhid_keyboard(fb.width, fb.height);
-    if let Some(ref name) = existing_uhid_kbd {
-        eprintln!(
-            "[bt] Existing uhid keyboard detected at startup (\"{}\"); adopting live BT device",
-            name
-        );
-        bt.send(BtCommand::NotifyEvdevState { connected: true });
-        bt.send(BtCommand::SetReconnectTarget {
-            mac: config.bt_last_mac.clone(),
-            name: config.bt_last_name.clone().or_else(|| Some(name.clone())),
-            prefer_live_adoption: true,
-        });
-        bt.send(BtCommand::Refresh);
-    } else if config.bt_auto_connect {
+    // Startup reconnect is scheduled only when no reader lifecycle event has connected a keyboard.
+    if config.bt_auto_connect {
         if let Some(ref mac) = config.bt_last_mac {
             eprintln!("[bt] Auto-reconnecting remembered keyboard {}...", mac);
             bt.send(BtCommand::AutoReconnect {
@@ -240,9 +230,6 @@ fn main() {
         fb.width as usize,
         fb.height as usize,
     );
-    if existing_uhid_kbd.is_some() {
-        app.active_keyboard_name = existing_uhid_kbd;
-    }
 
     unsafe {
         libc::signal(
@@ -288,6 +275,14 @@ fn main() {
                         InputEvent::KeyboardStateChanged { active_name } => {
                             pending_refresh = pending_refresh
                                 .merge(app.handle_keyboard_state_changed(active_name));
+                        }
+                        InputEvent::KeyboardLifecycleChanged {
+                            active_name,
+                            lifecycle,
+                        } => {
+                            pending_refresh = pending_refresh.merge(
+                                app.handle_keyboard_lifecycle_changed(active_name, lifecycle),
+                            );
                         }
                         InputEvent::PowerKey => {
                             let in_cooldown = wake_cooldown_until
@@ -341,15 +336,44 @@ fn main() {
 
     // Clean shutdown: quiesce Bluetooth before stopping its worker.
     running.store(false, Ordering::SeqCst);
-    app.flush_and_save_draft(false);
+    let shutdown_flush = app.flush_and_save_draft_result(false);
+    let mut final_shutdown_flush = shutdown_flush.clone();
+    if !final_shutdown_flush.manuscript_saved() {
+        // Critical persistence is bounded: one initial attempt plus two short retries.
+        for attempt in 1..=2 {
+            thread::sleep(Duration::from_millis(150));
+            final_shutdown_flush = app.flush_and_save_draft_result(false);
+            eprintln!(
+                "[shutdown] Manuscript persistence retry {}: {:?}",
+                attempt, final_shutdown_flush.manuscript
+            );
+            if final_shutdown_flush.manuscript_saved() {
+                break;
+            }
+        }
+    }
+    eprintln!(
+        "[shutdown] Final persistence outcome: manuscript={:?}, configuration={:?}, ime_learning={:?}",
+        final_shutdown_flush.manuscript,
+        final_shutdown_flush.configuration,
+        final_shutdown_flush.ime_learning
+    );
     app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
     app.bt.send(BtCommand::Shutdown);
     hw.restore_initial_frontlight();
 
     let exit_reason = app.exit_reason.unwrap_or(ExitReason::ReturnToKobo);
+    let low_battery_manuscript_saved =
+        matches!(exit_reason, ExitReason::LowBattery) && final_shutdown_flush.manuscript_saved();
     let (status, exit_code, command, fallback) = match exit_reason {
-        ExitReason::LowBattery => (
+        ExitReason::LowBattery if low_battery_manuscript_saved => (
             "Low battery.\nDraft saved. Powering off...",
+            42,
+            "/sbin/poweroff",
+            "poweroff",
+        ),
+        ExitReason::LowBattery => (
+            "Low battery.\nDraft save failed. Powering off...",
             42,
             "/sbin/poweroff",
             "poweroff",

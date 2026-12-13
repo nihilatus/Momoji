@@ -62,6 +62,25 @@ pub enum ExitReason {
     LowBattery,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersistenceOutcome {
+    Saved,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlushResult {
+    pub manuscript: PersistenceOutcome,
+    pub configuration: PersistenceOutcome,
+    pub ime_learning: PersistenceOutcome,
+}
+
+impl FlushResult {
+    pub fn manuscript_saved(&self) -> bool {
+        matches!(self.manuscript, PersistenceOutcome::Saved)
+    }
+}
+
 pub struct WriterApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -269,13 +288,28 @@ impl WriterApp {
     }
 
     pub(super) fn flush_all_dirty(&mut self, options: FlushOptions) -> bool {
+        let result = self.flush_all_dirty_detailed(options);
+        matches!(result.manuscript, PersistenceOutcome::Saved)
+            && matches!(result.configuration, PersistenceOutcome::Saved)
+            && matches!(result.ime_learning, PersistenceOutcome::Saved)
+    }
+
+    pub fn flush_and_save_draft_result(&mut self, show_notice: bool) -> FlushResult {
+        self.flush_all_dirty_detailed(FlushOptions::forced(show_notice))
+    }
+
+    fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
         let now = Instant::now();
         if options.respect_backoff
             && self
                 .flush_retry_after
                 .map_or(false, |retry_after| now < retry_after)
         {
-            return false;
+            return FlushResult {
+                manuscript: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
+                configuration: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
+                ime_learning: PersistenceOutcome::Saved,
+            };
         }
 
         if options.commit_ime {
@@ -287,6 +321,9 @@ impl WriterApp {
         }
         self.sync_learning_dirty();
 
+        let mut manuscript = PersistenceOutcome::Saved;
+        let mut configuration = PersistenceOutcome::Saved;
+        let mut ime_learning = PersistenceOutcome::Saved;
         let mut succeeded = true;
         if self.doc_dirty {
             let content = self.doc_buffer.text().to_string();
@@ -306,7 +343,8 @@ impl WriterApp {
                         self.doc_dirty = true;
                         let msg = format!("保存失敗(未保存): {}", err);
                         self.save_error_notice = Some(msg.clone());
-                        self.set_notice(msg);
+                        self.set_notice(msg.clone());
+                        manuscript = PersistenceOutcome::Failed(msg);
                         succeeded = false;
                     }
                 }
@@ -322,10 +360,13 @@ impl WriterApp {
         if self.ime.kkc_engine.user_store.is_learning_dirty() {
             if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
                 eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+                ime_learning = PersistenceOutcome::Failed(err.to_string());
                 succeeded = false;
             }
         }
         if !self.save_config() {
+            configuration =
+                PersistenceOutcome::Failed(self.config_path.to_string_lossy().to_string());
             succeeded = false;
         }
 
@@ -341,7 +382,11 @@ impl WriterApp {
                 self.set_notice("保存に失敗しました。次回の再試行まで変更を保持します");
             }
         }
-        succeeded
+        FlushResult {
+            manuscript,
+            configuration,
+            ime_learning,
+        }
     }
 
     pub fn flush_and_save_draft(&mut self, show_notice: bool) -> bool {
@@ -474,6 +519,37 @@ impl WriterApp {
         RefreshMode::QualityGc16
     }
 
+    pub fn handle_keyboard_lifecycle_changed(
+        &mut self,
+        active_name: Option<String>,
+        lifecycle: crate::input::KeyboardLifecycle,
+    ) -> RefreshMode {
+        use crate::input::KeyboardLifecycle;
+
+        match lifecycle {
+            KeyboardLifecycle::ReaderAttached | KeyboardLifecycle::InputObserved => {
+                if let Some(name) = active_name.as_ref() {
+                    eprintln!("[app] Keyboard {:?}: {}", lifecycle, name);
+                    if matches!(lifecycle, KeyboardLifecycle::ReaderAttached) {
+                        self.bt.send(BtCommand::SetReconnectTarget {
+                            mac: self.config.bt_last_mac.clone(),
+                            name: self
+                                .config
+                                .bt_last_name
+                                .clone()
+                                .or_else(|| Some(name.clone())),
+                            prefer_live_adoption: true,
+                        });
+                    }
+                }
+            }
+            KeyboardLifecycle::Disconnected => {
+                eprintln!("[app] Keyboard reader disconnected");
+            }
+        }
+        self.handle_keyboard_state_changed(active_name)
+    }
+
     pub(super) fn record_phantom_delete(
         &mut self,
         anchor_byte: usize,
@@ -545,7 +621,6 @@ mod tests {
         fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
             Ok(())
         }
-
     }
 
     fn test_dir(tag: &str) -> PathBuf {
