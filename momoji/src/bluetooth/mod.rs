@@ -1,6 +1,6 @@
 pub mod agent;
-pub mod mtk;
 pub(crate) mod evdev_probe;
+pub mod mtk;
 mod reconnect;
 mod service;
 
@@ -147,6 +147,7 @@ pub enum BtCommand {
     SetReconnectTarget {
         mac: Option<String>,
         name: Option<String>,
+        prefer_live_adoption: bool,
     },
     NotifyEvdevState {
         connected: bool,

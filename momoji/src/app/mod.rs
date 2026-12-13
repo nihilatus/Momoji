@@ -56,6 +56,12 @@ impl RefreshMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitReason {
+    ReturnToKobo,
+    LowBattery,
+}
+
 pub struct WriterApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -80,7 +86,7 @@ pub struct WriterApp {
     pub active_keyboard_name: Option<String>,
     pub device_state: DeviceState,
     pub exit_requested: bool,
-    pub did_sleep: bool,
+    pub exit_reason: Option<ExitReason>,
     pub(super) last_candidate_bar: Option<CandidateBarLayout>,
     pub(super) phantom_gap: Option<PhantomDeletionGap>,
     pub(super) phantom_deadline: Option<Instant>,
@@ -174,7 +180,7 @@ impl WriterApp {
             active_keyboard_name: None,
             device_state,
             exit_requested: false,
-            did_sleep: false,
+            exit_reason: None,
             last_candidate_bar: None,
             phantom_gap: None,
             phantom_deadline: None,
@@ -190,6 +196,11 @@ impl WriterApp {
             native_h,
             has_drawn_once: false,
         }
+    }
+
+    pub fn request_exit(&mut self, reason: ExitReason) {
+        self.exit_requested = true;
+        self.exit_reason = Some(reason);
     }
 
     pub fn mark_config_dirty(&mut self) {
@@ -722,5 +733,20 @@ mod tests {
         fs::remove_dir(&learning_path).unwrap();
         assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
         stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn exit_requests_record_manual_and_low_battery_reasons() {
+        let (mut manual_app, manual_root) = test_app("manual_exit_reason");
+        manual_app.request_exit(ExitReason::ReturnToKobo);
+        assert!(manual_app.exit_requested);
+        assert_eq!(manual_app.exit_reason, Some(ExitReason::ReturnToKobo));
+        stop_test_app(manual_app, &manual_root);
+
+        let (mut low_battery_app, low_battery_root) = test_app("low_battery_exit_reason");
+        low_battery_app.request_exit(ExitReason::LowBattery);
+        assert!(low_battery_app.exit_requested);
+        assert_eq!(low_battery_app.exit_reason, Some(ExitReason::LowBattery));
+        stop_test_app(low_battery_app, &low_battery_root);
     }
 }

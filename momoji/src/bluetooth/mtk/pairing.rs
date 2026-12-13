@@ -2,8 +2,7 @@ use super::dbus_cli::{dbus_call, dbus_call_cancellable, dbus_call_timeout};
 use super::diag::log_device_props;
 use super::parser::{is_timeout_err, parse_managed_objects, short_err, DeviceConnectInfo};
 use super::{
-    MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, BLE_CONNECT_TIMEOUT_MS,
-    CANCEL_PAIR_TIMEOUT_MS, CONNECT_TIMEOUT_MS, PAIR_TIMEOUT_MS,
+    MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
 };
 use crate::bluetooth::evdev_probe::has_evdev_keyboard;
 use std::collections::HashSet;
@@ -73,15 +72,19 @@ impl MtkBluedroidBackend {
     }
 
     pub(super) fn snapshot_paired_macs(&self) -> HashSet<String> {
-        dbus_call("/", "org.freedesktop.DBus.ObjectManager.GetManagedObjects", &[])
-            .map(|out| {
-                parse_managed_objects(&out)
-                    .into_iter()
-                    .filter(|d| d.paired)
-                    .map(|d| d.mac.to_ascii_uppercase())
-                    .collect()
-            })
-            .unwrap_or_default()
+        dbus_call(
+            "/",
+            "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+            &[],
+        )
+        .map(|out| {
+            parse_managed_objects(&out)
+                .into_iter()
+                .filter(|d| d.paired)
+                .map(|d| d.mac.to_ascii_uppercase())
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     /// Logs all paired/connected devices from `GetManagedObjects` after `Pair()` and returns
@@ -91,9 +94,13 @@ impl MtkBluedroidBackend {
         original_mac: &str,
         pre_pair_paired: &HashSet<String>,
     ) -> Option<String> {
-        let managed = dbus_call("/", "org.freedesktop.DBus.ObjectManager.GetManagedObjects", &[])
-            .map(|out| parse_managed_objects(&out))
-            .unwrap_or_default();
+        let managed = dbus_call(
+            "/",
+            "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+            &[],
+        )
+        .map(|out| parse_managed_objects(&out))
+        .unwrap_or_default();
         let summary: Vec<String> = managed
             .iter()
             .filter(|d| d.paired || d.connected || d.mac.eq_ignore_ascii_case(original_mac))
@@ -125,6 +132,7 @@ impl MtkBluedroidBackend {
         mac: &str,
         dev_path: &str,
         info: &DeviceConnectInfo,
+        connect_timeout_ms: u32,
     ) -> Result<bool, String> {
         let is_ble_hid = info.is_ble_hid();
         if !is_ble_hid || info.paired || self.get_device_bool(dev_path, "Paired") {
@@ -139,7 +147,7 @@ impl MtkBluedroidBackend {
             dev_path,
             "org.bluez.Device1.Connect",
             &[],
-            BLE_CONNECT_TIMEOUT_MS,
+            connect_timeout_ms,
             self.cancel.as_deref(),
         );
         if self.is_cancelled() {
@@ -154,7 +162,10 @@ impl MtkBluedroidBackend {
                 false
             }
             Err(e) if e.contains("AlreadyConnected") => {
-                eprintln!("[bt-mtk] Direct BLE Connect({}) returned AlreadyConnected", mac);
+                eprintln!(
+                    "[bt-mtk] Direct BLE Connect({}) returned AlreadyConnected",
+                    mac
+                );
                 false
             }
             Err(e) => {
@@ -244,11 +255,8 @@ impl MtkBluedroidBackend {
             // Keep any passkey confirmation banner visible while waiting so the user can read it.
             let wait_secs = if pair_was_fast { 8 } else { 4 };
             self.status_text = format!("スマホ側でペア確認待機中 ({}秒)...", wait_secs);
-            let resolved = self.wait_device_bool(
-                dev_path,
-                "ServicesResolved",
-                Duration::from_secs(wait_secs),
-            );
+            let resolved =
+                self.wait_device_bool(dev_path, "ServicesResolved", Duration::from_secs(wait_secs));
             self.clear_pairing_prompt();
             eprintln!(
                 "[bt-mtk] Post-pair ServicesResolved={} (waited up to {}s)",
@@ -265,7 +273,12 @@ impl MtkBluedroidBackend {
 
     /// Calls `Device1.Connect` (never unsupported `ConnectProfile`), handles timeout/cancel
     /// cleanup, and waits for `Connected=true`.
-    pub(super) fn establish_dbus_connection(&mut self, mac: &str, dev_path: &str) -> Result<(), String> {
+    pub(super) fn establish_dbus_connection(
+        &mut self,
+        mac: &str,
+        dev_path: &str,
+        connect_timeout_ms: u32,
+    ) -> Result<(), String> {
         eprintln!(
             "[bt-mtk] /dev/uhid exists={}",
             Path::new("/dev/uhid").exists()
@@ -278,7 +291,7 @@ impl MtkBluedroidBackend {
             dev_path,
             "org.bluez.Device1.Connect",
             &[],
-            CONNECT_TIMEOUT_MS,
+            connect_timeout_ms,
             self.cancel.as_deref(),
         ) {
             Ok(_) => eprintln!("[bt-mtk] Connect({}) OK", mac),

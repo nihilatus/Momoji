@@ -4,14 +4,23 @@ use super::parser::{
     find_reconnect_candidate, is_auth_failure, parse_connect_info, parse_managed_objects,
     short_err, DeviceConnectInfo, UUID_BLE_HOGP, UUID_CLASSIC_HID,
 };
-use super::{device_path, MtkBluedroidBackend, COLD_BOOT_DISCOVERY_WAIT, COLD_BOOT_POLL_STEP};
+use super::radio::is_wmt_ready;
+use super::{
+    device_path, MtkBluedroidBackend, AUTO_RECONNECT_CONNECT_TIMEOUT_MS, COLD_BOOT_DISCOVERY_WAIT,
+    COLD_BOOT_POLL_STEP,
+};
 use crate::bluetooth::evdev_probe::{has_evdev_keyboard, log_input_devices, wait_evdev_keyboard};
 use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
 use std::thread;
 use std::time::{Duration, Instant};
 
 impl MtkBluedroidBackend {
-    pub(super) fn connect_device_inner(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+    pub(super) fn connect_device_inner(
+        &mut self,
+        mac: &str,
+        connect_timeout_ms: u32,
+        ble_connect_timeout_ms: u32,
+    ) -> Result<ConnectOutcome, String> {
         if !self.powered {
             self.set_powered_inner(true)?;
         }
@@ -56,7 +65,7 @@ impl MtkBluedroidBackend {
         }
 
         let already_connected_via_ble =
-            self.try_direct_ble_connect(mac, &dev_path, &connect_info)?;
+            self.try_direct_ble_connect(mac, &dev_path, &connect_info, ble_connect_timeout_ms)?;
 
         if self.is_cancelled() {
             self.clear_pairing_prompt();
@@ -79,8 +88,10 @@ impl MtkBluedroidBackend {
                             "[bt-mtk] Post-pair BLE RPA resolved: {} -> {}",
                             target_mac, resolved_mac
                         );
-                        if let Some(name) =
-                            self.known_names.get(&target_mac.to_ascii_uppercase()).cloned()
+                        if let Some(name) = self
+                            .known_names
+                            .get(&target_mac.to_ascii_uppercase())
+                            .cloned()
                         {
                             self.known_names
                                 .entry(resolved_mac.to_ascii_uppercase())
@@ -91,17 +102,17 @@ impl MtkBluedroidBackend {
                     }
                 }
             }
-            self.establish_dbus_connection(&target_mac, &target_path)?;
+            self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
         }
 
-        let got_kbd = wait_evdev_keyboard(Duration::from_secs(4), self.cancel.as_deref());
+        wait_evdev_keyboard(Duration::from_secs(4), self.cancel.as_deref());
 
         if let Ok(props) = log_device_props("post-connect", &target_path) {
             let has_hid = props.contains(UUID_CLASSIC_HID) || props.contains(UUID_BLE_HOGP);
             eprintln!("[bt-mtk] post-connect HID UUID present={}", has_hid);
         }
         log_input_devices("post-connect");
-        let kbd_ready = got_kbd || has_evdev_keyboard();
+        let kbd_ready = self.has_live_hid_keyboard();
         if !kbd_ready || bt_debug_enabled() {
             log_bt_kernel_tail();
         }
@@ -126,10 +137,36 @@ impl MtkBluedroidBackend {
                 "[bt-mtk] WARNING: {} connected on D-Bus, but no HID keyboard evdev appeared",
                 mac
             );
-            self.status_text = format!("BT接続済・HID未確立: {}（スマホ側から接続）", display);
-            Err("HID未確立（ペアは維持したまま、スマホのキーボードアプリ側から接続してください）"
-                .to_string())
+            if self.is_cancelled() {
+                self.status_text = "接続を中止しました".to_string();
+                return Err("キャンセルされました".to_string());
+            }
+            let disconnect = super::dbus_cli::dbus_call_timeout(
+                &target_path,
+                "org.bluez.Device1.Disconnect",
+                &[],
+                Some(2_000),
+            );
+            if let Err(e) = disconnect {
+                eprintln!(
+                    "[bt-mtk] Disconnect({}) after missing HID failed: {}",
+                    target_mac, e
+                );
+            }
+            self.status_text = format!(
+                "BT接続済・HID未確立: {}（キーボードを再接続してください）",
+                display
+            );
+            Err("HID未確立（キーボードを再接続してください）".to_string())
         }
+    }
+
+    fn has_live_hid_keyboard(&mut self) -> bool {
+        if !has_evdev_keyboard() || !is_wmt_ready() || !self.query_powered() {
+            return false;
+        }
+        self.powered = true;
+        self.query_devices().iter().any(|device| device.connected)
     }
 
     pub(super) fn auto_reconnect_device_inner(
@@ -137,12 +174,15 @@ impl MtkBluedroidBackend {
         mac: &str,
         fallback_name: Option<&str>,
     ) -> AutoReconnectOutcome {
-        if has_evdev_keyboard() {
+        if self.has_live_hid_keyboard() {
             eprintln!(
-                "[bt-mtk] AutoReconnect({}) skipped: evdev keyboard already active",
+                "[bt-mtk] AutoReconnect({}) skipped: live evdev keyboard is connected",
                 mac
             );
             return AutoReconnectOutcome::AlreadyActive;
+        }
+        if has_evdev_keyboard() {
+            eprintln!("[bt-mtk] Stale/zombie uhid detected; proceeding with reconnect");
         }
         if self.is_cancelled() {
             return AutoReconnectOutcome::Cancelled;
@@ -156,9 +196,9 @@ impl MtkBluedroidBackend {
         let poll_start = Instant::now();
         let mut resolved_mac: Option<String> = None;
         loop {
-            if has_evdev_keyboard() {
+            if self.has_live_hid_keyboard() {
                 eprintln!(
-                    "[bt-mtk] AutoReconnect({}) stopped: evdev keyboard became active during wait",
+                    "[bt-mtk] AutoReconnect({}) stopped: live evdev keyboard became active during wait",
                     mac
                 );
                 return AutoReconnectOutcome::AlreadyActive;
@@ -166,9 +206,13 @@ impl MtkBluedroidBackend {
             if self.is_cancelled() {
                 return AutoReconnectOutcome::Cancelled;
             }
-            let managed = dbus_call("/", "org.freedesktop.DBus.ObjectManager.GetManagedObjects", &[])
-                .map(|out| parse_managed_objects(&out))
-                .unwrap_or_default();
+            let managed = dbus_call(
+                "/",
+                "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+                &[],
+            )
+            .map(|out| parse_managed_objects(&out))
+            .unwrap_or_default();
             if let Some(cand) = find_reconnect_candidate(&managed, mac, fallback_name) {
                 if !cand.mac.eq_ignore_ascii_case(mac) {
                     eprintln!(
@@ -194,14 +238,19 @@ impl MtkBluedroidBackend {
             return AutoReconnectOutcome::NotReady("ペア済みデバイス未検出".to_string());
         };
 
-        match self.connect_device_inner(&target_mac) {
+        match self.connect_device_inner(
+            &target_mac,
+            AUTO_RECONNECT_CONNECT_TIMEOUT_MS,
+            AUTO_RECONNECT_CONNECT_TIMEOUT_MS,
+        ) {
             Ok(outcome) => AutoReconnectOutcome::Connected {
                 mac: outcome.mac.clone(),
                 outcome,
             },
             Err(_) if self.is_cancelled() => AutoReconnectOutcome::Cancelled,
             Err(e) if is_auth_failure(&e) => {
-                self.status_text = format!("ペア情報無効 ({})：解除して再ペアしてください", target_mac);
+                self.status_text =
+                    format!("ペア情報無効 ({})：解除して再ペアしてください", target_mac);
                 AutoReconnectOutcome::BondInvalid {
                     mac: target_mac,
                     reason: short_err(&e),

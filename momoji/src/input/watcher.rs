@@ -149,6 +149,22 @@ fn spawn_builtin_watchers(
             }
         };
         let grabbed = grab_evdev_device(&file, &dev.path, &dev.name);
+        if dev.has_power {
+            eprintln!(
+                "[input] Power key Exclusive EVIOCGRAB {} on {} ({})",
+                if grabbed { "acquired" } else { "not acquired" },
+                dev.path.display(),
+                dev.name
+            );
+        }
+        if dev.has_touch {
+            eprintln!(
+                "[input] Touchscreen Exclusive EVIOCGRAB {} on {} ({})",
+                if grabbed { "acquired" } else { "not acquired" },
+                dev.path.display(),
+                dev.name
+            );
+        }
 
         if !grabbed && dev.has_power && !dev.has_touch {
             eprintln!(
@@ -323,12 +339,10 @@ fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
                     .map(|prev| prev != &target)
                     .unwrap_or(true);
                 if changed {
-                    let name = fs::read_to_string(format!(
-                        "/sys/class/input/event{}/device/name",
-                        idx
-                    ))
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|_| "?".to_string());
+                    let name =
+                        fs::read_to_string(format!("/sys/class/input/event{}/device/name", idx))
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_else(|_| "?".to_string());
                     let is_uhid = target.contains("uhid");
                     let dev_exists = Path::new(&format!("/dev/input/event{}", idx)).exists();
                     eprintln!(

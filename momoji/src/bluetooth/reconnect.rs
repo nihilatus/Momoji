@@ -1,9 +1,15 @@
 use crate::ui::BtDeviceRow;
 use std::time::{Duration, Instant};
 
-/// Backoff schedule (seconds) for host-initiated BLE/BT reconnect after a keyboard disconnects
-/// or fails to reconnect. Starts with 5s to give the keyboard / Bluedroid time to reconnect first.
-const RECONNECT_BACKOFF_SECS: &[u64] = &[5, 10, 20, 30, 60];
+const WAKE_RECONNECT_SECS: &[u64] = &[2, 6];
+const DISCONNECT_RECONNECT_SECS: &[u64] = &[5];
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) enum RetrySchedule {
+    #[default]
+    Wake,
+    Disconnect,
+}
 
 #[derive(Debug, Default)]
 pub(super) struct ReconnectState {
@@ -11,18 +17,28 @@ pub(super) struct ReconnectState {
     /// Remove, CancelOp, or BondInvalid; preserved across transient keyboard power-cycles).
     pub(super) want_mac: Option<String>,
     pub(super) want_name: Option<String>,
-    /// Allows adopting a single paired+connected device from Refresh when momoji took over
-    /// an already-connected Nickel keyboard with `bt_auto_connect=true` and no saved MAC yet.
+    /// Allows adopting a paired+connected device when there is no saved reconnect target.
     pub(super) allow_adopt: bool,
+    /// On startup takeover, a live device must override a potentially stale saved target.
+    pub(super) prefer_live_adoption: bool,
     pub(super) evdev_connected: bool,
     pub(super) retry_step: usize,
+    pub(super) retry_schedule: RetrySchedule,
     pub(super) next_retry_at: Option<Instant>,
 }
 
 impl ReconnectState {
-    fn backoff_for_step(step: usize) -> Duration {
-        let idx = step.min(RECONNECT_BACKOFF_SECS.len() - 1);
-        Duration::from_secs(RECONNECT_BACKOFF_SECS[idx])
+    fn delays(&self) -> &'static [u64] {
+        match self.retry_schedule {
+            RetrySchedule::Wake => WAKE_RECONNECT_SECS,
+            RetrySchedule::Disconnect => DISCONNECT_RECONNECT_SECS,
+        }
+    }
+
+    pub(super) fn begin_schedule(&mut self, schedule: RetrySchedule) {
+        self.retry_schedule = schedule;
+        self.retry_step = 0;
+        self.next_retry_at = None;
     }
 
     pub(super) fn schedule_next(&mut self, now: Instant) -> Option<Duration> {
@@ -30,19 +46,15 @@ impl ReconnectState {
             self.next_retry_at = None;
             return None;
         }
-        let delay = Self::backoff_for_step(self.retry_step);
-        self.next_retry_at = Some(now + delay);
-        self.retry_step = (self.retry_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
-        Some(delay)
-    }
-
-    pub(super) fn schedule_after(&mut self, now: Instant, delay: Duration) {
-        if self.want_mac.is_none() || self.evdev_connected {
+        let Some(secs) = self.delays().get(self.retry_step).copied() else {
             self.next_retry_at = None;
-            return;
-        }
+            eprintln!("[bt-retry] Exhausted host reconnect attempts; entering passive standby");
+            return None;
+        };
+        let delay = Duration::from_secs(secs);
         self.next_retry_at = Some(now + delay);
-        self.retry_step = 0;
+        self.retry_step += 1;
+        Some(delay)
     }
 
     pub(super) fn clear_timer(&mut self) {
@@ -54,40 +66,71 @@ impl ReconnectState {
         self.want_mac = None;
         self.want_name = None;
         self.allow_adopt = false;
+        self.prefer_live_adoption = false;
         self.clear_timer();
     }
 
-    pub(super) fn adopt_connected_device_if_missing(&mut self, devices: &[BtDeviceRow]) {
-        if !self.allow_adopt || self.want_mac.is_some() || !self.evdev_connected {
-            return;
-        }
-        let wanted = self.want_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let matched = wanted
+    fn live_hid_candidate<'a>(&self, devices: &'a [BtDeviceRow]) -> Option<&'a BtDeviceRow> {
+        let candidates: Vec<&BtDeviceRow> = devices
+            .iter()
+            .filter(|d| d.paired && d.connected && d.is_hid)
+            .collect();
+        let wanted = self
+            .want_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        wanted
             .and_then(|name| {
-                devices
+                candidates
                     .iter()
-                    .find(|d| d.paired && d.connected && d.name.trim().eq_ignore_ascii_case(name))
+                    .copied()
+                    .find(|d| d.name.trim().eq_ignore_ascii_case(name))
             })
             .or_else(|| {
-                let connected_paired_hid: Vec<&BtDeviceRow> = devices
-                    .iter()
-                    .filter(|d| d.paired && d.connected && d.is_hid)
-                    .collect();
-                if connected_paired_hid.len() == 1 {
-                    Some(connected_paired_hid[0])
+                if candidates.len() == 1 {
+                    Some(candidates[0])
                 } else {
                     None
                 }
-            });
-        if let Some(dev) = matched {
-            eprintln!(
-                "[bt-retry] Adopted active paired keyboard \"{}\" ({}) as runtime reconnect target",
-                dev.name, dev.mac
-            );
-            self.want_mac = Some(dev.mac.clone());
-            self.want_name = Some(dev.name.clone());
-            self.allow_adopt = false;
+            })
+    }
+
+    pub(super) fn adopt_connected_device(
+        &mut self,
+        devices: &[BtDeviceRow],
+    ) -> Option<BtDeviceRow> {
+        if self.prefer_live_adoption && self.evdev_connected {
+            if let Some(dev) = self.live_hid_candidate(devices) {
+                let changed_mac = self
+                    .want_mac
+                    .as_deref()
+                    .map(|mac| !mac.eq_ignore_ascii_case(&dev.mac))
+                    .unwrap_or(true);
+                self.want_mac = Some(dev.mac.clone());
+                self.want_name = Some(dev.name.clone());
+                self.prefer_live_adoption = false;
+                self.allow_adopt = false;
+                if changed_mac {
+                    eprintln!(
+                        "[bt-retry] Adopted live keyboard \"{}\" ({}) over saved reconnect target",
+                        dev.name, dev.mac
+                    );
+                    return Some(dev.clone());
+                }
+            }
+        } else if self.allow_adopt && self.want_mac.is_none() && self.evdev_connected {
+            if let Some(dev) = self.live_hid_candidate(devices) {
+                eprintln!(
+                    "[bt-retry] Adopted active paired keyboard \"{}\" ({}) as runtime reconnect target",
+                    dev.name, dev.mac
+                );
+                self.want_mac = Some(dev.mac.clone());
+                self.want_name = Some(dev.name.clone());
+                self.allow_adopt = false;
+            }
         }
+        None
     }
 }
 
@@ -95,47 +138,87 @@ impl ReconnectState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn backoff_schedule_progresses_and_caps_at_60s() {
-        let mut st = ReconnectState {
+    fn target_state(schedule: RetrySchedule) -> ReconnectState {
+        ReconnectState {
             want_mac: Some("AA:BB:CC:DD:EE:FF".into()),
             want_name: Some("Momoji JIS KB".into()),
-            allow_adopt: false,
-            evdev_connected: false,
-            retry_step: 0,
-            next_retry_at: None,
-        };
-        let now = Instant::now();
-        let expected = [5u64, 10, 20, 30, 60, 60];
-        for secs in expected {
-            assert_eq!(st.schedule_next(now), Some(Duration::from_secs(secs)));
+            retry_schedule: schedule,
+            ..ReconnectState::default()
         }
-        // Clearing timer resets backoff step back to 5s
-        st.clear_timer();
-        assert_eq!(st.schedule_next(now), Some(Duration::from_secs(5)));
-        // When evdev is connected, scheduling produces None
-        st.evdev_connected = true;
-        assert_eq!(st.schedule_next(now), None);
     }
 
     #[test]
-    fn manual_disconnect_and_power_off_clear_runtime_reconnect_target() {
-        let mut st = ReconnectState {
-            want_mac: Some("AA:BB:CC:DD:EE:FF".into()),
-            want_name: Some("Momoji JIS KB".into()),
-            allow_adopt: false,
-            evdev_connected: true,
-            retry_step: 2,
-            next_retry_at: Some(Instant::now() + Duration::from_secs(20)),
+    fn wake_schedule_has_two_finite_retries() {
+        let mut st = target_state(RetrySchedule::Wake);
+        let now = Instant::now();
+        assert_eq!(st.schedule_next(now), Some(Duration::from_secs(2)));
+        assert_eq!(st.schedule_next(now), Some(Duration::from_secs(6)));
+        assert_eq!(st.schedule_next(now), None);
+        assert!(st.next_retry_at.is_none());
+        assert_eq!(st.retry_step, 2);
+    }
+
+    #[test]
+    fn unexpected_disconnect_schedule_has_one_finite_retry() {
+        let mut st = target_state(RetrySchedule::Disconnect);
+        let now = Instant::now();
+        assert_eq!(st.schedule_next(now), Some(Duration::from_secs(5)));
+        assert_eq!(st.schedule_next(now), None);
+        assert!(st.next_retry_at.is_none());
+        assert_eq!(st.retry_step, 1);
+    }
+
+    #[test]
+    fn live_hid_adoption_overrides_a_stale_saved_mac() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let live = BtDeviceRow {
+            mac: "11:22:33:44:55:66".into(),
+            name: "Current Keyboard".into(),
+            paired: true,
+            connected: true,
+            is_hid: true,
         };
+        let adopted = st.adopt_connected_device(&[live.clone()]);
+
+        assert_eq!(adopted, Some(live));
+        assert_eq!(st.want_mac.as_deref(), Some("11:22:33:44:55:66"));
+        assert_eq!(st.want_name.as_deref(), Some("Current Keyboard"));
+        assert!(!st.prefer_live_adoption);
+    }
+
+    #[test]
+    fn adoption_requires_a_unique_live_paired_hid_if_name_does_not_match() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let devices = ["11:22:33:44:55:66", "22:33:44:55:66:77"]
+            .iter()
+            .map(|mac| BtDeviceRow {
+                mac: (*mac).into(),
+                name: "Other Keyboard".into(),
+                paired: true,
+                connected: true,
+                is_hid: true,
+            })
+            .collect::<Vec<_>>();
+
+        assert!(st.adopt_connected_device(&devices).is_none());
+        assert_eq!(st.want_mac.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+        assert!(st.prefer_live_adoption);
+    }
+
+    #[test]
+    fn clearing_target_stops_future_retries() {
+        let mut st = target_state(RetrySchedule::Wake);
         st.clear_target();
         assert!(st.want_mac.is_none());
         assert!(st.want_name.is_none());
         assert!(!st.allow_adopt);
+        assert!(!st.prefer_live_adoption);
         assert!(st.next_retry_at.is_none());
         assert_eq!(st.retry_step, 0);
-        // Even after evdev disconnects, no retry is scheduled when want_mac is cleared
-        st.evdev_connected = false;
         assert_eq!(st.schedule_next(Instant::now()), None);
     }
 }
