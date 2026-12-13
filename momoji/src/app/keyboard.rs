@@ -29,15 +29,7 @@ impl WriterApp {
             return RefreshMode::None;
         }
 
-        // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
-        if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
-            return mode;
-        }
-        if let Some(mode) = self.handle_alt_paragraph_move(stroke) {
-            return mode;
-        }
-
-        // Close overlay menu when typing starts
+        // Close the overlay before processing keyboard shortcuts or edits.
         let was_menu_open = self.menu_open;
         if was_menu_open {
             self.menu_open = false;
@@ -45,6 +37,17 @@ impl WriterApp {
             if stroke.key == KeyCode::Escape {
                 return RefreshMode::ForceFull;
             }
+            if stroke.ctrl || stroke.alt {
+                return RefreshMode::ForceFull;
+            }
+        }
+
+        // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
+        if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
+            return mode;
+        }
+        if let Some(mode) = self.handle_alt_paragraph_move(stroke) {
+            return mode;
         }
 
         // 2. Route through Japanese IME
@@ -89,7 +92,14 @@ impl WriterApp {
                     RefreshMode::QualityGc16
                 }
             }
-            ImeKeyOutcome::NotHandled => self.handle_direct_edit(stroke, was_menu_open),
+            ImeKeyOutcome::NotHandled => {
+                let mode = self.handle_direct_edit(stroke, was_menu_open);
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    mode
+                }
+            }
         }
     }
 
