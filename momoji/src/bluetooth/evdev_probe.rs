@@ -14,7 +14,7 @@ pub(crate) fn sysfs_key_cap_has_keyboard(cap: &str) -> bool {
     sysfs_bitmap_has_bits(cap, &[16, 28, 30])
 }
 
-fn input_caps_have_keyboard(ev_cap: &str, key_cap: &str) -> bool {
+pub(crate) fn input_caps_have_keyboard(ev_cap: &str, key_cap: &str) -> bool {
     sysfs_bitmap_has_bits(ev_cap, &[1]) && sysfs_key_cap_has_keyboard(key_cap)
 }
 

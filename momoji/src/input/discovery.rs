@@ -1,7 +1,6 @@
 use super::evdev::{get_abs_range, probe_caps, stat_evdev_rdev};
-use super::{
-    TouchCalibration, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y, EV_KEY, MAX_EVENT_INDEX,
-};
+use super::{TouchCalibration, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y};
+use crate::bluetooth::evdev_probe::{enumerate_event_indices, input_caps_have_keyboard};
 use std::env;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -86,37 +85,24 @@ fn ensure_event_dev_node(idx: usize, dev_path: &Path) {
     );
 }
 
-fn sysfs_probe_keyboard(idx: usize, is_uhid: bool) -> bool {
-    let ev_path = format!("/sys/class/input/event{}/device/capabilities/ev", idx);
-    let has_ev_key = fs::read_to_string(&ev_path)
-        .ok()
-        .and_then(|s| s.split_whitespace().last().map(|w| w.to_string()))
-        .and_then(|w| u64::from_str_radix(&w, 16).ok())
-        .map(|v| (v & (1 << EV_KEY)) != 0)
-        .unwrap_or(false);
-    if is_uhid && has_ev_key {
-        return true;
-    }
-    let cap_path = format!("/sys/class/input/event{}/device/capabilities/key", idx);
-    let Ok(cap) = fs::read_to_string(&cap_path) else {
-        return false;
-    };
-    let Some(last) = cap.split_whitespace().last() else {
-        return false;
-    };
-    let Ok(low) = u64::from_str_radix(last, 16) else {
-        return false;
-    };
-    // KEY_Q (16) | KEY_ENTER (28) | KEY_A (30)
-    const MASK: u64 = (1 << 16) | (1 << 28) | (1 << 30);
-    (low & MASK) == MASK
+fn sysfs_probe_keyboard(idx: usize) -> bool {
+    sysfs_probe_keyboard_in(Path::new("/sys/class/input"), idx)
+}
+
+fn sysfs_probe_keyboard_in(class_input: &Path, idx: usize) -> bool {
+    let capabilities = class_input
+        .join(format!("event{idx}"))
+        .join("device/capabilities");
+    let ev_cap = fs::read_to_string(capabilities.join("ev")).unwrap_or_default();
+    let key_cap = fs::read_to_string(capabilities.join("key")).unwrap_or_default();
+    input_caps_have_keyboard(&ev_cap, &key_cap)
 }
 
 pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInput> {
     let mut results = Vec::new();
     let custom_touch = env::var("MOMOJI_TOUCH_DEV").ok().map(PathBuf::from);
 
-    for idx in 0..MAX_EVENT_INDEX {
+    for idx in enumerate_event_indices(Path::new("/sys")) {
         let Some(sysfs_target) = read_sysfs_target(idx) else {
             continue;
         };
@@ -137,11 +123,7 @@ pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInp
                 has_touch = true;
             }
         }
-        if !has_keyboard
-            && !has_touch
-            && (!has_power || is_uhid)
-            && sysfs_probe_keyboard(idx, is_uhid)
-        {
+        if !has_keyboard && !has_touch && (!has_power || is_uhid) && sysfs_probe_keyboard(idx) {
             eprintln!(
                 "[input] sysfs keyboard fallback matched {} ({}, uhid={})",
                 dev_path.display(),
@@ -278,5 +260,51 @@ fn env_bool(key: &str) -> Option<bool> {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sysfs_probe_keyboard_in;
+    use crate::bluetooth::evdev_probe::enumerate_event_indices;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_input_class(label: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("momoji-input-{label}-{nonce}/class/input"))
+    }
+
+    #[test]
+    fn uhid_mouse_with_ev_key_is_not_a_keyboard() {
+        let class_input = temp_input_class("mouse");
+        let capabilities = class_input.join("event128/device/capabilities");
+        fs::create_dir_all(&capabilities).unwrap();
+        fs::write(capabilities.join("ev"), "2").unwrap();
+        fs::write(
+            capabilities.join("key"),
+            "00180000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000",
+        )
+        .unwrap();
+
+        assert!(!sysfs_probe_keyboard_in(&class_input, 128));
+        let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn discovers_high_numbered_event_nodes() {
+        let class_input = temp_input_class("high-event");
+        fs::create_dir_all(class_input.join("event128")).unwrap();
+        fs::create_dir_all(class_input.join("event3")).unwrap();
+        fs::create_dir_all(class_input.join("eventfoo")).unwrap();
+
+        assert_eq!(
+            enumerate_event_indices(class_input.parent().unwrap().parent().unwrap()),
+            vec![3, 128]
+        );
+        let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
     }
 }

@@ -78,11 +78,12 @@ impl ReconnectState {
     ) -> Option<&'a BtDeviceRow> {
         let connected_devices = devices
             .iter()
+            .filter(|device| device.connected)
             .map(|device| (device.mac.clone(), device.name.clone()))
             .collect::<Vec<_>>();
         let candidates: Vec<&BtDeviceRow> = devices
             .iter()
-            .filter(|d| d.paired && d.connected && d.is_hid_candidate)
+            .filter(|d| d.paired && d.connected)
             .filter(|d| has_keyboard_for_device(&d.mac, &connected_devices, keyboard_nodes))
             .collect();
         let wanted = self
@@ -209,6 +210,59 @@ mod tests {
         assert_eq!(st.want_mac.as_deref(), Some("11:22:33:44:55:66"));
         assert_eq!(st.want_name.as_deref(), Some("Current Keyboard"));
         assert!(!st.prefer_live_adoption);
+    }
+
+    #[test]
+    fn adopts_connected_ble_keyboard_without_hid_candidate_metadata() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let keyboard = BtDeviceRow {
+            mac: "11:22:33:44:55:66".into(),
+            name: "Pure BLE Keyboard".into(),
+            paired: true,
+            connected: true,
+            is_hid_candidate: false,
+            is_keyboard_hint: false,
+        };
+        let nodes = [keyboard_node(
+            "Pure BLE Keyboard",
+            Some("11:22:33:44:55:66"),
+        )];
+
+        assert_eq!(
+            st.adopt_connected_device(&[keyboard.clone()], &nodes),
+            Some(keyboard)
+        );
+    }
+
+    #[test]
+    fn unconnected_same_name_device_does_not_block_live_keyboard_adoption() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let live = BtDeviceRow {
+            mac: "11:22:33:44:55:66".into(),
+            name: "Reused BLE Name".into(),
+            paired: true,
+            connected: true,
+            is_hid_candidate: false,
+            is_keyboard_hint: false,
+        };
+        let stale = BtDeviceRow {
+            mac: "22:33:44:55:66:77".into(),
+            name: "Reused BLE Name".into(),
+            paired: true,
+            connected: false,
+            is_hid_candidate: false,
+            is_keyboard_hint: false,
+        };
+        let nodes = [keyboard_node("Reused BLE Name", None)];
+
+        assert_eq!(
+            st.adopt_connected_device(&[live.clone(), stale], &nodes),
+            Some(live)
+        );
     }
 
     #[test]
