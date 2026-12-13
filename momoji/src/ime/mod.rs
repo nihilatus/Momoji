@@ -63,6 +63,77 @@ mod tests {
     }
 
     #[test]
+    fn preedit_backspace_keeps_romaji_aligned_for_latin_cycle() {
+        let cases = [
+            (
+                vec![KeyCode::K, KeyCode::A, KeyCode::K, KeyCode::A],
+                HardwareKeyStroke::simple(KeyCode::F9),
+            ),
+            (
+                vec![KeyCode::K, KeyCode::A, KeyCode::K, KeyCode::A],
+                HardwareKeyStroke::with_mods(KeyCode::P, false, true, false),
+            ),
+            (
+                vec![KeyCode::K, KeyCode::A, KeyCode::K, KeyCode::Y, KeyCode::A],
+                HardwareKeyStroke::simple(KeyCode::F9),
+            ),
+            (
+                vec![KeyCode::K, KeyCode::A, KeyCode::K],
+                HardwareKeyStroke::simple(KeyCode::F9),
+            ),
+        ];
+
+        for (keys, transliteration_key) in cases {
+            let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+            for key in keys {
+                ime.handle_key(
+                    HardwareKeyStroke::simple(key),
+                    WritingDirection::Horizontal,
+                    "",
+                    None,
+                );
+            }
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::Backspace),
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+            assert_eq!(ime.render_state().inline_text, "か");
+
+            ime.handle_key(
+                transliteration_key,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+            assert_eq!(ime.render_state().inline_text, "ka");
+        }
+    }
+
+    #[test]
+    fn preedit_backspace_preserves_sokuon_before_the_last_syllable() {
+        let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+        for key in [KeyCode::K, KeyCode::K, KeyCode::A] {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+        }
+
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Backspace),
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+
+        assert_eq!(ime.render_state().inline_text, "っ");
+    }
+
+    #[test]
     fn romaji_and_novel_shortcuts_work() {
         let mut out = String::new();
         let mut pending = String::new();
