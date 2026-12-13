@@ -135,7 +135,10 @@ pub(crate) fn has_keyboard_for_device(
         return false;
     }
 
-    if nodes.iter().any(|node| node_has_mac(node, target_address)) {
+    if nodes
+        .iter()
+        .any(|node| node_mac_identity(node) == Ok(Some(target_address)))
+    {
         return true;
     }
 
@@ -154,7 +157,7 @@ pub(crate) fn has_keyboard_for_device(
     let Some(node) = matching_nodes.next() else {
         return false;
     };
-    matching_nodes.next().is_none() && !node_has_any_mac(node)
+    matching_nodes.next().is_none() && node_mac_identity(node) == Ok(None)
 }
 
 fn read_sysfs_attribute(path: &str) -> Option<String> {
@@ -181,14 +184,6 @@ fn parse_mac(value: &str) -> Option<[u8; 6]> {
     }))
 }
 
-fn node_has_mac(node: &EvdevKeyboardNode, target: [u8; 6]) -> bool {
-    node_identity_fields(node).any(|field| identity_contains_mac(field, Some(target)))
-}
-
-fn node_has_any_mac(node: &EvdevKeyboardNode) -> bool {
-    node_identity_fields(node).any(|field| identity_contains_mac(field, None))
-}
-
 fn node_identity_fields(node: &EvdevKeyboardNode) -> impl Iterator<Item = &str> {
     node.uniq
         .as_deref()
@@ -199,10 +194,24 @@ fn node_identity_fields(node: &EvdevKeyboardNode) -> impl Iterator<Item = &str> 
         ))
 }
 
-fn identity_contains_mac(identity: &str, expected: Option<[u8; 6]>) -> bool {
+fn node_mac_identity(node: &EvdevKeyboardNode) -> Result<Option<[u8; 6]>, ()> {
+    let mut address = None;
+    for field in node_identity_fields(node) {
+        for field_address in identity_contains_mac(field)? {
+            if address.is_some_and(|address| address != field_address) {
+                return Err(());
+            }
+            address = Some(field_address);
+        }
+    }
+    Ok(address)
+}
+
+fn identity_contains_mac(identity: &str) -> Result<Vec<[u8; 6]>, ()> {
     let bytes = identity.as_bytes();
+    let mut addresses = Vec::new();
     for start in 0..bytes.len() {
-        if start > 0 && hex_nibble(bytes[start - 1]).is_some() {
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
             continue;
         }
         for separator in [None, Some(b':'), Some(b'-'), Some(b'_')] {
@@ -238,17 +247,63 @@ fn identity_contains_mac(identity: &str, expected: Option<[u8; 6]>) -> bool {
                     }
                 }
             }
-            if valid
-                && bytes
-                    .get(cursor)
-                    .is_none_or(|byte| hex_nibble(*byte).is_none())
-                && expected.is_none_or(|expected| expected == address)
-            {
-                return true;
+            if !valid {
+                if looks_like_malformed_mac(bytes, start) {
+                    return Err(());
+                }
+                continue;
+            }
+
+            if bytes.get(cursor).is_some_and(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || (matches!(byte, b':' | b'-' | b'_')
+                        && bytes
+                            .get(cursor + 1)
+                            .is_some_and(|next| next.is_ascii_alphanumeric()))
+            }) {
+                return Err(());
+            }
+            if !addresses.contains(&address) {
+                addresses.push(address);
+                if addresses.len() > 1 {
+                    return Err(());
+                }
             }
         }
     }
-    false
+    Ok(addresses)
+}
+
+fn looks_like_malformed_mac(bytes: &[u8], start: usize) -> bool {
+    let mut cursor = start;
+    let mut has_non_hex_pair = false;
+    let mut first_separator = None;
+    let mut has_mixed_separators = false;
+    for index in 0..6 {
+        let Some(pair) = bytes.get(cursor..cursor + 2) else {
+            return false;
+        };
+        if !pair.iter().all(u8::is_ascii_alphanumeric) {
+            return false;
+        }
+        has_non_hex_pair |= pair.iter().any(|byte| hex_nibble(*byte).is_none());
+        cursor += 2;
+        if index < 5 {
+            let Some(separator @ (b':' | b'-' | b'_')) = bytes.get(cursor).copied() else {
+                return false;
+            };
+            if let Some(first) = first_separator {
+                has_mixed_separators |= first != separator;
+            } else {
+                first_separator = Some(separator);
+            }
+            cursor += 1;
+        }
+    }
+    (has_non_hex_pair || has_mixed_separators)
+        && bytes
+            .get(cursor)
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric())
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -293,10 +348,18 @@ mod tests {
     use std::path::PathBuf;
 
     fn keyboard_node(name: &str, uniq: Option<&str>) -> EvdevKeyboardNode {
+        keyboard_node_with_identities(name, uniq, None)
+    }
+
+    fn keyboard_node_with_identities(
+        name: &str,
+        uniq: Option<&str>,
+        phys: Option<&str>,
+    ) -> EvdevKeyboardNode {
         EvdevKeyboardNode {
             name: name.to_string(),
             uniq: uniq.map(str::to_string),
-            phys: None,
+            phys: phys.map(str::to_string),
             sysfs_path: PathBuf::from(
                 "/sys/devices/virtual/misc/uhid/0005:1D6B:0101.0001/input/input3/event3",
             ),
@@ -448,13 +511,120 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_sysfs_mac_blocks_name_fallback() {
+    fn conflicting_uniq_target_and_phys_other_reject_node() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node_with_identities(
+            "Keyboard B",
+            Some("BB:BB:BB:BB:BB:BB"),
+            Some("AA:AA:AA:AA:AA:AA"),
+        )];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn conflicting_uniq_other_and_phys_target_reject_node() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node_with_identities(
+            "Keyboard B",
+            Some("AA:AA:AA:AA:AA:AA"),
+            Some("BB:BB:BB:BB:BB:BB"),
+        )];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn consistent_identity_fields_accept_target() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node_with_identities(
+            "Keyboard B",
+            Some("BB:BB:BB:BB:BB:BB"),
+            Some("bb-bb-bb-bb-bb-bb"),
+        )];
+        assert!(has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn a_single_explicit_target_identity_is_sufficient() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node("Keyboard B", Some("bb_bb_bb_bb_bb_bb"))];
+        assert!(has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+        let unseparated = [keyboard_node("Keyboard B", Some("bbbbbbbbbbbb"))];
+        assert!(has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &unseparated
+        ));
+    }
+
+    #[test]
+    fn unrelated_node_mac_cannot_match_by_name() {
         let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
         let nodes = [keyboard_node("Keyboard B", Some("AA:AA:AA:AA:AA:AA"))];
         assert!(!has_keyboard_for_device(
             "BB:BB:BB:BB:BB:BB",
             &connected,
             &nodes
+        ));
+    }
+
+    #[test]
+    fn longer_identity_with_target_mac_prefix_is_rejected() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node("Keyboard B", Some("BB:BB:BB:BB:BB:BB:00"))];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn multiple_addresses_in_one_identity_field_are_rejected() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let nodes = [keyboard_node(
+            "Keyboard B",
+            Some("BB:BB:BB:BB:BB:BB/AA:AA:AA:AA:AA:AA"),
+        )];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &nodes
+        ));
+    }
+
+    #[test]
+    fn malformed_mac_like_identity_blocks_name_fallback() {
+        let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
+        let invalid_octet = [keyboard_node(
+            "Keyboard B",
+            Some("BB:BB:BB:BB:BB:BB/AA:AA:AA:AA:EE:GG"),
+        )];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &invalid_octet
+        ));
+        let mixed_separators = [keyboard_node("Keyboard B", Some("BB:BB-BB:BB:BB:BB"))];
+        assert!(!has_keyboard_for_device(
+            "BB:BB:BB:BB:BB:BB",
+            &connected,
+            &mixed_separators
         ));
     }
 
