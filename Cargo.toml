@@ -1,5 +1,5 @@
 [workspace]
-members = ["kobodeck", "xtask"]
+members = ["momoji", "xtask"]
 resolver = "2"
 
 [profile.release]

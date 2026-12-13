@@ -44,7 +44,7 @@ impl MtkBluedroidBackend {
     }
 
     /// Exports + registers our `org.bluez.Agent1` as default agent on the MTK stack.
-    /// Nickel's own agent is frozen (SIGSTOP) while KoboDeck runs, so without this every
+    /// Nickel's own agent is frozen (SIGSTOP) while Momoji runs, so without this every
     /// SSP confirmation is rejected and the peer reports "key mismatch".
     pub(super) fn ensure_agent(&mut self) {
         if self.agent_registered {
@@ -77,8 +77,8 @@ impl MtkBluedroidBackend {
         }
     }
 
-    /// One-shot diagnostic dump of the interfaces the MTK daemon exposes (goes to kobodeck.log).
-    /// Heavy dumps are gated behind `KOBODECK_BT_DEBUG=1` to keep normal logs concise.
+    /// One-shot diagnostic dump of the interfaces the MTK daemon exposes (goes to momoji.log).
+    /// Heavy dumps are gated behind `MOMOJI_BT_DEBUG=1` to keep normal logs concise.
     fn log_introspection_once(&mut self) {
         if self.introspected {
             return;

@@ -114,7 +114,7 @@ fn sysfs_probe_keyboard(idx: usize, is_uhid: bool) -> bool {
 
 pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInput> {
     let mut results = Vec::new();
-    let custom_touch = env::var("KOBODECK_TOUCH_DEV").ok().map(PathBuf::from);
+    let custom_touch = env::var("MOMOJI_TOUCH_DEV").ok().map(PathBuf::from);
 
     for idx in 0..MAX_EVENT_INDEX {
         let Some(sysfs_target) = read_sysfs_target(idx) else {
@@ -251,9 +251,9 @@ fn probe_device(
             max_y,
             screen_w,
             screen_h,
-            swap_xy: env_bool("KOBODECK_TOUCH_SWAP_XY").unwrap_or(auto_swap),
-            mirror_x: env_bool("KOBODECK_TOUCH_MIRROR_X").unwrap_or(default_mirror_x),
-            mirror_y: env_bool("KOBODECK_TOUCH_MIRROR_Y").unwrap_or(false),
+            swap_xy: env_bool("MOMOJI_TOUCH_SWAP_XY").unwrap_or(auto_swap),
+            mirror_x: env_bool("MOMOJI_TOUCH_MIRROR_X").unwrap_or(default_mirror_x),
+            mirror_y: env_bool("MOMOJI_TOUCH_MIRROR_Y").unwrap_or(false),
         })
     } else {
         None

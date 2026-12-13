@@ -1,4 +1,4 @@
-# KoboDeck — Kobo Clara BW × 藍牙鍵盤 單機純 Rust 日文電子紙 Writer Deck
+# Momoji — Kobo Clara BW × 藍牙鍵盤 單機純 Rust 日文電子紙 Writer Deck
 
 將封閉式 **Kobo Clara BW（韌體 4.46，6 吋 300 PPI Carta 1300）** 直接化身為**完全免手機、免 Wi-Fi、零分心**的日文小說與原稿寫作專用終端。只需攜帶 **Kobo 本體 ＋ 一把實體藍牙鍵盤**（亦相容 USB-C OTG 鍵盤），即可獲得超越 **King Jim Pomera** 的純粹寫作體驗：
 
@@ -15,7 +15,7 @@
 - **純 Rust 300 PPI 日文排版與字型引擎（`swash`）**：
   - 內建三款開源日文字型（**明朝 `NotoSerifJP-VF`／ゴシック `NotoSansJP-VF`／教科書体 `KleeOne`**）與 **7 段電子紙筆畫粗細微調（OpenType Variable `wght` 軸）**。
   - 完整支援 **縦書き（由右至左、標點替換、長音破折號旋轉 90°、句讀點與小假名右上移、行頭禁則、2D 視覺游標）／横書き（含英文單字不拆字換行）**、**400 字原稿用紙枚數換算**、**兩段式刪除殘影延遲重排（Phantom Deletion Gap）**，以及小說符號捷徑（`--`→`――`、`...`→`……`、`[]`→`「」`、`{}`/`z[`→`『』`、`｜`＋`<< >>`→`《》`）。
-- **本機隱藏目錄草稿庫與用戶辭典（`/mnt/onboard/.adds/kobodeck/`）**：
+- **本機隱藏目錄草稿庫與用戶辭典（`/mnt/onboard/.adds/momoji/`）**：
   - 天然不被 Kobo 原生書庫掃描成電子書，支援 **30 秒靜默自動存檔**（原子 `.tmp` 寫入＋`.bak` 備份）。
   - 接上電腦開啟顯示隱藏檔即可直接存取 `drafts/*.txt` 原稿與編輯 Mozc 相容 `dict/user_dict.tsv` 用戶辭典。
 
@@ -55,12 +55,12 @@
 ## 專案結構
 
 ```text
-kobo-JP-writer-deck/
-├── Cargo.toml                # Rust Workspace (kobodeck + xtask)
+momoji/
+├── Cargo.toml                # Rust Workspace (momoji + xtask)
 ├── .github/workflows/
 │   └── build-kobo.yml        # GitHub Actions 雲端測試 + 編譯辭典字型 + ARMv7 靜態打包
 ├── xtask/                    # 離線資產建置工具（驗證下載日文字型 + 編譯 mmap Mozc 辭典）
-└── kobodeck/                 # Kobo 原生單機 Writer Deck (Rust + FBInk + swash + MTK BT)
+└── momoji/                 # Kobo 原生單機 Writer Deck (Rust + FBInk + swash + MTK BT)
     ├── c_shim/fbink_shim.c   # FBInk 波形刷新與 Linux evdev ioctl 封裝
     ├── scripts/              # NickelMenu 設定與免 Wi-Fi 啟動腳本
     └── src/
@@ -79,14 +79,14 @@ kobo-JP-writer-deck/
 
 ## 快速安裝與使用
 
-1. **從 GitHub Actions 下載單機套件**：至 **Actions → Build KoboDeck Standalone** 下載 `kobo-writer-deck-release.zip`。
+1. **從 GitHub Actions 下載單機套件**：至 **Actions → Build Momoji Standalone** 下載 `momoji-release.zip`。
 2. **解壓縮至 Kobo 根目錄**：
    - 先安裝 [NickelMenu](https://pgaskin.net/NickelMenu/)。
-   - 將壓縮檔內的 `.adds/kobodeck/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/kobodeck` 複製到 Kobo 對應的 `.adds/` 目錄並安全退出 USB。
+   - 將壓縮檔內的 `.adds/momoji/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/momoji` 複製到 Kobo 對應的 `.adds/` 目錄並安全退出 USB。
 3. **開始寫作**：
-   - 點擊 Kobo 右下角 **NickelMenu → 啟動 KoboDeck**（免開 Wi-Fi，秒速進入原稿畫面）。
+   - 點擊 Kobo 右下角 **NickelMenu → 啟動 Momoji**（免開 Wi-Fi，秒速進入原稿畫面）。
    - 點擊右下角 **`[ ☰ 設定 ]` → `[ 接続 ]`** 開啟藍牙並掃描連線你的藍牙鍵盤（之後啟動與休眠喚醒皆會自動重連）。
-   - 若要備份原稿或編輯用戶辭典，接上電腦並存取 Kobo 的 `.adds/kobodeck/drafts/` 與 `.adds/kobodeck/dict/user_dict.tsv` 即可。
+   - 若要備份原稿或編輯用戶辭典，接上電腦並存取 Kobo 的 `.adds/momoji/drafts/` 與 `.adds/momoji/dict/user_dict.tsv` 即可。
 
 ---
 

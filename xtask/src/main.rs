@@ -81,7 +81,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
 
-    let mut out_dir = PathBuf::from("target/kobodeck-assets");
+    let mut out_dir = PathBuf::from("target/momoji-assets");
     let mut cache_dir = PathBuf::from("target/asset-cache");
 
     let mut i = 1;
@@ -240,8 +240,8 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
     fs::create_dir_all(ime_dir)?;
     fs::create_dir_all(cache_dir)?;
 
-    let dict_out = ime_dir.join("kobodeck_mozc.bin");
-    let conn_out = ime_dir.join("kobodeck_conn.bin");
+    let dict_out = ime_dir.join("momoji_mozc.bin");
+    let conn_out = ime_dir.join("momoji_conn.bin");
 
     if dict_out.exists()
         && fs::metadata(&dict_out).map(|m| m.len()).unwrap_or(0) > 5_000_000
@@ -301,7 +301,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
         }
     }
 
-    // 2. Parse connection_single_column.txt -> raw mmap-ready Int16 matrix (kobodeck_conn.bin)
+    // 2. Parse connection_single_column.txt -> raw mmap-ready Int16 matrix (momoji_conn.bin)
     let conn_raw_path = fetch("connection_single_column.txt")?;
     let pos_count: usize;
     {
@@ -317,7 +317,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             pos_count, pos_count, total_cells
         );
 
-        let conn_tmp = ime_dir.join("kobodeck_conn.bin.tmp");
+        let conn_tmp = ime_dir.join("momoji_conn.bin.tmp");
         {
             let mut out = BufWriter::with_capacity(131_072, File::create(&conn_tmp)?);
             out.write_all(b"KDCN")?;
@@ -432,7 +432,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
         surface_blob_size / 1024
     );
 
-    let dict_tmp = ime_dir.join("kobodeck_mozc.bin.tmp");
+    let dict_tmp = ime_dir.join("momoji_mozc.bin.tmp");
     {
         let mut out = BufWriter::with_capacity(131_072, File::create(&dict_tmp)?);
         // 32-byte Header ("KDMD" v1)

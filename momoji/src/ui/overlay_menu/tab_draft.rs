@@ -40,7 +40,7 @@ pub(super) fn render(
     let total_pages = state.drafts.len().div_ceil(DRAFTS_PER_PAGE).max(1);
     let page = state.draft_page.min(total_pages - 1);
     let header = format!(
-        "本機内の原稿一覧（.adds/kobodeck/drafts）  {}/{}",
+        "本機内の原稿一覧（.adds/momoji/drafts）  {}/{}",
         page + 1,
         total_pages
     );

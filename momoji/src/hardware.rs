@@ -193,7 +193,7 @@ impl KoboHardware {
         self.refresh_cached_frontlight();
     }
 
-    /// Turns off the frontlight for KoboDeck sleep and returns an exact snapshot
+    /// Turns off the frontlight for Momoji sleep and returns an exact snapshot
     /// (percentage + raw register values) to restore on wake, without overwriting
     /// Nickel's initial startup snapshot.
     pub fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
@@ -270,7 +270,7 @@ impl KoboHardware {
         None
     }
 
-    /// Restores KoboDeck's frontlight brightness and warmth after waking from sleep.
+    /// Restores Momoji's frontlight brightness and warmth after waking from sleep.
     /// Waits briefly for MTK I2C LED driver PM resume, writes warmth before brightness,
     /// and verifies readback with one retry if the kernel overwrote the initial write.
     pub fn resume_frontlight(&mut self, snap: FrontlightSnapshot) {
@@ -304,7 +304,7 @@ impl KoboHardware {
     }
 
     /// Restores Nickel's original frontlight register values snapshotted at daemon startup
-    /// so KoboDeck's brightness/warmth memory remains independent from native reading.
+    /// so Momoji's brightness/warmth memory remains independent from native reading.
     pub fn restore_initial_frontlight(&mut self) {
         if self.warmth_modified {
             if let (Some(axis), Some(raw)) = (&self.warmth, self.initial_warmth_raw) {
@@ -406,10 +406,10 @@ fn env_bool(key: &str) -> Option<bool> {
 }
 
 fn detect_brightness_axis() -> Option<SysfsAxis> {
-    if let Ok(custom) = env::var("KOBODECK_BRIGHTNESS_PATH") {
+    if let Ok(custom) = env::var("MOMOJI_BRIGHTNESS_PATH") {
         let p = PathBuf::from(custom);
         if p.exists() {
-            let max_val = env::var("KOBODECK_BRIGHTNESS_MAX")
+            let max_val = env::var("MOMOJI_BRIGHTNESS_MAX")
                 .ok()
                 .and_then(|v| v.parse::<i32>().ok())
                 .or_else(|| read_sibling_max(&p))
@@ -418,7 +418,7 @@ fn detect_brightness_axis() -> Option<SysfsAxis> {
                 path: p,
                 min_val: 0,
                 max_val,
-                inverted: env_bool("KOBODECK_BRIGHTNESS_INVERTED").unwrap_or(false),
+                inverted: env_bool("MOMOJI_BRIGHTNESS_INVERTED").unwrap_or(false),
             });
         }
     }
@@ -462,10 +462,10 @@ fn detect_brightness_axis() -> Option<SysfsAxis> {
 }
 
 fn detect_warmth_axis() -> Option<SysfsAxis> {
-    if let Ok(custom) = env::var("KOBODECK_WARMTH_PATH") {
+    if let Ok(custom) = env::var("MOMOJI_WARMTH_PATH") {
         let p = PathBuf::from(custom);
         if p.exists() {
-            let max_val = env::var("KOBODECK_WARMTH_MAX")
+            let max_val = env::var("MOMOJI_WARMTH_MAX")
                 .ok()
                 .and_then(|v| v.parse::<i32>().ok())
                 .unwrap_or(10);
@@ -473,7 +473,7 @@ fn detect_warmth_axis() -> Option<SysfsAxis> {
                 path: p,
                 min_val: 0,
                 max_val,
-                inverted: env_bool("KOBODECK_WARMTH_INVERTED").unwrap_or(true),
+                inverted: env_bool("MOMOJI_WARMTH_INVERTED").unwrap_or(true),
             });
         }
     }
@@ -492,11 +492,11 @@ fn detect_warmth_axis() -> Option<SysfsAxis> {
             return Some(SysfsAxis {
                 path: p,
                 min_val: 0,
-                max_val: env::var("KOBODECK_WARMTH_MAX")
+                max_val: env::var("MOMOJI_WARMTH_MAX")
                     .ok()
                     .and_then(|v| v.parse::<i32>().ok())
                     .unwrap_or(default_max),
-                inverted: env_bool("KOBODECK_WARMTH_INVERTED").unwrap_or(default_inv),
+                inverted: env_bool("MOMOJI_WARMTH_INVERTED").unwrap_or(default_inv),
             });
         }
     }
@@ -510,11 +510,11 @@ fn detect_warmth_axis() -> Option<SysfsAxis> {
                     return Some(SysfsAxis {
                         path: p,
                         min_val: 0,
-                        max_val: env::var("KOBODECK_WARMTH_MAX")
+                        max_val: env::var("MOMOJI_WARMTH_MAX")
                             .ok()
                             .and_then(|v| v.parse::<i32>().ok())
                             .unwrap_or(10),
-                        inverted: env_bool("KOBODECK_WARMTH_INVERTED").unwrap_or(true),
+                        inverted: env_bool("MOMOJI_WARMTH_INVERTED").unwrap_or(true),
                     });
                 }
             }
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn restore_initial_frontlight_restores_modified_axes_only() {
         let dir = env::temp_dir().join(format!(
-            "kobodeck_hw_test_{}",
+            "momoji_hw_test_{}",
             std::process::id()
         ));
         let _ = fs::create_dir_all(&dir);
@@ -666,13 +666,13 @@ mod tests {
         assert_eq!(hw.cached_brightness, 15);
         assert_eq!(hw.cached_warmth, 20);
 
-        // If never modified by KoboDeck, external changes are untouched on restore
+        // If never modified by Momoji, external changes are untouched on restore
         fs::write(&b_path, "22\n").unwrap();
         hw.restore_initial_frontlight();
         assert_eq!(read_sysfs_int(&b_path), Some(22));
         assert_eq!(read_sysfs_int(&w_path), Some(8));
 
-        // After KoboDeck modifies brightness & warmth, sleep turns off light and wake restores KoboDeck's level
+        // After Momoji modifies brightness & warmth, sleep turns off light and wake restores Momoji's level
         hw.set_frontlight(Some(60), Some(80));
         assert_eq!(read_sysfs_int(&b_path), Some(60));
         assert_eq!(read_sysfs_int(&w_path), Some(2));

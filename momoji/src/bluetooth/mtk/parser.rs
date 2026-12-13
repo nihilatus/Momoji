@@ -551,22 +551,22 @@ mod tests {
         let mut dup = vec![
             BtDeviceRow {
                 mac: "5A:11:22:33:44:55".into(),
-                name: "KoboDeck JIS KB".into(),
+                name: "Momoji JIS KB".into(),
                 paired: true,
                 connected: false,
                 is_hid: true,
             },
             BtDeviceRow {
                 mac: "6B:11:22:33:AA:BB".into(),
-                name: "KoboDeck JIS KB".into(),
+                name: "Momoji JIS KB".into(),
                 paired: false,
                 connected: false,
                 is_hid: true,
             },
         ];
         disambiguate_duplicate_names(&mut dup);
-        assert_eq!(dup[0].name, "KoboDeck JIS KB (44:55)");
-        assert_eq!(dup[1].name, "KoboDeck JIS KB (AA:BB)");
+        assert_eq!(dup[0].name, "Momoji JIS KB (44:55)");
+        assert_eq!(dup[1].name, "Momoji JIS KB (AA:BB)");
     }
 
     #[test]
@@ -584,28 +584,28 @@ mod tests {
         let devs = vec![
             BtDeviceRow {
                 mac: "11:22:33:44:55:66".into(),
-                name: "KoboDeck JIS KB".into(),
+                name: "Momoji JIS KB".into(),
                 paired: false,
                 connected: false,
                 is_hid: true,
             },
             BtDeviceRow {
                 mac: "77:88:99:AA:BB:CC".into(),
-                name: "KoboDeck JIS KB".into(),
+                name: "Momoji JIS KB".into(),
                 paired: true,
                 connected: false,
                 is_hid: false,
             },
             BtDeviceRow {
                 mac: "DE:AD:BE:EF:00:01".into(),
-                name: "KoboDeck JIS KB".into(),
+                name: "Momoji JIS KB".into(),
                 paired: true,
                 connected: false,
                 is_hid: true,
             },
         ];
         // Unpaired MAC must not match directly; RPA fallback must pick ONLY paired && is_hid
-        let cand = find_reconnect_candidate(&devs, "11:22:33:44:55:66", Some("KoboDeck JIS KB"));
+        let cand = find_reconnect_candidate(&devs, "11:22:33:44:55:66", Some("Momoji JIS KB"));
         assert_eq!(cand.map(|d| d.mac.as_str()), Some("DE:AD:BE:EF:00:01"));
         // Without fallback name, unpaired MAC yields None
         assert!(find_reconnect_candidate(&devs, "11:22:33:44:55:66", None).is_none());

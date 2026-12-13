@@ -1,12 +1,12 @@
 # Third-Party Notices
 
-KoboDeck bundles or depends on the following third-party assets and open-source software.
+Momoji bundles or depends on the following third-party assets and open-source software.
 
 ---
 
 ## Bundled Fonts (SIL Open Font License 1.1)
 
-The Android app bundles three Japanese fonts downloaded at build time from `google/fonts`
+Momoji downloads and bundles the following Japanese fonts at build time from `google/fonts`
 (pinned commit `1179807583d55291a13604e30b6affd988d08bb4`):
 
 - **Noto Serif JP** (`NotoSerifJP-VF.ttf`) — Copyright 2014–2024 The Noto Project Authors (<https://github.com/notofonts/noto-cjk>)
@@ -87,7 +87,7 @@ FONT SOFTWARE.
 
 ## Mozc OSS Dictionary Data (BSD 3-Clause License)
 
-The built-in Japanese IME dictionary (`kobodeck_mozc.bin` and `kobodeck_conn.deflate`) is compiled
+The built-in Japanese IME dictionary (`momoji_mozc.bin` and `momoji_conn.bin`) is compiled
 at build time from the Mozc OSS dictionary data (`google/mozc`, pinned commit
 `2b9916deb8204f121a91e6ddad7bf88f0567d706`):
 
@@ -128,8 +128,25 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## Other Notable Dependencies
+## Native and Rust Dependencies
 
-- **FBInk** (`kobo-daemon`) — Copyright NiLuJe (<https://github.com/NiLuJe/FBInk>), licensed under **GPL-3.0-or-later**.
-- **AndroidX / Material Components / Kotlinx Coroutines** — Licensed under the **Apache License 2.0**.
-- **lz4_flex** (`kobo-daemon`) — Licensed under the **MIT License**.
+- **FBInk** — Copyright NiLuJe (<https://github.com/NiLuJe/FBInk>), licensed under **GPL-3.0-or-later**.
+  FBInk provides the Kobo/Linux framebuffer and e-paper refresh integration; Momoji links a static build where supported.
+- **cc** — Apache-2.0 or MIT; build-time C/C++ compilation support.
+- **libc** — MIT or Apache-2.0; safe Rust bindings for Linux and Kobo system APIs.
+- **swash** — MIT or Apache-2.0; variable-font shaping and glyph rasterization.
+- **unicode-segmentation** — MIT or Apache-2.0; Unicode grapheme segmentation.
+- **zbus** — MIT; pure-Rust D-Bus support for the Kobo MediaTek Bluetooth pairing agent.
+- **sha2** — MIT or Apache-2.0; build-time SHA-256 asset verification used by `xtask`.
+
+The Rust build may also include license-compatible transitive dependencies recorded in `Cargo.lock`.
+Dependency licenses remain governed by their respective upstream packages.
+
+---
+
+## Historical Android Pivot
+
+Momoji was previously prototyped around an Android APK + Kobo Wi-Fi architecture.
+The Android-specific implementation and dependencies are retained only in Git tag
+`v0.2-android-kdp`; they are not compiled, linked, bundled, or distributed by the
+current native Momoji build.

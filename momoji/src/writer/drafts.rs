@@ -128,7 +128,7 @@ fn write_backup_best_effort(target: &Path, backup: &Path) {
     }
 }
 
-/// Local manuscript draft storage under `/mnt/onboard/.adds/kobodeck/drafts/`.
+/// Local manuscript draft storage under `/mnt/onboard/.adds/momoji/drafts/`.
 /// Uses atomic `.tmp` + `sync_all` + rename + parent directory sync and rolling `.bak` backups.
 pub struct DraftRepository {
     drafts_dir: PathBuf,
@@ -491,7 +491,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "kobodeck_drafts_test_{}_{}_{}",
+            "momoji_drafts_test_{}_{}_{}",
             tag,
             std::process::id(),
             nanos

@@ -5,7 +5,7 @@ use std::fs;
 use std::process::Command;
 
 pub(super) fn bt_debug_enabled() -> bool {
-    env::var("KOBODECK_BT_DEBUG")
+    env::var("MOMOJI_BT_DEBUG")
         .ok()
         .map(|v| {
             matches!(

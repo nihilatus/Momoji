@@ -558,7 +558,7 @@ mod tests {
         let mut svc = BluetoothService::spawn(Box::new(backend));
         svc.send(BtCommand::AutoReconnect {
             mac: "AA:BB:CC:DD:EE:FF".into(),
-            fallback_name: Some("KoboDeck JIS KB".into()),
+            fallback_name: Some("Momoji JIS KB".into()),
         });
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut got_bond_invalid = false;

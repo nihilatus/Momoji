@@ -449,12 +449,12 @@ mod tests {
         let cancel1 = Arc::new(AtomicBool::new(false));
         let (gen1, primary1) = reg.register(
             path.clone(),
-            "KoboDeck JIS KB".into(),
+            "Momoji JIS KB".into(),
             "uhid/0001/input3/event3".into(),
             Arc::clone(&cancel1),
         );
         assert_eq!(gen1, 1);
-        assert_eq!(primary1.as_deref(), Some("KoboDeck JIS KB"));
+        assert_eq!(primary1.as_deref(), Some("Momoji JIS KB"));
 
         // Same sysfs_target -> already watching
         assert!(!reg.prepare_attach(&path, "uhid/0001/input3/event3"));
@@ -466,16 +466,16 @@ mod tests {
         let cancel2 = Arc::new(AtomicBool::new(false));
         let (gen2, primary2) = reg.register(
             path.clone(),
-            "KoboDeck JIS KB".into(),
+            "Momoji JIS KB".into(),
             "uhid/0002/input4/event3".into(),
             Arc::clone(&cancel2),
         );
         assert_eq!(gen2, 2);
-        assert_eq!(primary2.as_deref(), Some("KoboDeck JIS KB"));
+        assert_eq!(primary2.as_deref(), Some("Momoji JIS KB"));
 
         // Late exit of gen1 must NOT remove gen2 or emit None
         assert_eq!(reg.unregister_if_gen(&path, gen1), None);
-        assert_eq!(reg.primary_name().as_deref(), Some("KoboDeck JIS KB"));
+        assert_eq!(reg.primary_name().as_deref(), Some("Momoji JIS KB"));
 
         // Clean exit of gen2 removes it and emits None
         assert_eq!(reg.unregister_if_gen(&path, gen2), Some(None));
