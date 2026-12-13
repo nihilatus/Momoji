@@ -22,6 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies and build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-host-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-host-${{ runner.os }}-
       - name: Run Rust workspace unit tests (mock FBInk)
         run: cargo test --workspace
 
@@ -34,17 +44,73 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust dependencies and build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/cargo-home/registry
+            ${{ runner.temp }}/cargo-home/git
+            target
+          key: cargo-armv7-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-armv7-${{ runner.os }}-
+
+      - name: Set FBInk cache epoch
+        id: fbink-cache-epoch
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache FBInk source
+        id: fbink-cache
+        uses: actions/cache@v4
+        with:
+          path: kobodeck/vendor/FBInk
+          key: fbink-${{ runner.os }}-${{ steps.fbink-cache-epoch.outputs.week }}
+          restore-keys: |
+            fbink-${{ runner.os }}-
+
       - name: Download bundled Japanese fonts & compile mmap Mozc dictionary
         run: cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/kobodeck/assets
 
-      - name: Clone NiLuJe/FBInk (with submodules)
+      - name: Refresh FBInk source, using cached copy during upstream outages
+        if: steps.fbink-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/NiLuJe/FBInk.git kobodeck/vendor/FBInk
+          set -euo pipefail
+          FBINK_DIR=kobodeck/vendor/FBInk
+          TEMP_DIR=kobodeck/vendor/FBInk.refresh
+          BACKUP_DIR=kobodeck/vendor/FBInk.previous
+          rm -rf "$TEMP_DIR" "$BACKUP_DIR"
+
+          if git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/NiLuJe/FBInk.git "$TEMP_DIR"; then
+            if [ -d "$FBINK_DIR" ]; then
+              mv "$FBINK_DIR" "$BACKUP_DIR"
+            fi
+            if mv "$TEMP_DIR" "$FBINK_DIR"; then
+              rm -rf "$BACKUP_DIR"
+            else
+              if [ -d "$BACKUP_DIR" ]; then
+                mv "$BACKUP_DIR" "$FBINK_DIR"
+              fi
+              exit 1
+            fi
+          elif [ -d "$FBINK_DIR/.git" ]; then
+            echo "::warning::FBInk upstream is unavailable; continuing with the cached source."
+            rm -rf "$TEMP_DIR"
+          else
+            rm -rf "$TEMP_DIR"
+            echo "::error::FBInk could not be cloned and no cached copy is available."
+            exit 1
+          fi
 
       - name: Cross-compile libfbink.a + kobodeck (static musl)
         run: |
+          mkdir -p "${{ runner.temp }}/cargo-home/registry" "${{ runner.temp }}/cargo-home/git"
           docker run --rm \
             -v "${{ github.workspace }}:/work" \
+            -v "${{ runner.temp }}/cargo-home/registry:/root/.cargo/registry" \
+            -v "${{ runner.temp }}/cargo-home/git:/root/.cargo/git" \
             -w /work \
             ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main \
             bash -euo pipefail -c '
