@@ -103,8 +103,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kobodeck_draft_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut repo = DraftRepository::open(&dir);
-        let rec = repo.create_new_draft();
-        repo.save_draft(&rec.summary.id, "# 第一章\n吾輩は猫である。");
+        let rec = repo.create_new_draft().unwrap();
+        repo.save_draft(&rec.summary.id, "# 第一章\n吾輩は猫である。")
+            .unwrap();
         let loaded = repo.load_draft(&rec.summary.id).unwrap();
         assert_eq!(loaded.summary.title_preview, "第一章");
         assert_eq!(loaded.content, "# 第一章\n吾輩は猫である。");
