@@ -9,9 +9,7 @@ mod tab_text;
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::config::{ScreenOrientation, WriterFontFamily};
-use crate::ime::{
-    PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
-};
+use crate::ime::{PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection};
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::DraftSummary;
 use layout::draw_button;
@@ -51,7 +49,8 @@ pub struct BtDeviceRow {
     pub name: String,
     pub paired: bool,
     pub connected: bool,
-    pub is_hid: bool,
+    pub is_hid_candidate: bool,
+    pub is_keyboard_hint: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -166,10 +165,23 @@ pub fn render_overlay_menu(
         );
     }
     draw_button(canvas, fonts, layout.close_btn, "✕", false, 26.0);
-    canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.header_div_y, 2.0, 0x00);
+    canvas.draw_hline(
+        c.left + 16.0,
+        c.right - 16.0,
+        layout.header_div_y,
+        2.0,
+        0x00,
+    );
 
     for &(tab, rect) in &layout.tab_btns {
-        draw_button(canvas, fonts, rect, tab.jp_label(), state.active_tab == tab, 23.0);
+        draw_button(
+            canvas,
+            fonts,
+            rect,
+            tab.jp_label(),
+            state.active_tab == tab,
+            23.0,
+        );
     }
     canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.tab_div_y, 2.0, 0x00);
 
@@ -181,14 +193,34 @@ pub fn render_overlay_menu(
         MenuTab::Bluetooth => tab_bluetooth::render(canvas, fonts, &layout, state),
     }
 
-    canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.bottom_div_y, 2.0, 0x00);
-    draw_button(canvas, fonts, layout.refresh_btn, "画面リフレッシュ", false, 23.0);
+    canvas.draw_hline(
+        c.left + 16.0,
+        c.right - 16.0,
+        layout.bottom_div_y,
+        2.0,
+        0x00,
+    );
+    draw_button(
+        canvas,
+        fonts,
+        layout.refresh_btn,
+        "画面リフレッシュ",
+        false,
+        23.0,
+    );
     let exit_label = if state.exit_confirm_armed {
         "もう一度タップで終了"
     } else {
         "Koboに戻る"
     };
-    draw_button(canvas, fonts, layout.exit_btn, exit_label, state.exit_confirm_armed, 23.0);
+    draw_button(
+        canvas,
+        fonts,
+        layout.exit_btn,
+        exit_label,
+        state.exit_confirm_armed,
+        23.0,
+    );
 }
 
 pub fn hit_test_overlay_menu(

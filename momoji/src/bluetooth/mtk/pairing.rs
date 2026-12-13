@@ -110,7 +110,7 @@ impl MtkBluedroidBackend {
             .map(|d| {
                 format!(
                     "{}(name=\"{}\",paired={},conn={},hid={})",
-                    d.mac, d.name, d.paired, d.connected, d.is_hid
+                    d.mac, d.name, d.paired, d.connected, d.is_hid_candidate
                 )
             })
             .collect();

@@ -170,7 +170,8 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
     let mut cur_address: Option<String> = None;
     let mut cur_paired = false;
     let mut cur_connected = false;
-    let mut cur_is_hid = false;
+    let mut cur_is_hid_candidate = false;
+    let mut cur_is_keyboard_hint = false;
     let mut cur_class: Option<u32> = None;
     let mut in_device1 = false;
     let mut in_uuids = false;
@@ -183,7 +184,8 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                  address: &mut Option<String>,
                  paired: &mut bool,
                  connected: &mut bool,
-                 is_hid: &mut bool,
+                 is_hid_candidate: &mut bool,
+                 is_keyboard_hint: &mut bool,
                  class: &mut Option<u32>| {
         if let Some(m) = mac.take() {
             let display_name = alias
@@ -200,11 +202,13 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                 name: display_name,
                 paired: *paired,
                 connected: *connected,
-                is_hid: *is_hid,
+                is_hid_candidate: *is_hid_candidate,
+                is_keyboard_hint: *is_keyboard_hint,
             });
             *paired = false;
             *connected = false;
-            *is_hid = false;
+            *is_hid_candidate = false;
+            *is_keyboard_hint = false;
             *class = None;
         }
         alias.take();
@@ -224,7 +228,8 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                 &mut cur_address,
                 &mut cur_paired,
                 &mut cur_connected,
-                &mut cur_is_hid,
+                &mut cur_is_hid_candidate,
+                &mut cur_is_keyboard_hint,
                 &mut cur_class,
             );
             in_device1 = false;
@@ -252,7 +257,7 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             } else if let Some(u) = extract_quoted_string(line) {
                 if u.eq_ignore_ascii_case(UUID_BLE_HOGP) || u.eq_ignore_ascii_case(UUID_CLASSIC_HID)
                 {
-                    cur_is_hid = true;
+                    cur_is_hid_candidate = true;
                 }
             }
             continue;
@@ -304,7 +309,7 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                 "UUIDs" => {
                     if line.contains("array [") {
                         if line.contains(UUID_BLE_HOGP) || line.contains(UUID_CLASSIC_HID) {
-                            cur_is_hid = true;
+                            cur_is_hid_candidate = true;
                         }
                         if !line.contains(']') {
                             in_uuids = true;
@@ -313,8 +318,11 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                 }
                 "Icon" => {
                     if let Some(val) = extract_quoted_string(line) {
-                        if val == "input-keyboard" || val == "input-gaming" {
-                            cur_is_hid = true;
+                        if val == "input-keyboard" {
+                            cur_is_hid_candidate = true;
+                            cur_is_keyboard_hint = true;
+                        } else if val == "input-gaming" {
+                            cur_is_hid_candidate = true;
                         }
                     }
                 }
@@ -325,7 +333,8 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                         .and_then(|s| s.parse::<u16>().ok())
                     {
                         if num == 960 || num == 961 {
-                            cur_is_hid = true;
+                            cur_is_hid_candidate = true;
+                            cur_is_keyboard_hint = true;
                         }
                     }
                 }
@@ -337,7 +346,7 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                     {
                         cur_class = Some(num);
                         if (num & 0x1F00) == 0x0500 {
-                            cur_is_hid = true;
+                            cur_is_hid_candidate = true;
                         }
                     }
                 }
@@ -367,7 +376,8 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
         &mut cur_address,
         &mut cur_paired,
         &mut cur_connected,
-        &mut cur_is_hid,
+        &mut cur_is_hid_candidate,
+        &mut cur_is_keyboard_hint,
         &mut cur_class,
     );
 
@@ -378,7 +388,7 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
         b.connected
             .cmp(&a.connected)
             .then_with(|| b.paired.cmp(&a.paired))
-            .then_with(|| b.is_hid.cmp(&a.is_hid))
+            .then_with(|| b.is_hid_candidate.cmp(&a.is_hid_candidate))
             .then_with(|| b_named.cmp(&a_named))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
@@ -455,7 +465,64 @@ mod tests {
         assert_eq!(devs[0].name, "WriterDeck KB");
         assert!(devs[0].paired);
         assert!(devs[0].connected);
-        assert!(devs[0].is_hid);
+        assert!(devs[0].is_hid_candidate);
+        assert!(!devs[0].is_keyboard_hint);
+    }
+
+    #[test]
+    fn gaming_icon_is_candidate_not_keyboard_hint() {
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant string "11:22:33:44:55:66"
+                  )
+                  dict entry(
+                     string "Icon"
+                     variant string "input-gaming"
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devs = parse_managed_objects(sample);
+        assert_eq!(devs.len(), 1);
+        assert!(devs[0].is_hid_candidate);
+        assert!(!devs[0].is_keyboard_hint);
+    }
+
+    #[test]
+    fn keyboard_icon_is_candidate_and_keyboard_hint() {
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant string "11:22:33:44:55:66"
+                  )
+                  dict entry(
+                     string "Icon"
+                     variant string "input-keyboard"
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devs = parse_managed_objects(sample);
+        assert_eq!(devs.len(), 1);
+        assert!(devs[0].is_hid_candidate);
+        assert!(devs[0].is_keyboard_hint);
     }
 
     #[test]
@@ -658,9 +725,9 @@ mod tests {
         assert_eq!(devs.len(), 2);
         // Unnamed BLE HOGP (0x1812) must be detected as HID and sort before non-HID named speaker
         assert_eq!(devs[0].mac, "5A:11:22:33:44:55");
-        assert!(devs[0].is_hid);
+        assert!(devs[0].is_hid_candidate);
         assert_eq!(devs[1].name, "RandomSpeaker");
-        assert!(!devs[1].is_hid);
+        assert!(!devs[1].is_hid_candidate);
 
         let mut dup = vec![
             BtDeviceRow {
@@ -668,14 +735,16 @@ mod tests {
                 name: "Momoji JIS KB".into(),
                 paired: true,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             },
             BtDeviceRow {
                 mac: "6B:11:22:33:AA:BB".into(),
                 name: "Momoji JIS KB".into(),
                 paired: false,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             },
         ];
         disambiguate_duplicate_names(&mut dup);
@@ -701,21 +770,24 @@ mod tests {
                 name: "Momoji JIS KB".into(),
                 paired: false,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             },
             BtDeviceRow {
                 mac: "77:88:99:AA:BB:CC".into(),
                 name: "Paired peripheral".into(),
                 paired: true,
                 connected: false,
-                is_hid: false,
+                is_hid_candidate: false,
+                is_keyboard_hint: false,
             },
             BtDeviceRow {
                 mac: "DE:AD:BE:EF:00:01".into(),
                 name: "Momoji JIS KB".into(),
                 paired: true,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             },
         ];
         // Unpaired MAC must not match directly; RPA fallback must pick a unique paired name.
@@ -732,7 +804,8 @@ mod tests {
             name: "BLE Keyboard".into(),
             paired: true,
             connected: false,
-            is_hid: false,
+            is_hid_candidate: false,
+            is_keyboard_hint: false,
         }];
         assert_eq!(
             find_reconnect_candidate(&class_zero_ble, "11:22:33:44:55:66", Some("BLE Keyboard"))
@@ -745,7 +818,8 @@ mod tests {
             name: "Momoji JIS KB".into(),
             paired: true,
             connected: false,
-            is_hid: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
         };
         let mut ambiguous = devs.clone();
         ambiguous.push(duplicate_name);
@@ -763,14 +837,16 @@ mod tests {
                 name: "RPA".into(),
                 paired: true,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             },
             BtDeviceRow {
                 mac: "AA:BB:CC:DD:EE:FF".into(),
                 name: "Keyboard".into(),
                 paired: true,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             },
         ];
         let before = HashSet::from(["11:22:33:44:55:66".to_string()]);
@@ -786,7 +862,8 @@ mod tests {
             name: "Other".into(),
             paired: true,
             connected: false,
-            is_hid: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
         });
         assert!(find_newly_paired_candidate(&ambiguous, "11:22:33:44:55:66", &before).is_none());
     }

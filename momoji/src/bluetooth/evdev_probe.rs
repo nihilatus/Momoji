@@ -83,34 +83,59 @@ pub(crate) fn has_evdev_keyboard() -> bool {
 }
 
 pub(crate) fn evdev_keyboard_nodes() -> Vec<EvdevKeyboardNode> {
+    evdev_keyboard_nodes_from_sysfs(Path::new("/sys"))
+}
+
+pub(crate) fn parse_event_index(name: &str) -> Option<usize> {
+    let suffix = name.strip_prefix("event")?;
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse().ok()
+}
+
+pub(crate) fn enumerate_event_indices(sysfs_root: &Path) -> Vec<usize> {
+    let mut indices = fs::read_dir(sysfs_root.join("class/input"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| parse_event_index(entry.file_name().to_string_lossy().as_ref()))
+        .collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+}
+
+fn evdev_keyboard_nodes_from_sysfs(sysfs_root: &Path) -> Vec<EvdevKeyboardNode> {
     let mut nodes = Vec::new();
-    for idx in 3..24 {
+    for idx in enumerate_event_indices(sysfs_root) {
         let event_path = PathBuf::from(format!("/dev/input/event{}", idx));
         if !event_path.exists() {
             continue;
         }
-        let base = format!("/sys/class/input/event{}", idx);
+        let base = sysfs_root.join("class/input").join(format!("event{}", idx));
         let uhid = fs::read_link(&base)
             .map(|p| p.to_string_lossy().contains("uhid"))
             .unwrap_or(false);
         if !uhid {
             continue;
         }
-        let ev_path = format!("{}/device/capabilities/ev", base);
+        let ev_path = base.join("device/capabilities/ev");
         let ev_cap = fs::read_to_string(&ev_path).unwrap_or_default();
-        let cap_path = format!("/sys/class/input/event{}/device/capabilities/key", idx);
+        let cap_path = base.join("device/capabilities/key");
         let Ok(key_cap) = fs::read_to_string(&cap_path) else {
             continue;
         };
         if !input_caps_have_keyboard(&ev_cap, &key_cap) {
             continue;
         }
-        let device_path = format!("{}/device", base);
-        let sysfs_path = fs::canonicalize(&base).unwrap_or_else(|_| PathBuf::from(&base));
+        let device_path = base.join("device");
+        let sysfs_path = fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
         nodes.push(EvdevKeyboardNode {
-            name: read_sysfs_attribute(&format!("{}/name", device_path)).unwrap_or_default(),
-            uniq: read_sysfs_attribute(&format!("{}/uniq", device_path)),
-            phys: read_sysfs_attribute(&format!("{}/phys", device_path)),
+            name: read_sysfs_attribute_path(&device_path.join("name")).unwrap_or_default(),
+            uniq: read_sysfs_attribute_path(&device_path.join("uniq")),
+            phys: read_sysfs_attribute_path(&device_path.join("phys")),
             sysfs_path,
         });
     }
@@ -160,7 +185,7 @@ pub(crate) fn has_keyboard_for_device(
     matching_nodes.next().is_none() && node_mac_identity(node) == Ok(None)
 }
 
-fn read_sysfs_attribute(path: &str) -> Option<String> {
+fn read_sysfs_attribute_path(path: &Path) -> Option<String> {
     fs::read_to_string(path)
         .ok()
         .map(|value| value.trim().to_string())
@@ -326,20 +351,20 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 pub(crate) fn log_input_devices(tag: &str) {
+    log_input_devices_from_sysfs(tag, Path::new("/sys"));
+}
+
+fn log_input_devices_from_sysfs(tag: &str, sysfs_root: &Path) {
     let mut items = Vec::new();
-    for idx in 0..24 {
-        let base = format!("/sys/class/input/event{}", idx);
-        if !Path::new(&base).exists() {
-            continue;
-        }
-        let name = fs::read_to_string(format!("{}/device/name", base))
+    for idx in enumerate_event_indices(sysfs_root) {
+        let base = sysfs_root.join("class/input").join(format!("event{}", idx));
+        let name = fs::read_to_string(base.join("device/name"))
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "?".to_string());
         let uhid = fs::read_link(&base)
             .map(|p| p.to_string_lossy().contains("uhid"))
             .unwrap_or(false);
-        let key_cap =
-            fs::read_to_string(format!("{}/device/capabilities/key", base)).unwrap_or_default();
+        let key_cap = fs::read_to_string(base.join("device/capabilities/key")).unwrap_or_default();
         let is_kbd = sysfs_key_cap_has_keyboard(&key_cap);
         items.push(format!(
             "event{}({},uhid={},kbd={})",
@@ -352,10 +377,12 @@ pub(crate) fn log_input_devices(tag: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        has_keyboard_for_device, input_caps_have_keyboard, sysfs_key_cap_has_keyboard,
-        EvdevKeyboardNode,
+        enumerate_event_indices, has_keyboard_for_device, input_caps_have_keyboard,
+        parse_event_index, sysfs_key_cap_has_keyboard, EvdevKeyboardNode,
     };
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn keyboard_node(name: &str, uniq: Option<&str>) -> EvdevKeyboardNode {
         keyboard_node_with_identities(name, uniq, None)
@@ -395,6 +422,45 @@ mod tests {
             .map(|word| format!("{word:08x}"))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn parses_only_exact_event_names() {
+        for (name, expected) in [
+            ("event0", Some(0)),
+            ("event3", Some(3)),
+            ("event23", Some(23)),
+            ("event24", Some(24)),
+            ("event31", Some(31)),
+            ("event128", Some(128)),
+        ] {
+            assert_eq!(parse_event_index(name), expected);
+        }
+        for name in ["event", "eventfoo", "event2x", "mouse0", "mice", "input0"] {
+            assert_eq!(parse_event_index(name), None);
+        }
+    }
+
+    #[test]
+    fn enumerates_all_valid_events_numerically_without_a_fixed_maximum() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("momoji-sysfs-{}", nonce));
+        let input = root.join("class/input");
+        fs::create_dir_all(&input).unwrap();
+        for name in [
+            "event128", "event24", "event3", "event23", "event31", "event0", "event", "eventfoo",
+            "event2x", "mouse0", "mice", "input0",
+        ] {
+            fs::create_dir(input.join(name)).unwrap();
+        }
+        assert_eq!(
+            enumerate_event_indices(Path::new(&root)),
+            vec![0, 3, 23, 24, 31, 128]
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

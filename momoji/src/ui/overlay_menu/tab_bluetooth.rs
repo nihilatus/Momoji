@@ -172,12 +172,12 @@ pub(super) fn render(
                     "BT接続済(HID未確立) / タップで切断"
                 }
             } else if dev.paired {
-                if dev.is_hid {
+                if dev.is_hid_candidate {
                     "HID・ペア済 / タップで接続"
                 } else {
                     "ペア済 / タップで接続"
                 }
-            } else if dev.is_hid {
+            } else if dev.is_hid_candidate {
                 "HID・未ペア / タップで接続"
             } else {
                 "未ペア / タップで接続"

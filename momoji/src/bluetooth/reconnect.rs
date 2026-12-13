@@ -1,3 +1,4 @@
+use super::evdev_probe::{has_keyboard_for_device, EvdevKeyboardNode};
 use crate::ui::BtDeviceRow;
 use std::time::{Duration, Instant};
 
@@ -70,10 +71,19 @@ impl ReconnectState {
         self.clear_timer();
     }
 
-    fn live_hid_candidate<'a>(&self, devices: &'a [BtDeviceRow]) -> Option<&'a BtDeviceRow> {
+    fn live_keyboard_candidate<'a>(
+        &self,
+        devices: &'a [BtDeviceRow],
+        keyboard_nodes: &[EvdevKeyboardNode],
+    ) -> Option<&'a BtDeviceRow> {
+        let connected_devices = devices
+            .iter()
+            .map(|device| (device.mac.clone(), device.name.clone()))
+            .collect::<Vec<_>>();
         let candidates: Vec<&BtDeviceRow> = devices
             .iter()
-            .filter(|d| d.paired && d.connected && d.is_hid)
+            .filter(|d| d.paired && d.connected && d.is_hid_candidate)
+            .filter(|d| has_keyboard_for_device(&d.mac, &connected_devices, keyboard_nodes))
             .collect();
         let wanted = self
             .want_name
@@ -99,9 +109,10 @@ impl ReconnectState {
     pub(super) fn adopt_connected_device(
         &mut self,
         devices: &[BtDeviceRow],
+        keyboard_nodes: &[EvdevKeyboardNode],
     ) -> Option<BtDeviceRow> {
         if self.prefer_live_adoption && self.evdev_connected {
-            if let Some(dev) = self.live_hid_candidate(devices) {
+            if let Some(dev) = self.live_keyboard_candidate(devices, keyboard_nodes) {
                 let changed_mac = self
                     .want_mac
                     .as_deref()
@@ -120,7 +131,7 @@ impl ReconnectState {
                 }
             }
         } else if self.allow_adopt && self.want_mac.is_none() && self.evdev_connected {
-            if let Some(dev) = self.live_hid_candidate(devices) {
+            if let Some(dev) = self.live_keyboard_candidate(devices, keyboard_nodes) {
                 eprintln!(
                     "[bt-retry] Adopted active paired keyboard \"{}\" ({}) as runtime reconnect target",
                     dev.name, dev.mac
@@ -137,6 +148,16 @@ impl ReconnectState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn keyboard_node(name: &str, uniq: Option<&str>) -> EvdevKeyboardNode {
+        EvdevKeyboardNode {
+            name: name.to_string(),
+            uniq: uniq.map(str::to_string),
+            phys: None,
+            sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input3/event3"),
+        }
+    }
 
     fn target_state(schedule: RetrySchedule) -> ReconnectState {
         ReconnectState {
@@ -178,9 +199,11 @@ mod tests {
             name: "Current Keyboard".into(),
             paired: true,
             connected: true,
-            is_hid: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
         };
-        let adopted = st.adopt_connected_device(&[live.clone()]);
+        let nodes = [keyboard_node("Current Keyboard", Some("11:22:33:44:55:66"))];
+        let adopted = st.adopt_connected_device(&[live.clone()], &nodes);
 
         assert_eq!(adopted, Some(live));
         assert_eq!(st.want_mac.as_deref(), Some("11:22:33:44:55:66"));
@@ -200,13 +223,102 @@ mod tests {
                 name: "Other Keyboard".into(),
                 paired: true,
                 connected: true,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: false,
             })
             .collect::<Vec<_>>();
+        let nodes = [keyboard_node("Other Keyboard", None)];
 
-        assert!(st.adopt_connected_device(&devices).is_none());
+        assert!(st.adopt_connected_device(&devices, &nodes).is_none());
         assert_eq!(st.want_mac.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
         assert!(st.prefer_live_adoption);
+    }
+
+    #[test]
+    fn generic_hid_peripheral_is_not_adopted_when_keyboard_node_belongs_elsewhere() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let mouse = BtDeviceRow {
+            mac: "22:33:44:55:66:77".into(),
+            name: "Bluetooth Mouse".into(),
+            paired: true,
+            connected: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: false,
+        };
+        let nodes = [keyboard_node("Other Keyboard", Some("11:22:33:44:55:66"))];
+        assert!(st.adopt_connected_device(&[mouse], &nodes).is_none());
+    }
+
+    #[test]
+    fn unique_name_fallback_adopts_when_node_has_no_mac_identity() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let keyboard = BtDeviceRow {
+            mac: "11:22:33:44:55:66".into(),
+            name: "Fallback Keyboard".into(),
+            paired: true,
+            connected: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
+        };
+        let nodes = [keyboard_node("Fallback Keyboard", None)];
+        let adopted = st.adopt_connected_device(&[keyboard.clone()], &nodes);
+        assert_eq!(adopted, Some(keyboard));
+    }
+
+    #[test]
+    fn duplicate_names_and_unrelated_peripherals_do_not_permit_arbitrary_adoption() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.prefer_live_adoption = true;
+        st.evdev_connected = true;
+        let devices = [
+            BtDeviceRow {
+                mac: "11:22:33:44:55:66".into(),
+                name: "Twin Keyboard".into(),
+                paired: true,
+                connected: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
+            },
+            BtDeviceRow {
+                mac: "22:33:44:55:66:77".into(),
+                name: "Twin Keyboard".into(),
+                paired: true,
+                connected: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: false,
+            },
+            BtDeviceRow {
+                mac: "33:44:55:66:77:88".into(),
+                name: "Bluetooth Mouse".into(),
+                paired: true,
+                connected: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: false,
+            },
+        ];
+        let nodes = [keyboard_node("Twin Keyboard", None)];
+        assert!(st.adopt_connected_device(&devices, &nodes).is_none());
+    }
+
+    #[test]
+    fn connected_mouse_cannot_be_adopted_as_keyboard() {
+        let mut st = target_state(RetrySchedule::Wake);
+        st.allow_adopt = true;
+        st.evdev_connected = true;
+        let mouse = BtDeviceRow {
+            mac: "22:33:44:55:66:77".into(),
+            name: "Bluetooth Mouse".into(),
+            paired: true,
+            connected: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: false,
+        };
+        let nodes = [];
+        assert!(st.adopt_connected_device(&[mouse], &nodes).is_none());
     }
 
     #[test]

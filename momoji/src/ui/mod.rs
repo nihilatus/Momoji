@@ -60,7 +60,8 @@ mod tests {
                 name: "HHKB-Hybrid_1".into(),
                 paired: true,
                 connected: false,
-                is_hid: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
             }],
             bt_page: 0,
         };
