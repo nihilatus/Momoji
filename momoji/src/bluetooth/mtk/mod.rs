@@ -198,8 +198,4 @@ impl BluetoothBackend for MtkBluedroidBackend {
     fn remove_device(&mut self, mac: &str) -> Result<(), String> {
         self.remove_device_inner(mac)
     }
-
-    fn was_activated(&self) -> bool {
-        self.was_activated
-    }
 }

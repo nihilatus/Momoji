@@ -66,7 +66,6 @@ struct EditRecord {
 /// CJK word-group navigation, paragraph move, and line-level cut/copy.
 pub struct WriterDocumentBuffer {
     text: String,
-    version: u64,
     cursor: usize,
     selection_anchor: Option<usize>,
     undo_stack: VecDeque<EditRecord>,
@@ -79,7 +78,6 @@ impl WriterDocumentBuffer {
         let cursor = text.len();
         Self {
             text,
-            version: 0,
             cursor,
             selection_anchor: None,
             undo_stack: VecDeque::with_capacity(64),
@@ -91,38 +89,9 @@ impl WriterDocumentBuffer {
         &self.text
     }
 
-    /// Internal storage length in UTF-8 bytes (matches byte-offset cursor & selection APIs).
-    pub fn byte_len(&self) -> usize {
-        self.text.len()
-    }
-
-    /// User-perceived character count (Unicode Extended Grapheme Clusters).
-    pub fn grapheme_count(&self) -> usize {
-        cjk_rules::grapheme_count(&self.text)
-    }
-
-    /// User-perceived character count excluding line breaks (`\n`, `\r\n`, `\r`).
-    pub fn visible_grapheme_count(&self) -> usize {
-        cjk_rules::visible_grapheme_count(&self.text)
-    }
-
-    /// Equivalent cell count on standard 20×20 genkō-yōshi (400字詰原稿用紙).
-    pub fn genko_cells(&self) -> usize {
-        cjk_rules::genko_cells(&self.text)
-    }
-
     /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one pass.
     pub fn text_metrics(&self) -> TextMetrics {
         cjk_rules::measure_text(&self.text)
-    }
-
-    /// Backward-compatible alias for user-perceived character count (Extended Grapheme Clusters).
-    pub fn char_count(&self) -> usize {
-        self.grapheme_count()
-    }
-
-    pub fn version(&self) -> u64 {
-        self.version
     }
 
     pub fn cursor(&self) -> usize {
@@ -139,14 +108,6 @@ impl WriterDocumentBuffer {
             None
         } else {
             Some((a.min(self.cursor), a.max(self.cursor)))
-        }
-    }
-
-    pub fn selected_text(&self) -> &str {
-        if let Some((s, e)) = self.selection_range() {
-            &self.text[s..e]
-        } else {
-            ""
         }
     }
 
@@ -185,7 +146,6 @@ impl WriterDocumentBuffer {
             self.selection_anchor = None;
             self.undo_stack.clear();
             self.redo_stack.clear();
-            self.version += 1;
             return;
         }
         let end = self.text.len();
@@ -239,8 +199,6 @@ impl WriterDocumentBuffer {
 
         self.cursor = after_cursor;
         self.selection_anchor = after_sel_anchor;
-        self.version += 1;
-
         let rec = EditRecord {
             start: safe_start,
             removed_text: removed,
@@ -279,7 +237,6 @@ impl WriterDocumentBuffer {
         self.selection_anchor = rec
             .before_sel_anchor
             .map(|a| snap_to_cluster_boundary(&self.text, a));
-        self.version += 1;
         self.redo_stack.push_back(rec);
         true
     }
@@ -294,7 +251,6 @@ impl WriterDocumentBuffer {
         self.selection_anchor = rec
             .after_sel_anchor
             .map(|a| snap_to_cluster_boundary(&self.text, a));
-        self.version += 1;
         self.undo_stack.push_back(rec);
         true
     }
@@ -398,6 +354,7 @@ impl WriterDocumentBuffer {
         true
     }
 
+    #[cfg(test)]
     pub fn move_left(&mut self, extend_selection: bool) -> bool {
         if !extend_selection {
             if let Some((s, _)) = self.selection_range() {
@@ -408,18 +365,6 @@ impl WriterDocumentBuffer {
         }
         let prev = prev_cluster_start(&self.text, self.cursor);
         self.move_cursor(prev, extend_selection)
-    }
-
-    pub fn move_right(&mut self, extend_selection: bool) -> bool {
-        if !extend_selection {
-            if let Some((_, e)) = self.selection_range() {
-                self.selection_anchor = None;
-                self.cursor = e;
-                return true;
-            }
-        }
-        let next = next_cluster_end(&self.text, self.cursor);
-        self.move_cursor(next, extend_selection)
     }
 
     pub fn move_word_left(&mut self, extend_selection: bool) -> bool {

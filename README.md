@@ -81,10 +81,14 @@ momoji/
 
 ## 快速安裝與使用
 
-1. **從 GitHub Actions 下載單機套件**：至 **Actions → Build Momoji Standalone** 下載 `momoji-release.zip`。
-2. **解壓縮至 Kobo 根目錄**：
+1. **從 GitHub Actions 下載套件**：至 **Actions → Build Momoji Standalone**：
+   - 首次安裝或更新字型／Mozc 辭典時，下載完整的 `momoji-release` Artifact。
+   - 僅更新程式時，下載較小的 `momoji-update` Artifact；此包不含固定字型與辭典，解壓後覆蓋 Kobo 上的同名檔案即可，無須刪除既有資產。
+2. **安裝或更新至 Kobo 根目錄**：
    - 先安裝 [NickelMenu](https://pgaskin.net/NickelMenu/)。
-   - 將壓縮檔內的 `.adds/momoji/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/momoji` 複製到 Kobo 對應的 `.adds/` 目錄並安全退出 USB。
+   - 完整安裝包：將 `.adds/momoji/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/momoji` 複製到 Kobo 對應位置。
+   - 程式更新包：只覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上的字型與辭典。
+   - 複製完成後安全退出 USB。
 3. **開始寫作**：
    - 點擊 Kobo 右下角 **NickelMenu → 啟動 Momoji**（免開 Wi-Fi，秒速進入原稿畫面）。
    - 點擊右下角 **`[ ☰ 設定 ]` → `[ 接続 ]`** 開啟藍牙並掃描連線你的藍牙鍵盤（之後啟動與休眠喚醒皆會自動重連）。

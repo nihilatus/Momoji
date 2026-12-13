@@ -1,5 +1,7 @@
 use crate::ime::homophone_notes;
-use crate::ime::mozc_dict::{DictToken, EmptyKkcDictionary, KkcDictionary, PosRole};
+use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};
+#[cfg(test)]
+use crate::ime::mozc_dict::EmptyKkcDictionary;
 use crate::ime::user_dict::UserDictionaryStore;
 use std::collections::{HashMap, HashSet};
 
@@ -136,8 +138,12 @@ impl ViterbiKkcEngine {
         }
     }
 
+    #[cfg(test)]
     pub fn empty() -> Self {
-        Self::new(Box::new(EmptyKkcDictionary), UserDictionaryStore::in_memory())
+        Self::new(
+            Box::new(EmptyKkcDictionary),
+            UserDictionaryStore::in_memory(),
+        )
     }
 
     pub fn convert_sentence(&self, full_yomi: &str) -> Vec<BunsetsuClause> {
