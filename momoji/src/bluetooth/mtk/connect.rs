@@ -9,7 +9,9 @@ use super::{
     device_path, MtkBluedroidBackend, AUTO_RECONNECT_CONNECT_TIMEOUT_MS, COLD_BOOT_DISCOVERY_WAIT,
     COLD_BOOT_POLL_STEP,
 };
-use crate::bluetooth::evdev_probe::{has_evdev_keyboard, log_input_devices, wait_evdev_keyboard};
+use crate::bluetooth::evdev_probe::{
+    evdev_keyboard_nodes, has_evdev_keyboard, has_keyboard_for_device, log_input_devices,
+};
 use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,14 +107,12 @@ impl MtkBluedroidBackend {
             self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
         }
 
-        wait_evdev_keyboard(Duration::from_secs(4), self.cancel.as_deref());
-
         if let Ok(props) = log_device_props("post-connect", &target_path) {
             let has_hid = props.contains(UUID_CLASSIC_HID) || props.contains(UUID_BLE_HOGP);
             eprintln!("[bt-mtk] post-connect HID UUID present={}", has_hid);
         }
         log_input_devices("post-connect");
-        let kbd_ready = self.has_live_hid_keyboard();
+        let kbd_ready = self.wait_for_live_hid_keyboard_for(&target_mac, Duration::from_secs(4));
         if !kbd_ready || bt_debug_enabled() {
             log_bt_kernel_tail();
         }
@@ -134,39 +134,78 @@ impl MtkBluedroidBackend {
             })
         } else {
             eprintln!(
-                "[bt-mtk] WARNING: {} connected on D-Bus, but no HID keyboard evdev appeared",
+                "[bt-mtk] WARNING: {} connected on D-Bus, but no associated HID keyboard evdev appeared",
                 mac
             );
             if self.is_cancelled() {
                 self.status_text = "接続を中止しました".to_string();
                 return Err("キャンセルされました".to_string());
             }
-            let disconnect = super::dbus_cli::dbus_call_timeout(
-                &target_path,
-                "org.bluez.Device1.Disconnect",
-                &[],
-                Some(2_000),
-            );
-            if let Err(e) = disconnect {
+            if !has_evdev_keyboard() {
+                let disconnect = super::dbus_cli::dbus_call_timeout(
+                    &target_path,
+                    "org.bluez.Device1.Disconnect",
+                    &[],
+                    Some(2_000),
+                );
+                if let Err(e) = disconnect {
+                    eprintln!(
+                        "[bt-mtk] Disconnect({}) after missing HID failed: {}",
+                        target_mac, e
+                    );
+                }
+            } else {
                 eprintln!(
-                    "[bt-mtk] Disconnect({}) after missing HID failed: {}",
-                    target_mac, e
+                    "[bt-mtk] Keeping {} connected because another keyboard input is active and device ownership is unverified",
+                    target_mac
                 );
             }
             self.status_text = format!(
-                "BT接続済・HID未確立: {}（キーボードを再接続してください）",
+                "BT接続済・対象HID未確認: {}（接続先を確認してください）",
                 display
             );
-            Err("HID未確立（キーボードを再接続してください）".to_string())
+            Err("HID未確立（対象デバイスのキーボード入力を確認できません）".to_string())
         }
     }
 
-    fn has_live_hid_keyboard(&mut self) -> bool {
-        if !has_evdev_keyboard() || !is_wmt_ready() || !self.query_powered() {
+    fn has_live_hid_keyboard_for(&mut self, mac: &str) -> bool {
+        if !is_wmt_ready() || !self.query_powered() {
             return false;
         }
         self.powered = true;
-        self.query_devices().iter().any(|device| device.connected)
+        if !self.get_device_bool(&device_path(mac), "Connected") {
+            return false;
+        }
+        let devices = self.query_devices();
+        let connected_devices: Vec<(String, String)> = devices
+            .iter()
+            .filter(|device| device.connected)
+            .map(|device| {
+                let name = self
+                    .known_names
+                    .get(&device.mac.to_ascii_uppercase())
+                    .unwrap_or(&device.name)
+                    .clone();
+                (device.mac.clone(), name)
+            })
+            .collect();
+        let keyboard_nodes = evdev_keyboard_nodes();
+        has_keyboard_for_device(mac, &connected_devices, &keyboard_nodes)
+    }
+
+    fn wait_for_live_hid_keyboard_for(&mut self, mac: &str, total: Duration) -> bool {
+        let step = Duration::from_millis(300);
+        let mut waited = Duration::ZERO;
+        loop {
+            if self.has_live_hid_keyboard_for(mac) {
+                return true;
+            }
+            if self.is_cancelled() || waited >= total {
+                return false;
+            }
+            thread::sleep(step);
+            waited += step;
+        }
     }
 
     pub(super) fn auto_reconnect_device_inner(
@@ -174,7 +213,7 @@ impl MtkBluedroidBackend {
         mac: &str,
         fallback_name: Option<&str>,
     ) -> AutoReconnectOutcome {
-        if self.has_live_hid_keyboard() {
+        if self.has_live_hid_keyboard_for(mac) {
             eprintln!(
                 "[bt-mtk] AutoReconnect({}) skipped: live evdev keyboard is connected",
                 mac
@@ -196,7 +235,7 @@ impl MtkBluedroidBackend {
         let poll_start = Instant::now();
         let mut resolved_mac: Option<String> = None;
         loop {
-            if self.has_live_hid_keyboard() {
+            if self.has_live_hid_keyboard_for(mac) {
                 eprintln!(
                     "[bt-mtk] AutoReconnect({}) stopped: live evdev keyboard became active during wait",
                     mac
