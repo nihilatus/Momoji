@@ -1,8 +1,9 @@
 use crate::ime::{
     PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
 };
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenOrientation {
@@ -299,25 +300,67 @@ impl AppConfig {
         ));
         s.push_str(&format!("draft_focus_mode={}\n", self.draft_focus_mode));
         if let Some(ref id) = self.last_draft_id {
-            s.push_str(&format!("last_draft_id={}\n", id));
+            s.push_str(&format!("last_draft_id={}\n", filter_conf_line_breaks(id)));
         }
         if let Some(ref mac) = self.bt_last_mac {
-            s.push_str(&format!("bt_last_mac={}\n", mac));
+            s.push_str(&format!("bt_last_mac={}\n", filter_conf_line_breaks(mac)));
         }
         if let Some(ref name) = self.bt_last_name {
-            s.push_str(&format!("bt_last_name={}\n", name));
+            s.push_str(&format!("bt_last_name={}\n", filter_conf_line_breaks(name)));
         }
         s.push_str(&format!("bt_auto_connect={}\n", self.bt_auto_connect));
         s
     }
 
     pub fn save_file(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+
+        let mut tmp = path.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        let result = (|| -> io::Result<()> {
+            let mut file = File::create(&tmp)?;
+            file.write_all(self.to_conf_string().as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&tmp, path)?;
+            sync_dir(parent)?;
+            Ok(())
+        })();
+
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        let tmp = path.with_extension("conf.tmp");
-        fs::write(&tmp, self.to_conf_string())?;
-        fs::rename(&tmp, path)
+        result
+    }
+}
+
+fn filter_conf_line_breaks(value: &str) -> String {
+    value.replace('\r', "").replace('\n', "")
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let directory = File::open(dir)?;
+        match directory.sync_all() {
+            Ok(()) => Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::InvalidInput
+                    || error.kind() == io::ErrorKind::Unsupported =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
     }
 }
 
@@ -326,5 +369,25 @@ fn parse_bool(s: &str, default: bool) -> bool {
         "1" | "true" | "yes" | "on" => true,
         "0" | "false" | "no" | "off" => false,
         _ => default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_string_filters_line_breaks_from_string_values() {
+        let mut config = AppConfig::default();
+        config.last_draft_id = Some("draft\r\nbt_auto_connect=false".to_string());
+        config.bt_last_mac = Some("AA:BB\ninjected=value".to_string());
+        config.bt_last_name = Some("keyboard\r\norientation=0".to_string());
+
+        let serialized = config.to_conf_string();
+
+        assert!(serialized.contains("last_draft_id=draftbt_auto_connect=false\n"));
+        assert!(serialized.contains("bt_last_mac=AA:BBinjected=value\n"));
+        assert!(serialized.contains("bt_last_name=keyboardorientation=0\n"));
+        assert!(!serialized.contains("\r"));
     }
 }

@@ -163,7 +163,13 @@ impl WriterApp {
     }
 
     pub fn save_config(&self) {
-        let _ = self.config.save_file(&self.config_path);
+        if let Err(err) = self.config.save_file(&self.config_path) {
+            eprintln!(
+                "[config] Failed to save {}: {}",
+                self.config_path.display(),
+                err
+            );
+        }
     }
 
     pub fn flush_and_save_draft(&mut self, show_notice: bool) -> bool {
