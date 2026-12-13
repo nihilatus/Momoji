@@ -32,13 +32,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 use writer::DraftRepository;
 
-const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/kobodeck";
+const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
 const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn resolve_base_dir() -> PathBuf {
-    env::var("KOBODECK_HOME")
+    env::var("MOMOJI_HOME")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
@@ -46,8 +46,8 @@ fn resolve_base_dir() -> PathBuf {
 }
 
 fn load_dictionary(ime_dir: &Path) -> Box<dyn KkcDictionary + Send + Sync> {
-    let dict_path = ime_dir.join("kobodeck_mozc.bin");
-    let conn_path = ime_dir.join("kobodeck_conn.bin");
+    let dict_path = ime_dir.join("momoji_mozc.bin");
+    let conn_path = ime_dir.join("momoji_conn.bin");
     match MozcMmapDictionary::open(&dict_path, &conn_path) {
         Ok(dict) => {
             eprintln!(
@@ -73,7 +73,7 @@ fn run_sleep_cycle(
     input_rx: &mpsc::Receiver<InputEvent>,
     running: &AtomicBool,
 ) -> Instant {
-    eprintln!("[sleep] Entering KoboDeck sleep...");
+    eprintln!("[sleep] Entering Momoji sleep...");
     app.flush_and_save_draft(false);
     app.did_sleep = true;
 
@@ -165,7 +165,7 @@ fn main() {
 
     let base_dir = resolve_base_dir();
     eprintln!(
-        "[kobodeck] Starting standalone Writer Deck (base={}, screen={}x{})",
+        "[momoji] Starting standalone Writer Deck (base={}, screen={}x{})",
         base_dir.display(),
         fb.width,
         fb.height
@@ -179,7 +179,7 @@ fn main() {
     }
     hw.print_probe_report();
 
-    let config_path = base_dir.join("kobodeck.conf");
+    let config_path = base_dir.join("momoji.conf");
     let config = AppConfig::load_file(&config_path);
     if config.brightness.is_some() || config.warmth.is_some() {
         hw.set_frontlight(config.brightness, config.warmth);
@@ -322,7 +322,7 @@ fn main() {
     // non-idempotent wlan_drv_gen4m kernel panic or Nickel KEY_POWER ring-buffer desync.
     if app.did_sleep || app.bt.was_activated() {
         eprintln!(
-            "[kobodeck] Session used sleep={} / bluetooth={}; rebooting cleanly back to native Kobo...",
+            "[momoji] Session used sleep={} / bluetooth={}; rebooting cleanly back to native Kobo...",
             app.did_sleep,
             app.bt.was_activated()
         );
@@ -346,6 +346,6 @@ fn main() {
         let _ = fb.clear(0xFF);
     }
     drop(fb);
-    eprintln!("[kobodeck] Exited cleanly.");
+    eprintln!("[momoji] Exited cleanly.");
     std::process::exit(0);
 }

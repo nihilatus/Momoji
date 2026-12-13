@@ -19,7 +19,7 @@ const LEARNING_FLUSH_MAX_DELAY: Duration = Duration::from_secs(30);
 const LEARNING_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 
 pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
-# KoboDeck ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
+# Momoji ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
 # 形式: 読み<TAB>単語<TAB>品詞(省略可)<TAB>コメント(省略可)
 # コメント欄は底欄の選字バー上に用法短註として表示されます。
 # 例:

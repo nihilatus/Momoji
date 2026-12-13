@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn draft_repository_atomic_save_and_reload() {
-        let dir = std::env::temp_dir().join(format!("kobodeck_draft_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("momoji_draft_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut repo = DraftRepository::open(&dir);
         let rec = repo.create_new_draft().unwrap();

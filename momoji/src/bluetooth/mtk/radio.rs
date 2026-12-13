@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn processes_named_matches_only_numeric_mtk_daemons() {
         let root = std::env::temp_dir().join(format!(
-            "kobodeck-mtk-procs-{}",
+            "momoji-mtk-procs-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);

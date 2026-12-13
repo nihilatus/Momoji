@@ -1,11 +1,11 @@
 #!/bin/sh
-# KoboDeck 單機版一鍵啟動腳本（供 NickelMenu 呼叫）
-# 放置在 Kobo 的 /mnt/onboard/.adds/kobodeck/start_kobodeck.sh
+# Momoji 單機版一鍵啟動腳本（供 NickelMenu 呼叫）
+# 放置在 Kobo 的 /mnt/onboard/.adds/momoji/start_momoji.sh
 
-KOBODECK_DIR="/mnt/onboard/.adds/kobodeck"
-APP_BIN="$KOBODECK_DIR/kobodeck"
-LOG_FILE="$KOBODECK_DIR/kobodeck.log"
-PID_FILE="/tmp/kobodeck.pid"
+MOMOJI_DIR="/mnt/onboard/.adds/momoji"
+APP_BIN="$MOMOJI_DIR/momoji"
+LOG_FILE="$MOMOJI_DIR/momoji.log"
+PID_FILE="/tmp/momoji.pid"
 
 RESTORED=0
 
@@ -55,7 +55,7 @@ if [ -f "$PID_FILE" ]; then
 fi
 
 chmod +x "$APP_BIN" 2>/dev/null
-echo "[start] launching standalone kobodeck $(date 2>/dev/null)" > "$LOG_FILE"
+echo "[start] launching standalone momoji $(date 2>/dev/null)" > "$LOG_FILE"
 
 # 單機版全程免 Wi-Fi，主動關閉以極大化續航
 disable_wifi
@@ -64,7 +64,7 @@ trap 'restore_native' INT TERM EXIT
 pause_native
 
 sync 2>/dev/null
-KOBODECK_HOME="$KOBODECK_DIR" "$APP_BIN" >>"$LOG_FILE" 2>&1 &
+MOMOJI_HOME="$MOMOJI_DIR" "$APP_BIN" >>"$LOG_FILE" 2>&1 &
 APP_PID=$!
 echo "$APP_PID" > "$PID_FILE"
 

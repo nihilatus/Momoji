@@ -1,8 +1,8 @@
 # Rust / Kobo standalone workspace
 /target/
 /pack_for_llm.py
-kobodeck/target/
-kobodeck/vendor/
+momoji/target/
+momoji/vendor/
 
 # OS / Misc
 .DS_Store

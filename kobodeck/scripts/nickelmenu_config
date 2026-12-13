@@ -1,7 +1,0 @@
-# 將此檔案複製到 Kobo 的 .adds/nm/kobodeck（無副檔名）
-# 即可在 Kobo 右下角 NickelMenu 中秒速啟動單機版 KoboDeck（免 Wi-Fi、免手機）
-
-menu_item :main :啟動 KoboDeck :cmd_spawn :quiet :/bin/sh /mnt/onboard/.adds/kobodeck/start_kobodeck.sh
-menu_item :main :診斷硬體與鍵盤 (Probe) :cmd_output :2000:/mnt/onboard/.adds/kobodeck/kobodeck --probe-hw
-menu_item :main :查看 KoboDeck Log :cmd_output :2000:/bin/sh -c "tail -n 25 /mnt/onboard/.adds/kobodeck/kobodeck.log"
-menu_item :main :重啟 Kobo :power :reboot

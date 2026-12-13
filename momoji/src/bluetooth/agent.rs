@@ -24,7 +24,7 @@ use zbus::blocking::{connection, Connection, Proxy};
 use zbus::interface;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
-pub const AGENT_PATH: &str = "/com/kobodeck/agent";
+pub const AGENT_PATH: &str = "/com/momoji/agent";
 /// Kobo MTK Bluedroid only accepts `"DisplayYesNo"`.
 const AGENT_CAPABILITIES: &[&str] = &["DisplayYesNo"];
 const STALE_AGENT_PATHS: &[&str] = &[
@@ -40,7 +40,7 @@ const STALE_AGENT_PATHS: &[&str] = &[
 
 
 
-struct KobodeckAgent {
+struct MomojiAgent {
     sink: PairingSink,
 }
 
@@ -69,7 +69,7 @@ fn random_six_digits() -> u32 {
 }
 
 #[interface(name = "org.bluez.Agent1")]
-impl KobodeckAgent {
+impl MomojiAgent {
     fn release(&self) {
         eprintln!("[bt-agent] Release()");
         self.sink.clear();
@@ -165,7 +165,7 @@ impl PairingAgent {
     pub fn start(sink: PairingSink) -> Result<Self, String> {
         let conn = connection::Builder::system()
             .map_err(|e| format!("system bus: {}", e))?
-            .serve_at(AGENT_PATH, KobodeckAgent { sink: sink.clone() })
+            .serve_at(AGENT_PATH, MomojiAgent { sink: sink.clone() })
             .map_err(|e| format!("serve_at: {}", e))?
             .build()
             .map_err(|e| format!("D-Bus connect: {}", e))?;

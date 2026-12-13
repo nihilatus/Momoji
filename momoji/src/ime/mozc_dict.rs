@@ -140,8 +140,8 @@ const HEADER_BYTES: usize = 32;
 const TOKEN_STRIDE: usize = 12;
 const DEFAULT_CONN_PENALTY: i32 = 4000;
 
-/// Zero-copy `mmap`-backed reader for `kobodeck_mozc.bin` (`KDMD` v1)
-/// and `kobodeck_conn.bin` (`KDCN` v1).
+/// Zero-copy `mmap`-backed reader for `momoji_mozc.bin` (`KDMD` v1)
+/// and `momoji_conn.bin` (`KDCN` v1).
 pub struct MozcMmapDictionary {
     dict: ByteBacking,
     conn: ByteBacking,

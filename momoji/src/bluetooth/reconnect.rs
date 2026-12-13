@@ -11,7 +11,7 @@ pub(super) struct ReconnectState {
     /// Remove, CancelOp, or BondInvalid; preserved across transient keyboard power-cycles).
     pub(super) want_mac: Option<String>,
     pub(super) want_name: Option<String>,
-    /// Allows adopting a single paired+connected device from Refresh when kobodeck took over
+    /// Allows adopting a single paired+connected device from Refresh when momoji took over
     /// an already-connected Nickel keyboard with `bt_auto_connect=true` and no saved MAC yet.
     pub(super) allow_adopt: bool,
     pub(super) evdev_connected: bool,
@@ -99,7 +99,7 @@ mod tests {
     fn backoff_schedule_progresses_and_caps_at_60s() {
         let mut st = ReconnectState {
             want_mac: Some("AA:BB:CC:DD:EE:FF".into()),
-            want_name: Some("KoboDeck JIS KB".into()),
+            want_name: Some("Momoji JIS KB".into()),
             allow_adopt: false,
             evdev_connected: false,
             retry_step: 0,
@@ -122,7 +122,7 @@ mod tests {
     fn manual_disconnect_and_power_off_clear_runtime_reconnect_target() {
         let mut st = ReconnectState {
             want_mac: Some("AA:BB:CC:DD:EE:FF".into()),
-            want_name: Some("KoboDeck JIS KB".into()),
+            want_name: Some("Momoji JIS KB".into()),
             allow_adopt: false,
             evdev_connected: true,
             retry_step: 2,

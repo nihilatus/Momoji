@@ -190,9 +190,9 @@ mod tests {
 
     #[test]
     fn real_mozc_mmap_and_swash_font_integration() {
-        let assets_root = std::path::Path::new("../target/kobodeck-assets");
-        let dict_path = assets_root.join("ime/kobodeck_mozc.bin");
-        let conn_path = assets_root.join("ime/kobodeck_conn.bin");
+        let assets_root = std::path::Path::new("../target/momoji-assets");
+        let dict_path = assets_root.join("ime/momoji_mozc.bin");
+        let conn_path = assets_root.join("ime/momoji_conn.bin");
         if dict_path.exists() && conn_path.exists() {
             let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
             let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
