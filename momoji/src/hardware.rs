@@ -60,27 +60,65 @@ pub struct FrontlightSnapshot {
     pub brightness_raw: Option<i32>,
     pub warmth_pct: u8,
     pub warmth_raw: Option<i32>,
+    pub led_raw: Option<i32>,
+    pub leda_raw: Option<i32>,
+    pub ledb_raw: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+pub enum FrontlightBackend {
+    Lm3630aDualChannel {
+        led_path: PathBuf,
+        leda_path: PathBuf,
+        ledb_path: PathBuf,
+        max_led: i32,
+        max_leda: i32,
+        max_ledb: i32,
+    },
+    DualAxis {
+        brightness: Option<SysfsAxis>,
+        warmth: Option<SysfsAxis>,
+    },
 }
 
 pub struct KoboHardware {
-    brightness: Option<SysfsAxis>,
-    warmth: Option<SysfsAxis>,
+    backend: FrontlightBackend,
     battery_capacity: Option<PathBuf>,
     battery_status: Option<PathBuf>,
     cached_brightness: u8,
     cached_warmth: u8,
-    initial_brightness_raw: Option<i32>,
-    initial_warmth_raw: Option<i32>,
+    initial_snapshot: FrontlightSnapshot,
+    modified: bool,
     brightness_modified: bool,
     warmth_modified: bool,
+    last_written_raw: Option<(i32, i32, i32)>,
+    off_cached_raw: Option<(i32, i32, i32)>,
 }
 
 impl KoboHardware {
     pub fn detect() -> Self {
-        let brightness = detect_brightness_axis();
-        let warmth = detect_warmth_axis();
+        let brightness_overrides = AxisOverrides::from_env(
+            "MOMOJI_BRIGHTNESS_PATH",
+            "MOMOJI_BRIGHTNESS_MAX",
+            "MOMOJI_BRIGHTNESS_INVERTED",
+        );
+        let warmth_overrides = AxisOverrides::from_env(
+            "MOMOJI_WARMTH_PATH",
+            "MOMOJI_WARMTH_MAX",
+            "MOMOJI_WARMTH_INVERTED",
+        );
         let (battery_capacity, battery_status) = detect_battery_paths();
-        Self::from_axes(brightness, warmth, battery_capacity, battery_status)
+        if brightness_overrides.path.is_none() && warmth_overrides.path.is_none() {
+            if let Some(backend) = detect_lm3630a_backend_at(Path::new("/sys")) {
+                return Self::from_backend(backend, battery_capacity, battery_status);
+            }
+        }
+        Self::from_axes(
+            detect_brightness_axis_at(Path::new("/sys"), &brightness_overrides),
+            detect_warmth_axis_at(Path::new("/sys"), &warmth_overrides),
+            battery_capacity,
+            battery_status,
+        )
     }
 
     fn from_axes(
@@ -89,46 +127,93 @@ impl KoboHardware {
         battery_capacity: Option<PathBuf>,
         battery_status: Option<PathBuf>,
     ) -> Self {
-        let initial_brightness_raw = brightness.as_ref().and_then(|a| read_sysfs_int(&a.path));
-        let initial_warmth_raw = warmth.as_ref().and_then(|a| read_sysfs_int(&a.path));
+        Self::from_backend(
+            FrontlightBackend::DualAxis { brightness, warmth },
+            battery_capacity,
+            battery_status,
+        )
+    }
 
+    fn from_backend(
+        backend: FrontlightBackend,
+        battery_capacity: Option<PathBuf>,
+        battery_status: Option<PathBuf>,
+    ) -> Self {
         let mut hw = Self {
-            brightness,
-            warmth,
+            backend,
             battery_capacity,
             battery_status,
             cached_brightness: 0,
             cached_warmth: 0,
-            initial_brightness_raw,
-            initial_warmth_raw,
+            initial_snapshot: FrontlightSnapshot {
+                brightness_pct: 0,
+                brightness_raw: None,
+                warmth_pct: 0,
+                warmth_raw: None,
+                led_raw: None,
+                leda_raw: None,
+                ledb_raw: None,
+            },
+            modified: false,
             brightness_modified: false,
             warmth_modified: false,
+            last_written_raw: None,
+            off_cached_raw: None,
         };
         hw.refresh_cached_frontlight();
+        hw.initial_snapshot = hw.snapshot_current();
         hw
     }
 
     pub fn print_probe_report(&self) {
-        match &self.brightness {
-            Some(b) => println!(
-                "BL: {} ({}..={}, {}%)",
-                b.path.display(),
-                b.min_val,
-                b.max_val,
-                self.cached_brightness
-            ),
-            None => println!("BL: none"),
-        }
-        match &self.warmth {
-            Some(w) => println!(
-                "WL: {} ({}..={}, inv={}, {}%)",
-                w.path.display(),
-                w.min_val,
-                w.max_val,
-                w.inverted,
-                self.cached_warmth
-            ),
-            None => println!("WL: none"),
+        match &self.backend {
+            FrontlightBackend::Lm3630aDualChannel {
+                led_path,
+                leda_path,
+                ledb_path,
+                max_led,
+                max_leda,
+                max_ledb,
+            } => {
+                let raw = self.read_lm3630a_raw();
+                println!(
+                    "Frontlight: LM3630A dual channel; led={} (max {}), leda={} (max {}), ledb={} (max {}); raw={:?}; brightness={}%, warmth={}%",
+                    led_path.display(),
+                    max_led,
+                    leda_path.display(),
+                    max_leda,
+                    ledb_path.display(),
+                    max_ledb,
+                    raw,
+                    self.cached_brightness,
+                    self.cached_warmth
+                );
+            }
+            FrontlightBackend::DualAxis { brightness, warmth } => {
+                if let Some(b) = brightness {
+                    println!(
+                        "BL: {} ({}..={}, {}%)",
+                        b.path.display(),
+                        b.min_val,
+                        b.max_val,
+                        self.cached_brightness
+                    );
+                } else {
+                    println!("BL: none");
+                }
+                if let Some(w) = warmth {
+                    println!(
+                        "WL: {} ({}..={}, inv={}, {}%)",
+                        w.path.display(),
+                        w.min_val,
+                        w.max_val,
+                        w.inverted,
+                        self.cached_warmth
+                    );
+                } else {
+                    println!("WL: none");
+                }
+            }
         }
         match &self.battery_capacity {
             Some(p) => {
@@ -140,60 +225,168 @@ impl KoboHardware {
     }
 
     fn refresh_cached_frontlight(&mut self) {
-        if let Some(axis) = &self.brightness {
-            if let Some(raw) = read_sysfs_int(&axis.path) {
-                self.cached_brightness = axis.raw_to_pct(raw);
+        match &self.backend {
+            FrontlightBackend::Lm3630aDualChannel { .. } => {
+                let Some((led, leda, ledb)) = self.read_lm3630a_raw() else {
+                    return;
+                };
+                if self.last_written_raw == Some((led, leda, ledb)) {
+                    return;
+                }
+                if self.off_cached_raw == Some((led, leda, ledb)) {
+                    self.cached_brightness = 0;
+                    return;
+                }
+                if (led, leda, ledb) == (0, 0, 0) {
+                    self.cached_brightness = 0;
+                    return;
+                }
+                self.cached_brightness = led.clamp(0, 100) as u8;
+                self.cached_warmth = infer_warmth_pct(leda, ledb);
             }
-        }
-        if let Some(axis) = &self.warmth {
-            if let Some(raw) = read_sysfs_int(&axis.path) {
-                self.cached_warmth = axis.raw_to_pct(raw);
+            FrontlightBackend::DualAxis { brightness, warmth } => {
+                if let Some(axis) = brightness {
+                    if let Some(raw) = read_sysfs_int(&axis.path) {
+                        self.cached_brightness = axis.raw_to_pct(raw);
+                    }
+                }
+                if let Some(axis) = warmth {
+                    if let Some(raw) = read_sysfs_int(&axis.path) {
+                        self.cached_warmth = axis.raw_to_pct(raw);
+                    }
+                }
             }
         }
     }
 
     pub fn set_frontlight(&mut self, brightness: Option<u8>, warmth: Option<u8>) {
-        // Apply warmth (color mixer) before brightness so dual-LED drivers
-        // (aw99703-bl_FL1 / lm3630a_led) power on with the intended color ratio.
-        if let Some(w_pct) = warmth {
-            let clamped = w_pct.min(100);
-            self.cached_warmth = clamped;
-            if let Some(axis) = &self.warmth {
-                let raw = axis.pct_to_raw(clamped);
-                if let Err(e) = write_sysfs_int(&axis.path, raw) {
-                    eprintln!(
-                        "[hw] Failed writing warmth {} (raw={}) to {}: {}",
-                        clamped,
-                        raw,
-                        axis.path.display(),
-                        e
+        if let FrontlightBackend::Lm3630aDualChannel {
+            led_path,
+            leda_path,
+            ledb_path,
+            max_led,
+            max_leda,
+            max_ledb,
+        } = self.backend.clone()
+        {
+            if let Some(value) = warmth {
+                self.cached_warmth = value.min(100);
+            }
+            if let Some(value) = brightness {
+                self.cached_brightness = value.min(100);
+            }
+
+            let current = self.read_lm3630a_raw().unwrap_or((0, 0, 0));
+            if brightness == Some(0) {
+                let success = write_lm3630a_ordered(
+                    &led_path,
+                    &leda_path,
+                    &ledb_path,
+                    current.0,
+                    0,
+                    0,
+                    0,
+                    true,
+                    write_sysfs_int,
+                );
+                self.modified = true;
+                if success {
+                    self.last_written_raw = Some((0, 0, 0));
+                    self.off_cached_raw = None;
+                }
+            } else if brightness.is_none() && warmth.is_some() && current.0 == 0 {
+                self.cached_brightness = 0;
+                self.off_cached_raw = Some(current);
+            } else if brightness.is_some() || warmth.is_some() {
+                let target_led =
+                    ((self.cached_brightness as i32 * max_led + 50) / 100).clamp(1, max_led);
+                if target_led == 0 {
+                    self.cached_brightness = 0;
+                    let success = write_lm3630a_ordered(
+                        &led_path,
+                        &leda_path,
+                        &ledb_path,
+                        current.0,
+                        0,
+                        0,
+                        0,
+                        true,
+                        write_sysfs_int,
                     );
+                    self.modified = true;
+                    if success {
+                        self.last_written_raw = Some((0, 0, 0));
+                        self.off_cached_raw = None;
+                    }
                 } else {
-                    self.warmth_modified = true;
+                    let (leda, ledb) = lm3630a_mix(
+                        self.cached_brightness,
+                        self.cached_warmth,
+                        max_leda,
+                        max_ledb,
+                    );
+                    let success = write_lm3630a_ordered(
+                        &led_path,
+                        &leda_path,
+                        &ledb_path,
+                        current.0,
+                        target_led,
+                        leda,
+                        ledb,
+                        false,
+                        write_sysfs_int,
+                    );
+                    self.modified = true;
+                    if success {
+                        self.last_written_raw = Some((target_led, leda, ledb));
+                        self.off_cached_raw = None;
+                    }
+                }
+            }
+        } else if let FrontlightBackend::DualAxis {
+            brightness: b_axis,
+            warmth: w_axis,
+        } = self.backend.clone()
+        {
+            if let Some(w_pct) = warmth {
+                let clamped = w_pct.min(100);
+                self.cached_warmth = clamped;
+                if let Some(axis) = w_axis {
+                    let raw = axis.pct_to_raw(clamped);
+                    if let Err(e) = write_sysfs_int(&axis.path, raw) {
+                        eprintln!(
+                            "[hw] Failed writing warmth {} (raw={}) to {}: {}",
+                            clamped,
+                            raw,
+                            axis.path.display(),
+                            e
+                        );
+                    } else {
+                        self.modified = true;
+                        self.warmth_modified = true;
+                    }
+                }
+            }
+            if let Some(b_pct) = brightness {
+                let clamped = b_pct.min(100);
+                self.cached_brightness = clamped;
+                if let Some(axis) = b_axis {
+                    let raw = axis.pct_to_raw(clamped);
+                    if let Err(e) = write_sysfs_int(&axis.path, raw) {
+                        eprintln!(
+                            "[hw] Failed writing brightness {} (raw={}) to {}: {}",
+                            clamped,
+                            raw,
+                            axis.path.display(),
+                            e
+                        );
+                    } else {
+                        self.modified = true;
+                        self.brightness_modified = true;
+                    }
                 }
             }
         }
-
-        if let Some(b_pct) = brightness {
-            let clamped = b_pct.min(100);
-            self.cached_brightness = clamped;
-            if let Some(axis) = &self.brightness {
-                let raw = axis.pct_to_raw(clamped);
-                if let Err(e) = write_sysfs_int(&axis.path, raw) {
-                    eprintln!(
-                        "[hw] Failed writing brightness {} (raw={}) to {}: {}",
-                        clamped,
-                        raw,
-                        axis.path.display(),
-                        e
-                    );
-                } else {
-                    self.brightness_modified = true;
-                }
-            }
-        }
-
-        // Re-read hardware registers where readable so UI mirrors actual quantized steps.
         self.refresh_cached_frontlight();
     }
 
@@ -201,130 +394,241 @@ impl KoboHardware {
     /// (percentage + raw register values) to restore on wake, without overwriting
     /// Nickel's initial startup snapshot.
     pub fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
-        let brightness_raw = self
-            .brightness
-            .as_ref()
-            .and_then(|a| read_sysfs_int(&a.path));
-        let warmth_raw = self.warmth.as_ref().and_then(|a| read_sysfs_int(&a.path));
-        if let (Some(axis), Some(raw)) = (&self.brightness, brightness_raw) {
-            self.cached_brightness = axis.raw_to_pct(raw);
-        }
-        if let (Some(axis), Some(raw)) = (&self.warmth, warmth_raw) {
-            self.cached_warmth = axis.raw_to_pct(raw);
-        }
-        let snap = FrontlightSnapshot {
-            brightness_pct: self.cached_brightness,
-            brightness_raw,
-            warmth_pct: self.cached_warmth,
-            warmth_raw,
-        };
+        self.refresh_cached_frontlight();
+        let snap = self.snapshot_current();
         eprintln!(
-            "[hw] suspend_frontlight: saved b={}% (raw={:?}), w={}% (raw={:?})",
-            snap.brightness_pct, snap.brightness_raw, snap.warmth_pct, snap.warmth_raw
+            "[hw] suspend_frontlight: saved b={}% (raw={:?}), w={}% (raw={:?}), channels=({:?}, {:?}, {:?})",
+            snap.brightness_pct,
+            snap.brightness_raw,
+            snap.warmth_pct,
+            snap.warmth_raw,
+            snap.led_raw,
+            snap.leda_raw,
+            snap.ledb_raw
         );
-        if let Some(axis) = &self.brightness {
-            let raw_off = axis.pct_to_raw(0);
-            if let Err(e) = write_sysfs_int(&axis.path, raw_off) {
-                eprintln!("[hw] Failed turning off frontlight for sleep: {}", e);
-            } else {
-                self.brightness_modified = true;
+        match &self.backend {
+            FrontlightBackend::Lm3630aDualChannel {
+                led_path,
+                leda_path,
+                ledb_path,
+                ..
+            } => {
+                let current_led = snap.led_raw.unwrap_or(0);
+                let success = write_lm3630a_ordered(
+                    led_path,
+                    leda_path,
+                    ledb_path,
+                    current_led,
+                    0,
+                    0,
+                    0,
+                    true,
+                    write_sysfs_int,
+                );
+                self.modified = true;
+                if success {
+                    self.last_written_raw = Some((0, 0, 0));
+                    self.off_cached_raw = None;
+                }
+                self.cached_brightness = 0;
+            }
+            FrontlightBackend::DualAxis { brightness, .. } => {
+                if let Some(axis) = brightness {
+                    let raw_off = axis.pct_to_raw(0);
+                    if let Err(e) = write_sysfs_int(&axis.path, raw_off) {
+                        eprintln!("[hw] Failed turning off frontlight for sleep: {}", e);
+                    } else {
+                        self.modified = true;
+                        self.brightness_modified = true;
+                    }
+                }
             }
         }
         snap
     }
 
-    fn apply_frontlight_snapshot(&mut self, snap: FrontlightSnapshot) -> Option<i32> {
-        // Restore warmth only if it was readable or explicitly modified, avoiding clobbering
-        // write-only/unreadable warmth registers with a default 0.
-        if let Some(axis) = &self.warmth {
-            let target_w_raw = if let Some(raw) = snap.warmth_raw {
-                Some(raw)
-            } else if self.warmth_modified {
-                Some(axis.pct_to_raw(snap.warmth_pct))
-            } else {
-                None
-            };
-            if let Some(raw) = target_w_raw {
-                if let Err(e) = write_sysfs_int(&axis.path, raw) {
-                    eprintln!(
-                        "[hw] Failed restoring warmth raw={} to {}: {}",
-                        raw,
-                        axis.path.display(),
-                        e
-                    );
-                } else {
-                    self.warmth_modified = true;
+    fn snapshot_current(&self) -> FrontlightSnapshot {
+        match &self.backend {
+            FrontlightBackend::Lm3630aDualChannel { .. } => {
+                let raw = self.read_lm3630a_raw();
+                FrontlightSnapshot {
+                    brightness_pct: self.cached_brightness,
+                    brightness_raw: raw.map(|values| values.0),
+                    warmth_pct: self.cached_warmth,
+                    warmth_raw: None,
+                    led_raw: raw.map(|values| values.0),
+                    leda_raw: raw.map(|values| values.1),
+                    ledb_raw: raw.map(|values| values.2),
                 }
             }
+            FrontlightBackend::DualAxis { brightness, warmth } => FrontlightSnapshot {
+                brightness_pct: self.cached_brightness,
+                brightness_raw: brightness
+                    .as_ref()
+                    .and_then(|axis| read_sysfs_int(&axis.path)),
+                warmth_pct: self.cached_warmth,
+                warmth_raw: warmth.as_ref().and_then(|axis| read_sysfs_int(&axis.path)),
+                led_raw: None,
+                leda_raw: None,
+                ledb_raw: None,
+            },
         }
+    }
 
-        if let Some(axis) = &self.brightness {
-            let target_b_raw = snap
-                .brightness_raw
-                .unwrap_or_else(|| axis.pct_to_raw(snap.brightness_pct));
-            if let Err(e) = write_sysfs_int(&axis.path, target_b_raw) {
-                eprintln!(
-                    "[hw] Failed restoring brightness raw={} to {}: {}",
-                    target_b_raw,
-                    axis.path.display(),
-                    e
-                );
-            } else {
-                self.brightness_modified = true;
-            }
-            return Some(target_b_raw);
-        }
-        None
+    fn read_lm3630a_raw(&self) -> Option<(i32, i32, i32)> {
+        let FrontlightBackend::Lm3630aDualChannel {
+            led_path,
+            leda_path,
+            ledb_path,
+            ..
+        } = &self.backend
+        else {
+            return None;
+        };
+        Some((
+            read_sysfs_int(led_path)?,
+            read_sysfs_int(leda_path)?,
+            read_sysfs_int(ledb_path)?,
+        ))
     }
 
     /// Restores Momoji's frontlight brightness and warmth after waking from sleep.
-    /// Waits briefly for MTK I2C LED driver PM resume, writes warmth before brightness,
-    /// and verifies readback with one retry if the kernel overwrote the initial write.
+    /// Waits for MTK I2C LED driver PM resume and retries a failed raw readback once.
     pub fn resume_frontlight(&mut self, snap: FrontlightSnapshot) {
-        if self.brightness.is_some() || self.warmth.is_some() {
+        let has_frontlight = match &self.backend {
+            FrontlightBackend::Lm3630aDualChannel { .. } => true,
+            FrontlightBackend::DualAxis { brightness, warmth } => {
+                brightness.is_some() || warmth.is_some()
+            }
+        };
+        if has_frontlight {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
-        let target_b_raw = self.apply_frontlight_snapshot(snap);
-
-        if let (Some(axis), Some(expected_raw)) = (&self.brightness, target_b_raw) {
-            let readback = read_sysfs_int(&axis.path);
-            if readback != Some(expected_raw) {
+        if let FrontlightBackend::Lm3630aDualChannel {
+            max_leda, max_ledb, ..
+        } = self.backend.clone()
+        {
+            self.cached_brightness = snap.brightness_pct;
+            self.cached_warmth = snap.warmth_pct;
+            let target = snapshot_lm3630a_raw(snap, max_leda, max_ledb);
+            self.write_lm3630a_snapshot(target, true);
+            if self.read_lm3630a_raw() != Some(target) {
                 eprintln!(
-                    "[hw] resume_frontlight readback mismatch (got={:?}, expected={}); retrying after 150ms",
-                    readback, expected_raw
+                    "[hw] resume_frontlight readback mismatch (got={:?}, expected={:?}); retrying after 150ms",
+                    self.read_lm3630a_raw(), target
                 );
                 std::thread::sleep(std::time::Duration::from_millis(150));
-                let _ = self.apply_frontlight_snapshot(snap);
+                self.write_lm3630a_snapshot(target, true);
             }
+        } else {
+            self.apply_axis_snapshot(snap);
         }
-
         self.refresh_cached_frontlight();
         eprintln!(
-            "[hw] resume_frontlight: target=(b={}% raw={:?}, w={}% raw={:?}) -> actual=(b={}%, w={}%)",
-            snap.brightness_pct,
-            snap.brightness_raw,
-            snap.warmth_pct,
-            snap.warmth_raw,
-            self.cached_brightness,
-            self.cached_warmth
+            "[hw] resume_frontlight: target=(b={}%, w={}%) -> actual=(b={}%, w={}%)",
+            snap.brightness_pct, snap.warmth_pct, self.cached_brightness, self.cached_warmth
         );
+    }
+
+    fn write_lm3630a_snapshot(&mut self, target: (i32, i32, i32), force_led: bool) {
+        if let FrontlightBackend::Lm3630aDualChannel {
+            led_path,
+            leda_path,
+            ledb_path,
+            ..
+        } = &self.backend
+        {
+            let current_led = read_sysfs_int(led_path).unwrap_or(0);
+            let success = write_lm3630a_ordered(
+                led_path,
+                leda_path,
+                ledb_path,
+                current_led,
+                target.0,
+                target.1,
+                target.2,
+                force_led,
+                write_sysfs_int,
+            );
+            self.modified = true;
+            if success {
+                self.last_written_raw = Some(target);
+                self.off_cached_raw = None;
+            }
+        }
+    }
+
+    fn apply_axis_snapshot(&mut self, snap: FrontlightSnapshot) {
+        if let FrontlightBackend::DualAxis { brightness, warmth } = self.backend.clone() {
+            if self.warmth_modified {
+                if let Some(axis) = warmth {
+                    if let Some(raw) = snap.warmth_raw {
+                        if let Err(e) = write_sysfs_int(&axis.path, raw) {
+                            eprintln!(
+                                "[hw] Failed restoring warmth raw={} to {}: {}",
+                                raw,
+                                axis.path.display(),
+                                e
+                            );
+                        } else {
+                            self.modified = true;
+                        }
+                    }
+                }
+            }
+            if self.brightness_modified {
+                if let Some(axis) = brightness {
+                    let raw = snap
+                        .brightness_raw
+                        .unwrap_or_else(|| axis.pct_to_raw(snap.brightness_pct));
+                    if let Err(e) = write_sysfs_int(&axis.path, raw) {
+                        eprintln!(
+                            "[hw] Failed restoring brightness raw={} to {}: {}",
+                            raw,
+                            axis.path.display(),
+                            e
+                        );
+                    } else {
+                        self.modified = true;
+                    }
+                }
+            }
+        }
     }
 
     /// Restores Nickel's original frontlight register values snapshotted at daemon startup
     /// so Momoji's brightness/warmth memory remains independent from native reading.
     pub fn restore_initial_frontlight(&mut self) {
-        if self.warmth_modified {
-            if let (Some(axis), Some(raw)) = (&self.warmth, self.initial_warmth_raw) {
-                match write_sysfs_int(&axis.path, raw) {
-                    Ok(()) => {
-                        eprintln!(
-                            "[hw] Restored native warmth raw={} ({}%) to {}",
-                            raw,
-                            axis.raw_to_pct(raw),
-                            axis.path.display()
-                        );
-                    }
-                    Err(e) => {
+        if !self.modified {
+            return;
+        }
+        if matches!(self.backend, FrontlightBackend::Lm3630aDualChannel { .. }) {
+            let target = if self.initial_snapshot.led_raw == Some(0) {
+                (0, 0, 0)
+            } else {
+                snapshot_lm3630a_raw(
+                    self.initial_snapshot,
+                    match &self.backend {
+                        FrontlightBackend::Lm3630aDualChannel { max_leda, .. } => *max_leda,
+                        _ => 251,
+                    },
+                    match &self.backend {
+                        FrontlightBackend::Lm3630aDualChannel { max_ledb, .. } => *max_ledb,
+                        _ => 254,
+                    },
+                )
+            };
+            self.cached_brightness = if target.0 == 0 {
+                0
+            } else {
+                self.initial_snapshot.brightness_pct
+            };
+            self.cached_warmth = self.initial_snapshot.warmth_pct;
+            self.write_lm3630a_snapshot(target, true);
+        } else if let FrontlightBackend::DualAxis { brightness, warmth } = self.backend.clone() {
+            if self.warmth_modified {
+                if let (Some(axis), Some(raw)) = (warmth, self.initial_snapshot.warmth_raw) {
+                    if let Err(e) = write_sysfs_int(&axis.path, raw) {
                         eprintln!(
                             "[hw] Failed restoring native warmth raw={} to {}: {}",
                             raw,
@@ -334,21 +638,10 @@ impl KoboHardware {
                     }
                 }
             }
-            self.warmth_modified = false;
-        }
-
-        if self.brightness_modified {
-            if let (Some(axis), Some(raw)) = (&self.brightness, self.initial_brightness_raw) {
-                match write_sysfs_int(&axis.path, raw) {
-                    Ok(()) => {
-                        eprintln!(
-                            "[hw] Restored native brightness raw={} ({}%) to {}",
-                            raw,
-                            axis.raw_to_pct(raw),
-                            axis.path.display()
-                        );
-                    }
-                    Err(e) => {
+            if self.brightness_modified {
+                if let (Some(axis), Some(raw)) = (brightness, self.initial_snapshot.brightness_raw)
+                {
+                    if let Err(e) = write_sysfs_int(&axis.path, raw) {
                         eprintln!(
                             "[hw] Failed restoring native brightness raw={} to {}: {}",
                             raw,
@@ -358,9 +651,10 @@ impl KoboHardware {
                     }
                 }
             }
-            self.brightness_modified = false;
         }
-
+        self.modified = false;
+        self.brightness_modified = false;
+        self.warmth_modified = false;
         self.refresh_cached_frontlight();
     }
 
@@ -383,15 +677,173 @@ impl KoboHardware {
     pub fn read_state(&mut self) -> DeviceState {
         self.refresh_cached_frontlight();
         let (battery_pct, is_charging) = self.read_battery();
+        let (has_brightness, has_warmth) = match &self.backend {
+            FrontlightBackend::Lm3630aDualChannel { .. } => (true, true),
+            FrontlightBackend::DualAxis { brightness, warmth } => {
+                (brightness.is_some(), warmth.is_some())
+            }
+        };
         DeviceState {
             brightness: self.cached_brightness,
             warmth: self.cached_warmth,
             battery_pct,
-            has_brightness: self.brightness.is_some(),
-            has_warmth: self.warmth.is_some(),
+            has_brightness,
+            has_warmth,
             is_charging,
         }
     }
+}
+
+const LM3630A_ANCHORS: [(u8, f64, f64); 6] = [
+    (1, 48.0, 54.0),
+    (10, 130.0, 131.0),
+    (30, 178.0, 180.0),
+    (50, 202.0, 205.0),
+    (70, 221.0, 224.0),
+    (100, 251.0, 254.0),
+];
+
+pub fn relative_total_current(leda: i32, ledb: i32) -> f64 {
+    let ia = if leda > 0 {
+        ((leda as f64 - 251.0) / 36.0).exp()
+    } else {
+        0.0
+    };
+    let ib = if ledb > 0 {
+        ((ledb as f64 - 254.0) / 36.0).exp()
+    } else {
+        0.0
+    };
+    ia + ib
+}
+
+fn lm3630a_mix(brightness_pct: u8, warmth_pct: u8, max_leda: i32, max_ledb: i32) -> (i32, i32) {
+    if brightness_pct == 0 {
+        return (0, 0);
+    }
+
+    let x = (brightness_pct.min(100) as f64).ln();
+    let (a0, b0) = if brightness_pct <= LM3630A_ANCHORS[0].0 {
+        (LM3630A_ANCHORS[0].1, LM3630A_ANCHORS[0].2)
+    } else if brightness_pct >= LM3630A_ANCHORS[LM3630A_ANCHORS.len() - 1].0 {
+        let last = LM3630A_ANCHORS[LM3630A_ANCHORS.len() - 1];
+        (last.1, last.2)
+    } else {
+        let pair = LM3630A_ANCHORS
+            .windows(2)
+            .find(|pair| brightness_pct >= pair[0].0 && brightness_pct <= pair[1].0)
+            .expect("brightness lies between empirical anchors");
+        let x0 = (pair[0].0 as f64).ln();
+        let x1 = (pair[1].0 as f64).ln();
+        let fraction = (x - x0) / (x1 - x0);
+        (
+            pair[0].1 + (pair[1].1 - pair[0].1) * fraction,
+            pair[0].2 + (pair[1].2 - pair[0].2) * fraction,
+        )
+    };
+
+    let t = warmth_pct.min(100) as f64 / 100.0;
+    let mut leda = if warmth_pct >= 100 {
+        0
+    } else {
+        (a0 + 36.0 * (1.0 - t).ln()).round().clamp(0.0, a0) as i32
+    }
+    .clamp(0, 251.min(max_leda));
+    let mut ledb = if warmth_pct == 0 {
+        0
+    } else {
+        (b0 + 36.0 * t.ln()).round().clamp(0.0, b0) as i32
+    }
+    .clamp(0, 254.min(max_ledb));
+    while relative_total_current(leda, ledb) > 1.08 {
+        let current_a = if leda > 0 {
+            ((leda as f64 - 251.0) / 36.0).exp()
+        } else {
+            0.0
+        };
+        let current_b = if ledb > 0 {
+            ((ledb as f64 - 254.0) / 36.0).exp()
+        } else {
+            0.0
+        };
+        if leda > 0 && (ledb == 0 || current_a >= current_b) {
+            leda -= 1;
+        } else if ledb > 0 {
+            ledb -= 1;
+        } else {
+            break;
+        }
+    }
+    (leda, ledb)
+}
+
+fn infer_warmth_pct(leda: i32, ledb: i32) -> u8 {
+    if ledb <= 0 {
+        return 0;
+    }
+    if leda <= 0 {
+        return 100;
+    }
+    let ia = ((leda as f64 - 251.0) / 36.0).exp();
+    let ib = ((ledb as f64 - 254.0) / 36.0).exp();
+    (100.0 * ib / (ia + ib)).round().clamp(0.0, 100.0) as u8
+}
+
+fn snapshot_lm3630a_raw(snap: FrontlightSnapshot, max_leda: i32, max_ledb: i32) -> (i32, i32, i32) {
+    let led = snap
+        .led_raw
+        .or(snap.brightness_raw)
+        .unwrap_or(snap.brightness_pct as i32);
+    if led <= 0 {
+        return (0, 0, 0);
+    }
+    let (mix_a, mix_b) = lm3630a_mix(snap.brightness_pct, snap.warmth_pct, max_leda, max_ledb);
+    (
+        led,
+        snap.leda_raw.unwrap_or(mix_a).clamp(0, 251.min(max_leda)),
+        snap.ledb_raw.unwrap_or(mix_b).clamp(0, 254.min(max_ledb)),
+    )
+}
+
+fn write_lm3630a_ordered<F>(
+    led_path: &Path,
+    leda_path: &Path,
+    ledb_path: &Path,
+    current_led: i32,
+    target_led: i32,
+    target_leda: i32,
+    target_ledb: i32,
+    force_led: bool,
+    mut write: F,
+) -> bool
+where
+    F: FnMut(&Path, i32) -> std::io::Result<()>,
+{
+    let mut success = true;
+    let mut apply = |path: &Path, value: i32| {
+        if let Err(error) = write(path, value) {
+            eprintln!(
+                "[hw] Failed writing raw={} to {}: {}",
+                value,
+                path.display(),
+                error
+            );
+            success = false;
+        }
+    };
+
+    if target_led == 0 {
+        apply(leda_path, 0);
+        apply(ledb_path, 0);
+        apply(led_path, 0);
+    } else {
+        if force_led || current_led != target_led {
+            apply(led_path, target_led);
+        }
+        apply(leda_path, target_leda.clamp(0, 251));
+        apply(ledb_path, target_ledb.clamp(0, 254));
+    }
+    success
 }
 
 fn read_sysfs_int(path: &Path) -> Option<i32> {
@@ -412,6 +864,31 @@ fn env_bool(key: &str) -> Option<bool> {
     }
 }
 
+fn detect_lm3630a_backend_at(root: &Path) -> Option<FrontlightBackend> {
+    let read_channel = |name: &str| -> Option<(PathBuf, i32, i32)> {
+        let directory = root.join("class/backlight").join(name);
+        let brightness = directory.join("brightness");
+        let raw = read_sysfs_int(&brightness)?;
+        let max = fs::read_to_string(directory.join("max_brightness"))
+            .ok()?
+            .trim()
+            .parse::<i32>()
+            .ok()?;
+        (max > 0 && raw >= 0 && raw <= max).then_some((brightness, max, raw))
+    };
+    let (led_path, max_led, _) = read_channel("lm3630a_led")?;
+    let (leda_path, max_leda, _) = read_channel("lm3630a_leda")?;
+    let (ledb_path, max_ledb, _) = read_channel("lm3630a_ledb")?;
+    Some(FrontlightBackend::Lm3630aDualChannel {
+        led_path,
+        leda_path,
+        ledb_path,
+        max_led,
+        max_leda,
+        max_ledb,
+    })
+}
+
 #[derive(Default)]
 struct AxisOverrides {
     path: Option<PathBuf>,
@@ -427,17 +904,6 @@ impl AxisOverrides {
             inverted: env_bool(inverted_key),
         }
     }
-}
-
-fn detect_brightness_axis() -> Option<SysfsAxis> {
-    detect_brightness_axis_at(
-        Path::new("/sys"),
-        &AxisOverrides::from_env(
-            "MOMOJI_BRIGHTNESS_PATH",
-            "MOMOJI_BRIGHTNESS_MAX",
-            "MOMOJI_BRIGHTNESS_INVERTED",
-        ),
-    )
 }
 
 fn detect_brightness_axis_at(root: &Path, overrides: &AxisOverrides) -> Option<SysfsAxis> {
@@ -488,17 +954,6 @@ fn is_excluded_brightness_path(path: &Path, root: &Path) -> bool {
                     components[2].as_os_str().to_str(),
                     Some("lm3630a_leda" | "lm3630a_ledb")
                 ))
-}
-
-fn detect_warmth_axis() -> Option<SysfsAxis> {
-    detect_warmth_axis_at(
-        Path::new("/sys"),
-        &AxisOverrides::from_env(
-            "MOMOJI_WARMTH_PATH",
-            "MOMOJI_WARMTH_MAX",
-            "MOMOJI_WARMTH_INVERTED",
-        ),
-    )
 }
 
 fn detect_warmth_axis_at(_root: &Path, overrides: &AxisOverrides) -> Option<SysfsAxis> {
@@ -641,6 +1096,41 @@ mod tests {
         path
     }
 
+    fn mock_lm3630a(root: &Path, led: i32, leda: i32, ledb: i32) -> FrontlightBackend {
+        let paths = [
+            ("lm3630a_led", led, 100),
+            ("lm3630a_leda", leda, 255),
+            ("lm3630a_ledb", ledb, 255),
+        ];
+        let mut brightness_paths = Vec::new();
+        let mut maxima = Vec::new();
+        for (name, value, max) in paths {
+            brightness_paths.push(write_attribute(
+                root,
+                &format!("class/backlight/{name}/brightness"),
+                &format!("{value}\n"),
+            ));
+            write_attribute(
+                root,
+                &format!("class/backlight/{name}/max_brightness"),
+                &format!("{max}\n"),
+            );
+            maxima.push(max);
+        }
+        FrontlightBackend::Lm3630aDualChannel {
+            led_path: brightness_paths[0].clone(),
+            leda_path: brightness_paths[1].clone(),
+            ledb_path: brightness_paths[2].clone(),
+            max_led: maxima[0],
+            max_leda: maxima[1],
+            max_ledb: maxima[2],
+        }
+    }
+
+    fn lm_hardware(root: &Path, led: i32, leda: i32, ledb: i32) -> KoboHardware {
+        KoboHardware::from_backend(mock_lm3630a(root, led, leda, ledb), None, None)
+    }
+
     #[test]
     fn brightness_axis_scaling() {
         let axis = SysfsAxis {
@@ -680,6 +1170,199 @@ mod tests {
         assert_eq!(axis.raw_to_pct(10), 0);
         assert_eq!(axis.raw_to_pct(5), 50);
         assert_eq!(axis.raw_to_pct(0), 100);
+    }
+
+    #[test]
+    fn lm3630a_all_brightness_and_warmth_combinations_stay_within_current_budget() {
+        for brightness in 0..=100 {
+            for warmth in 0..=100 {
+                let (leda, ledb) = lm3630a_mix(brightness, warmth, 255, 255);
+                assert!(
+                    (0..=251).contains(&leda),
+                    "a={leda}, b={brightness}, w={warmth}"
+                );
+                assert!(
+                    (0..=254).contains(&ledb),
+                    "b={ledb}, b={brightness}, w={warmth}"
+                );
+                assert!(
+                    relative_total_current(leda, ledb) <= 1.08,
+                    "current={}, brightness={brightness}, warmth={warmth}, channels=({leda},{ledb})",
+                    relative_total_current(leda, ledb)
+                );
+                if brightness == 0 {
+                    assert_eq!((brightness as i32, leda, ledb), (0, 0, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lm3630a_native_anchors_log_interpolation_and_half_warmth_match_reference() {
+        for (brightness, white_a, warm_b, mixed_a, mixed_b) in [
+            (1, 48, 54, None, None),
+            (10, 130, 131, Some(106), Some(108)),
+            (30, 178, 180, Some(159), Some(160)),
+            (50, 202, 205, Some(177), Some(179)),
+            (70, 221, 224, Some(196), Some(198)),
+            (100, 251, 254, Some(226), Some(228)),
+        ] {
+            assert_eq!(lm3630a_mix(brightness, 0, 255, 255).0, white_a);
+            assert_eq!(lm3630a_mix(brightness, 100, 255, 255).1, warm_b);
+            if let (Some(native_a), Some(native_b)) = (mixed_a, mixed_b) {
+                let (a, b) = lm3630a_mix(brightness, 50, 255, 255);
+                assert!(
+                    (a - native_a).abs() <= 6,
+                    "{brightness}%: {a} vs {native_a}"
+                );
+                assert!(
+                    (b - native_b).abs() <= 6,
+                    "{brightness}%: {b} vs {native_b}"
+                );
+            }
+        }
+        assert_eq!(lm3630a_mix(11, 0, 255, 255).0, 134);
+    }
+
+    #[test]
+    fn lm3630a_write_order_avoids_white_flash_and_clears_channels_before_gate() {
+        let led = Path::new("led");
+        let leda = Path::new("leda");
+        let ledb = Path::new("ledb");
+        let mut writes = Vec::new();
+        let record = |path: &Path, value: i32, writes: &mut Vec<(String, i32)>| {
+            writes.push((path.to_string_lossy().into_owned(), value));
+            Ok(())
+        };
+        assert!(write_lm3630a_ordered(
+            led,
+            leda,
+            ledb,
+            20,
+            40,
+            100,
+            110,
+            false,
+            |path, value| record(path, value, &mut writes),
+        ));
+        assert_eq!(
+            writes,
+            [
+                ("led".into(), 40),
+                ("leda".into(), 100),
+                ("ledb".into(), 110)
+            ]
+        );
+
+        writes.clear();
+        assert!(write_lm3630a_ordered(
+            led,
+            leda,
+            ledb,
+            40,
+            40,
+            120,
+            130,
+            false,
+            |path, value| record(path, value, &mut writes),
+        ));
+        assert_eq!(writes, [("leda".into(), 120), ("ledb".into(), 130)]);
+
+        writes.clear();
+        assert!(write_lm3630a_ordered(
+            led,
+            leda,
+            ledb,
+            40,
+            0,
+            0,
+            0,
+            true,
+            |path, value| record(path, value, &mut writes),
+        ));
+        assert_eq!(
+            writes,
+            [("leda".into(), 0), ("ledb".into(), 0), ("led".into(), 0)]
+        );
+    }
+
+    #[test]
+    fn changing_warmth_while_off_does_not_light_until_brightness_is_set() {
+        let root = temp_sysfs();
+        let mut hw = lm_hardware(&root, 0, 0, 0);
+
+        hw.set_frontlight(None, Some(60));
+        assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
+        assert_eq!(
+            (hw.read_state().brightness, hw.read_state().warmth),
+            (0, 60)
+        );
+
+        hw.set_frontlight(Some(50), None);
+        assert_eq!(hw.read_state().brightness, 50);
+        assert_eq!(hw.read_state().warmth, 60);
+        assert!(hw.read_lm3630a_raw().unwrap().0 > 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_channels_are_inferred_but_never_restored_when_starting_off() {
+        let root = temp_sysfs();
+        let mut hw = lm_hardware(&root, 0, 177, 153);
+        assert_eq!((hw.cached_brightness, hw.cached_warmth), (0, 32));
+
+        hw.set_frontlight(None, Some(60));
+        assert_eq!(hw.read_lm3630a_raw(), Some((0, 177, 153)));
+        assert_eq!(hw.read_state().warmth, 60);
+
+        hw.set_frontlight(Some(50), Some(60));
+        hw.restore_initial_frontlight();
+        assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn suspend_resume_restores_all_channels_and_cached_values_do_not_drift() {
+        let root = temp_sysfs();
+        let mut hw = lm_hardware(&root, 0, 0, 0);
+        hw.set_frontlight(Some(43), Some(67));
+        let before = hw.read_state();
+        for _ in 0..5 {
+            assert_eq!(hw.read_state().brightness, before.brightness);
+            assert_eq!(hw.read_state().warmth, before.warmth);
+        }
+        let snapshot = hw.suspend_frontlight();
+        assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
+        hw.resume_frontlight(snapshot);
+        assert_eq!(
+            hw.read_lm3630a_raw(),
+            Some((
+                snapshot.led_raw.unwrap(),
+                snapshot.leda_raw.unwrap(),
+                snapshot.ledb_raw.unwrap(),
+            ))
+        );
+        assert_eq!(hw.read_state().brightness, 43);
+        assert_eq!(hw.read_state().warmth, 67);
+        for _ in 0..5 {
+            assert_eq!(hw.read_state().brightness, 43);
+            assert_eq!(hw.read_state().warmth, 67);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lm3630a_auto_detection_requires_all_three_readable_valid_nodes() {
+        let root = temp_sysfs();
+        mock_lm3630a(&root, 0, 0, 0);
+        let backend = detect_lm3630a_backend_at(&root).unwrap();
+        let mut hw = KoboHardware::from_backend(backend, None, None);
+        let state = hw.read_state();
+        assert!(state.has_brightness);
+        assert!(state.has_warmth);
+        fs::remove_file(root.join("class/backlight/lm3630a_ledb/max_brightness")).unwrap();
+        assert!(detect_lm3630a_backend_at(&root).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
