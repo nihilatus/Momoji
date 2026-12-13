@@ -26,6 +26,8 @@ const FONT_SPECS: &[(&str, &str, &str)] = &[
 ];
 
 const MOZC_COMMIT: &str = "2b9916deb8204f121a91e6ddad7bf88f0567d706";
+const USER_DICT_GENERAL_NOUN_POS_ID: usize = 1851;
+const USER_DICT_PERSON_NAME_POS_ID: usize = 1921;
 const MOZC_FILES: &[(&str, &str)] = &[
     (
         "id.def",
@@ -272,6 +274,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
     // 1. Parse id.def -> POS roles (0=CONTENT, 1=FUNCTIONAL, 2=PREFIX)
     let id_def_path = fetch("id.def")?;
     let mut role_map: HashMap<usize, u8> = HashMap::with_capacity(4096);
+    let mut verified_user_dict_pos = [false; 2];
     {
         let reader = BufReader::new(File::open(&id_def_path)?);
         for line in reader.lines() {
@@ -284,6 +287,20 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             let Some(sp) = sep else { continue };
             let Ok(id) = trimmed[..sp].parse::<usize>() else { continue };
             let desc = trimmed[sp + 1..].trim();
+            let expected_user_pos = match id {
+                USER_DICT_GENERAL_NOUN_POS_ID => Some((0, "名詞,一般,")),
+                USER_DICT_PERSON_NAME_POS_ID => Some((1, "名詞,固有名詞,人名,一般,")),
+                _ => None,
+            };
+            if let Some((index, expected_prefix)) = expected_user_pos {
+                if !desc.starts_with(expected_prefix) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Mozc POS ID {} is no longer {}", id, expected_prefix),
+                    ));
+                }
+                verified_user_dict_pos[index] = true;
+            }
             let role: u8 = if desc.starts_with("接頭詞,") {
                 2
             } else if desc.starts_with("助詞,")
@@ -299,6 +316,12 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             };
             role_map.insert(id, role);
         }
+        if verified_user_dict_pos.iter().any(|verified| !verified) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Mozc id.def is missing a POS ID used by the user dictionary",
+            ));
+        }
     }
 
     // 2. Parse connection_single_column.txt -> raw mmap-ready Int16 matrix (momoji_conn.bin)
@@ -311,6 +334,12 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
         pos_count = first_line.trim().parse::<usize>().map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad pos_count: {}", e))
         })?;
+        if pos_count <= USER_DICT_PERSON_NAME_POS_ID {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Mozc connection matrix is missing user dictionary POS IDs",
+            ));
+        }
         let total_cells = pos_count * pos_count;
         println!(
             "[xtask] Compiling mmap-ready Mozc connection matrix: {}x{} ({} transitions)",

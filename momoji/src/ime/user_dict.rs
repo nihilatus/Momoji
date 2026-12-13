@@ -10,6 +10,8 @@ const BASE_LEARNING_BOOST: i32 = 2600;
 const PER_HIT_BOOST: i32 = 350;
 const MAX_HIT_BONUS_STEPS: i32 = 8;
 const USER_DICT_DEFAULT_COST: i32 = 2400;
+const MOZC_POS_GENERAL_NOUN: usize = 1851;
+const MOZC_POS_PERSON_NAME: usize = 1921;
 
 /// 最後の学習から 5 秒後にまとめて書き出し、複数文節の連続確定を 1 回の I/O に統合する
 const LEARNING_FLUSH_DEBOUNCE: Duration = Duration::from_secs(5);
@@ -293,7 +295,8 @@ impl UserDictionaryStore {
     }
 
     pub fn learning_cost_delta(&self, yomi: &str, surface: &str) -> i32 {
-        let key = format!("{}\t{}", yomi, surface);
+        let norm_yomi = normalize_reading_to_hiragana(yomi);
+        let key = format!("{}\t{}", norm_yomi, surface);
         let Some(stat) = self.learned.get(&key) else {
             return 0;
         };
@@ -307,7 +310,9 @@ impl UserDictionaryStore {
     }
 
     pub fn is_learned(&self, yomi: &str, surface: &str) -> bool {
-        self.learned.contains_key(&format!("{}\t{}", yomi, surface))
+        let norm_yomi = normalize_reading_to_hiragana(yomi);
+        self.learned
+            .contains_key(&format!("{}\t{}", norm_yomi, surface))
     }
 
     pub fn lookup_user_exact(&self, yomi: &str) -> Vec<DictToken> {
@@ -431,13 +436,42 @@ impl Drop for UserDictionaryStore {
 }
 
 fn to_dict_token(entry: &UserWordEntry) -> DictToken {
+    let pos_id = match entry.pos_label.as_str() {
+        "人名" => MOZC_POS_PERSON_NAME,
+        _ => MOZC_POS_GENERAL_NOUN,
+    };
     DictToken {
         yomi: entry.yomi.clone(),
         surface: entry.surface.clone(),
-        lid: 1851, // Standard Mozc general noun POS fallback
-        rid: 1851,
+        lid: pos_id,
+        rid: pos_id,
         cost: USER_DICT_DEFAULT_COST,
         role: PosRole::Content,
         comment: entry.comment.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UserDictionaryStore;
+
+    #[test]
+    fn learned_lookups_normalize_readings_like_record_selection() {
+        let mut store = UserDictionaryStore::in_memory();
+        store.record_selection("カタカナ", "語");
+
+        assert!(store.is_learned(" かたかな ", "語"));
+        assert!(store.learning_cost_delta("カタカナ", "語") < 0);
+    }
+
+    #[test]
+    fn user_word_pos_uses_tsv_label_for_supported_categories() {
+        let mut store = UserDictionaryStore::in_memory();
+        store.import_user_tsv("あおい\t葵\t人名\nまどうしょ\t魔導書\t名詞\n", true);
+
+        let person = store.lookup_user_exact("あおい");
+        let noun = store.lookup_user_exact("まどうしょ");
+        assert_eq!((person[0].lid, person[0].rid), (1921, 1921));
+        assert_eq!((noun[0].lid, noun[0].rid), (1851, 1851));
     }
 }
