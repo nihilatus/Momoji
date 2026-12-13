@@ -107,10 +107,11 @@ RSSI:             -50
 
 - **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON)
 - **Frontlight & Warmth (direct sysfs control, independent of `nickel`):**
-  - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — master frontlight level
-  - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — LED channel A (cool/warm pair)
-  - `/sys/class/backlight/lm3630a_ledb/brightness` (`0..255`) — LED channel B (cool/warm pair)
-  - *(Ignore `mxc_msp430.0` and `leds/lcd-backlight`; they stay at `0` on this board.)*
+  - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — verified master frontlight level and preferred brightness control.
+  - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — LED channel A control, not the master brightness axis.
+  - `/sys/class/backlight/lm3630a_ledb/brightness` (`0..255`) — LED channel B control, not the master brightness axis.
+  - Ignore `/sys/class/backlight/mxc_msp430.0/brightness` and `leds/lcd-backlight`; they stay at `0` on this board.
+  - **Warmth control is unresolved:** no `color` attribute path, range, or inversion semantics have been physically verified. The LED channel controls are not warmth substitutes. Momoji therefore does not automatically detect a warmth axis; a validated `MOMOJI_WARMTH_PATH` override is required until hardware validation establishes the correct control.
 - **Battery & AC Supply:**
   - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`)
   - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`)

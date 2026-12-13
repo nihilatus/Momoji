@@ -32,7 +32,11 @@ impl SysfsAxis {
     /// Converts a UI percentage (0..=100) to the hardware register value.
     pub fn pct_to_raw(&self, pct: u8) -> i32 {
         let clamped = pct.min(100) as i32;
-        let effective = if self.inverted { 100 - clamped } else { clamped };
+        let effective = if self.inverted {
+            100 - clamped
+        } else {
+            clamped
+        };
         let span = (self.max_val - self.min_val).max(0);
         self.min_val + (effective * span + 50) / 100
     }
@@ -197,7 +201,10 @@ impl KoboHardware {
     /// (percentage + raw register values) to restore on wake, without overwriting
     /// Nickel's initial startup snapshot.
     pub fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
-        let brightness_raw = self.brightness.as_ref().and_then(|a| read_sysfs_int(&a.path));
+        let brightness_raw = self
+            .brightness
+            .as_ref()
+            .and_then(|a| read_sysfs_int(&a.path));
         let warmth_raw = self.warmth.as_ref().and_then(|a| read_sysfs_int(&a.path));
         if let (Some(axis), Some(raw)) = (&self.brightness, brightness_raw) {
             self.cached_brightness = axis.raw_to_pct(raw);
@@ -405,128 +412,150 @@ fn env_bool(key: &str) -> Option<bool> {
     }
 }
 
+#[derive(Default)]
+struct AxisOverrides {
+    path: Option<PathBuf>,
+    max: Option<String>,
+    inverted: Option<bool>,
+}
+
+impl AxisOverrides {
+    fn from_env(path_key: &str, max_key: &str, inverted_key: &str) -> Self {
+        Self {
+            path: env::var(path_key).ok().map(PathBuf::from),
+            max: env::var(max_key).ok(),
+            inverted: env_bool(inverted_key),
+        }
+    }
+}
+
 fn detect_brightness_axis() -> Option<SysfsAxis> {
-    if let Ok(custom) = env::var("MOMOJI_BRIGHTNESS_PATH") {
-        let p = PathBuf::from(custom);
-        if p.exists() {
-            let max_val = env::var("MOMOJI_BRIGHTNESS_MAX")
-                .ok()
-                .and_then(|v| v.parse::<i32>().ok())
-                .or_else(|| read_sibling_max(&p))
-                .unwrap_or(100);
-            return Some(SysfsAxis {
-                path: p,
-                min_val: 0,
-                max_val,
-                inverted: env_bool("MOMOJI_BRIGHTNESS_INVERTED").unwrap_or(false),
-            });
-        }
+    detect_brightness_axis_at(
+        Path::new("/sys"),
+        &AxisOverrides::from_env(
+            "MOMOJI_BRIGHTNESS_PATH",
+            "MOMOJI_BRIGHTNESS_MAX",
+            "MOMOJI_BRIGHTNESS_INVERTED",
+        ),
+    )
+}
+
+fn detect_brightness_axis_at(root: &Path, overrides: &AxisOverrides) -> Option<SysfsAxis> {
+    if let Some(path) = &overrides.path {
+        return validated_axis(
+            path.clone(),
+            overrides.max.as_deref(),
+            100,
+            overrides.inverted.unwrap_or(false),
+        );
     }
 
-    // Known Kobo Clara BW (spaBW / MTK) and common Kobo backlight sysfs paths
+    // This is the documented Clara BW master; do not let model fallbacks preempt it.
     let candidates = [
-        "/sys/class/backlight/mxc_msp430.0/brightness",
-        "/sys/class/leds/aw99703-bl_FL1/brightness",
-        "/sys/class/backlight/lm3630a_led/brightness",
+        root.join("class/backlight/lm3630a_led/brightness"),
+        root.join("class/leds/aw99703-bl_FL1/brightness"),
     ];
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.exists() {
-            let max_val = read_sibling_max(&p).unwrap_or(100);
-            return Some(SysfsAxis {
-                path: p,
-                min_val: 0,
-                max_val,
-                inverted: false,
-            });
+    for path in candidates {
+        if let Some(axis) = validated_axis(path, None, 100, false) {
+            return Some(axis);
         }
     }
 
-    // Generic fallback: first /sys/class/backlight/*/brightness
-    if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
-        for entry in entries.flatten() {
-            let p = entry.path().join("brightness");
-            if p.exists() {
-                let max_val = read_sibling_max(&p).unwrap_or(100);
-                return Some(SysfsAxis {
-                    path: p,
-                    min_val: 0,
-                    max_val,
-                    inverted: false,
-                });
-            }
-        }
-    }
+    let backlights = root.join("class/backlight");
+    let mut candidates: Vec<PathBuf> = fs::read_dir(backlights)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("brightness"))
+        .filter(|path| !is_excluded_brightness_path(path, root))
+        .collect();
+    candidates.sort();
 
-    None
+    candidates
+        .into_iter()
+        .find_map(|path| validated_axis(path, None, 100, false))
+}
+
+fn is_excluded_brightness_path(path: &Path, root: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let components: Vec<_> = relative.components().collect();
+    components.len() >= 4
+        && components[0].as_os_str() == "class"
+        && (components[1].as_os_str() == "backlight" && components[2].as_os_str() == "mxc_msp430.0"
+            || components[1].as_os_str() == "backlight"
+                && matches!(
+                    components[2].as_os_str().to_str(),
+                    Some("lm3630a_leda" | "lm3630a_ledb")
+                ))
 }
 
 fn detect_warmth_axis() -> Option<SysfsAxis> {
-    if let Ok(custom) = env::var("MOMOJI_WARMTH_PATH") {
-        let p = PathBuf::from(custom);
-        if p.exists() {
-            let max_val = env::var("MOMOJI_WARMTH_MAX")
-                .ok()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(10);
-            return Some(SysfsAxis {
-                path: p,
-                min_val: 0,
-                max_val,
-                inverted: env_bool("MOMOJI_WARMTH_INVERTED").unwrap_or(true),
-            });
-        }
+    detect_warmth_axis_at(
+        Path::new("/sys"),
+        &AxisOverrides::from_env(
+            "MOMOJI_WARMTH_PATH",
+            "MOMOJI_WARMTH_MAX",
+            "MOMOJI_WARMTH_INVERTED",
+        ),
+    )
+}
+
+fn detect_warmth_axis_at(_root: &Path, overrides: &AxisOverrides) -> Option<SysfsAxis> {
+    if let Some(path) = &overrides.path {
+        let max_val = match overrides.max.as_deref() {
+            Some(configured) => configured.parse::<i32>().ok().filter(|max| *max > 0)?,
+            None => 10,
+        };
+        return validated_axis_with_max(path.clone(), max_val, overrides.inverted.unwrap_or(true));
     }
 
-    // Known Kobo Clara BW (spaBW / MTK) Natural Light mixer sysfs nodes:
-    // Both lm3630a_led/color and aw99703-bl_FL1/color use 0..=10 with inverted scale
-    // (10 = cool white, 0 = warm amber).
-    let candidates = [
-        ("/sys/class/backlight/lm3630a_led/color", 10, true),
-        ("/sys/class/leds/aw99703-bl_FL1/color", 10, true),
-        ("/sys/class/backlight/mxc_msp430.0/color", 10, true),
-    ];
-    for (path, default_max, default_inv) in candidates {
-        let p = PathBuf::from(path);
-        if p.exists() {
-            return Some(SysfsAxis {
-                path: p,
-                min_val: 0,
-                max_val: env::var("MOMOJI_WARMTH_MAX")
-                    .ok()
-                    .and_then(|v| v.parse::<i32>().ok())
-                    .unwrap_or(default_max),
-                inverted: env_bool("MOMOJI_WARMTH_INVERTED").unwrap_or(default_inv),
-            });
-        }
-    }
-
-    // Generic fallback: search /sys/class/backlight/*/color and /sys/class/leds/*/color
-    for base in ["/sys/class/backlight", "/sys/class/leds"] {
-        if let Ok(entries) = fs::read_dir(base) {
-            for entry in entries.flatten() {
-                let p = entry.path().join("color");
-                if p.exists() {
-                    return Some(SysfsAxis {
-                        path: p,
-                        min_val: 0,
-                        max_val: env::var("MOMOJI_WARMTH_MAX")
-                            .ok()
-                            .and_then(|v| v.parse::<i32>().ok())
-                            .unwrap_or(10),
-                        inverted: env_bool("MOMOJI_WARMTH_INVERTED").unwrap_or(true),
-                    });
-                }
-            }
-        }
-    }
-
+    // No color attribute is automatically selected without verified hardware semantics.
+    // In particular, the Clara BW spec does not establish a warmth control path.
     None
 }
 
-fn read_sibling_max(brightness_path: &Path) -> Option<i32> {
-    let max_path = brightness_path.parent()?.join("max_brightness");
-    read_sysfs_int(&max_path).filter(|&v| v > 0)
+fn validated_axis(
+    path: PathBuf,
+    max_override: Option<&str>,
+    default_max: i32,
+    inverted: bool,
+) -> Option<SysfsAxis> {
+    let max_val = if let Some(configured) = max_override {
+        configured.parse::<i32>().ok().filter(|max| *max > 0)?
+    } else {
+        read_sibling_max(&path)?.unwrap_or(default_max)
+    };
+    validated_axis_with_max(path, max_val, inverted)
+}
+
+fn validated_axis_with_max(path: PathBuf, max_val: i32, inverted: bool) -> Option<SysfsAxis> {
+    let raw = read_sysfs_int(&path)?;
+    if raw < 0 {
+        return None;
+    }
+    if max_val <= 0 || raw > max_val {
+        return None;
+    }
+
+    Some(SysfsAxis {
+        path,
+        min_val: 0,
+        max_val,
+        inverted,
+    })
+}
+
+fn read_sibling_max(path: &Path) -> Option<Option<i32>> {
+    let max_path = path.parent()?.join("max_brightness");
+    match fs::read_to_string(max_path) {
+        Ok(text) => {
+            let value = text.trim().parse::<i32>().ok()?;
+            (value > 0).then_some(Some(value))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
 }
 
 fn detect_battery_paths() -> (Option<PathBuf>, Option<PathBuf>) {
@@ -573,7 +602,11 @@ pub fn suspend_to_ram() -> std::io::Result<()> {
                 return Ok(());
             }
             Err(e) => {
-                eprintln!("[sleep] /sys/power/state attempt {} failed: {}", attempt + 1, e);
+                eprintln!(
+                    "[sleep] /sys/power/state attempt {} failed: {}",
+                    attempt + 1,
+                    e
+                );
                 last_err = Some(e);
                 if attempt < 2 {
                     std::thread::sleep(std::time::Duration::from_millis(400));
@@ -584,12 +617,29 @@ pub fn suspend_to_ram() -> std::io::Result<()> {
     if has_ext {
         let _ = fs::write(ext_path, "0\n");
     }
-    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "suspend failed")))
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "suspend failed")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_sysfs() -> PathBuf {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("momoji_hw_test_{}_{}", std::process::id(), id));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn write_attribute(root: &Path, relative_path: &str, value: &str) -> PathBuf {
+        let path = root.join(relative_path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, value).unwrap();
+        path
+    }
 
     #[test]
     fn brightness_axis_scaling() {
@@ -618,7 +668,6 @@ mod tests {
 
     #[test]
     fn inverted_warmth_axis_scaling() {
-        // Kobo Clara BW: 10 = cool white (0% warmth), 0 = warm amber (100% warmth)
         let axis = SysfsAxis {
             path: PathBuf::from("/mock/color"),
             min_val: 0,
@@ -634,12 +683,168 @@ mod tests {
     }
 
     #[test]
+    fn brightness_prefers_clara_bw_master_and_never_uses_inactive_or_channel_nodes() {
+        let root = temp_sysfs();
+        write_attribute(&root, "class/backlight/mxc_msp430.0/brightness", "47\n");
+        write_attribute(
+            &root,
+            "class/backlight/mxc_msp430.0/max_brightness",
+            "100\n",
+        );
+        write_attribute(&root, "class/backlight/lm3630a_led/brightness", "0\n");
+        write_attribute(&root, "class/backlight/lm3630a_led/max_brightness", "100\n");
+        write_attribute(&root, "class/leds/aw99703-bl_FL1/brightness", "20\n");
+        write_attribute(&root, "class/backlight/lm3630a_leda/brightness", "80\n");
+        write_attribute(&root, "class/backlight/lm3630a_ledb/brightness", "90\n");
+
+        let axis = detect_brightness_axis_at(&root, &AxisOverrides::default()).unwrap();
+        assert_eq!(
+            axis.path,
+            root.join("class/backlight/lm3630a_led/brightness")
+        );
+        assert_eq!(axis.max_val, 100);
+        assert_eq!(read_sysfs_int(&axis.path), Some(0));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn brightness_rejects_mxc_even_when_it_is_the_only_candidate() {
+        let root = temp_sysfs();
+        write_attribute(&root, "class/backlight/mxc_msp430.0/brightness", "40\n");
+        write_attribute(
+            &root,
+            "class/backlight/mxc_msp430.0/max_brightness",
+            "100\n",
+        );
+
+        assert!(detect_brightness_axis_at(&root, &AxisOverrides::default()).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn brightness_rejects_invalid_attributes_and_ranges() {
+        let root = temp_sysfs();
+        let cases = [
+            ("bad_max", "10\n", "0\n"),
+            ("negative_max", "10\n", "-1\n"),
+            ("nonnumeric_max", "10\n", "invalid\n"),
+            ("text_current", "not-a-number\n", "100\n"),
+            ("above_max", "11\n", "10\n"),
+        ];
+        for (device, current, max) in cases {
+            write_attribute(
+                &root,
+                &format!("class/backlight/{device}/brightness"),
+                current,
+            );
+            write_attribute(
+                &root,
+                &format!("class/backlight/{device}/max_brightness"),
+                max,
+            );
+        }
+        assert!(detect_brightness_axis_at(&root, &AxisOverrides::default()).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generic_brightness_fallback_is_sorted_and_skips_led_channels() {
+        let root = temp_sysfs();
+        write_attribute(&root, "class/backlight/zeta/brightness", "5\n");
+        write_attribute(&root, "class/backlight/alpha/brightness", "6\n");
+        write_attribute(&root, "class/backlight/lm3630a_leda/brightness", "7\n");
+        write_attribute(&root, "class/backlight/lm3630a_ledb/brightness", "8\n");
+
+        let axis = detect_brightness_axis_at(&root, &AxisOverrides::default()).unwrap();
+        assert_eq!(axis.path, root.join("class/backlight/alpha/brightness"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_brightness_override_wins_and_invalid_configuration_fails_safely() {
+        let root = temp_sysfs();
+        let master = write_attribute(&root, "class/backlight/lm3630a_led/brightness", "50\n");
+        let custom = write_attribute(&root, "custom/brightness", "12\n");
+        let overrides = AxisOverrides {
+            path: Some(custom.clone()),
+            max: Some("24".to_owned()),
+            inverted: Some(true),
+        };
+        let axis = detect_brightness_axis_at(&root, &overrides).unwrap();
+        assert_eq!(axis.path, custom);
+        assert_eq!(axis.max_val, 24);
+        assert!(axis.inverted);
+
+        let invalid = AxisOverrides {
+            path: Some(axis.path.clone()),
+            max: Some("0".to_owned()),
+            inverted: None,
+        };
+        assert!(detect_brightness_axis_at(&root, &invalid).is_none());
+        let invalid_current = AxisOverrides {
+            path: Some(master),
+            max: Some("invalid".to_owned()),
+            inverted: None,
+        };
+        assert!(detect_brightness_axis_at(&root, &invalid_current).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn warmth_detection_does_not_infer_arbitrary_or_mxc_color_attributes() {
+        let root = temp_sysfs();
+        write_attribute(&root, "class/backlight/mxc_msp430.0/color", "5\n");
+        write_attribute(&root, "class/leds/unrelated-led/color", "5\n");
+        write_attribute(&root, "class/backlight/lm3630a_led/color", "5\n");
+
+        assert!(detect_warmth_axis_at(&root, &AxisOverrides::default()).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_warmth_override_is_validated_and_keeps_configured_range_and_inversion() {
+        let root = temp_sysfs();
+        let path = write_attribute(&root, "custom/color", "4\n");
+        let overrides = AxisOverrides {
+            path: Some(path.clone()),
+            max: Some("12".to_owned()),
+            inverted: Some(false),
+        };
+        let axis = detect_warmth_axis_at(&root, &overrides).unwrap();
+        assert_eq!(axis.path, path);
+        assert_eq!(axis.max_val, 12);
+        assert!(!axis.inverted);
+
+        fs::write(&axis.path, "not-a-number\n").unwrap();
+        assert!(detect_warmth_axis_at(&root, &overrides).is_none());
+        fs::write(&axis.path, "13\n").unwrap();
+        assert!(detect_warmth_axis_at(&root, &overrides).is_none());
+        let invalid_max = AxisOverrides {
+            path: Some(axis.path),
+            max: Some("-1".to_owned()),
+            inverted: Some(true),
+        };
+        assert!(detect_warmth_axis_at(&root, &invalid_max).is_none());
+
+        let path = write_attribute(&root, "custom/default-range", "10\n");
+        write_attribute(&root, "custom/max_brightness", "20\n");
+        let default_range = AxisOverrides {
+            path: Some(path),
+            max: None,
+            inverted: None,
+        };
+        assert_eq!(
+            detect_warmth_axis_at(&root, &default_range)
+                .unwrap()
+                .max_val,
+            10
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn restore_initial_frontlight_restores_modified_axes_only() {
-        let dir = env::temp_dir().join(format!(
-            "momoji_hw_test_{}",
-            std::process::id()
-        ));
-        let _ = fs::create_dir_all(&dir);
+        let dir = temp_sysfs();
         let b_path = dir.join("brightness");
         let w_path = dir.join("color");
 
@@ -694,5 +899,35 @@ mod tests {
         assert_eq!(hw.cached_warmth, 20);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_warmth_is_not_written_during_suspend_or_resume() {
+        let dir = temp_sysfs();
+        let b_path = write_attribute(&dir, "brightness", "40\n");
+        let w_path = write_attribute(&dir, "color", "6\n");
+        let mut hw = KoboHardware::from_axes(
+            Some(SysfsAxis {
+                path: b_path.clone(),
+                min_val: 0,
+                max_val: 100,
+                inverted: false,
+            }),
+            Some(SysfsAxis {
+                path: w_path.clone(),
+                min_val: 0,
+                max_val: 10,
+                inverted: true,
+            }),
+            None,
+            None,
+        );
+
+        fs::remove_file(&w_path).unwrap();
+        let snapshot = hw.suspend_frontlight();
+        assert_eq!(snapshot.warmth_raw, None);
+        hw.resume_frontlight(snapshot);
+        assert!(!w_path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
