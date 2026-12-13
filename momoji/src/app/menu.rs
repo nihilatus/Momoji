@@ -314,13 +314,13 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::ConfirmExit => {
-                let had_save_err = self.save_error_notice.is_some();
                 let saved = self.flush_and_save_draft(false);
-                if !saved && !had_save_err {
+                if !saved && !self.exit_save_failure_confirmed {
+                    self.exit_save_failure_confirmed = true;
                     self.exit_confirm_armed = false;
                     self.menu_open = false;
                     self.set_notice("保存失敗！再度終了すると未保存のまま終了します");
-                    return RefreshMode::QualityGc16;
+                    return RefreshMode::ForceFull;
                 }
                 self.exit_requested = true;
                 RefreshMode::None

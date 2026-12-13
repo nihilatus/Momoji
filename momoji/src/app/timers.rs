@@ -37,6 +37,7 @@ impl WriterApp {
                 Ok(_) => {
                     self.doc_dirty = false;
                     let cleared_error = self.save_error_notice.take().is_some();
+                    self.exit_save_failure_confirmed = false;
                     eprintln!("[autosave] Silently saved {}", self.current_draft_id);
                     if cleared_error && !self.menu_open {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
