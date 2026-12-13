@@ -53,6 +53,7 @@ pub struct WriterApp {
     pub menu_open: bool,
     pub active_tab: MenuTab,
     pub exit_confirm_armed: bool,
+    pub(super) exit_save_failure_confirmed: bool,
     pub draft_page: usize,
     pub bt_page: usize,
     pub active_keyboard_name: Option<String>,
@@ -140,6 +141,7 @@ impl WriterApp {
             menu_open: false,
             active_tab: MenuTab::Basic,
             exit_confirm_armed: false,
+            exit_save_failure_confirmed: false,
             draft_page: 0,
             bt_page: 0,
             active_keyboard_name: None,
@@ -191,6 +193,7 @@ impl WriterApp {
             Ok(_) => {
                 self.doc_dirty = false;
                 self.save_error_notice = None;
+                self.exit_save_failure_confirmed = false;
                 self.config.last_draft_id = Some(self.current_draft_id.clone());
                 self.save_config();
                 if show_notice {
