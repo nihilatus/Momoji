@@ -13,8 +13,6 @@ extern "C" {
         is_flashing: i32,
     ) -> i32;
     fn kdp_fb_print_status(msg: *const std::os::raw::c_char) -> i32;
-    fn kdp_fb_full_refresh() -> i32;
-    fn kdp_fb_soft_refresh() -> i32;
 }
 
 pub struct FbInk {
@@ -74,24 +72,6 @@ impl FbInk {
             unsafe {
                 let _ = kdp_fb_print_status(c_str.as_ptr());
             }
-        }
-    }
-
-    pub fn full_refresh(&self) -> Result<(), i32> {
-        let rc = unsafe { kdp_fb_full_refresh() };
-        if rc < 0 {
-            Err(rc)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub fn soft_refresh(&self) -> Result<(), i32> {
-        let rc = unsafe { kdp_fb_soft_refresh() };
-        if rc < 0 {
-            Err(rc)
-        } else {
-            Ok(())
         }
     }
 }

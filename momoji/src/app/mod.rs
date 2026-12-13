@@ -546,9 +546,6 @@ mod tests {
             Ok(())
         }
 
-        fn was_activated(&self) -> bool {
-            false
-        }
     }
 
     fn test_dir(tag: &str) -> PathBuf {

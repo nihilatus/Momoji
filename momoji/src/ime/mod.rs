@@ -12,13 +12,14 @@ pub use controller::{
 pub use key_layout::{
     HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
 };
-pub use mozc_dict::{DictToken, EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary, PosRole};
+pub use mozc_dict::{EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary};
 pub use user_dict::UserDictionaryStore;
 pub use viterbi::{KkcCandidate, ViterbiKkcEngine};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ime::mozc_dict::{DictToken, PosRole};
 
     struct MockDict {
         entries: Vec<DictToken>,

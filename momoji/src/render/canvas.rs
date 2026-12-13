@@ -22,10 +22,6 @@ impl RectF {
         (self.right - self.left).max(0.0)
     }
 
-    pub fn height(self) -> f32 {
-        (self.bottom - self.top).max(0.0)
-    }
-
     pub fn center_x(self) -> f32 {
         (self.left + self.right) * 0.5
     }
@@ -67,6 +63,7 @@ impl GrayCanvas {
     }
 
     #[inline]
+    #[cfg(test)]
     pub fn set_pixel(&mut self, x: i32, y: i32, gray: u8) {
         if x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
             self.pixels[(y as usize) * self.width + (x as usize)] = gray;

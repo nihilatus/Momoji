@@ -89,6 +89,7 @@ pub struct UserDictionaryStore {
 }
 
 impl UserDictionaryStore {
+    #[cfg(test)]
     pub fn in_memory() -> Self {
         Self {
             learning_file: None,
@@ -125,10 +126,6 @@ impl UserDictionaryStore {
 
     pub fn user_word_count(&self) -> usize {
         self.total_user_words
-    }
-
-    pub fn learned_entry_count(&self) -> usize {
-        self.learned.len()
     }
 
     pub fn is_learning_dirty(&self) -> bool {

@@ -23,13 +23,6 @@ impl WritingDirection {
         }
     }
 
-    pub fn jp_label(self) -> &'static str {
-        match self {
-            Self::Horizontal => "横書き",
-            Self::VerticalRl => "縦書き",
-        }
-    }
-
     pub fn as_conf_str(self) -> &'static str {
         match self {
             Self::Horizontal => "horizontal",

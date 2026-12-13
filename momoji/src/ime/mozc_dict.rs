@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -72,6 +73,7 @@ impl KkcDictionary for EmptyKkcDictionary {
 
 /// Backing storage that can either be a zero-copy `mmap` file mapping or an owned `Vec<u8>` (for tests).
 pub enum ByteBacking {
+    #[cfg(any(test, not(unix)))]
     Owned(Vec<u8>),
     #[cfg(unix)]
     Mmap {
@@ -116,6 +118,7 @@ impl ByteBacking {
 
     pub fn as_slice(&self) -> &[u8] {
         match self {
+            #[cfg(any(test, not(unix)))]
             ByteBacking::Owned(v) => v.as_slice(),
             #[cfg(unix)]
             ByteBacking::Mmap { ptr, len } => unsafe {
@@ -165,6 +168,7 @@ impl MozcMmapDictionary {
         Self::from_backings(dict, conn)
     }
 
+    #[cfg(test)]
     pub fn from_bytes(dict_bytes: Vec<u8>, conn_bytes: Vec<u8>) -> io::Result<Self> {
         Self::from_backings(ByteBacking::Owned(dict_bytes), ByteBacking::Owned(conn_bytes))
     }

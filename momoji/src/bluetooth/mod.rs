@@ -128,7 +128,6 @@ pub trait BluetoothBackend: Send {
             agent_re_registered: false,
         }
     }
-    fn was_activated(&self) -> bool;
     /// Receives the UI prompt channel used by the pairing agent. Default: unused.
     fn attach_pairing_sink(&mut self, _sink: PairingSink) {}
     /// Receives the shared cancellation flag checked during slow Pair/Connect calls.

@@ -38,11 +38,6 @@ fn is_extended_grapheme_boundary(text: &str, byte_idx: usize) -> bool {
     }
 }
 
-/// Returns true if `byte_idx` lies on a Unicode Extended Grapheme Cluster boundary.
-pub fn is_cluster_boundary(text: &str, byte_idx: usize) -> bool {
-    is_extended_grapheme_boundary(text, byte_idx)
-}
-
 /// Snaps an arbitrary UTF-8 byte index backward to the start of its containing
 /// Unicode Extended Grapheme Cluster (or `text.len()` if past the end).
 pub fn snap_to_cluster_boundary(text: &str, byte_idx: usize) -> usize {
@@ -396,13 +391,6 @@ pub fn grapheme_count(text: &str) -> usize {
     text.graphemes(true).count()
 }
 
-/// Counts user-perceived characters excluding line breaks (`\n`, `\r\n`, `\r`).
-pub fn visible_grapheme_count(text: &str) -> usize {
-    text.graphemes(true)
-        .filter(|g| !is_newline_cluster(g))
-        .count()
-}
-
 fn is_halfwidth_grapheme(cluster: &str) -> bool {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else {
@@ -471,11 +459,6 @@ pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usi
     (total_cells, total_lines)
 }
 
-/// Computes occupied cells on standard 20×20 genkō-yōshi (with 2-per-cell half-width packing).
-pub fn genko_cells(text: &str) -> usize {
-    compute_genko_grid(text, GENKO_COLS, true).0
-}
-
 /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one call.
 pub fn measure_text(text: &str) -> TextMetrics {
     let mut total_graphemes = 0usize;
@@ -499,11 +482,6 @@ pub fn measure_text(text: &str) -> TextMetrics {
 /// Formats 400-character genkō-yōshi sheets from a **genkō-yōshi cell count** (not raw `chars().count()`).
 pub fn format_genko_sheets(genko_cells: usize) -> String {
     format!("{:.1}", genko_cells as f64 / GENKO_CELLS_PER_SHEET as f64)
-}
-
-/// Formats 400-character genkō-yōshi sheets directly from manuscript text.
-pub fn format_genko_sheets_for_text(text: &str) -> String {
-    format_genko_sheets(genko_cells(text))
 }
 
 pub fn page_step_prev(current_start: usize, units_per_page: usize) -> usize {
@@ -579,7 +557,7 @@ mod tests {
         assert_eq!(snap_to_cluster_boundary(crlf, 2), 1);
         assert_eq!(prev_cluster_start(crlf, 3), 1);
         assert_eq!(grapheme_count(crlf), 3);
-        assert_eq!(visible_grapheme_count(crlf), 2);
+        assert_eq!(measure_text(crlf).visible_grapheme_count, 2);
     }
 
     #[test]
@@ -595,6 +573,9 @@ mod tests {
         assert_eq!(m.genko_lines, 2);
 
         assert_eq!(format_genko_sheets(200), "0.5");
-        assert_eq!(format_genko_sheets_for_text(&"あ".repeat(400)), "1.0");
+        assert_eq!(
+            format_genko_sheets(measure_text(&"あ".repeat(400)).genko_cells),
+            "1.0"
+        );
     }
 }

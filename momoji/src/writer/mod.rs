@@ -3,19 +3,15 @@ pub mod cjk_rules;
 pub mod drafts;
 pub mod layout;
 
-
 pub use buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
 #[allow(unused_imports)]
 pub use cjk_rules::{
-    compute_genko_grid, compute_page_numbers, format_genko_sheets, format_genko_sheets_for_text,
-    genko_cells, grapheme_count, is_cluster_boundary, map_for_vertical, measure_text,
-    page_step_next, page_step_prev, visible_grapheme_count, TextMetrics, GENKO_CELLS_PER_SHEET,
-    GENKO_COLS, GENKO_LINES_PER_SHEET,
+    compute_genko_grid, compute_page_numbers, format_genko_sheets, map_for_vertical, measure_text,
+    page_step_next, page_step_prev, TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS,
+    GENKO_LINES_PER_SHEET,
 };
 
-pub use drafts::{
-    DraftRecord, DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind,
-};
+pub use drafts::{DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind};
 
 pub use layout::{
     move_cursor_horizontal, move_cursor_vertical_rl, place_horizontal, place_vertical,
@@ -46,12 +42,11 @@ mod tests {
 
         let m = buf.text_metrics();
         assert_eq!(m.utf8_bytes, initial.len());
-        assert_eq!(buf.byte_len(), initial.len());
         // Line 1: が, 葛󠄀, 👍🏽, 👨‍👩‍👧‍👦, 🇯🇵 (5) + \n (1) + Line 2: 2,0,2,6,年 (5) = 11 graphemes
-        assert_eq!(buf.grapheme_count(), 11);
-        assert_eq!(buf.visible_grapheme_count(), 10);
+        assert_eq!(m.grapheme_count, 11);
+        assert_eq!(m.visible_grapheme_count, 10);
         // Line 1: 5 cells padded to 20 by newline; Line 2: 2026 (2 cells) + 年 (1 cell) = 3 cells
-        assert_eq!(buf.genko_cells(), 23);
+        assert_eq!(m.genko_cells, 23);
 
         // Cursor & Backspace treat multi-codepoint clusters atomically
         let mut edit = WriterDocumentBuffer::new("か\u{3099}🇯🇵👨\u{200D}👩\u{200D}👧\u{200D}👦");
