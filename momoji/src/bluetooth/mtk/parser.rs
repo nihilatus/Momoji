@@ -149,22 +149,36 @@ pub(super) fn disambiguate_duplicate_names(devices: &mut [BtDeviceRow]) {
 pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
     let mut devices = Vec::new();
     let mut cur_mac: Option<String> = None;
+    let mut cur_alias: Option<String> = None;
     let mut cur_name: Option<String> = None;
+    let mut cur_address: Option<String> = None;
     let mut cur_paired = false;
     let mut cur_connected = false;
     let mut cur_is_hid = false;
+    let mut cur_class: Option<u32> = None;
     let mut in_device1 = false;
     let mut in_uuids = false;
     let mut expecting_prop: Option<&str> = None;
 
     let flush = |devices: &mut Vec<BtDeviceRow>,
                  mac: &mut Option<String>,
+                 alias: &mut Option<String>,
                  name: &mut Option<String>,
+                 address: &mut Option<String>,
                  paired: &mut bool,
                  connected: &mut bool,
-                 is_hid: &mut bool| {
+                 is_hid: &mut bool,
+                 class: &mut Option<u32>| {
         if let Some(m) = mac.take() {
-            let display_name = name.take().unwrap_or_else(|| m.clone());
+            let display_name = alias
+                .take()
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| name.take())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| address.take())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| m.clone());
             devices.push(BtDeviceRow {
                 mac: m,
                 name: display_name,
@@ -175,7 +189,12 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             *paired = false;
             *connected = false;
             *is_hid = false;
+            *class = None;
         }
+        alias.take();
+        name.take();
+        address.take();
+        *class = None;
     };
 
     for raw_line in dbus_output.lines() {
@@ -184,10 +203,13 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             flush(
                 &mut devices,
                 &mut cur_mac,
+                &mut cur_alias,
                 &mut cur_name,
+                &mut cur_address,
                 &mut cur_paired,
                 &mut cur_connected,
                 &mut cur_is_hid,
+                &mut cur_class,
             );
             in_device1 = false;
             in_uuids = false;
@@ -240,15 +262,20 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             match prop {
                 "Name" | "Alias" => {
                     if let Some(val) = extract_quoted_string(line) {
-                        if !val.is_empty() && (prop == "Name" || cur_name.is_none()) {
-                            cur_name = Some(val);
+                        if !val.is_empty() {
+                            if prop == "Alias" {
+                                cur_alias = Some(val);
+                            } else {
+                                cur_name = Some(val);
+                            }
                         }
                     }
                 }
                 "Address" => {
                     if let Some(val) = extract_quoted_string(line) {
                         if !val.is_empty() {
-                            cur_mac = Some(val);
+                            cur_mac = Some(val.clone());
+                            cur_address = Some(val);
                         }
                     }
                 }
@@ -276,8 +303,24 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                     }
                 }
                 "Appearance" => {
-                    if let Some(num) = line.split_whitespace().last().and_then(|s| s.parse::<u16>().ok()) {
+                    if let Some(num) = line
+                        .split_whitespace()
+                        .last()
+                        .and_then(|s| s.parse::<u16>().ok())
+                    {
                         if num == 960 || num == 961 {
+                            cur_is_hid = true;
+                        }
+                    }
+                }
+                "Class" => {
+                    if let Some(num) = line
+                        .split_whitespace()
+                        .last()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        cur_class = Some(num);
+                        if (num & 0x1F00) == 0x0500 {
                             cur_is_hid = true;
                         }
                     }
@@ -296,16 +339,20 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             "string \"UUIDs\"" => expecting_prop = Some("UUIDs"),
             "string \"Icon\"" => expecting_prop = Some("Icon"),
             "string \"Appearance\"" => expecting_prop = Some("Appearance"),
+            "string \"Class\"" => expecting_prop = Some("Class"),
             _ => {}
         }
     }
     flush(
         &mut devices,
         &mut cur_mac,
+        &mut cur_alias,
         &mut cur_name,
+        &mut cur_address,
         &mut cur_paired,
         &mut cur_connected,
         &mut cur_is_hid,
+        &mut cur_class,
     );
 
     // Sort: connected first, then paired, then HID (0x1812/0x1124), then named devices, then alphabetical.
@@ -342,6 +389,57 @@ mod tests {
             short_err("Error org.bluez.Error.AuthenticationFailed: Authentication Failed\nmore"),
             "AuthenticationFailed: Authentication Failed"
         );
+    }
+
+    #[test]
+    fn mtm_alias_falls_back_to_name_and_paired_peripheral_is_hid() {
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_4A_5D_5D_A6_D8"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Alias"
+                     variant string ""
+                  )
+                  dict entry(
+                     string "Name"
+                     variant string "WriterDeck KB"
+                  )
+                  dict entry(
+                     string "Address"
+                     variant string "5A:4A:5D:5D:A6:D8"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant boolean true
+                  )
+                  dict entry(
+                     string "Class"
+                     variant uint32 1280
+                  )
+                  dict entry(
+                     string "UUIDs"
+                     variant array [
+                     ]
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devs = parse_managed_objects(sample);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].name, "WriterDeck KB");
+        assert!(devs[0].paired);
+        assert!(devs[0].connected);
+        assert!(devs[0].is_hid);
     }
 
     #[test]
