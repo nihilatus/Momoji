@@ -211,8 +211,18 @@ fn identity_contains_mac(identity: &str) -> Result<Vec<[u8; 6]>, ()> {
     let bytes = identity.as_bytes();
     let mut addresses = Vec::new();
     for start in 0..bytes.len() {
-        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
-            continue;
+        if start > 0 {
+            if bytes[start - 1].is_ascii_alphanumeric() {
+                continue;
+            }
+            if start >= 3
+                && matches!(bytes[start - 1], b':' | b'-' | b'_')
+                && bytes[start - 3..start - 1]
+                    .iter()
+                    .all(|byte| hex_nibble(*byte).is_some())
+            {
+                continue;
+            }
         }
         for separator in [None, Some(b':'), Some(b'-'), Some(b'_')] {
             let mut cursor = start;
@@ -276,34 +286,34 @@ fn identity_contains_mac(identity: &str) -> Result<Vec<[u8; 6]>, ()> {
 
 fn looks_like_malformed_mac(bytes: &[u8], start: usize) -> bool {
     let mut cursor = start;
-    let mut has_non_hex_pair = false;
+    let mut octets = 0;
     let mut first_separator = None;
     let mut has_mixed_separators = false;
-    for index in 0..6 {
+    loop {
         let Some(pair) = bytes.get(cursor..cursor + 2) else {
-            return false;
+            return octets >= 3;
         };
-        if !pair.iter().all(u8::is_ascii_alphanumeric) {
+        if !pair.iter().all(|byte| hex_nibble(*byte).is_some()) {
+            return octets >= 3;
+        }
+        cursor += 2;
+        octets += 1;
+
+        let Some(separator @ (b':' | b'-' | b'_')) = bytes.get(cursor).copied() else {
+            return octets >= 3 && octets < 6;
+        };
+        if octets == 6 {
             return false;
         }
-        has_non_hex_pair |= pair.iter().any(|byte| hex_nibble(*byte).is_none());
-        cursor += 2;
-        if index < 5 {
-            let Some(separator @ (b':' | b'-' | b'_')) = bytes.get(cursor).copied() else {
-                return false;
-            };
-            if let Some(first) = first_separator {
-                has_mixed_separators |= first != separator;
-            } else {
-                first_separator = Some(separator);
-            }
-            cursor += 1;
+        if first_separator.is_some_and(|first| first != separator) {
+            has_mixed_separators = true;
         }
+        if has_mixed_separators && octets >= 3 {
+            return true;
+        }
+        first_separator.get_or_insert(separator);
+        cursor += 1;
     }
-    (has_non_hex_pair || has_mixed_separators)
-        && bytes
-            .get(cursor)
-            .is_none_or(|byte| !byte.is_ascii_alphanumeric())
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -626,6 +636,14 @@ mod tests {
             &connected,
             &mixed_separators
         ));
+        for truncated in ["BB:BB:BB:BB:BB:G", "BB:BB:BB:BB:BB"] {
+            let nodes = [keyboard_node("Keyboard B", Some(truncated))];
+            assert!(!has_keyboard_for_device(
+                "BB:BB:BB:BB:BB:BB",
+                &connected,
+                &nodes
+            ));
+        }
     }
 
     #[test]
