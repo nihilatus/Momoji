@@ -189,6 +189,104 @@ mod tests {
     }
 
     #[test]
+    fn next_character_autocommit_replaces_converted_suffix() {
+        let cases = [
+            (
+                "コーヒー",
+                HardwareKeyStroke::simple(KeyCode::Minus),
+                "私は",
+                "コーヒ――",
+                0,
+            ),
+            (
+                "。。",
+                HardwareKeyStroke::simple(KeyCode::Period),
+                "私は",
+                "……",
+                0,
+            ),
+            (
+                "…",
+                HardwareKeyStroke::simple(KeyCode::Period),
+                "私は",
+                "……",
+                0,
+            ),
+            (
+                "＜",
+                HardwareKeyStroke::with_mods(KeyCode::Comma, true, false, false),
+                "私は",
+                "《",
+                0,
+            ),
+            (
+                "＞",
+                HardwareKeyStroke::with_mods(KeyCode::Period, true, false, false),
+                "私は",
+                "》",
+                0,
+            ),
+            (
+                "。",
+                HardwareKeyStroke::simple(KeyCode::Period),
+                "私は。",
+                "……",
+                1,
+            ),
+        ];
+
+        for (surface, trigger, preceding_text, expected_commit, expected_delete) in cases {
+            let dict = MockDict {
+                entries: vec![DictToken {
+                    yomi: "こおひい".into(),
+                    surface: surface.into(),
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                    role: PosRole::Content,
+                    comment: None,
+                }],
+            };
+            let engine =
+                ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+            let mut ime = JapaneseImeController::new(engine);
+
+            for key in [
+                KeyCode::K,
+                KeyCode::O,
+                KeyCode::O,
+                KeyCode::H,
+                KeyCode::I,
+                KeyCode::I,
+            ] {
+                ime.handle_key(
+                    HardwareKeyStroke::simple(key),
+                    WritingDirection::Horizontal,
+                    "",
+                    None,
+                );
+            }
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::Space),
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+
+            let outcome =
+                ime.handle_key(trigger, WritingDirection::Horizontal, preceding_text, None);
+            assert_eq!(
+                outcome,
+                ImeKeyOutcome::Consumed {
+                    commit_text: expected_commit.into(),
+                    delete_before_chars: expected_delete,
+                },
+                "converted suffix should be replaced inside the auto-committed text: {surface}"
+            );
+        }
+    }
+
+    #[test]
     fn real_mozc_mmap_and_swash_font_integration() {
         let assets_root = std::path::Path::new("../target/momoji-assets");
         let dict_path = assets_root.join("ime/momoji_mozc.bin");

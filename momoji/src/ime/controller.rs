@@ -549,10 +549,24 @@ impl JapaneseImeController {
             ImeKeyOutcome::Consumed {
                 commit_text,
                 delete_before_chars,
-            } => ImeKeyOutcome::Consumed {
-                commit_text: format!("{}{}", auto_committed, commit_text),
-                delete_before_chars,
-            },
+            } => {
+                let replaced_auto_chars =
+                    delete_before_chars.min(auto_committed.chars().count());
+                let mut committed_text = auto_committed;
+                if replaced_auto_chars > 0 {
+                    let truncate_at = committed_text
+                        .char_indices()
+                        .rev()
+                        .nth(replaced_auto_chars - 1)
+                        .expect("replacement count is bounded by the auto-committed character count")
+                        .0;
+                    committed_text.truncate(truncate_at);
+                }
+                ImeKeyOutcome::Consumed {
+                    commit_text: format!("{}{}", committed_text, commit_text),
+                    delete_before_chars: delete_before_chars - replaced_auto_chars,
+                }
+            }
             ImeKeyOutcome::NotHandled => ImeKeyOutcome::consumed_commit(auto_committed),
         }
     }
