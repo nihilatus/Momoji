@@ -1,5 +1,6 @@
 # Rust / Kobo standalone workspace
 /target/
+/pack_for_llm.py
 kobodeck/target/
 kobodeck/vendor/
 

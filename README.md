@@ -87,3 +87,15 @@ kobo-JP-writer-deck/
    - 點擊 Kobo 右下角 **NickelMenu → 啟動 KoboDeck**（免開 Wi-Fi，秒速進入原稿畫面）。
    - 點擊右下角 **`[ ☰ 設定 ]` → `[ 接続 ]`** 開啟藍牙並掃描連線你的藍牙鍵盤（之後啟動與休眠喚醒皆會自動重連）。
    - 若要備份原稿或編輯用戶辭典，接上電腦並存取 Kobo 的 `.adds/kobodeck/drafts/` 與 `.adds/kobodeck/dict/user_dict.tsv` 即可。
+
+---
+
+## 打包 LLM 閱讀上下文
+
+在專案根目錄執行以下命令，將 Git 已追蹤的文字程式碼、設定與文件合併成單一 Markdown：
+
+```sh
+python pack_for_llm.py
+```
+
+輸出位置為 `target/llm-context.md`。二進位檔、非 UTF-8 檔案、符號連結及 `target/`、`vendor/` 等產物目錄會略過；未追蹤的新檔案不會納入。腳本本身與打包結果都已從 Git 追蹤中排除。分享前請先檢查輸出內容，確認不含憑證或私人資料。
