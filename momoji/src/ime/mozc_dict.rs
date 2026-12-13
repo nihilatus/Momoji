@@ -146,12 +146,14 @@ pub struct MozcMmapDictionary {
     dict: ByteBacking,
     conn: ByteBacking,
     reading_count: usize,
+    total_tokens: usize,
     pos_count: usize,
     pos_roles_off: usize,
     yomi_offsets_off: usize,
     tok_offsets_off: usize,
     tokens_off: usize,
     yomi_blob_off: usize,
+    yomi_blob_len: usize,
     surface_blob_off: usize,
     surface_blob_len: usize,
 }
@@ -188,14 +190,16 @@ impl MozcMmapDictionary {
         let yomi_blob_len = read_u32_le(d, 20) as usize;
         let surface_blob_len = read_u32_le(d, 24) as usize;
 
-        let aligned_pos = (pos_count + 3) & !3;
+        let aligned_pos = checked_layout_add(pos_count, 3)? & !3;
         let pos_roles_off = HEADER_BYTES;
-        let yomi_offsets_off = pos_roles_off + aligned_pos;
-        let tok_offsets_off = yomi_offsets_off + (reading_count + 1) * 4;
-        let tokens_off = tok_offsets_off + (reading_count + 1) * 4;
-        let yomi_blob_off = tokens_off + total_tokens * TOKEN_STRIDE;
-        let surface_blob_off = yomi_blob_off + yomi_blob_len;
-        let expected_dict_len = surface_blob_off + surface_blob_len;
+        let offset_table_bytes = checked_layout_mul(checked_layout_add(reading_count, 1)?, 4)?;
+        let yomi_offsets_off = checked_layout_add(pos_roles_off, aligned_pos)?;
+        let tok_offsets_off = checked_layout_add(yomi_offsets_off, offset_table_bytes)?;
+        let tokens_off = checked_layout_add(tok_offsets_off, offset_table_bytes)?;
+        let token_bytes = checked_layout_mul(total_tokens, TOKEN_STRIDE)?;
+        let yomi_blob_off = checked_layout_add(tokens_off, token_bytes)?;
+        let surface_blob_off = checked_layout_add(yomi_blob_off, yomi_blob_len)?;
+        let expected_dict_len = checked_layout_add(surface_blob_off, surface_blob_len)?;
         if d.len() < expected_dict_len {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -211,7 +215,8 @@ impl MozcMmapDictionary {
             ));
         }
         let conn_pos_count = read_u32_le(c, 4) as usize;
-        let expected_conn_len = 8 + conn_pos_count * conn_pos_count * 2;
+        let conn_cells = checked_layout_mul(conn_pos_count, conn_pos_count)?;
+        let expected_conn_len = checked_layout_add(8, checked_layout_mul(conn_cells, 2)?)?;
         if conn_pos_count != pos_count || c.len() < expected_conn_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -229,22 +234,34 @@ impl MozcMmapDictionary {
             dict,
             conn,
             reading_count,
+            total_tokens,
             pos_count,
             pos_roles_off,
             yomi_offsets_off,
             tok_offsets_off,
             tokens_off,
             yomi_blob_off,
+            yomi_blob_len,
             surface_blob_off,
             surface_blob_len,
         })
     }
 
-    fn yomi_slice(&self, idx: usize) -> &[u8] {
+    fn yomi_slice(&self, idx: usize) -> Option<&[u8]> {
+        if idx >= self.reading_count {
+            return None;
+        }
         let d = self.dict.as_slice();
-        let start = read_u32_le(d, self.yomi_offsets_off + idx * 4) as usize;
-        let end = read_u32_le(d, self.yomi_offsets_off + (idx + 1) * 4) as usize;
-        &d[self.yomi_blob_off + start..self.yomi_blob_off + end]
+        let start_off = self.yomi_offsets_off.checked_add(idx.checked_mul(4)?)?;
+        let end_off = start_off.checked_add(4)?;
+        let start = read_u32_le_checked(d, start_off)? as usize;
+        let end = read_u32_le_checked(d, end_off)? as usize;
+        if start > end || end > self.yomi_blob_len {
+            return None;
+        }
+        let start = self.yomi_blob_off.checked_add(start)?;
+        let end = self.yomi_blob_off.checked_add(end)?;
+        d.get(start..end)
     }
 
     fn find_reading_index(&self, target: &[u8]) -> Option<usize> {
@@ -255,7 +272,10 @@ impl MozcMmapDictionary {
         let mut hi = self.reading_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match self.yomi_slice(mid).cmp(target) {
+            let Some(yomi) = self.yomi_slice(mid) else {
+                return None;
+            };
+            match yomi.cmp(target) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => return Some(mid),
@@ -265,34 +285,75 @@ impl MozcMmapDictionary {
     }
 
     fn read_tokens_at(&self, reading_idx: usize, yomi: &str, limit: usize, out: &mut Vec<DictToken>) {
+        if reading_idx >= self.reading_count || limit == 0 {
+            return;
+        }
         let d = self.dict.as_slice();
-        let tok_start = read_u32_le(d, self.tok_offsets_off + reading_idx * 4) as usize;
-        let tok_end = read_u32_le(d, self.tok_offsets_off + (reading_idx + 1) * 4) as usize;
-        let count = tok_end.saturating_sub(tok_start).min(limit);
+        let start_off = match reading_idx
+            .checked_mul(4)
+            .and_then(|offset| self.tok_offsets_off.checked_add(offset))
+        {
+            Some(offset) => offset,
+            None => return,
+        };
+        let end_off = match start_off.checked_add(4) {
+            Some(offset) => offset,
+            None => return,
+        };
+        let (Some(tok_start), Some(tok_end)) = (
+            read_u32_le_checked(d, start_off).map(|offset| offset as usize),
+            read_u32_le_checked(d, end_off).map(|offset| offset as usize),
+        ) else {
+            return;
+        };
+        if tok_start > tok_end || tok_end > self.total_tokens {
+            return;
+        }
+        let count = (tok_end - tok_start).min(limit);
 
         for k in 0..count {
-            let base = self.tokens_off + (tok_start + k) * TOKEN_STRIDE;
-            let surface_ref = read_i32_le(d, base);
-            let lid = read_u16_le(d, base + 4) as usize;
-            let rid = read_u16_le(d, base + 6) as usize;
-            let cost = read_i16_le(d, base + 8) as i32;
+            let Some(base) = tok_start
+                .checked_add(k)
+                .and_then(|index| index.checked_mul(TOKEN_STRIDE))
+                .and_then(|offset| self.tokens_off.checked_add(offset))
+            else {
+                return;
+            };
+            let Some(token) = base
+                .checked_add(TOKEN_STRIDE)
+                .and_then(|end| d.get(base..end))
+            else {
+                return;
+            };
+            let surface_ref = read_i32_le(token, 0);
+            let lid = read_u16_le(token, 4) as usize;
+            let rid = read_u16_le(token, 6) as usize;
+            let cost = read_i16_le(token, 8) as i32;
 
             let surface = if surface_ref < 0 {
                 yomi.to_string()
             } else {
                 let s_off = surface_ref as usize;
-                if s_off + 2 <= self.surface_blob_len {
-                    let s_len = read_u16_le(d, self.surface_blob_off + s_off) as usize;
-                    let start = self.surface_blob_off + s_off + 2;
-                    let end = start + s_len;
-                    if end <= self.surface_blob_off + self.surface_blob_len {
-                        String::from_utf8_lossy(&d[start..end]).into_owned()
-                    } else {
-                        yomi.to_string()
-                    }
-                } else {
-                    yomi.to_string()
-                }
+                let parsed_surface = s_off
+                    .checked_add(2)
+                    .filter(|header_end| *header_end <= self.surface_blob_len)
+                    .and_then(|_| self.surface_blob_off.checked_add(s_off))
+                    .and_then(|header_start| {
+                        header_start
+                            .checked_add(2)
+                            .and_then(|header_end| d.get(header_start..header_end))
+                    })
+                    .and_then(|header| {
+                        let s_len = read_u16_le(header, 0) as usize;
+                        let start = self.surface_blob_off.checked_add(s_off)?.checked_add(2)?;
+                        let end = start.checked_add(s_len)?;
+                        let blob_end = self.surface_blob_off.checked_add(self.surface_blob_len)?;
+                        if end > blob_end {
+                            return None;
+                        }
+                        Some(String::from_utf8_lossy(d.get(start..end)?).into_owned())
+                    });
+                parsed_surface.unwrap_or_else(|| yomi.to_string())
             };
 
             out.push(DictToken {
@@ -385,4 +446,96 @@ fn read_u32_le(buf: &[u8], off: usize) -> u32 {
 #[inline]
 fn read_i32_le(buf: &[u8], off: usize) -> i32 {
     i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+#[inline]
+fn read_u32_le_checked(buf: &[u8], off: usize) -> Option<u32> {
+    let end = off.checked_add(4)?;
+    Some(u32::from_le_bytes(buf.get(off..end)?.try_into().ok()?))
+}
+
+fn checked_layout_add(a: usize, b: usize) -> io::Result<usize> {
+    a.checked_add(b)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "KDMD/KDCN layout overflow"))
+}
+
+fn checked_layout_mul(a: usize, b: usize) -> io::Result<usize> {
+    a.checked_mul(b)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "KDMD/KDCN layout overflow"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dictionary_bytes() -> (Vec<u8>, Vec<u8>) {
+        let mut dict = vec![0; HEADER_BYTES];
+        dict[0..4].copy_from_slice(b"KDMD");
+        dict[4..8].copy_from_slice(&1u32.to_le_bytes());
+        dict[8..12].copy_from_slice(&1u32.to_le_bytes());
+        dict[12..16].copy_from_slice(&1u32.to_le_bytes());
+        dict[16..20].copy_from_slice(&1u32.to_le_bytes());
+        dict[20..24].copy_from_slice(&1u32.to_le_bytes());
+
+        dict.extend_from_slice(&[0; 4]);
+        dict.extend_from_slice(&0u32.to_le_bytes());
+        dict.extend_from_slice(&1u32.to_le_bytes());
+        dict.extend_from_slice(&0u32.to_le_bytes());
+        dict.extend_from_slice(&1u32.to_le_bytes());
+        dict.extend_from_slice(&(-1i32).to_le_bytes());
+        dict.extend_from_slice(&[0; TOKEN_STRIDE - 4]);
+        dict.push(b'a');
+
+        let mut conn = b"KDCN".to_vec();
+        conn.extend_from_slice(&1u32.to_le_bytes());
+        conn.extend_from_slice(&[0; 2]);
+        (dict, conn)
+    }
+
+    #[test]
+    fn rejects_layout_arithmetic_overflow() {
+        assert!(checked_layout_add(usize::MAX, 1).is_err());
+        assert!(checked_layout_mul(usize::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn rejects_reading_count_that_overflows_layout() {
+        let mut dict = vec![0; HEADER_BYTES];
+        dict[0..4].copy_from_slice(b"KDMD");
+        dict[4..8].copy_from_slice(&1u32.to_le_bytes());
+        dict[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let mut conn = b"KDCN".to_vec();
+        conn.extend_from_slice(&0u32.to_le_bytes());
+        assert!(MozcMmapDictionary::from_bytes(dict, conn).is_err());
+    }
+
+    #[test]
+    fn valid_offsets_still_return_the_token() {
+        let (dict, conn) = dictionary_bytes();
+        let dictionary = MozcMmapDictionary::from_bytes(dict, conn).unwrap();
+
+        let tokens = dictionary.lookup_exact("a", 1);
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].surface, "a");
+    }
+
+    #[test]
+    fn malformed_yomi_offsets_do_not_panic_or_match() {
+        let (mut dict, conn) = dictionary_bytes();
+        dict[36..40].copy_from_slice(&2u32.to_le_bytes());
+        dict[40..44].copy_from_slice(&1u32.to_le_bytes());
+
+        let dictionary = MozcMmapDictionary::from_bytes(dict, conn).unwrap();
+        assert!(dictionary.lookup_exact("a", 1).is_empty());
+    }
+
+    #[test]
+    fn malformed_token_offsets_do_not_panic_or_read_outside_table() {
+        let (mut dict, conn) = dictionary_bytes();
+        dict[48..52].copy_from_slice(&2u32.to_le_bytes());
+
+        let dictionary = MozcMmapDictionary::from_bytes(dict, conn).unwrap();
+        assert!(dictionary.lookup_exact("a", 1).is_empty());
+    }
 }
