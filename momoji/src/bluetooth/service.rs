@@ -613,9 +613,6 @@ mod tests {
                 agent_re_registered: true,
             }
         }
-        fn was_activated(&self) -> bool {
-            self.powered
-        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache Rust dependencies and build outputs
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -45,7 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust dependencies and build outputs
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -150,9 +150,20 @@ jobs:
           ls -lh dist/.adds/momoji/ dist/.adds/momoji/assets/fonts/ dist/.adds/momoji/assets/ime/
 
       - name: Upload Momoji Standalone Release Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: momoji-release
           path: dist
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Upload Momoji Program Update Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: momoji-update
+          path: |
+            dist/.adds/momoji/momoji
+            dist/.adds/momoji/start_momoji.sh
+            dist/.adds/nm/momoji
           include-hidden-files: true
           if-no-files-found: error

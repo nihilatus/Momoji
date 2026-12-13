@@ -2,8 +2,8 @@ pub mod overlay_menu;
 pub mod writer_view;
 
 pub use overlay_menu::{
-    compute_menu_layout, hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuTab,
-    MenuTouchAction, OverlayMenuState,
+    hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuTab, MenuTouchAction,
+    OverlayMenuState,
 };
 pub use writer_view::{
     bt_badge_rect, hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
@@ -20,6 +20,7 @@ mod tests {
         WritingDirection,
     };
     use crate::render::{GrayCanvas, SwashFontEngine};
+    use crate::ui::overlay_menu::compute_menu_layout;
     use crate::writer::{DraftSummary, RecoveryCandidate, RecoveryKind};
     use std::path::PathBuf;
 
