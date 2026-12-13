@@ -384,8 +384,24 @@ impl JapaneseImeController {
                     self.pending_romaji.pop();
                     self.raw_romaji_buf.pop();
                 } else if !self.hiragana_buf.is_empty() {
-                    self.hiragana_buf.pop();
-                    self.raw_romaji_buf.pop();
+                    if let Some((start, committed_chars, replaced_chars)) =
+                        last_committed_romaji_unit(&self.raw_romaji_buf)
+                    {
+                        self.raw_romaji_buf.truncate(start);
+                        if replaced_chars > 0 {
+                            let (hiragana, pending) =
+                                replay_pre_edit_romaji(&self.raw_romaji_buf);
+                            self.hiragana_buf = hiragana;
+                            self.pending_romaji = pending;
+                        } else {
+                            for _ in 0..committed_chars {
+                                self.hiragana_buf.pop();
+                            }
+                        }
+                    } else {
+                        self.hiragana_buf.pop();
+                        self.raw_romaji_buf.pop();
+                    }
                 }
                 if self.hiragana_buf.is_empty() && self.pending_romaji.is_empty() {
                     self.reset_buffers();
@@ -724,6 +740,58 @@ impl JapaneseImeController {
         self.focused_clause_index = 0;
         self.phase = ImePhase::Idle;
     }
+}
+
+fn replay_pre_edit_romaji(raw: &str) -> (String, String) {
+    let mut hiragana = String::new();
+    let mut pending = String::new();
+    for ch in raw.chars() {
+        let res = romaji::feed(&pending, ch, &hiragana);
+        for _ in 0..res.replace_prev_chars {
+            hiragana.pop();
+        }
+        hiragana.push_str(&res.committed_kana);
+        pending = res.new_pending;
+    }
+    (hiragana, pending)
+}
+
+fn last_committed_romaji_unit(raw: &str) -> Option<(usize, usize, usize)> {
+    let mut hiragana = String::new();
+    let mut pending = String::new();
+    let mut pending_start = None;
+    let mut last_committed_start = None;
+
+    for (index, ch) in raw.char_indices() {
+        let unit_start = pending_start.unwrap_or(index);
+        let res = romaji::feed(&pending, ch, &hiragana);
+        if !res.committed_kana.is_empty() {
+            let start = if res.replace_prev_chars > 0 {
+                index
+            } else {
+                unit_start
+            };
+            last_committed_start = Some((
+                start,
+                res.committed_kana.chars().count(),
+                res.replace_prev_chars,
+            ));
+        }
+        for _ in 0..res.replace_prev_chars {
+            hiragana.pop();
+        }
+        hiragana.push_str(&res.committed_kana);
+        pending = res.new_pending;
+        pending_start = if pending.is_empty() {
+            None
+        } else if res.committed_kana.is_empty() {
+            pending_start.or(Some(index))
+        } else {
+            Some(index)
+        };
+    }
+
+    last_committed_start
 }
 
 fn is_mode_toggle_stroke(stroke: HardwareKeyStroke) -> bool {
