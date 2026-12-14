@@ -242,7 +242,10 @@ impl WriterApp {
                 }
             }
             MenuTouchAction::SaveCurrentDraft => {
-                self.flush_and_save_draft(true);
+                let flush = self.flush_and_save_draft_result(true);
+                if flush.manuscript_saved() {
+                    self.log_auxiliary_flush_failure("SaveCurrentDraft", &flush);
+                }
                 self.menu_open = false;
                 RefreshMode::ForceFull
             }
@@ -254,10 +257,13 @@ impl WriterApp {
             MenuTouchAction::SelectDraft(id) => {
                 if id != self.current_draft_id {
                     self.clear_phantom_gap();
-                    if !self.flush_and_save_draft(false) {
+                    let flush = self.flush_and_save_draft_result(false);
+                    if !flush.manuscript_saved() {
+                        self.ensure_manuscript_save_failure_notice(&flush);
                         self.menu_open = false;
                         return RefreshMode::QualityGc16;
                     }
+                    self.log_auxiliary_flush_failure("SelectDraft", &flush);
                     match self.drafts.load_draft(&id) {
                         Some(rec) => {
                             self.current_draft_id = rec.summary.id;
@@ -270,6 +276,9 @@ impl WriterApp {
                             self.update_config(|config| {
                                 config.last_draft_id = Some(current_draft_id);
                             });
+                            if let Some(aux_label) = flush.auxiliary_failure_label() {
+                                self.set_notice(format!("{}（原稿は保存済）", aux_label));
+                            }
                         }
                         None => {
                             self.set_notice(format!("原稿の読込失敗: {}", id));
@@ -335,13 +344,16 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::ConfirmExit => {
-                let saved = self.flush_and_save_draft(false);
-                if !saved && !self.exit_save_failure_confirmed {
+                let flush = self.flush_and_save_draft_result(false);
+                if !flush.manuscript_saved() && !self.exit_save_failure_confirmed {
                     self.exit_save_failure_confirmed = true;
                     self.exit_confirm_armed = false;
                     self.menu_open = false;
                     self.set_notice("保存失敗！再度終了すると未保存のまま終了します");
                     return RefreshMode::ForceFull;
+                }
+                if flush.manuscript_saved() {
+                    self.log_auxiliary_flush_failure("ConfirmExit", &flush);
                 }
                 self.request_exit(super::ExitReason::ReturnToKobo);
                 RefreshMode::None

@@ -145,6 +145,7 @@ pub struct DraftRepository {
     drafts_dir: PathBuf,
     cached_summaries: Vec<DraftSummary>,
     last_backup_at: BTreeMap<String, Instant>,
+    deferred_temp_ids: BTreeSet<String>,
 }
 
 impl DraftRepository {
@@ -155,9 +156,16 @@ impl DraftRepository {
             drafts_dir: dir,
             cached_summaries: Vec::new(),
             last_backup_at: BTreeMap::new(),
+            deferred_temp_ids: BTreeSet::new(),
         };
         repo.refresh_index();
         repo
+    }
+
+    /// Marks a draft whose startup `.tmp` recovery was deferred so subsequent saves
+    /// replace the main file directly from `.tmp.save` without overwriting `<id>.tmp`.
+    pub fn mark_temp_recovery_deferred(&mut self, draft_id: &str) {
+        self.deferred_temp_ids.insert(draft_id.to_string());
     }
 
     pub fn summaries(&self) -> &[DraftSummary] {
@@ -425,6 +433,7 @@ impl DraftRepository {
                     f.sync_all()?;
                 }
                 fs::rename(&candidate.recovery_path, &target)?;
+                self.deferred_temp_ids.remove(&candidate.draft_id);
                 sync_dir(&self.drafts_dir)?;
 
                 let summary = self.update_cached_summary(&candidate.draft_id, &content, &target);
@@ -456,7 +465,6 @@ impl DraftRepository {
     ) -> io::Result<DraftSummary> {
         fs::create_dir_all(&self.drafts_dir)?;
         let target = self.drafts_dir.join(id);
-        let tmp = self.drafts_dir.join(format!("{}.tmp", id));
 
         if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
             sync_dir(&self.drafts_dir)?;
@@ -491,13 +499,23 @@ impl DraftRepository {
             }
         }
 
-        // staging を .tmp に昇格してから正式ファイルへ置換する。
-        // 書き込み失敗時は既存 .tmp を残し、失敗した staging のみ削除する。
-        if let Err(e) = fs::rename(&staging, &tmp) {
-            let _ = fs::remove_file(&staging);
-            return Err(e);
+        if self.deferred_temp_ids.contains(id) {
+            // 保留中の復旧候補 .tmp を保護するため、staging から正式ファイルへ直接置換する。
+            // rename 失敗時も staging のみ削除し、既存の .tmp は一切触らない。
+            if let Err(e) = fs::rename(&staging, &target) {
+                let _ = fs::remove_file(&staging);
+                return Err(e);
+            }
+        } else {
+            // staging を .tmp に昇格してから正式ファイルへ置換する。
+            // 書き込み失敗時は既存 .tmp を残し、失敗した staging のみ削除する。
+            let tmp = self.drafts_dir.join(format!("{}.tmp", id));
+            if let Err(e) = fs::rename(&staging, &tmp) {
+                let _ = fs::remove_file(&staging);
+                return Err(e);
+            }
+            fs::rename(&tmp, &target)?;
         }
-        fs::rename(&tmp, &target)?;
 
         // 4. 親ディレクトリを同期して rename の永続性を確保
         sync_dir(&self.drafts_dir)?;
@@ -780,6 +798,53 @@ mod tests {
             fs::read_to_string(dir.join("doc.txt.bak")).unwrap(),
             "正式版"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_temp_recovery_preserves_existing_tmp_across_saves() {
+        let dir = temp_test_dir("deferred_tmp_preserve");
+        fs::write(dir.join("doc.txt"), "正式版").unwrap();
+        fs::write(dir.join("doc.txt.tmp"), "保留すべき暫定版").unwrap();
+
+        let mut repo = DraftRepository::open(&dir);
+        repo.mark_temp_recovery_deferred("doc.txt");
+
+        repo.save_draft("doc.txt", "編集版1").unwrap();
+        repo.save_draft("doc.txt", "編集版2").unwrap();
+
+        assert_eq!(fs::read_to_string(dir.join("doc.txt")).unwrap(), "編集版2");
+        assert_eq!(
+            fs::read_to_string(dir.join("doc.txt.tmp")).unwrap(),
+            "保留すべき暫定版"
+        );
+        assert!(!dir.join("doc.txt.tmp.save").exists());
+
+        let reopened = DraftRepository::open(&dir);
+        let candidates = reopened.scan_recovery_candidates();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].draft_id, "doc.txt");
+        assert_eq!(candidates[0].kind, RecoveryKind::TempFile);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_temp_recovery_rename_failure_preserves_existing_tmp() {
+        let dir = temp_test_dir("deferred_tmp_rename_failure");
+        fs::create_dir(dir.join("doc.txt")).unwrap();
+        fs::write(dir.join("doc.txt.tmp"), "保留すべき暫定版").unwrap();
+
+        let mut repo = DraftRepository::open(&dir);
+        repo.mark_temp_recovery_deferred("doc.txt");
+
+        assert!(repo.save_draft("doc.txt", "新しい版").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("doc.txt.tmp")).unwrap(),
+            "保留すべき暫定版"
+        );
+        assert!(!dir.join("doc.txt.tmp.save").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

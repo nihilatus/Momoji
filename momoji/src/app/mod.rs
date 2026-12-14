@@ -81,6 +81,23 @@ impl FlushResult {
     pub fn manuscript_saved(&self) -> bool {
         matches!(self.manuscript, PersistenceOutcome::Saved)
     }
+
+    pub fn all_saved(&self) -> bool {
+        self.manuscript_saved()
+            && matches!(self.configuration, PersistenceOutcome::Saved)
+            && matches!(self.ime_learning, PersistenceOutcome::Saved)
+    }
+
+    pub fn auxiliary_failure_label(&self) -> Option<&'static str> {
+        let config_failed = !matches!(self.configuration, PersistenceOutcome::Saved);
+        let learning_failed = !matches!(self.ime_learning, PersistenceOutcome::Saved);
+        match (config_failed, learning_failed) {
+            (true, true) => Some("設定・学習の保存失敗"),
+            (true, false) => Some("設定の保存失敗"),
+            (false, true) => Some("学習辞書の保存失敗"),
+            (false, false) => None,
+        }
+    }
 }
 
 pub struct WriterApp {
@@ -313,14 +330,29 @@ impl WriterApp {
     }
 
     pub(super) fn flush_all_dirty(&mut self, options: FlushOptions) -> bool {
-        let result = self.flush_all_dirty_detailed(options);
-        matches!(result.manuscript, PersistenceOutcome::Saved)
-            && matches!(result.configuration, PersistenceOutcome::Saved)
-            && matches!(result.ime_learning, PersistenceOutcome::Saved)
+        self.flush_all_dirty_detailed(options).all_saved()
     }
 
     pub fn flush_and_save_draft_result(&mut self, show_notice: bool) -> FlushResult {
         self.flush_all_dirty_detailed(FlushOptions::forced(show_notice))
+    }
+
+    pub(super) fn ensure_manuscript_save_failure_notice(&mut self, result: &FlushResult) {
+        match &result.manuscript {
+            PersistenceOutcome::Failed(msg) if self.status_notice.is_none() => {
+                self.set_notice(msg.clone());
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn log_auxiliary_flush_failure(&self, action: &str, result: &FlushResult) {
+        if result.auxiliary_failure_label().is_some() {
+            eprintln!(
+                "[save] Manuscript saved during {}, but auxiliary persistence failed: configuration={:?}, ime_learning={:?}",
+                action, result.configuration, result.ime_learning
+            );
+        }
     }
 
     fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
@@ -349,7 +381,6 @@ impl WriterApp {
         let mut manuscript = PersistenceOutcome::Saved;
         let mut configuration = PersistenceOutcome::Saved;
         let mut ime_learning = PersistenceOutcome::Saved;
-        let mut succeeded = true;
         if self.doc_dirty {
             let content = self.doc_buffer.text().to_string();
             if content == self.last_saved_content {
@@ -370,7 +401,6 @@ impl WriterApp {
                         self.save_error_notice = Some(msg.clone());
                         self.set_notice(msg.clone());
                         manuscript = PersistenceOutcome::Failed(msg);
-                        succeeded = false;
                     }
                 }
             }
@@ -386,43 +416,48 @@ impl WriterApp {
             if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
                 eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
                 ime_learning = PersistenceOutcome::Failed(err.to_string());
-                succeeded = false;
             }
         }
         if !self.save_config() {
             configuration =
                 PersistenceOutcome::Failed(self.config_path.to_string_lossy().to_string());
-            succeeded = false;
         }
 
         self.sync_learning_dirty();
         self.clear_dirty_since_if_clean();
-        if succeeded {
+        let result = FlushResult {
+            manuscript,
+            configuration,
+            ime_learning,
+        };
+        if result.all_saved() {
             if options.show_notice {
                 self.set_notice(format!("保存しました: {}", self.current_draft_id));
             }
         } else {
             self.flush_retry_after = Some(Instant::now() + FLUSH_RETRY_BACKOFF);
-            if options.show_notice && self.save_error_notice.is_none() {
+            if options.show_notice && result.manuscript_saved() {
+                if let Some(aux_label) = result.auxiliary_failure_label() {
+                    self.set_notice(format!(
+                        "保存しました: {}（{}）",
+                        self.current_draft_id, aux_label
+                    ));
+                }
+            } else if options.show_notice && self.save_error_notice.is_none() {
                 self.set_notice("保存に失敗しました。次回の再試行まで変更を保持します");
             }
         }
-        FlushResult {
-            manuscript,
-            configuration,
-            ime_learning,
-        }
-    }
-
-    pub fn flush_and_save_draft(&mut self, show_notice: bool) -> bool {
-        self.flush_all_dirty(FlushOptions::forced(show_notice))
+        result
     }
 
     pub(super) fn create_and_switch_new_draft(&mut self) -> bool {
         self.clear_phantom_gap();
-        if !self.flush_and_save_draft(false) {
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
             return false;
         }
+        self.log_auxiliary_flush_failure("CreateNewDraft", &flush);
         match self.drafts.create_new_draft() {
             Ok(rec) => {
                 self.current_draft_id = rec.summary.id;
@@ -433,7 +468,13 @@ impl WriterApp {
                 self.viewport.reset_to_cursor();
                 let current_draft_id = self.current_draft_id.clone();
                 self.update_config(|config| config.last_draft_id = Some(current_draft_id));
-                self.set_notice(format!("新規原稿: {}", self.current_draft_id));
+                let notice = match flush.auxiliary_failure_label() {
+                    Some(aux_label) => {
+                        format!("新規原稿: {}（{}）", self.current_draft_id, aux_label)
+                    }
+                    None => format!("新規原稿: {}", self.current_draft_id),
+                };
+                self.set_notice(notice);
                 true
             }
             Err(err) => {
@@ -459,9 +500,12 @@ impl WriterApp {
             return false;
         };
         self.clear_phantom_gap();
-        if !self.flush_and_save_draft(false) {
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
             return false;
         }
+        self.log_auxiliary_flush_failure("AcceptRecovery", &flush);
         match self.drafts.apply_recovery(&candidate) {
             Ok(rec) => {
                 self.pending_recoveries.remove(0);
@@ -478,7 +522,13 @@ impl WriterApp {
                 self.viewport.reset_to_cursor();
                 let current_draft_id = self.current_draft_id.clone();
                 self.update_config(|config| config.last_draft_id = Some(current_draft_id));
-                self.set_notice(format!("復旧しました: {}", self.current_draft_id));
+                let notice = match flush.auxiliary_failure_label() {
+                    Some(aux_label) => {
+                        format!("復旧しました: {}（{}）", self.current_draft_id, aux_label)
+                    }
+                    None => format!("復旧しました: {}", self.current_draft_id),
+                };
+                self.set_notice(notice);
                 true
             }
             Err(err) => {
@@ -514,7 +564,10 @@ impl WriterApp {
 
     pub fn defer_current_recovery(&mut self) {
         if !self.pending_recoveries.is_empty() {
-            self.pending_recoveries.remove(0);
+            let candidate = self.pending_recoveries.remove(0);
+            if candidate.kind == RecoveryKind::TempFile {
+                self.drafts.mark_temp_recovery_deferred(&candidate.draft_id);
+            }
             self.set_notice("復旧を保留しました（次回起動時に再確認）");
         }
     }
@@ -1540,6 +1593,399 @@ mod tests {
         assert_eq!(app.config.bt_last_name.as_deref(), Some("Live KB"));
 
         app.bt.shutdown(Duration::from_secs(2));
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_or_exit() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::MenuTouchAction;
+
+        // 1. momoji.conf 書き込み不能時: 原稿保存は成功扱いとなり、切替・新規・手動保存・終了を阻まない
+        let (mut app, root) = test_app("aux_failure_config");
+        let mut hw = KoboHardware::detect();
+        let original_id = app.current_draft_id.clone();
+        app.drafts.save_draft("other.txt", "別原稿").unwrap();
+        fs::create_dir(&app.config_path).unwrap();
+
+        app.doc_buffer.insert("第一原稿の本文");
+        app.mark_doc_dirty();
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(
+            MenuTouchAction::SelectDraft("other.txt".to_string()),
+            &mut hw,
+        );
+        assert_eq!(refresh, RefreshMode::ForceFull);
+        assert!(!app.menu_open);
+        assert_eq!(app.current_draft_id, "other.txt");
+        assert_eq!(app.doc_buffer.text(), "別原稿");
+        assert!(!app.doc_dirty);
+        assert!(app.save_error_notice.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&original_id)).unwrap(),
+            "第一原稿の本文"
+        );
+        let select_notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
+        assert!(select_notice.contains("設定の保存失敗"));
+        assert!(select_notice.contains("原稿は保存済"));
+
+        app.doc_buffer.insert("追記");
+        app.mark_doc_dirty();
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(MenuTouchAction::SaveCurrentDraft, &mut hw);
+        assert_eq!(refresh, RefreshMode::ForceFull);
+        assert!(!app.menu_open);
+        assert!(!app.doc_dirty);
+        assert!(app.save_error_notice.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join("other.txt")).unwrap(),
+            "別原稿追記"
+        );
+        let save_notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
+        assert!(save_notice.contains("保存しました"));
+        assert!(save_notice.contains("設定の保存失敗"));
+        assert!(!save_notice.contains("保存に失敗しました"));
+
+        app.doc_buffer.insert("さらに追記");
+        app.mark_doc_dirty();
+        app.menu_open = true;
+        let prev_id = app.current_draft_id.clone();
+        let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
+        assert_eq!(refresh, RefreshMode::ForceFull);
+        assert!(!app.menu_open);
+        assert_ne!(app.current_draft_id, prev_id);
+        assert_eq!(app.doc_buffer.text(), "");
+        assert!(!app.doc_dirty);
+        assert!(app.save_error_notice.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&prev_id)).unwrap(),
+            "別原稿追記さらに追記"
+        );
+        let new_notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
+        assert!(new_notice.starts_with("新規原稿:"));
+        assert!(new_notice.contains("設定の保存失敗"));
+
+        app.doc_buffer.insert("終了前保存");
+        app.mark_doc_dirty();
+        app.menu_open = true;
+        let new_id = app.current_draft_id.clone();
+        let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
+        assert_eq!(refresh, RefreshMode::None);
+        assert!(app.exit_requested);
+        assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
+        assert!(!app.exit_save_failure_confirmed);
+        assert!(app.save_error_notice.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&new_id)).unwrap(),
+            "終了前保存"
+        );
+        stop_test_app(app, &root);
+
+        // 2. learned_freq.tsv 書き込み不能時: 同様に原稿切替・新規作成・終了を阻まない
+        let (mut app, root) = test_app("aux_failure_learning");
+        let mut hw = KoboHardware::detect();
+        let first_id = app.current_draft_id.clone();
+        app.drafts.save_draft("other.txt", "別原稿").unwrap();
+        fs::create_dir(root.join("dict").join("learned_freq.tsv")).unwrap();
+
+        app.ime
+            .kkc_engine
+            .user_store
+            .record_selection("かな", "仮名");
+        app.doc_buffer.insert("学習失敗時保存");
+        app.mark_doc_dirty();
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(
+            MenuTouchAction::SelectDraft("other.txt".to_string()),
+            &mut hw,
+        );
+        assert_eq!(refresh, RefreshMode::ForceFull);
+        assert_eq!(app.current_draft_id, "other.txt");
+        assert!(app.save_error_notice.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&first_id)).unwrap(),
+            "学習失敗時保存"
+        );
+        let notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
+        assert!(notice.contains("学習辞書の保存失敗"));
+        assert!(notice.contains("原稿は保存済"));
+
+        app.doc_buffer.insert("追記");
+        app.mark_doc_dirty();
+        app.menu_open = true;
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw),
+            RefreshMode::ForceFull
+        );
+        assert_ne!(app.current_draft_id, "other.txt");
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join("other.txt")).unwrap(),
+            "別原稿追記"
+        );
+
+        app.doc_buffer.insert("終了");
+        app.mark_doc_dirty();
+        let third_id = app.current_draft_id.clone();
+        app.menu_open = true;
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
+            RefreshMode::None
+        );
+        assert!(app.exit_requested);
+        assert!(!app.exit_save_failure_confirmed);
+        assert_eq!(
+            fs::read_to_string(root.join("drafts").join(&third_id)).unwrap(),
+            "終了"
+        );
+        stop_test_app(app, &root);
+
+        // 3. momoji.conf 書き込み不能時でも accept_current_recovery は適用できる
+        let rec_root = test_dir("aux_failure_recovery");
+        let drafts_dir = rec_root.join("drafts");
+        fs::create_dir_all(&drafts_dir).unwrap();
+        fs::write(drafts_dir.join("current.txt"), "現原稿").unwrap();
+        fs::write(drafts_dir.join("note.txt"), "旧正式").unwrap();
+        fs::write(drafts_dir.join("note.txt.tmp"), "復旧版").unwrap();
+        fs::create_dir(rec_root.join("momoji.conf")).unwrap();
+        let user_store = UserDictionaryStore::open(&rec_root.join("dict"));
+        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(EmptyKkcDictionary),
+            user_store,
+        ));
+        let mut rec_app = WriterApp::new(
+            AppConfig {
+                last_draft_id: Some("current.txt".to_string()),
+                ..AppConfig::default()
+            },
+            rec_root.join("momoji.conf"),
+            ime,
+            DraftRepository::open(&drafts_dir),
+            SwashFontEngine::empty(),
+            BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+            DeviceState {
+                brightness: 0,
+                warmth: 0,
+                battery_pct: 100,
+                has_brightness: false,
+                has_warmth: false,
+                is_charging: true,
+            },
+            600,
+            800,
+        );
+        rec_app.doc_buffer.insert("追記");
+        rec_app.mark_doc_dirty();
+        rec_app.update_config(|config| config.font_size_px += 2);
+        assert!(rec_app.has_pending_recovery());
+        assert!(rec_app.accept_current_recovery());
+        assert!(!rec_app.has_pending_recovery());
+        assert_eq!(rec_app.current_draft_id, "note.txt");
+        assert_eq!(rec_app.doc_buffer.text(), "復旧版");
+        assert_eq!(
+            fs::read_to_string(drafts_dir.join("current.txt")).unwrap(),
+            "現原稿追記"
+        );
+        assert!(rec_app.save_error_notice.is_none());
+        let rec_notice = rec_app
+            .status_notice
+            .as_ref()
+            .map(|(s, _)| s.as_str())
+            .unwrap();
+        assert!(rec_notice.starts_with("復旧しました:"));
+        assert!(rec_notice.contains("設定の保存失敗"));
+        stop_test_app(rec_app, &rec_root);
+    }
+
+    #[test]
+    fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exit() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root) = test_app("manuscript_failure_blocks");
+        let mut hw = KoboHardware::detect();
+        let original_id = app.current_draft_id.clone();
+        app.drafts.save_draft("other.txt", "別原稿").unwrap();
+
+        app.doc_buffer.insert("unsaved work");
+        app.mark_doc_dirty();
+        fs::create_dir(
+            root.join("drafts")
+                .join(format!("{}.tmp.save", original_id)),
+        )
+        .unwrap();
+
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(
+            MenuTouchAction::SelectDraft("other.txt".to_string()),
+            &mut hw,
+        );
+        assert_eq!(refresh, RefreshMode::QualityGc16);
+        assert!(!app.menu_open);
+        assert_eq!(app.current_draft_id, original_id);
+        assert_eq!(app.doc_buffer.text(), "unsaved work");
+        assert!(app.doc_dirty);
+        assert!(app
+            .save_error_notice
+            .as_deref()
+            .is_some_and(|s| s.contains("保存失敗(未保存)")));
+        assert!(app
+            .status_notice
+            .as_ref()
+            .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
+
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
+        assert_eq!(refresh, RefreshMode::QualityGc16);
+        assert!(!app.menu_open);
+        assert_eq!(app.current_draft_id, original_id);
+        assert_eq!(app.doc_buffer.text(), "unsaved work");
+        assert!(app.doc_dirty);
+        assert!(app
+            .status_notice
+            .as_ref()
+            .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
+
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
+        assert_eq!(refresh, RefreshMode::ForceFull);
+        assert!(!app.menu_open);
+        assert!(!app.exit_requested);
+        assert!(app.exit_save_failure_confirmed);
+        assert_eq!(
+            app.status_notice.as_ref().map(|(s, _)| s.as_str()),
+            Some("保存失敗！再度終了すると未保存のまま終了します")
+        );
+
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
+        assert_eq!(refresh, RefreshMode::None);
+        assert!(app.exit_requested);
+        assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
+        stop_test_app(app, &root);
+
+        // accept_current_recovery も現在原稿の保存に失敗した場合はブロックする
+        let rec_root = test_dir("manuscript_failure_recovery");
+        let drafts_dir = rec_root.join("drafts");
+        fs::create_dir_all(&drafts_dir).unwrap();
+        fs::write(drafts_dir.join("current.txt"), "元原稿").unwrap();
+        fs::write(drafts_dir.join("other.txt"), "別原稿").unwrap();
+        fs::write(drafts_dir.join("other.txt.tmp"), "復旧候補").unwrap();
+        let user_store = UserDictionaryStore::open(&rec_root.join("dict"));
+        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(EmptyKkcDictionary),
+            user_store,
+        ));
+        let mut rec_app = WriterApp::new(
+            AppConfig {
+                last_draft_id: Some("current.txt".to_string()),
+                ..AppConfig::default()
+            },
+            rec_root.join("momoji.conf"),
+            ime,
+            DraftRepository::open(&drafts_dir),
+            SwashFontEngine::empty(),
+            BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+            DeviceState {
+                brightness: 0,
+                warmth: 0,
+                battery_pct: 100,
+                has_brightness: false,
+                has_warmth: false,
+                is_charging: true,
+            },
+            600,
+            800,
+        );
+        assert!(rec_app.has_pending_recovery());
+        rec_app.doc_buffer.insert("未保存編集");
+        rec_app.mark_doc_dirty();
+        fs::create_dir(drafts_dir.join("current.txt.tmp.save")).unwrap();
+
+        assert!(!rec_app.accept_current_recovery());
+        assert!(rec_app.has_pending_recovery());
+        assert_eq!(rec_app.current_draft_id, "current.txt");
+        assert_eq!(rec_app.doc_buffer.text(), "元原稿未保存編集");
+        assert!(rec_app.doc_dirty);
+        assert!(rec_app
+            .status_notice
+            .as_ref()
+            .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
+        stop_test_app(rec_app, &rec_root);
+    }
+
+    #[test]
+    fn defer_current_recovery_protects_deferred_tmp_when_editing_and_saving_same_draft() {
+        let root = test_dir("defer_recovery_protects_tmp");
+        let drafts_dir = root.join("drafts");
+        fs::create_dir_all(&drafts_dir).unwrap();
+        fs::write(drafts_dir.join("note.txt"), "正式版").unwrap();
+        fs::write(drafts_dir.join("note.txt.tmp"), "保留された暫定版").unwrap();
+
+        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(EmptyKkcDictionary),
+            user_store,
+        ));
+        let mut app = WriterApp::new(
+            AppConfig {
+                last_draft_id: Some("note.txt".to_string()),
+                ..AppConfig::default()
+            },
+            root.join("momoji.conf"),
+            ime,
+            DraftRepository::open(&drafts_dir),
+            SwashFontEngine::empty(),
+            BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+            DeviceState {
+                brightness: 0,
+                warmth: 0,
+                battery_pct: 100,
+                has_brightness: false,
+                has_warmth: false,
+                is_charging: true,
+            },
+            600,
+            800,
+        );
+
+        assert!(app.has_pending_recovery());
+        assert_eq!(app.current_draft_id, "note.txt");
+
+        app.defer_current_recovery();
+        assert!(!app.has_pending_recovery());
+
+        app.doc_buffer.insert("追記");
+        app.mark_doc_dirty();
+        let res1 = app.flush_and_save_draft_result(false);
+        assert!(res1.manuscript_saved());
+        assert_eq!(
+            fs::read_to_string(drafts_dir.join("note.txt")).unwrap(),
+            "正式版追記"
+        );
+        assert_eq!(
+            fs::read_to_string(drafts_dir.join("note.txt.tmp")).unwrap(),
+            "保留された暫定版"
+        );
+
+        app.doc_buffer.insert("さらに追記");
+        app.mark_doc_dirty();
+        let res2 = app.flush_and_save_draft_result(false);
+        assert!(res2.manuscript_saved());
+        assert_eq!(
+            fs::read_to_string(drafts_dir.join("note.txt")).unwrap(),
+            "正式版追記さらに追記"
+        );
+        assert_eq!(
+            fs::read_to_string(drafts_dir.join("note.txt.tmp")).unwrap(),
+            "保留された暫定版"
+        );
+
+        let reopened = DraftRepository::open(&drafts_dir);
+        let candidates = reopened.scan_recovery_candidates();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].draft_id, "note.txt");
+        assert_eq!(candidates[0].kind, RecoveryKind::TempFile);
+
         stop_test_app(app, &root);
     }
 }
