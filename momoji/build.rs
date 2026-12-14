@@ -11,7 +11,13 @@ fn main() {
 
     if let Ok(fbink_dir) = env::var("FBINK_DIR") {
         let dir = PathBuf::from(&fbink_dir);
+        let eink_dir = dir.join("eink");
         build.include(&dir);
+        build.include(&eink_dir);
+        println!(
+            "cargo:rerun-if-changed={}",
+            eink_dir.join("mtk-kobo.h").display()
+        );
         build.define("FBINK_FOR_KOBO", None);
         build.compile("fbink_shim");
 

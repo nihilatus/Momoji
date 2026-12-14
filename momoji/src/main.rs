@@ -257,6 +257,7 @@ fn main() {
     let mut hw = KoboHardware::detect();
     if probe_only {
         println!("[probe] FBInk screen: {}x{}", fb.width, fb.height);
+        fb.print_probe_info();
         hw.print_probe_report();
         print_input_probe_report(fb.width, fb.height);
         return;
