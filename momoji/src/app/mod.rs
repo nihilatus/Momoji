@@ -673,6 +673,22 @@ mod tests {
     }
 
     #[test]
+    fn status_screen_renders_multiline_blank_lines_and_empty_messages() {
+        let (mut app, root) = test_app("status_screen");
+        let expected_len = app.native_w * app.native_h;
+
+        for message in [
+            "First line\nSecond line",
+            "Returning to Kobo...\n\nRebooting cleanly...",
+            "",
+        ] {
+            assert_eq!(app.render_status_screen(message).len(), expected_len);
+        }
+
+        stop_test_app(app, &root);
+    }
+
+    #[test]
     fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
         let (mut app, root) = test_app("config_dirty");
         let saved_font_size = app.config.font_size_px;
