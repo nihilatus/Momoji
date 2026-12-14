@@ -80,28 +80,29 @@ impl MtkBluedroidBackend {
 
         if !already_connected_via_ble {
             let pre_pair_paired = self.snapshot_paired_macs();
-            let just_paired = self.ensure_paired(&target_mac, &target_path)?;
-            if just_paired {
-                if let Some(resolved_mac) =
-                    self.resolve_post_pair_mac(&target_mac, &pre_pair_paired)
-                {
-                    if !self.get_device_bool(&target_path, "Connected") {
-                        eprintln!(
-                            "[bt-mtk] Post-pair BLE RPA resolved: {} -> {}",
-                            target_mac, resolved_mac
-                        );
-                        if let Some(name) = self
-                            .known_names
-                            .get(&target_mac.to_ascii_uppercase())
-                            .cloned()
-                        {
-                            self.known_names
-                                .entry(resolved_mac.to_ascii_uppercase())
-                                .or_insert(name);
-                        }
-                        target_mac = resolved_mac;
-                        target_path = device_path(&target_mac);
+            let pair_outcome = self.ensure_paired(&target_mac, &target_path, &pre_pair_paired)?;
+            let resolved_mac = pair_outcome.resolved_mac.or_else(|| {
+                (pair_outcome.just_paired && !self.get_device_bool(&target_path, "Connected"))
+                    .then(|| self.resolve_post_pair_mac(&target_mac, &pre_pair_paired))
+                    .flatten()
+            });
+            if let Some(resolved_mac) = resolved_mac {
+                if !self.get_device_bool(&target_path, "Connected") {
+                    eprintln!(
+                        "[bt-mtk] Post-pair BLE RPA resolved: {} -> {}",
+                        target_mac, resolved_mac
+                    );
+                    if let Some(name) = self
+                        .known_names
+                        .get(&target_mac.to_ascii_uppercase())
+                        .cloned()
+                    {
+                        self.known_names
+                            .entry(resolved_mac.to_ascii_uppercase())
+                            .or_insert(name);
                     }
+                    target_mac = resolved_mac;
+                    target_path = device_path(&target_mac);
                 }
             }
             self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
