@@ -6,8 +6,12 @@ use super::hwtcon::{
 };
 #[cfg(all(target_os = "linux", not(test)))]
 use std::cell::Cell;
+#[cfg(all(target_os = "linux", not(test)))]
+use std::fs::OpenOptions;
 #[cfg(test)]
 use std::mem::{offset_of, size_of};
+#[cfg(all(target_os = "linux", not(test)))]
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -289,7 +293,7 @@ fn blit_info(fix: &FbFixScreenInfo, var: &FbVarScreenInfo) -> BlitInfo {
 
 #[cfg(all(target_os = "linux", not(test)))]
 pub struct FbDev {
-    fd: libc::c_int,
+    fd: OwnedFd,
     mapping: std::ptr::NonNull<u8>,
     mapping_len: usize,
     finfo: FbFixScreenInfo,
@@ -301,35 +305,28 @@ pub struct FbDev {
 #[cfg(all(target_os = "linux", not(test)))]
 impl FbDev {
     pub fn open() -> Result<Self, i32> {
-        let path = b"/dev/fb0\0";
-        let fd = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDWR | libc::O_CLOEXEC) };
-        if fd < 0 {
-            return Err(last_errno());
-        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/fb0")
+            .map_err(|err| err.raw_os_error().unwrap_or(libc::EIO))?;
+        let fd = OwnedFd::from(file);
 
         let mut finfo = FbFixScreenInfo::default();
         let mut vinfo = FbVarScreenInfo::default();
-        if unsafe { ioctl_ptr(fd, FBIOGET_FSCREENINFO, &mut finfo) } < 0 {
-            let error = last_errno();
-            unsafe { libc::close(fd) };
-            return Err(error);
+        if unsafe { ioctl_ptr(fd.as_fd(), FBIOGET_FSCREENINFO, &mut finfo) } < 0 {
+            return Err(last_errno());
         }
-        if unsafe { ioctl_ptr(fd, FBIOGET_VSCREENINFO, &mut vinfo) } < 0 {
-            let error = last_errno();
-            unsafe { libc::close(fd) };
-            return Err(error);
+        if unsafe { ioctl_ptr(fd.as_fd(), FBIOGET_VSCREENINFO, &mut vinfo) } < 0 {
+            return Err(last_errno());
         }
 
-        let mapping_len = usize::try_from(finfo.smem_len).map_err(|_| {
-            unsafe { libc::close(fd) };
-            -1
-        })?;
+        let mapping_len = usize::try_from(finfo.smem_len).map_err(|_| -1)?;
         if mapping_len == 0
             || mapping_len > isize::MAX as usize
             || vinfo.xres == 0
             || vinfo.yres == 0
         {
-            unsafe { libc::close(fd) };
             return Err(-1);
         }
         let mapping_ptr = unsafe {
@@ -338,22 +335,17 @@ impl FbDev {
                 mapping_len,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
-                fd,
+                fd.as_raw_fd(),
                 0,
             )
         };
         if mapping_ptr == libc::MAP_FAILED {
-            let error = last_errno();
-            unsafe { libc::close(fd) };
-            return Err(error);
+            return Err(last_errno());
         }
         let mapping = match std::ptr::NonNull::new(mapping_ptr.cast::<u8>()) {
             Some(ptr) => ptr,
             None => {
-                unsafe {
-                    libc::munmap(mapping_ptr, mapping_len);
-                    libc::close(fd);
-                }
+                unsafe { libc::munmap(mapping_ptr, mapping_len) };
                 return Err(-1);
             }
         };
@@ -386,6 +378,8 @@ impl FbDev {
         waveform: i32,
         is_flashing: bool,
     ) -> Result<(), i32> {
+        // SAFETY: The mapping remains valid for the lifetime of FbDev and has mapping_len bytes.
+        // FbDev contains Cell and is !Sync, and this call has no reentrancy or aliasing.
         let frame =
             unsafe { std::slice::from_raw_parts_mut(self.mapping.as_ptr(), self.mapping_len) };
         let Some(rect) = blit_gray(
@@ -415,7 +409,7 @@ impl FbDev {
             flags: 0,
             dither_mode: 0,
         };
-        if unsafe { ioctl_ptr(self.fd, HWTCON_SEND_UPDATE, &mut update) } < 0 {
+        if unsafe { ioctl_ptr(self.fd.as_fd(), HWTCON_SEND_UPDATE, &mut update) } < 0 {
             return Err(last_errno());
         }
         self.update_marker.set(marker);
@@ -433,7 +427,13 @@ impl FbDev {
             collision_test: 0,
         };
         loop {
-            let rc = unsafe { ioctl_ptr(self.fd, HWTCON_WAIT_FOR_UPDATE_COMPLETE, &mut request) };
+            let rc = unsafe {
+                ioctl_ptr(
+                    self.fd.as_fd(),
+                    HWTCON_WAIT_FOR_UPDATE_COMPLETE,
+                    &mut request,
+                )
+            };
             if rc >= 0 {
                 return Ok(());
             }
@@ -495,16 +495,14 @@ impl FbDev {
 #[cfg(all(target_os = "linux", not(test)))]
 impl Drop for FbDev {
     fn drop(&mut self) {
-        unsafe {
-            libc::munmap(self.mapping.as_ptr().cast(), self.mapping_len);
-            libc::close(self.fd);
-        }
+        // Rust runs Drop before releasing fields, so munmap completes before OwnedFd closes.
+        unsafe { libc::munmap(self.mapping.as_ptr().cast(), self.mapping_len) };
     }
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
-unsafe fn ioctl_ptr<T>(fd: libc::c_int, request: u32, argument: *mut T) -> libc::c_int {
-    libc::ioctl(fd, request as _, argument)
+unsafe fn ioctl_ptr<T>(fd: BorrowedFd<'_>, request: u32, argument: *mut T) -> libc::c_int {
+    libc::ioctl(fd.as_raw_fd(), request as _, argument)
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
