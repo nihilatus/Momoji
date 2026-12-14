@@ -1,12 +1,10 @@
-use super::dbus_cli::{
-    dbus_call, dbus_call_timeout, is_mtk_bus_running, ADAPTER_PATH, MTK_DBUS_DEST,
-};
+use super::dbus_cli::{dbus_call, is_mtk_bus_running_bounded, ADAPTER_PATH, MTK_DBUS_DEST};
 use super::diag::{bt_debug_enabled, log_introspection};
 use super::parser::{disambiguate_duplicate_names, is_mac_like_name, parse_managed_objects};
 use super::radio::{
     ensure_wmt_loaded, is_wmt_ready, stop_mtk_processes, MTK_PROCESSES, MTK_STATE_DIR,
 };
-use super::{MtkBluedroidBackend, CANCEL_PAIR_TIMEOUT_MS, MTK_POWER_SETTLE};
+use super::{remaining_budget_ms, MtkBluedroidBackend, MTK_POWER_SETTLE};
 use crate::bluetooth::agent::PairingAgent;
 use crate::bluetooth::{BtStatusSnapshot, WakeHealthReport};
 use crate::ui::BtDeviceRow;
@@ -25,8 +23,14 @@ impl Drop for WifiOffGuard {
 
 impl MtkBluedroidBackend {
     fn ask_mtk_power_on(&self) -> Result<(), String> {
-        let _ = dbus_call("/", "com.kobo.bluetooth.BluedroidManager1.On", &[]);
-        dbus_call(
+        let _ = self.dbus_call_bounded(
+            "/",
+            "com.kobo.bluetooth.BluedroidManager1.On",
+            &[],
+            3_000,
+            None,
+        );
+        self.dbus_call_bounded(
             ADAPTER_PATH,
             "org.freedesktop.DBus.Properties.Set",
             &[
@@ -34,6 +38,8 @@ impl MtkBluedroidBackend {
                 "string:Powered",
                 "variant:boolean:true",
             ],
+            3_000,
+            None,
         )?;
         Ok(())
     }
@@ -97,24 +103,42 @@ impl MtkBluedroidBackend {
         log_introspection();
     }
 
-    pub(super) fn query_powered(&self) -> bool {
-        if !is_wmt_ready() || !is_mtk_bus_running() {
+    pub(super) fn is_mtk_bus_running_until(&self, deadline: Option<Instant>) -> bool {
+        if self.is_cancelled() {
             return false;
         }
-        dbus_call(
+        let Some(timeout_ms) = remaining_budget_ms(deadline, 1_500) else {
+            return false;
+        };
+        is_mtk_bus_running_bounded(timeout_ms, self.cancel.as_deref())
+    }
+
+    pub(super) fn query_powered(&self) -> bool {
+        self.query_powered_until(None)
+    }
+
+    pub(super) fn query_powered_until(&self, deadline: Option<Instant>) -> bool {
+        if !is_wmt_ready() || !self.is_mtk_bus_running_until(deadline) {
+            return false;
+        }
+        self.dbus_call_bounded(
             ADAPTER_PATH,
             "org.freedesktop.DBus.Properties.Get",
             &["string:org.bluez.Adapter1", "string:Powered"],
+            1_500,
+            deadline,
         )
         .map(|out| out.contains("boolean true"))
         .unwrap_or(false)
     }
 
-    fn query_discovering_default(&self, default: bool) -> bool {
-        dbus_call(
+    fn query_discovering_default(&self, default: bool, deadline: Option<Instant>) -> bool {
+        self.dbus_call_bounded(
             ADAPTER_PATH,
             "org.freedesktop.DBus.Properties.Get",
             &["string:org.bluez.Adapter1", "string:Discovering"],
+            1_500,
+            deadline,
         )
         .map(|out| out.contains("boolean true"))
         .unwrap_or(default)
@@ -123,16 +147,38 @@ impl MtkBluedroidBackend {
     /// Stops any active discovery loop — including one left behind by another process —
     /// without waking `mtkbtd` if the bus is not running.
     pub(super) fn settle_discovery(&mut self) {
-        let should_stop =
-            self.scanning || (is_mtk_bus_running() && self.query_discovering_default(false));
-        if should_stop {
-            let _ = dbus_call_timeout(
+        self.settle_discovery_until(None);
+    }
+
+    pub(super) fn settle_discovery_until(&mut self, deadline: Option<Instant>) {
+        if self.is_cancelled() {
+            self.scanning = false;
+            return;
+        }
+        let should_stop = self.scanning
+            || (self.is_mtk_bus_running_until(deadline)
+                && self.query_discovering_default(false, deadline));
+        if should_stop && !self.is_cancelled() {
+            let _ = self.dbus_call_bounded(
                 ADAPTER_PATH,
                 "org.bluez.Adapter1.StopDiscovery",
                 &[],
-                Some(CANCEL_PAIR_TIMEOUT_MS),
+                1_500,
+                deadline,
             );
-            self.set_adapter_bool("Discoverable", false);
+            if !self.is_cancelled() {
+                let _ = self.dbus_call_bounded(
+                    ADAPTER_PATH,
+                    "org.freedesktop.DBus.Properties.Set",
+                    &[
+                        "string:org.bluez.Adapter1",
+                        "string:Discoverable",
+                        "variant:boolean:false",
+                    ],
+                    1_000,
+                    deadline,
+                );
+            }
         }
         self.scanning = false;
     }
@@ -148,13 +194,19 @@ impl MtkBluedroidBackend {
     }
 
     pub(super) fn query_devices(&mut self) -> Vec<BtDeviceRow> {
-        if !self.powered {
+        self.query_devices_until(None)
+    }
+
+    pub(super) fn query_devices_until(&mut self, deadline: Option<Instant>) -> Vec<BtDeviceRow> {
+        if !self.powered || self.is_cancelled() {
             return Vec::new();
         }
-        match dbus_call(
+        match self.dbus_call_bounded(
             "/",
             "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
             &[],
+            2_500,
+            deadline,
         ) {
             Ok(out) => {
                 let mut devs: Vec<BtDeviceRow> = parse_managed_objects(&out)
@@ -191,7 +243,7 @@ impl MtkBluedroidBackend {
         } else {
             self.was_activated = true;
             self.log_introspection_once();
-            if self.scanning && !self.query_discovering_default(true) {
+            if self.scanning && !self.query_discovering_default(true, None) {
                 // Bluedroid inquiry ends by itself after ~10-12s; keep it alive while scanning.
                 let _ = dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StartDiscovery", &[]);
             }
@@ -208,6 +260,66 @@ impl MtkBluedroidBackend {
         }
     }
 
+    pub(super) fn set_powered_off_until(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
+        self.scanning = false;
+        if self.is_mtk_bus_running_until(deadline) {
+            let _ = self.dbus_call_bounded(
+                ADAPTER_PATH,
+                "org.freedesktop.DBus.Properties.Set",
+                &[
+                    "string:org.bluez.Adapter1",
+                    "string:Discoverable",
+                    "variant:boolean:false",
+                ],
+                1_000,
+                deadline,
+            );
+            if !self.is_cancelled() {
+                let _ = self.dbus_call_bounded(
+                    ADAPTER_PATH,
+                    "org.bluez.Adapter1.StopDiscovery",
+                    &[],
+                    1_000,
+                    deadline,
+                );
+            }
+            if self.agent_registered && !self.is_cancelled() {
+                if let Some(agent) = self.agent.as_ref() {
+                    agent.unregister(MTK_DBUS_DEST);
+                }
+            }
+            if !self.is_cancelled() {
+                let _ = self.dbus_call_bounded(
+                    ADAPTER_PATH,
+                    "org.freedesktop.DBus.Properties.Set",
+                    &[
+                        "string:org.bluez.Adapter1",
+                        "string:Powered",
+                        "variant:boolean:false",
+                    ],
+                    1_500,
+                    deadline,
+                );
+            }
+            if !self.is_cancelled() {
+                let _ = self.dbus_call_bounded(
+                    "/",
+                    "com.kobo.bluetooth.BluedroidManager1.Off",
+                    &[],
+                    1_500,
+                    deadline,
+                );
+            }
+        }
+        self.agent_registered = false;
+        self.powered = false;
+        self.status_text = "Bluetooth OFF".to_string();
+        Ok(())
+    }
+
     pub(super) fn set_powered_inner(&mut self, enabled: bool) -> Result<(), String> {
         if enabled {
             if !Path::new(MTK_STATE_DIR).is_dir() {
@@ -217,6 +329,9 @@ impl MtkBluedroidBackend {
                 );
             }
             let already_powered = self.query_powered();
+            if self.is_cancelled() {
+                return Err("キャンセルされました".to_string());
+            }
             if !already_powered {
                 ensure_wmt_loaded(&mut self.status_text)?;
                 let _wifi_off_guard = WifiOffGuard;
@@ -235,8 +350,14 @@ impl MtkBluedroidBackend {
                     );
                     stop_mtk_processes(Path::new("/proc"), &MTK_PROCESSES);
                     self.agent_registered = false;
+                    if self.is_cancelled() {
+                        return Err("キャンセルされました".to_string());
+                    }
                     self.ask_mtk_power_on()?;
                     if !self.powered_within(MTK_POWER_SETTLE) {
+                        if self.is_cancelled() {
+                            return Err("キャンセルされました".to_string());
+                        }
                         return Err("Bluetooth を起動できません（Powered=false）".to_string());
                     }
                 }
@@ -255,21 +376,7 @@ impl MtkBluedroidBackend {
                 )
             };
         } else {
-            self.scanning = false;
-            if is_mtk_bus_running() {
-                self.set_adapter_bool("Discoverable", false);
-                let _ = dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StopDiscovery", &[]);
-                if self.agent_registered {
-                    if let Some(agent) = self.agent.as_ref() {
-                        agent.unregister(MTK_DBUS_DEST);
-                    }
-                }
-                self.set_adapter_bool("Powered", false);
-                let _ = dbus_call("/", "com.kobo.bluetooth.BluedroidManager1.Off", &[]);
-            }
-            self.agent_registered = false;
-            self.powered = false;
-            self.status_text = "Bluetooth OFF".to_string();
+            return self.set_powered_off_until(None);
         }
         Ok(())
     }

@@ -2,11 +2,11 @@ use super::evdev_probe::evdev_keyboard_nodes;
 use super::reconnect::{ReconnectState, RetrySchedule};
 use super::{
     AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingPrompt,
-    PairingPromptKind, PairingSink, PairingUiAction,
+    PairingPromptKind, PairingSink, PairingUiAction, SuspendAck,
 };
 use crate::ui::BtDeviceRow;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,11 +14,121 @@ use std::time::{Duration, Instant};
 const SCAN_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Discovery is stopped automatically after this long to save battery.
 const SCAN_MAX_DURATION: Duration = Duration::from_secs(60);
+const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
+
+struct SharedControl {
+    lock: Mutex<()>,
+    cancel_epoch: AtomicU64,
+    sleep_epoch: AtomicU64,
+    backend_cancel: Arc<AtomicBool>,
+}
+
+impl SharedControl {
+    fn new() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            cancel_epoch: AtomicU64::new(0),
+            sleep_epoch: AtomicU64::new(0),
+            backend_cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn enqueue(
+        &self,
+        tx: &mpsc::Sender<QueuedCommand>,
+        cmd: BtCommand,
+        cancels_in_flight: bool,
+    ) -> bool {
+        let _guard = self.lock.lock().unwrap();
+        let cmd_epoch = if cancels_in_flight {
+            self.backend_cancel.store(true, Ordering::SeqCst);
+            self.cancel_epoch.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            self.cancel_epoch.load(Ordering::SeqCst)
+        };
+        tx.send(QueuedCommand { cmd_epoch, cmd }).is_ok()
+    }
+
+    fn enqueue_prepare_suspend(
+        &self,
+        tx: &mpsc::Sender<QueuedCommand>,
+        deadline: Instant,
+        ack_tx: mpsc::Sender<()>,
+    ) -> Result<u64, ()> {
+        let _guard = self.lock.lock().unwrap();
+        let sleep_epoch = self.sleep_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let cmd_epoch = self.cancel_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.backend_cancel.store(true, Ordering::SeqCst);
+        tx.send(QueuedCommand {
+            cmd_epoch,
+            cmd: BtCommand::PrepareSuspend {
+                sleep_epoch,
+                deadline,
+                ack_tx,
+            },
+        })
+        .map(|()| sleep_epoch)
+        .map_err(|_| ())
+    }
+
+    fn enqueue_wake(
+        &self,
+        tx: &mpsc::Sender<QueuedCommand>,
+        evdev_connected: bool,
+        cancel_late_suspend: bool,
+    ) -> u64 {
+        let _guard = self.lock.lock().unwrap();
+        let sleep_epoch = self.sleep_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let cmd_epoch = if cancel_late_suspend {
+            self.backend_cancel.store(true, Ordering::SeqCst);
+            self.cancel_epoch.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            self.cancel_epoch.load(Ordering::SeqCst)
+        };
+        let _ = tx.send(QueuedCommand {
+            cmd_epoch,
+            cmd: BtCommand::OnWake {
+                sleep_epoch,
+                evdev_connected,
+            },
+        });
+        sleep_epoch
+    }
+
+    fn begin_cancellable_op(&self, cmd_epoch: u64) -> bool {
+        let _guard = self.lock.lock().unwrap();
+        if self.cancel_epoch.load(Ordering::SeqCst) > cmd_epoch {
+            return false;
+        }
+        self.backend_cancel.store(false, Ordering::SeqCst);
+        true
+    }
+
+    fn is_superseded(&self, cmd_epoch: u64) -> bool {
+        self.cancel_epoch.load(Ordering::SeqCst) > cmd_epoch
+    }
+
+    fn current_sleep_epoch(&self) -> u64 {
+        self.sleep_epoch.load(Ordering::SeqCst)
+    }
+
+    fn current_cancel_epoch(&self) -> u64 {
+        self.cancel_epoch.load(Ordering::SeqCst)
+    }
+}
+
+struct QueuedCommand {
+    cmd_epoch: u64,
+    cmd: BtCommand,
+}
+
 struct BtWorker {
     backend: Box<dyn BluetoothBackend>,
-    cmd_rx: mpsc::Receiver<BtCommand>,
+    cmd_rx: mpsc::Receiver<QueuedCommand>,
     evt_tx: mpsc::Sender<BtEvent>,
-    worker_cancel: Arc<AtomicBool>,
+    ctrl: Arc<SharedControl>,
+    suspended: bool,
+    done_tx: Option<mpsc::Sender<()>>,
     scanning: bool,
     scan_started: Option<Instant>,
     last_devices: Vec<BtDeviceRow>,
@@ -26,23 +136,71 @@ struct BtWorker {
 }
 
 impl BtWorker {
-    fn prepare_suspend(&mut self) {
-        self.worker_cancel.store(false, Ordering::SeqCst);
-        self.reconnect.clear_timer();
+    fn prepare_suspend(
+        &mut self,
+        cmd_epoch: u64,
+        sleep_epoch: u64,
+        deadline: Instant,
+        ack_tx: mpsc::Sender<()>,
+    ) {
+        let current_sleep = self.ctrl.current_sleep_epoch();
+        if current_sleep != sleep_epoch {
+            eprintln!(
+                "[bt-suspend] Skipping stale PrepareSuspend (epoch={}, current={})",
+                sleep_epoch, current_sleep
+            );
+            return;
+        }
+        if self.suspended {
+            eprintln!("[bt-suspend] Already suspended; acknowledging immediately");
+            let _ = ack_tx.send(());
+            return;
+        }
+
+        self.suspended = true;
         self.scanning = false;
         self.scan_started = None;
-        self.backend.prepare_suspend();
+        self.reconnect.clear_timer();
+        self.reconnect.evdev_connected = false;
+
+        if self.ctrl.begin_cancellable_op(cmd_epoch)
+            && self.ctrl.current_sleep_epoch() == sleep_epoch
+        {
+            self.backend.prepare_suspend_until(deadline);
+        }
+        let _ = ack_tx.send(());
     }
 
-    fn on_wake(&mut self, evdev_connected: bool) {
-        self.worker_cancel.store(false, Ordering::SeqCst);
+    fn on_wake(&mut self, cmd_epoch: u64, sleep_epoch: u64, evdev_connected: bool) {
+        let current_sleep = self.ctrl.current_sleep_epoch();
+        if current_sleep != sleep_epoch {
+            eprintln!(
+                "[bt-wake] Skipping stale OnWake (epoch={}, current={})",
+                sleep_epoch, current_sleep
+            );
+            return;
+        }
+
+        self.suspended = false;
+        self.scanning = false;
+        self.scan_started = None;
         self.reconnect.evdev_connected = evdev_connected;
+
+        if !self.ctrl.begin_cancellable_op(cmd_epoch) {
+            return;
+        }
         let report = self.backend.on_wake_health_check();
+        if self.ctrl.is_superseded(cmd_epoch) || self.ctrl.current_sleep_epoch() != sleep_epoch {
+            return;
+        }
         eprintln!(
             "[bt-wake] health: powered={} any_connected={} agent_re_registered={} evdev={}",
             report.powered, report.any_connected, report.agent_re_registered, evdev_connected
         );
         let mut snap = self.backend.refresh_status();
+        if self.ctrl.is_superseded(cmd_epoch) || self.ctrl.current_sleep_epoch() != sleep_epoch {
+            return;
+        }
         snap.connecting_mac = None;
         self.publish(snap);
         if evdev_connected && report.powered {
@@ -90,9 +248,15 @@ impl BtWorker {
         let _ = self.evt_tx.send(BtEvent::StatusUpdated(snap));
     }
 
-    fn run_auto_reconnect(&mut self, mac: &str, fallback_name: Option<&str>) {
-        self.worker_cancel.store(false, Ordering::SeqCst);
+    fn run_auto_reconnect(&mut self, cmd_epoch: u64, mac: &str, fallback_name: Option<&str>) {
+        if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
+            return;
+        }
         let outcome = self.backend.auto_reconnect_device(mac, fallback_name);
+        if self.ctrl.is_superseded(cmd_epoch) {
+            self.reconnect.clear_timer();
+            return;
+        }
         match outcome {
             AutoReconnectOutcome::Connected {
                 mac: resolved_mac,
@@ -152,17 +316,24 @@ impl BtWorker {
                 }
             }
         }
-        self.worker_cancel.store(false, Ordering::SeqCst);
-        let mut snap = self.backend.refresh_status();
-        snap.connecting_mac = None;
-        self.publish(snap);
+        if !self.ctrl.is_superseded(cmd_epoch) {
+            let mut snap = self.backend.refresh_status();
+            snap.connecting_mac = None;
+            self.publish(snap);
+        }
     }
 
     fn run(mut self) {
         loop {
+            // While suspended, block solely on incoming commands (never poll scan or wake retries).
             // While discovery is active, poll newly discovered devices periodically.
             // Otherwise, wake up only for commands or the next scheduled reconnect backoff.
-            let cmd = if self.scanning {
+            let queued = if self.suspended {
+                match self.cmd_rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => break,
+                }
+            } else if self.scanning {
                 match self.cmd_rx.recv_timeout(SCAN_POLL_INTERVAL) {
                     Ok(cmd) => cmd,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -195,11 +366,12 @@ impl BtWorker {
                         if !self.reconnect.evdev_connected {
                             if let Some(mac) = self.reconnect.want_mac.clone() {
                                 let fallback = self.reconnect.want_name.clone();
+                                let cmd_epoch = self.ctrl.current_cancel_epoch();
                                 eprintln!(
                                     "[bt-retry] Executing host reconnect for {} (step={})",
                                     mac, self.reconnect.retry_step
                                 );
-                                self.run_auto_reconnect(&mac, fallback.as_deref());
+                                self.run_auto_reconnect(cmd_epoch, &mac, fallback.as_deref());
                             }
                         }
                         continue;
@@ -213,15 +385,26 @@ impl BtWorker {
                 }
             };
 
-            match cmd {
+            let cmd_epoch = queued.cmd_epoch;
+            match queued.cmd {
                 BtCommand::Shutdown => break,
                 BtCommand::Refresh => {
+                    if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
+                    }
                     let snap = self.backend.refresh_status();
-                    self.publish(snap);
+                    if !self.ctrl.is_superseded(cmd_epoch) {
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::SetPowered(on) => {
                     if !on {
                         self.reconnect.clear_target();
+                    } else if self.suspended {
+                        continue;
+                    }
+                    if !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
                     }
                     let _ = self.evt_tx.send(BtEvent::Notice(if on {
                         "Bluetooth を起動中...".to_string()
@@ -229,15 +412,21 @@ impl BtWorker {
                         "Bluetooth を停止中...".to_string()
                     }));
                     if let Err(e) = self.backend.set_powered(on) {
-                        let _ = self
-                            .evt_tx
-                            .send(BtEvent::Notice(format!("BT エラー: {}", e)));
+                        if !self.ctrl.is_superseded(cmd_epoch) {
+                            let _ = self
+                                .evt_tx
+                                .send(BtEvent::Notice(format!("BT エラー: {}", e)));
+                        }
                     }
-                    self.worker_cancel.store(false, Ordering::SeqCst);
-                    let snap = self.backend.refresh_status();
-                    self.publish(snap);
+                    if !self.suspended && !self.ctrl.is_superseded(cmd_epoch) {
+                        let snap = self.backend.refresh_status();
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::ToggleScan => {
+                    if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
+                    }
                     let target = !self.scanning;
                     if target {
                         self.scan_started = Some(Instant::now());
@@ -246,21 +435,30 @@ impl BtWorker {
                         self.scan_started = None;
                     }
                     if let Err(e) = self.backend.set_scanning(target) {
-                        let _ = self
-                            .evt_tx
-                            .send(BtEvent::Notice(format!("スキャン失敗: {}", e)));
+                        if !self.ctrl.is_superseded(cmd_epoch) {
+                            let _ = self
+                                .evt_tx
+                                .send(BtEvent::Notice(format!("スキャン失敗: {}", e)));
+                        }
                     }
-                    let snap = self.backend.refresh_status();
-                    self.publish(snap);
+                    if !self.ctrl.is_superseded(cmd_epoch) {
+                        let snap = self.backend.refresh_status();
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::Connect(mac) => {
-                    self.worker_cancel.store(false, Ordering::SeqCst);
+                    if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
+                    }
                     self.reconnect.clear_timer();
                     let _ = self
                         .evt_tx
                         .send(BtEvent::Notice(format!("接続中 ({})...", mac)));
                     // Show the connecting state in the menu immediately so tapping again can cancel.
                     let mut pre = self.backend.refresh_status();
+                    if self.ctrl.is_superseded(cmd_epoch) {
+                        continue;
+                    }
                     pre.status_text = format!("ペアリング/接続中 ({})...", mac);
                     pre.connecting_mac = Some(mac.clone());
                     let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
@@ -279,38 +477,51 @@ impl BtWorker {
                                 name: name.clone(),
                                 paired: outcome.paired,
                             });
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice(format!("接続完了: {}", name)));
+                            if !self.ctrl.is_superseded(cmd_epoch) {
+                                let _ = self
+                                    .evt_tx
+                                    .send(BtEvent::Notice(format!("接続完了: {}", name)));
+                            }
                         }
                         Err(e) => {
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice(format!("接続失敗: {}", e)));
+                            if !self.ctrl.is_superseded(cmd_epoch) {
+                                let _ = self
+                                    .evt_tx
+                                    .send(BtEvent::Notice(format!("接続失敗: {}", e)));
+                            }
                         }
                     }
-                    self.worker_cancel.store(false, Ordering::SeqCst);
-                    let mut snap = self.backend.refresh_status();
-                    snap.connecting_mac = None;
-                    self.publish(snap);
+                    if !self.ctrl.is_superseded(cmd_epoch) {
+                        let mut snap = self.backend.refresh_status();
+                        snap.connecting_mac = None;
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::CancelOp => {
-                    self.worker_cancel.store(false, Ordering::SeqCst);
                     self.reconnect.clear_target();
+                    if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
+                    }
                     let _ = self
                         .evt_tx
                         .send(BtEvent::Notice("接続を中止しました".to_string()));
                     let mut snap = self.backend.refresh_status();
-                    snap.connecting_mac = None;
-                    self.publish(snap);
+                    if !self.ctrl.is_superseded(cmd_epoch) {
+                        snap.connecting_mac = None;
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::Disconnect(mac) => {
-                    self.worker_cancel.store(false, Ordering::SeqCst);
                     // User explicitly disconnected: stop runtime auto-reconnect so we don't fight them.
                     self.reconnect.clear_target();
+                    if !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
+                    }
                     let _ = self.backend.disconnect_device(&mac);
-                    let snap = self.backend.refresh_status();
-                    self.publish(snap);
+                    if !self.suspended && !self.ctrl.is_superseded(cmd_epoch) {
+                        let snap = self.backend.refresh_status();
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::Remove(mac) => {
                     if self
@@ -322,23 +533,32 @@ impl BtWorker {
                     {
                         self.reconnect.clear_target();
                     }
+                    if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                        continue;
+                    }
                     let _ = self
                         .evt_tx
                         .send(BtEvent::Notice(format!("ペア解除中 ({})...", mac)));
                     match self.backend.remove_device(&mac) {
                         Ok(()) => {
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice("ペア解除しました".to_string()));
+                            if !self.ctrl.is_superseded(cmd_epoch) {
+                                let _ = self
+                                    .evt_tx
+                                    .send(BtEvent::Notice("ペア解除しました".to_string()));
+                            }
                         }
                         Err(e) => {
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice(format!("解除失敗: {}", e)));
+                            if !self.ctrl.is_superseded(cmd_epoch) {
+                                let _ = self
+                                    .evt_tx
+                                    .send(BtEvent::Notice(format!("解除失敗: {}", e)));
+                            }
                         }
                     }
-                    let snap = self.backend.refresh_status();
-                    self.publish(snap);
+                    if !self.ctrl.is_superseded(cmd_epoch) {
+                        let snap = self.backend.refresh_status();
+                        self.publish(snap);
+                    }
                 }
                 BtCommand::SetReconnectTarget {
                     mac,
@@ -356,8 +576,8 @@ impl BtWorker {
                 BtCommand::NotifyEvdevState { connected } => {
                     let was_connected = self.reconnect.evdev_connected;
                     self.reconnect.evdev_connected = connected;
-                    if connected {
-                        if self.reconnect.next_retry_at.is_some() {
+                    if connected || self.suspended || self.ctrl.is_superseded(cmd_epoch) {
+                        if connected && self.reconnect.next_retry_at.is_some() {
                             eprintln!(
                                 "[bt-retry] Evdev keyboard became active; cancelling pending host retry"
                             );
@@ -377,20 +597,34 @@ impl BtWorker {
                     }
                 }
                 BtCommand::AutoReconnect { mac, fallback_name } => {
+                    if self.suspended {
+                        continue;
+                    }
                     self.reconnect.want_mac = Some(mac.clone());
                     self.reconnect.want_name = fallback_name.clone();
                     self.reconnect.begin_schedule(RetrySchedule::Wake);
-                    self.run_auto_reconnect(&mac, fallback_name.as_deref());
+                    self.run_auto_reconnect(cmd_epoch, &mac, fallback_name.as_deref());
                 }
-                BtCommand::PrepareSuspend(ack_tx) => {
+                BtCommand::PrepareSuspend {
+                    sleep_epoch,
+                    deadline,
+                    ack_tx,
+                } => {
                     // Keep want_mac across suspend, only pause timers & stop discovery.
-                    self.prepare_suspend();
-                    let _ = ack_tx.send(());
+                    self.prepare_suspend(cmd_epoch, sleep_epoch, deadline, ack_tx);
                 }
-                BtCommand::OnWake { evdev_connected } => {
-                    self.on_wake(evdev_connected);
+                BtCommand::OnWake {
+                    sleep_epoch,
+                    evdev_connected,
+                } => {
+                    self.on_wake(cmd_epoch, sleep_epoch, evdev_connected);
                 }
             }
+        }
+
+        drop(self.backend);
+        if let Some(tx) = self.done_tx.take() {
+            let _ = tx.send(());
         }
     }
 }
@@ -398,31 +632,35 @@ impl BtWorker {
 /// Non-blocking background worker owning the `BluetoothBackend` so slow D-Bus calls (1-3s)
 /// never stall keyboard typing or E-Ink touch responsiveness.
 pub struct BluetoothService {
-    cmd_tx: mpsc::Sender<BtCommand>,
+    cmd_tx: mpsc::Sender<QueuedCommand>,
     evt_rx: mpsc::Receiver<BtEvent>,
     prompt_rx: mpsc::Receiver<Option<PairingPrompt>>,
     pairing_sink: PairingSink,
-    op_cancel: Arc<AtomicBool>,
+    ctrl: Arc<SharedControl>,
+    last_suspend_acked: bool,
+    worker_done_rx: mpsc::Receiver<()>,
     pairing_prompt: Option<PairingPrompt>,
     latest: BtStatusSnapshot,
 }
 
 impl BluetoothService {
     pub fn spawn(mut backend: Box<dyn BluetoothBackend>) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel::<BtCommand>();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<QueuedCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BtEvent>();
         let (prompt_tx, prompt_rx) = mpsc::channel::<Option<PairingPrompt>>();
-        let op_cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = Arc::clone(&op_cancel);
+        let (done_tx, worker_done_rx) = mpsc::channel::<()>();
+        let ctrl = Arc::new(SharedControl::new());
         let pairing_sink = PairingSink::new(prompt_tx);
         backend.attach_pairing_sink(pairing_sink.clone());
-        backend.attach_cancel_flag(Arc::clone(&op_cancel));
+        backend.attach_cancel_flag(Arc::clone(&ctrl.backend_cancel));
 
         let worker = BtWorker {
             backend,
             cmd_rx,
             evt_tx,
-            worker_cancel,
+            ctrl: Arc::clone(&ctrl),
+            suspended: false,
+            done_tx: Some(done_tx),
             scanning: false,
             scan_started: None,
             last_devices: Vec::new(),
@@ -435,7 +673,9 @@ impl BluetoothService {
             evt_rx,
             prompt_rx,
             pairing_sink,
-            op_cancel,
+            ctrl,
+            last_suspend_acked: true,
+            worker_done_rx,
             pairing_prompt: None,
             latest: BtStatusSnapshot::default(),
         }
@@ -447,31 +687,96 @@ impl BluetoothService {
     }
 
     pub fn send(&self, cmd: BtCommand) {
-        if matches!(
+        let cancels = matches!(
             cmd,
             BtCommand::CancelOp
                 | BtCommand::Disconnect(_)
                 | BtCommand::SetPowered(false)
-                | BtCommand::PrepareSuspend(_)
+                | BtCommand::PrepareSuspend { .. }
                 | BtCommand::Shutdown
-        ) {
-            self.op_cancel.store(true, Ordering::SeqCst);
-        }
-        let _ = self.cmd_tx.send(cmd);
+        );
+        let _ = self.ctrl.enqueue(&self.cmd_tx, cmd, cancels);
     }
 
     /// Synchronously asks the BT worker to stop discovery / cancel in-flight D-Bus ops
     /// before entering kernel suspend-to-RAM, bounded by `timeout`.
-    pub fn prepare_suspend(&self, timeout: Duration) -> bool {
+    pub fn prepare_suspend(&mut self, timeout: Duration) -> SuspendAck {
+        if let Some(prompt) = self.pairing_prompt.take() {
+            self.pairing_sink
+                .dispatch_ui_action(PairingUiAction::Cancel {
+                    prompt_id: prompt.id,
+                });
+        }
+        self.pairing_sink.mark_inactive();
+        self.latest.pairing_prompt = None;
+        self.latest.scanning = false;
+        self.latest.connecting_mac = None;
+
+        let deadline = Instant::now() + timeout;
         let (ack_tx, ack_rx) = mpsc::channel();
-        self.send(BtCommand::PrepareSuspend(ack_tx));
-        let acked = ack_rx.recv_timeout(timeout).is_ok();
+        let ack = match self
+            .ctrl
+            .enqueue_prepare_suspend(&self.cmd_tx, deadline, ack_tx)
+        {
+            Err(()) => SuspendAck::WorkerStopped,
+            Ok(_) => match ack_rx.recv_timeout(timeout) {
+                Ok(()) => SuspendAck::Acked,
+                Err(mpsc::RecvTimeoutError::Timeout) => SuspendAck::TimedOut,
+                Err(mpsc::RecvTimeoutError::Disconnected) => SuspendAck::WorkerStopped,
+            },
+        };
+        self.last_suspend_acked = ack == SuspendAck::Acked;
         eprintln!(
-            "[bt-suspend] prepare_suspend acked={} (timeout={}ms)",
-            acked,
+            "[bt-suspend] prepare_suspend result={:?} (timeout={}ms)",
+            ack,
             timeout.as_millis()
         );
-        acked
+        ack
+    }
+
+    /// Transitions the Bluetooth service and worker out of suspend, invalidating any stale
+    /// pre-wake `PrepareSuspend` commands and draining pre-sleep UI notices/prompts.
+    pub fn notify_wake(&mut self, evdev_connected: bool) {
+        let cancel_late_suspend = !self.last_suspend_acked;
+        self.last_suspend_acked = true;
+
+        self.pairing_prompt = None;
+        self.pairing_sink.mark_inactive();
+        self.latest.pairing_prompt = None;
+        self.latest.scanning = false;
+        self.latest.connecting_mac = None;
+
+        while self.prompt_rx.try_recv().is_ok() {}
+        while let Ok(ev) = self.evt_rx.try_recv() {
+            if let BtEvent::StatusUpdated(mut snap) = ev {
+                snap.was_activated |= self.latest.was_activated;
+                snap.scanning = false;
+                snap.connecting_mac = None;
+                snap.pairing_prompt = None;
+                self.latest = snap;
+            }
+        }
+
+        let sleep_epoch =
+            self.ctrl
+                .enqueue_wake(&self.cmd_tx, evdev_connected, cancel_late_suspend);
+        eprintln!(
+            "[bt-wake] Scheduled OnWake (sleep_epoch={}, evdev={}, cancel_late_suspend={})",
+            sleep_epoch, evdev_connected, cancel_late_suspend
+        );
+    }
+
+    /// Gracefully prepares Bluetooth for sleep (idempotent if already suspended) and waits
+    /// briefly for the worker thread to drop `PairingAgent` before process exit.
+    pub fn shutdown(&mut self, suspend_timeout: Duration) -> SuspendAck {
+        let ack = self.prepare_suspend(suspend_timeout);
+        self.send(BtCommand::Shutdown);
+        let exited = self
+            .worker_done_rx
+            .recv_timeout(WORKER_SHUTDOWN_WAIT)
+            .is_ok();
+        eprintln!("[bt-shutdown] suspend={:?} worker_exited={}", ack, exited);
+        ack
     }
 
     pub fn active_pairing_prompt(&self) -> Option<&PairingPrompt> {
@@ -613,17 +918,36 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
+    struct Gate {
+        entered_tx: Option<mpsc::Sender<()>>,
+        release_rx: Option<mpsc::Receiver<()>>,
+    }
+
     struct FakeBackend {
         powered: bool,
         scanning: bool,
         reconnect_calls: Arc<AtomicUsize>,
         wake_calls: Arc<AtomicUsize>,
         suspend_calls: Arc<AtomicUsize>,
+        refresh_calls: Arc<AtomicUsize>,
+        connect_calls: Arc<AtomicUsize>,
         next_outcome: Arc<Mutex<AutoReconnectOutcome>>,
         connect_mac: Option<String>,
+        connect_error: Option<String>,
         reconnect_mac: Arc<Mutex<Option<String>>>,
         devices: Vec<BtDeviceRow>,
         cancel_flag: Option<Arc<AtomicBool>>,
+        refresh_gate: Option<Gate>,
+        connect_gate: Option<Gate>,
+        dropped: Option<Arc<AtomicBool>>,
+    }
+
+    impl Drop for FakeBackend {
+        fn drop(&mut self) {
+            if let Some(ref dropped) = self.dropped {
+                dropped.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     impl FakeBackend {
@@ -639,11 +963,17 @@ mod tests {
                 reconnect_calls: Arc::clone(&reconnect_calls),
                 wake_calls: Arc::clone(&wake_calls),
                 suspend_calls: Arc::clone(&suspend_calls),
+                refresh_calls: Arc::new(AtomicUsize::new(0)),
+                connect_calls: Arc::new(AtomicUsize::new(0)),
                 next_outcome: Arc::new(Mutex::new(outcome)),
                 connect_mac: None,
+                connect_error: None,
                 reconnect_mac: Arc::new(Mutex::new(None)),
                 devices: Vec::new(),
                 cancel_flag: None,
+                refresh_gate: None,
+                connect_gate: None,
+                dropped: None,
             };
             (backend, reconnect_calls, wake_calls, suspend_calls)
         }
@@ -658,7 +988,9 @@ mod tests {
                 backend: Box::new(backend),
                 cmd_rx,
                 evt_tx,
-                worker_cancel: Arc::new(AtomicBool::new(false)),
+                ctrl: Arc::new(SharedControl::new()),
+                suspended: false,
+                done_tx: None,
                 scanning: false,
                 scan_started: None,
                 last_devices: Vec::new(),
@@ -673,6 +1005,15 @@ mod tests {
             self.cancel_flag = Some(cancel);
         }
         fn refresh_status(&mut self) -> BtStatusSnapshot {
+            self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(mut gate) = self.refresh_gate.take() {
+                if let Some(tx) = gate.entered_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = gate.release_rx.take() {
+                    let _ = rx.recv();
+                }
+            }
             BtStatusSnapshot {
                 powered: self.powered,
                 scanning: self.scanning,
@@ -689,6 +1030,18 @@ mod tests {
             Ok(())
         }
         fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+            self.connect_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(mut gate) = self.connect_gate.take() {
+                if let Some(tx) = gate.entered_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = gate.release_rx.take() {
+                    let _ = rx.recv();
+                }
+            }
+            if let Some(ref err) = self.connect_error {
+                return Err(err.clone());
+            }
             let mac = self.connect_mac.clone().unwrap_or_else(|| mac.to_string());
             Ok(ConnectOutcome {
                 mac: mac.clone(),
@@ -747,9 +1100,7 @@ mod tests {
 
         assert_eq!(connected_mac.as_deref(), Some("11:22:33:44:55:66"));
 
-        svc.send(BtCommand::OnWake {
-            evdev_connected: false,
-        });
+        svc.notify_wake(false);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && reconnect_mac.lock().unwrap().is_none() {
             let _ = svc.poll_events();
@@ -759,7 +1110,7 @@ mod tests {
             reconnect_mac.lock().unwrap().as_deref(),
             Some("11:22:33:44:55:66")
         );
-        svc.send(BtCommand::Shutdown);
+        svc.shutdown(Duration::from_secs(2));
     }
 
     #[test]
@@ -789,7 +1140,7 @@ mod tests {
         }
         assert!(got_bond_invalid);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        svc.send(BtCommand::Shutdown);
+        svc.shutdown(Duration::from_secs(2));
     }
 
     #[test]
@@ -800,19 +1151,19 @@ mod tests {
         worker.reconnect.want_mac = Some("AA:BB:CC:DD:EE:FF".into());
         worker.reconnect.begin_schedule(RetrySchedule::Wake);
 
-        worker.run_auto_reconnect("AA:BB:CC:DD:EE:FF", None);
+        worker.run_auto_reconnect(0, "AA:BB:CC:DD:EE:FF", None);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(worker.reconnect.retry_step, 1);
         assert!(worker.reconnect.next_retry_at.is_some());
 
         worker.reconnect.next_retry_at = None;
-        worker.run_auto_reconnect("AA:BB:CC:DD:EE:FF", None);
+        worker.run_auto_reconnect(0, "AA:BB:CC:DD:EE:FF", None);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(worker.reconnect.retry_step, 2);
         assert!(worker.reconnect.next_retry_at.is_some());
 
         worker.reconnect.next_retry_at = None;
-        worker.run_auto_reconnect("AA:BB:CC:DD:EE:FF", None);
+        worker.run_auto_reconnect(0, "AA:BB:CC:DD:EE:FF", None);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert!(worker.reconnect.next_retry_at.is_none());
         assert_eq!(
@@ -826,14 +1177,23 @@ mod tests {
         let (mut worker, _) = test_worker(AutoReconnectOutcome::NotReady("offline".into()));
         worker.reconnect.want_mac = Some("AA:BB:CC:DD:EE:FF".into());
 
-        worker.prepare_suspend();
+        let (ack_tx, _ack_rx) = mpsc::channel();
+        let sleep_epoch = worker.ctrl.sleep_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let cmd_epoch = worker.ctrl.current_cancel_epoch();
+        worker.prepare_suspend(
+            cmd_epoch,
+            sleep_epoch,
+            Instant::now() + Duration::from_secs(2),
+            ack_tx,
+        );
         assert_eq!(
             worker.reconnect.want_mac.as_deref(),
             Some("AA:BB:CC:DD:EE:FF")
         );
         assert!(worker.reconnect.next_retry_at.is_none());
 
-        worker.on_wake(false);
+        let wake_epoch = worker.ctrl.sleep_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        worker.on_wake(cmd_epoch, wake_epoch, false);
         let scheduled_at = Instant::now();
         let delay = worker
             .reconnect
@@ -849,19 +1209,20 @@ mod tests {
     fn prepare_suspend_acknowledges_and_on_wake_runs_health_check() {
         let (backend, _, wake_calls, suspend_calls) =
             FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
-        let svc = BluetoothService::spawn(Box::new(backend));
-        assert!(svc.prepare_suspend(Duration::from_secs(2)));
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
         assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
 
-        svc.send(BtCommand::OnWake {
-            evdev_connected: true,
-        });
+        svc.notify_wake(true);
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && wake_calls.load(Ordering::SeqCst) == 0 {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
-        svc.send(BtCommand::Shutdown);
+        svc.shutdown(Duration::from_secs(2));
     }
 
     #[test]
@@ -921,7 +1282,7 @@ mod tests {
         assert!(svc.cancel_pairing_prompt(prompt_id));
         assert!(svc.active_pairing_prompt().is_none());
         assert!(!sink.is_active());
-        assert!(svc.op_cancel.load(Ordering::SeqCst));
+        assert!(svc.ctrl.current_cancel_epoch() > 0);
         assert_eq!(
             actions.lock().unwrap().as_slice(),
             &[
@@ -962,6 +1323,315 @@ mod tests {
         assert!(saw_cleared);
         assert!(saw_connected);
         assert!(svc.active_pairing_prompt().is_none());
-        svc.send(BtCommand::Shutdown);
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn prepare_suspend_ack_timeout_drops_stale_suspend_after_wake() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (mut backend, _, wake_calls, suspend_calls) =
+            FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        backend.refresh_gate = Some(Gate {
+            entered_tx: Some(entered_tx),
+            release_rx: Some(release_rx),
+        });
+
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        svc.send(BtCommand::Refresh);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered refresh");
+
+        let ack = svc.prepare_suspend(Duration::from_millis(40));
+        assert_eq!(ack, SuspendAck::TimedOut);
+
+        svc.notify_wake(true);
+        release_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && wake_calls.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            suspend_calls.load(Ordering::SeqCst),
+            0,
+            "stale PrepareSuspend from before wake must be skipped"
+        );
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
+        // Part A: queued Connect behind a busy Refresh is cancelled when PrepareSuspend runs.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (mut backend, _, _, suspend_calls) =
+            FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        let connect_calls = Arc::clone(&backend.connect_calls);
+        backend.refresh_gate = Some(Gate {
+            entered_tx: Some(entered_tx),
+            release_rx: Some(release_rx),
+        });
+
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        let ctrl = Arc::clone(&svc.ctrl);
+        svc.send(BtCommand::Refresh);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered refresh");
+
+        svc.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
+        let unblocker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && ctrl.current_sleep_epoch() == 0 {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let _ = release_tx.send(());
+        });
+
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        unblocker.join().unwrap();
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+        let events = svc.poll_events();
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, BtEvent::Notice(msg) if msg.contains("接続"))),
+            "unexpected queued connect notice: {:?}",
+            events
+        );
+        svc.shutdown(Duration::from_secs(2));
+
+        // Part B: an in-flight failing Connect interrupted by PrepareSuspend emits no error notice.
+        let (c_entered_tx, c_entered_rx) = mpsc::channel();
+        let (c_release_tx, c_release_rx) = mpsc::channel();
+        let (mut backend2, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        backend2.connect_error = Some("simulated timeout".into());
+        backend2.connect_gate = Some(Gate {
+            entered_tx: Some(c_entered_tx),
+            release_rx: Some(c_release_rx),
+        });
+
+        let mut svc2 = BluetoothService::spawn(Box::new(backend2));
+        let ctrl2 = Arc::clone(&svc2.ctrl);
+        svc2.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
+        c_entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered connect");
+
+        let unblocker2 = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && ctrl2.current_sleep_epoch() == 0 {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let _ = c_release_tx.send(());
+        });
+
+        assert_eq!(
+            svc2.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        unblocker2.join().unwrap();
+        let events2 = svc2.poll_events();
+        assert!(
+            !events2
+                .iter()
+                .any(|ev| matches!(ev, BtEvent::Notice(msg) if msg.contains("接続失敗"))),
+            "unexpected stale failure notice after prepare_suspend: {:?}",
+            events2
+        );
+        svc2.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancel_op_supersedes_queued_connect_even_while_worker_busy() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        let refresh_calls = Arc::clone(&backend.refresh_calls);
+        let connect_calls = Arc::clone(&backend.connect_calls);
+        backend.refresh_gate = Some(Gate {
+            entered_tx: Some(entered_tx),
+            release_rx: Some(release_rx),
+        });
+
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        svc.send(BtCommand::Refresh);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered refresh");
+
+        svc.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
+        svc.send(BtCommand::CancelOp);
+        svc.send(BtCommand::Refresh);
+        release_tx.send(()).unwrap();
+
+        // Refresh #1 (1) + skipped Connect (0) + CancelOp status refresh (2) + Refresh #2 (3).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && refresh_calls.load(Ordering::SeqCst) < 3 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 0);
+        let events = svc.poll_events();
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, BtEvent::Notice(msg) if msg == "接続を中止しました")),
+            "expected CancelOp notice: {:?}",
+            events
+        );
+        assert!(
+            !events.iter().any(|ev| match ev {
+                BtEvent::DeviceConnected { .. } => true,
+                BtEvent::Notice(msg) => {
+                    msg.contains("接続中") || msg.contains("接続失敗") || msg.contains("接続完了")
+                }
+                _ => false,
+            }),
+            "queued connect after CancelOp must not run: {:?}",
+            events
+        );
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn suspended_worker_ignores_stray_evdev_disconnect_until_wake() {
+        let (backend, reconnect_calls, wake_calls, suspend_calls) =
+            FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        let refresh_calls = Arc::clone(&backend.refresh_calls);
+
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        svc.send(BtCommand::SetReconnectTarget {
+            mac: Some("AA:BB:CC:DD:EE:FF".into()),
+            name: Some("KB".into()),
+            prefer_live_adoption: false,
+        });
+        svc.send(BtCommand::NotifyEvdevState { connected: true });
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+
+        // Stray commands arriving while suspended must not call backend or schedule work.
+        svc.send(BtCommand::NotifyEvdevState { connected: true });
+        svc.send(BtCommand::NotifyEvdevState { connected: false });
+        svc.send(BtCommand::Refresh);
+        svc.send(BtCommand::AutoReconnect {
+            mac: "AA:BB:CC:DD:EE:FF".into(),
+            fallback_name: None,
+        });
+
+        // Second prepare_suspend serializes through cmd_rx behind the stray commands.
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reconnect_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 0);
+
+        svc.notify_wake(false);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && wake_calls.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert!(refresh_calls.load(Ordering::SeqCst) >= 1);
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn prepare_suspend_is_idempotent_and_cancels_pairing_prompt_without_losing_target() {
+        let (backend, _, wake_calls, suspend_calls) =
+            FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        let reconnect_mac = Arc::clone(&backend.reconnect_mac);
+
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
+        let actions_cb = Arc::clone(&actions);
+        let sink = svc.pairing_sink();
+        sink.set_responder(Arc::new(move |action| {
+            actions_cb.lock().unwrap().push(action);
+        }));
+
+        svc.send(BtCommand::SetReconnectTarget {
+            mac: Some("AA:BB:CC:DD:EE:FF".into()),
+            name: Some("KB".into()),
+            prefer_live_adoption: false,
+        });
+
+        let prompt_id = sink.next_prompt_id();
+        sink.show(PairingPrompt {
+            id: prompt_id,
+            kind: PairingPromptKind::EnterOnKeyboard,
+            device_mac: "5A:4A:5D:5D:A6:D8".into(),
+            device_name: "KB".into(),
+            code: Some("123456".into()),
+            entered: None,
+            summary: "pin".into(),
+            confirmed_by_user: false,
+        });
+        let _ = svc.poll_events();
+        assert!(svc.active_pairing_prompt().is_some());
+        assert!(sink.is_active());
+
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        assert!(svc.active_pairing_prompt().is_none());
+        assert!(!sink.is_active());
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[PairingUiAction::Cancel { prompt_id }]
+        );
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+
+        // Idempotent second call must not re-run backend.prepare_suspend_until.
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+
+        // Reconnect target want_mac was preserved across sleep+prompt cancel and triggers after wake.
+        svc.notify_wake(false);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && reconnect_mac.lock().unwrap().is_none() {
+            let _ = svc.poll_events();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            reconnect_mac.lock().unwrap().as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn shutdown_waits_for_worker_exit() {
+        let (mut backend, _, _, suspend_calls) =
+            FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        let dropped = Arc::new(AtomicBool::new(false));
+        backend.dropped = Some(Arc::clone(&dropped));
+
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        let ack = svc.shutdown(Duration::from_secs(2));
+        assert_eq!(ack, SuspendAck::Acked);
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "shutdown must wait until worker drops backend (and PairingAgent)"
+        );
     }
 }

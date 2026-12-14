@@ -9,6 +9,7 @@ pub use service::BluetoothService;
 use crate::ui::BtDeviceRow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingPromptKind {
@@ -215,6 +216,10 @@ pub trait BluetoothBackend: Send {
     fn prepare_suspend(&mut self) {
         let _ = self.set_scanning(false);
     }
+    /// Bounded variant of `prepare_suspend` that stops starting new slow I/O once `deadline` expires.
+    fn prepare_suspend_until(&mut self, _deadline: Instant) {
+        self.prepare_suspend();
+    }
     /// Called on wake to verify stack health and force re-registration of the pairing agent.
     fn on_wake_health_check(&mut self) -> WakeHealthReport {
         let snap = self.refresh_status();
@@ -228,6 +233,13 @@ pub trait BluetoothBackend: Send {
     fn attach_pairing_sink(&mut self, _sink: PairingSink) {}
     /// Receives the shared cancellation flag checked during slow Pair/Connect calls.
     fn attach_cancel_flag(&mut self, _cancel: Arc<AtomicBool>) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspendAck {
+    Acked,
+    TimedOut,
+    WorkerStopped,
 }
 
 #[derive(Debug, Clone)]
@@ -251,8 +263,13 @@ pub enum BtCommand {
         mac: String,
         fallback_name: Option<String>,
     },
-    PrepareSuspend(mpsc::Sender<()>),
+    PrepareSuspend {
+        sleep_epoch: u64,
+        deadline: Instant,
+        ack_tx: mpsc::Sender<()>,
+    },
     OnWake {
+        sleep_epoch: u64,
         evdev_connected: bool,
     },
     Shutdown,

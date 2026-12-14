@@ -15,13 +15,13 @@ use crate::bluetooth::{
     WakeHealthReport,
 };
 use crate::ui::BtDeviceRow;
-use dbus_cli::{dbus_call_timeout, is_mtk_bus_running, ADAPTER_PATH};
+use dbus_cli::{dbus_call_cancellable, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bounded timeouts so a stalled Pair/Connect never freezes the BT worker forever, while still
 /// giving physical keyboard users 60 seconds to read and type a 6-digit PIN on E-Ink.
@@ -39,6 +39,20 @@ pub(super) const COLD_BOOT_POLL_STEP: Duration = Duration::from_secs(1);
 
 pub(super) fn device_path(mac: &str) -> String {
     format!("{}/dev_{}", ADAPTER_PATH, mac.replace(':', "_"))
+}
+
+pub(super) fn remaining_budget_ms(deadline: Option<Instant>, max_timeout_ms: u32) -> Option<u32> {
+    let Some(deadline) = deadline else {
+        return Some(max_timeout_ms);
+    };
+    let rem_ms = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis();
+    if rem_ms < 100 {
+        None
+    } else {
+        Some(rem_ms.min(u128::from(max_timeout_ms)) as u32)
+    }
 }
 
 /// MediaTek Kobo Bluetooth backend (`com.kobo.mtk.bluedroid` D-Bus wrapper)
@@ -94,6 +108,29 @@ impl MtkBluedroidBackend {
             .unwrap_or(false)
     }
 
+    pub(super) fn dbus_call_bounded(
+        &self,
+        object_path: &str,
+        method: &str,
+        extra_args: &[&str],
+        max_timeout_ms: u32,
+        deadline: Option<Instant>,
+    ) -> Result<String, String> {
+        if self.is_cancelled() {
+            return Err("キャンセルされました".to_string());
+        }
+        let Some(timeout_ms) = remaining_budget_ms(deadline, max_timeout_ms) else {
+            return Err("タイムアウト".to_string());
+        };
+        dbus_call_cancellable(
+            object_path,
+            method,
+            extra_args,
+            timeout_ms,
+            self.cancel.as_deref(),
+        )
+    }
+
     pub(super) fn has_active_pairing_prompt(&self) -> bool {
         self.sink.as_ref().map(|s| s.is_active()).unwrap_or(false)
     }
@@ -146,19 +183,39 @@ impl BluetoothBackend for MtkBluedroidBackend {
     }
 
     fn prepare_suspend(&mut self) {
-        self.settle_discovery();
-        if !is_wmt_ready() || !is_mtk_bus_running() || !self.query_powered() {
+        self.prepare_suspend_until(Instant::now() + Duration::from_secs(6));
+    }
+
+    fn prepare_suspend_until(&mut self, deadline: Instant) {
+        self.clear_pairing_prompt();
+        self.settle_discovery_until(Some(deadline));
+        if self.is_cancelled() || remaining_budget_ms(Some(deadline), 1_000).is_none() {
+            return;
+        }
+        if !is_wmt_ready()
+            || !self.is_mtk_bus_running_until(Some(deadline))
+            || !self.query_powered_until(Some(deadline))
+        {
             return;
         }
 
         self.powered = true;
         for device in self
-            .query_devices()
+            .query_devices_until(Some(deadline))
             .into_iter()
             .filter(|device| device.connected)
         {
+            if self.is_cancelled() || remaining_budget_ms(Some(deadline), 1_500).is_none() {
+                return;
+            }
             let path = device_path(&device.mac);
-            match dbus_call_timeout(&path, "org.bluez.Device1.Disconnect", &[], Some(2_000)) {
+            match self.dbus_call_bounded(
+                &path,
+                "org.bluez.Device1.Disconnect",
+                &[],
+                1_500,
+                Some(deadline),
+            ) {
                 Ok(_) => eprintln!(
                     "[bt-suspend] Disconnected {} ({}) before suspend",
                     device.name, device.mac
@@ -170,23 +227,31 @@ impl BluetoothBackend for MtkBluedroidBackend {
             }
         }
 
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_millis(1_500) {
+        let evdev_deadline = deadline.min(Instant::now() + Duration::from_millis(1_500));
+        while Instant::now() < evdev_deadline && !self.is_cancelled() {
             if !crate::bluetooth::evdev_probe::has_evdev_keyboard() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            let step = evdev_deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(100));
+            if step.is_zero() {
+                break;
+            }
+            std::thread::sleep(step);
         }
-        if crate::bluetooth::evdev_probe::has_evdev_keyboard() {
+        if !self.is_cancelled() && crate::bluetooth::evdev_probe::has_evdev_keyboard() {
             eprintln!("[bt-suspend] Timed out waiting for evdev keyboard removal");
         }
 
-        if std::env::var("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
-            .ok()
-            .as_deref()
-            == Some("1")
+        if !self.is_cancelled()
+            && remaining_budget_ms(Some(deadline), 1_000).is_some()
+            && std::env::var("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
+                .ok()
+                .as_deref()
+                == Some("1")
         {
-            if let Err(e) = self.set_powered_inner(false) {
+            if let Err(e) = self.set_powered_off_until(Some(deadline)) {
                 eprintln!("[bt-suspend] Strategy B Bluetooth power-off failed: {}", e);
             }
         }
@@ -202,5 +267,41 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
     fn remove_device(&mut self, mac: &str) -> Result<(), String> {
         self.remove_device_inner(mac)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dbus_call_bounded_rejects_cancelled_and_expired_deadline_without_spawning() {
+        let mut backend = MtkBluedroidBackend::new();
+        let cancel = Arc::new(AtomicBool::new(true));
+        backend.attach_cancel_flag(Arc::clone(&cancel));
+
+        let err = backend
+            .dbus_call_bounded(
+                "/org/bluez/hci0",
+                "org.freedesktop.DBus.Properties.Get",
+                &[],
+                1_500,
+                Some(Instant::now() + Duration::from_secs(5)),
+            )
+            .unwrap_err();
+        assert_eq!(err, "キャンセルされました");
+
+        cancel.store(false, Ordering::SeqCst);
+        let expired = Instant::now() - Duration::from_millis(1);
+        let err = backend
+            .dbus_call_bounded(
+                "/org/bluez/hci0",
+                "org.freedesktop.DBus.Properties.Get",
+                &[],
+                1_500,
+                Some(expired),
+            )
+            .unwrap_err();
+        assert_eq!(err, "タイムアウト");
     }
 }

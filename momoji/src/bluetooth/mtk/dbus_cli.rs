@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 pub(super) const MTK_DBUS_DEST: &str = "com.kobo.mtk.bluedroid";
 pub(super) const ADAPTER_PATH: &str = "/org/bluez/hci0";
-const NAME_OWNER_TIMEOUT_MS: u32 = 3_000;
 const DEFAULT_REPLY_TIMEOUT_MS: u32 = 3_000;
 
 pub(super) fn dbus_call(
@@ -89,7 +88,8 @@ pub(super) fn dbus_call_cancellable_until(
             buf
         })
     });
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64 + 2_000);
+    let grace_ms = u64::from(timeout_ms).clamp(400, 2_000);
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms) + grace_ms);
     let mut next_early_check = Instant::now() + Duration::from_millis(1_800);
 
     let status = loop {
@@ -173,9 +173,12 @@ pub(super) fn dbus_call_cancellable_until(
 
 /// Checks whether `com.kobo.mtk.bluedroid` is already running without triggering D-Bus
 /// activation (avoids accidentally starting `mtkbtd` during read-only status checks).
-pub(super) fn is_mtk_bus_running() -> bool {
+pub(super) fn is_mtk_bus_running_bounded(timeout_ms: u32, cancel: Option<&AtomicBool>) -> bool {
+    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+        return false;
+    }
     let name_arg = format!("string:{}", MTK_DBUS_DEST);
-    let timeout_arg = format!("--reply-timeout={}", NAME_OWNER_TIMEOUT_MS);
+    let timeout_arg = format!("--reply-timeout={}", timeout_ms);
     let mut cmd = Command::new("dbus-send");
     cmd.args([
         "--system",
@@ -186,10 +189,50 @@ pub(super) fn is_mtk_bus_running() -> bool {
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus.NameHasOwner",
         &name_arg,
-    ]);
-    cmd.output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("boolean true"))
-        .unwrap_or(false)
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let mut stdout_reader = child.stdout.take().map(|mut out| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let grace_ms = u64::from(timeout_ms).clamp(400, 2_000);
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms) + grace_ms);
+
+    let status = loop {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) || Instant::now() >= deadline
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stdout_reader.take() {
+                let _ = h.join();
+            }
+            return false;
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_reader.take() {
+                    let _ = h.join();
+                }
+                return false;
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_reader
+        .take()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    status.success() && String::from_utf8_lossy(&stdout_bytes).contains("boolean true")
 }
