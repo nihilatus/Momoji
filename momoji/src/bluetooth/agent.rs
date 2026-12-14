@@ -25,6 +25,7 @@ use zbus::interface;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
 pub const AGENT_PATH: &str = "/com/momoji/agent";
+pub const KOBO_AGENT_PATH: &str = "/com/kobo/bluetooth/agent";
 /// Kobo MTK Bluedroid only accepts `"DisplayYesNo"`.
 const AGENT_CAPABILITIES: &[&str] = &["DisplayYesNo"];
 const STALE_AGENT_PATHS: &[&str] = &[
@@ -36,9 +37,6 @@ const STALE_AGENT_PATHS: &[&str] = &[
     "/agent",
     "/",
 ];
-
-
-
 
 struct MomojiAgent {
     sink: PairingSink,
@@ -79,19 +77,28 @@ impl MomojiAgent {
     fn request_pin_code(&self, device: OwnedObjectPath) -> String {
         let pin = format!("{:06}", random_six_digits());
         eprintln!("[bt-agent] RequestPinCode({}) -> {}", device.as_str(), pin);
-        self.sink.show(format!("キーボードで {} を入力して Enter", pin));
+        self.sink
+            .show(format!("キーボードで {} を入力して Enter", pin));
         pin
     }
 
     fn display_pin_code(&self, device: OwnedObjectPath, pincode: String) {
-        eprintln!("[bt-agent] DisplayPinCode({}, {})", device.as_str(), pincode);
+        eprintln!(
+            "[bt-agent] DisplayPinCode({}, {})",
+            device.as_str(),
+            pincode
+        );
         self.sink
             .show(format!("キーボードで {} を入力して Enter", pincode));
     }
 
     fn request_passkey(&self, device: OwnedObjectPath) -> u32 {
         let pk = random_six_digits();
-        eprintln!("[bt-agent] RequestPasskey({}) -> {:06}", device.as_str(), pk);
+        eprintln!(
+            "[bt-agent] RequestPasskey({}) -> {:06}",
+            device.as_str(),
+            pk
+        );
         self.sink
             .show(format!("キーボードで {:06} を入力して Enter", pk));
         pk
@@ -126,7 +133,10 @@ impl MomojiAgent {
     }
 
     fn request_authorization(&self, device: OwnedObjectPath) {
-        eprintln!("[bt-agent] RequestAuthorization({}) -> accept", device.as_str());
+        eprintln!(
+            "[bt-agent] RequestAuthorization({}) -> accept",
+            device.as_str()
+        );
         self.sink
             .show(format!("ペアリング承認中 ({})...", short_dev(&device)));
     }
@@ -165,12 +175,22 @@ impl PairingAgent {
     pub fn start(sink: PairingSink) -> Result<Self, String> {
         let conn = connection::Builder::system()
             .map_err(|e| format!("system bus: {}", e))?
+            .serve_at(KOBO_AGENT_PATH, MomojiAgent { sink: sink.clone() })
+            .map_err(|e| format!("serve_at: {}", e))?
             .serve_at(AGENT_PATH, MomojiAgent { sink: sink.clone() })
             .map_err(|e| format!("serve_at: {}", e))?
             .build()
             .map_err(|e| format!("D-Bus connect: {}", e))?;
+        match conn.request_name("com.kobo.bluetooth.Agent") {
+            Ok(()) => eprintln!("[bt-agent] Acquired D-Bus name com.kobo.bluetooth.Agent"),
+            Err(e) => eprintln!(
+                "[bt-agent] Could not acquire com.kobo.bluetooth.Agent (non-fatal): {}",
+                e
+            ),
+        }
         eprintln!(
-            "[bt-agent] Exported {} on {}",
+            "[bt-agent] Exported {} and {} on {}",
+            KOBO_AGENT_PATH,
             AGENT_PATH,
             conn.unique_name()
                 .map(|n| n.to_string())
@@ -208,44 +228,66 @@ impl PairingAgent {
             Err(_) => return None,
         };
 
-        let mut in_iface = false;
+        let mut in_broadcast_iface = false;
+        let mut in_agent_manager_iface = false;
         let mut in_register = false;
         let mut reg_in_args: usize = 0;
         let mut found_register = false;
-        let mut summary: Vec<&str> = Vec::new();
+        let mut broadcast_summary: Vec<&str> = Vec::new();
+        let mut agent_manager_summary: Vec<&str> = Vec::new();
 
         for raw in xml.lines() {
             let line = raw.trim();
-            if line.contains("com.kobo.bluetooth.BroadcastAgentManager1") {
-                in_iface = true;
-                continue;
-            }
-            if !in_iface {
+            if line.starts_with("<interface name=") {
+                in_broadcast_iface = line.contains("com.kobo.bluetooth.BroadcastAgentManager1");
+                in_agent_manager_iface = line.contains("org.bluez.AgentManager1");
                 continue;
             }
             if line.starts_with("</interface>") {
-                break;
+                in_broadcast_iface = false;
+                in_agent_manager_iface = false;
+                continue;
             }
-            if line.starts_with("<method ") || line.starts_with("<signal ") || line.starts_with("<arg ") {
-                summary.push(line);
+            if line.starts_with("<method ")
+                || line.starts_with("<signal ")
+                || line.starts_with("<arg ")
+            {
+                if in_broadcast_iface {
+                    broadcast_summary.push(line);
+                }
+                if in_agent_manager_iface {
+                    agent_manager_summary.push(line);
+                }
             }
-            if line.contains("<method name=\"RegisterAgent\"") {
+            if in_broadcast_iface && line.contains("<method name=\"RegisterAgent\"") {
                 in_register = true;
                 found_register = true;
-            } else if in_register && line.starts_with("</method>") {
+            } else if in_broadcast_iface && in_register && line.starts_with("</method>") {
                 in_register = false;
-            } else if in_register && line.starts_with("<arg ") && !line.contains("direction=\"out\"") {
+            } else if in_broadcast_iface
+                && in_register
+                && line.starts_with("<arg ")
+                && !line.contains("direction=\"out\"")
+            {
                 reg_in_args += 1;
             }
         }
 
         if !self.broadcast_introspected.swap(true, Ordering::SeqCst) {
-            if summary.is_empty() {
+            if broadcast_summary.is_empty() {
                 eprintln!("[bt-agent] BroadcastAgentManager1 introspect: (not present)");
             } else {
                 eprintln!(
                     "[bt-agent] BroadcastAgentManager1 introspect: {}",
-                    summary.join(" ")
+                    broadcast_summary.join(" ")
+                );
+            }
+            if agent_manager_summary.is_empty() {
+                eprintln!("[bt-agent] AgentManager1 introspect: (not present)");
+            } else {
+                eprintln!(
+                    "[bt-agent] AgentManager1 introspect: {}",
+                    agent_manager_summary.join(" ")
                 );
             }
         }
@@ -306,10 +348,7 @@ impl PairingAgent {
             Err(e) if e.contains("AlreadyExists") => eprintln!(
                 "[bt-agent] BroadcastAgentManager1.RegisterAgent -> shared slot (AlreadyExists)"
             ),
-            Err(e) => eprintln!(
-                "[bt-agent] BroadcastAgentManager1.RegisterAgent -> {}",
-                e
-            ),
+            Err(e) => eprintln!("[bt-agent] BroadcastAgentManager1.RegisterAgent -> {}", e),
         }
         self.start_broadcast_listener(dest);
     }
@@ -401,7 +440,6 @@ impl PairingAgent {
         });
     }
 
-
     fn try_unregister_stale(&self, dest: &str) {
         for &p in STALE_AGENT_PATHS {
             let Ok(obj) = ObjectPath::try_from(p) else {
@@ -431,7 +469,7 @@ impl PairingAgent {
     }
 
     pub fn register(&self, dest: &str) -> Result<&'static str, String> {
-        let path = ObjectPath::try_from(AGENT_PATH).map_err(|e| e.to_string())?;
+        let path = ObjectPath::try_from(KOBO_AGENT_PATH).map_err(|e| e.to_string())?;
         let mut last_err = String::new();
         for &cap in AGENT_CAPABILITIES {
             let first_err = match self.conn.call_method(
@@ -490,32 +528,31 @@ impl PairingAgent {
             self.register_broadcast_agent(dest, &path, cap);
             eprintln!(
                 "[bt-agent] Registered {} (capability=\"{}\") via {}/org/bluez",
-                AGENT_PATH, cap, dest
+                KOBO_AGENT_PATH, cap, dest
             );
             return Ok(cap);
         }
         Err(last_err)
     }
 
-
     pub fn unregister(&self, dest: &str) {
-        if let Ok(path) = ObjectPath::try_from(AGENT_PATH) {
-            let _ = self.conn.call_method(
-                Some(dest),
-                "/org/bluez",
-                Some("com.kobo.bluetooth.BroadcastAgentManager1"),
-                "UnregisterAgent",
-                &path,
-            );
-            let _ = self.conn.call_method(
-                Some(dest),
-                "/org/bluez",
-                Some("org.bluez.AgentManager1"),
-                "UnregisterAgent",
-                &path,
-            );
+        for agent_path in [KOBO_AGENT_PATH, AGENT_PATH] {
+            if let Ok(path) = ObjectPath::try_from(agent_path) {
+                let _ = self.conn.call_method(
+                    Some(dest),
+                    "/org/bluez",
+                    Some("com.kobo.bluetooth.BroadcastAgentManager1"),
+                    "UnregisterAgent",
+                    &path,
+                );
+                let _ = self.conn.call_method(
+                    Some(dest),
+                    "/org/bluez",
+                    Some("org.bluez.AgentManager1"),
+                    "UnregisterAgent",
+                    &path,
+                );
+            }
         }
     }
-
-
 }

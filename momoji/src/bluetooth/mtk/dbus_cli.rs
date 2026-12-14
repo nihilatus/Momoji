@@ -14,7 +14,12 @@ pub(super) fn dbus_call(
     method: &str,
     extra_args: &[&str],
 ) -> Result<String, String> {
-    dbus_call_timeout(object_path, method, extra_args, Some(DEFAULT_REPLY_TIMEOUT_MS))
+    dbus_call_timeout(
+        object_path,
+        method,
+        extra_args,
+        Some(DEFAULT_REPLY_TIMEOUT_MS),
+    )
 }
 
 pub(super) fn dbus_call_timeout(
@@ -42,6 +47,20 @@ pub(super) fn dbus_call_cancellable(
     timeout_ms: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    dbus_call_cancellable_until(object_path, method, extra_args, timeout_ms, cancel, None)
+        .and_then(|result| result.ok_or_else(|| "D-Bus call stopped early".to_string()))
+}
+
+/// Like `dbus_call_cancellable`, but allows a caller to stop waiting for the client process
+/// when an independently observed condition makes the method reply unnecessary.
+pub(super) fn dbus_call_cancellable_until(
+    object_path: &str,
+    method: &str,
+    extra_args: &[&str],
+    timeout_ms: u32,
+    cancel: Option<&AtomicBool>,
+    mut stop_waiting: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Option<String>, String> {
     let mut cmd = Command::new("dbus-send");
     cmd.arg("--system")
         .arg("--print-reply")
@@ -71,6 +90,7 @@ pub(super) fn dbus_call_cancellable(
         })
     });
     let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64 + 2_000);
+    let mut next_early_check = Instant::now() + Duration::from_millis(1_800);
 
     let status = loop {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
@@ -87,6 +107,20 @@ pub(super) fn dbus_call_cancellable(
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
+                if Instant::now() >= next_early_check {
+                    if stop_waiting.as_mut().map(|check| check()).unwrap_or(false) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(h) = stdout_reader.take() {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = stderr_reader.take() {
+                            let _ = h.join();
+                        }
+                        return Ok(None);
+                    }
+                    next_early_check = Instant::now() + Duration::from_millis(1_800);
+                }
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -126,7 +160,7 @@ pub(super) fn dbus_call_cancellable(
     let stderr_buf = String::from_utf8_lossy(&stderr_bytes).into_owned();
 
     if status.success() {
-        Ok(stdout_buf)
+        Ok(Some(stdout_buf))
     } else {
         let err = stderr_buf.trim().to_string();
         Err(if err.is_empty() {

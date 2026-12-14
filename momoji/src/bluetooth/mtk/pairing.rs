@@ -1,4 +1,6 @@
-use super::dbus_cli::{dbus_call, dbus_call_cancellable, dbus_call_timeout};
+use super::dbus_cli::{
+    dbus_call, dbus_call_cancellable, dbus_call_cancellable_until, dbus_call_timeout,
+};
 use super::diag::log_device_props;
 use super::parser::{
     find_newly_paired_candidate, is_timeout_err, parse_managed_objects, short_err,
@@ -12,6 +14,33 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PairOutcome {
+    pub(super) just_paired: bool,
+    pub(super) resolved_mac: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PairCompletion {
+    OriginalDevice,
+    Resolved(String),
+    Pending,
+}
+
+fn pair_completion(
+    original_device_paired: bool,
+    original_mac: &str,
+    managed: &[crate::ui::BtDeviceRow],
+    pre_pair_paired: &HashSet<String>,
+) -> PairCompletion {
+    if original_device_paired {
+        return PairCompletion::OriginalDevice;
+    }
+    find_newly_paired_candidate(managed, original_mac, pre_pair_paired)
+        .map(|device| PairCompletion::Resolved(device.mac.clone()))
+        .unwrap_or(PairCompletion::Pending)
+}
 
 impl MtkBluedroidBackend {
     fn cancel_pairing(&self, dev_path: &str) {
@@ -97,13 +126,28 @@ impl MtkBluedroidBackend {
         original_mac: &str,
         pre_pair_paired: &HashSet<String>,
     ) -> Option<String> {
-        let managed = dbus_call(
+        let managed = self.get_managed_devices();
+        self.log_post_pair_managed(&managed, original_mac);
+        find_newly_paired_candidate(&managed, original_mac, pre_pair_paired)
+            .map(|device| device.mac.clone())
+    }
+
+    fn get_managed_devices(&self) -> Vec<crate::ui::BtDeviceRow> {
+        match dbus_call_timeout(
             "/",
             "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
             &[],
-        )
-        .map(|out| parse_managed_objects(&out))
-        .unwrap_or_default();
+            Some(1_000),
+        ) {
+            Ok(out) => parse_managed_objects(&out),
+            Err(e) => {
+                eprintln!("[bt-mtk] GetManagedObjects during Pair failed: {}", e);
+                Vec::new()
+            }
+        }
+    }
+
+    fn log_post_pair_managed(&self, managed: &[crate::ui::BtDeviceRow], original_mac: &str) {
         let summary: Vec<String> = managed
             .iter()
             .filter(|d| d.paired || d.connected || d.mac.eq_ignore_ascii_case(original_mac))
@@ -115,9 +159,37 @@ impl MtkBluedroidBackend {
             })
             .collect();
         eprintln!("[bt-mtk] post-pair managed: [{}]", summary.join(", "));
+    }
 
-        find_newly_paired_candidate(&managed, original_mac, pre_pair_paired)
-            .map(|device| device.mac.clone())
+    fn inspect_pair_completion(
+        &self,
+        original_mac: &str,
+        pre_pair_paired: &HashSet<String>,
+    ) -> PairCompletion {
+        let managed = self.get_managed_devices();
+        let original_paired = managed
+            .iter()
+            .any(|device| device.mac.eq_ignore_ascii_case(original_mac) && device.paired);
+        pair_completion(original_paired, original_mac, &managed, pre_pair_paired)
+    }
+
+    fn wait_pair_completion(
+        &self,
+        original_mac: &str,
+        pre_pair_paired: &HashSet<String>,
+        total: Duration,
+    ) -> PairCompletion {
+        let start = Instant::now();
+        loop {
+            let completion = self.inspect_pair_completion(original_mac, pre_pair_paired);
+            if completion != PairCompletion::Pending {
+                return completion;
+            }
+            if self.is_cancelled() || start.elapsed() >= total {
+                return PairCompletion::Pending;
+            }
+            thread::sleep(Duration::from_millis(300));
+        }
     }
 
     /// Fast path for BLE HOGP (0x1812) devices that are not yet bonded:
@@ -191,9 +263,12 @@ impl MtkBluedroidBackend {
     }
 
     /// Pairs the device if not yet bonded. MTK Bluedroid never reliably exposes ServicesResolved.
-    /// Returns `Ok(true)` if a new bond was just created.
-    pub(super) fn ensure_paired(&mut self, mac: &str, dev_path: &str) -> Result<bool, String> {
-        let mut just_paired = false;
+    pub(super) fn ensure_paired(
+        &mut self,
+        mac: &str,
+        dev_path: &str,
+        pre_pair_paired: &HashSet<String>,
+    ) -> Result<PairOutcome, String> {
         if !self.get_device_bool(dev_path, "Paired") {
             self.status_text = format!("ペアリング中 ({})...", mac);
             let pair_t0 = Instant::now();
@@ -201,19 +276,47 @@ impl MtkBluedroidBackend {
                 "[bt-mtk] Pair({}) start (agent_registered={})",
                 mac, self.agent_registered
             );
-            let pair_res = dbus_call_cancellable(
+            let mut early_completion = PairCompletion::Pending;
+            let mut check_completion = || {
+                early_completion = self.inspect_pair_completion(mac, pre_pair_paired);
+                early_completion != PairCompletion::Pending
+            };
+            let pair_res = dbus_call_cancellable_until(
                 dev_path,
                 "org.bluez.Device1.Pair",
                 &[],
                 PAIR_TIMEOUT_MS,
                 self.cancel.as_deref(),
+                Some(&mut check_completion),
             );
             let pair_err = match pair_res {
-                Ok(_) => None,
-                Err(e) if e.contains("AlreadyExists") => None,
+                Ok(Some(_)) => {
+                    eprintln!(
+                        "[bt-mtk] Pair({}) returned OK after {:.2}s",
+                        mac,
+                        pair_t0.elapsed().as_secs_f32()
+                    );
+                    None
+                }
+                Ok(None) => {
+                    eprintln!(
+                        "[bt-mtk] Pair({}) client wait ended early after {:.2}s (pairing observed)",
+                        mac,
+                        pair_t0.elapsed().as_secs_f32()
+                    );
+                    None
+                }
+                Err(e) if e.contains("AlreadyExists") => {
+                    eprintln!(
+                        "[bt-mtk] Pair({}) returned AlreadyExists after {:.2}s",
+                        mac,
+                        pair_t0.elapsed().as_secs_f32()
+                    );
+                    None
+                }
                 Err(e) => {
                     eprintln!(
-                        "[bt-mtk] Pair({}) returned after {:.2}s: {}",
+                        "[bt-mtk] Pair({}) returned err after {:.2}s: {}",
                         mac,
                         pair_t0.elapsed().as_secs_f32(),
                         e
@@ -227,34 +330,42 @@ impl MtkBluedroidBackend {
                 self.status_text = "接続を中止しました".to_string();
                 return Err("キャンセルされました".to_string());
             }
-            let paired = self.wait_device_bool(dev_path, "Paired", Duration::from_secs(4));
-            if !paired {
+            let completion = if early_completion != PairCompletion::Pending {
+                early_completion.clone()
+            } else {
+                self.wait_pair_completion(mac, pre_pair_paired, Duration::from_secs(4))
+            };
+            if completion == PairCompletion::Pending {
+                let managed = self.get_managed_devices();
+                self.log_post_pair_managed(&managed, mac);
+                let _ = log_device_props("pair-failed", dev_path);
                 self.clear_pairing_prompt();
                 self.cancel_pairing(dev_path);
                 let reason = pair_err.unwrap_or_else(|| "Paired=false".to_string());
                 self.status_text = format!("ペアリング失敗 ({})", mac);
                 return Err(format!("ペアリング失敗: {}", short_err(&reason)));
             }
-            let elapsed = pair_t0.elapsed();
-            eprintln!(
-                "[bt-mtk] Pair({}) OK (elapsed={:.2}s)",
-                mac,
-                elapsed.as_secs_f32()
-            );
-            just_paired = true;
-        }
-
-        if just_paired {
-            // MTK Bluedroid leaves ServicesResolved=false on working HID keyboards.
-            // Paired=true and evdev readiness are the only pairing/connection completion signals.
+            let resolved_mac = match completion {
+                PairCompletion::OriginalDevice => None,
+                PairCompletion::Resolved(resolved_mac) => Some(resolved_mac),
+                PairCompletion::Pending => unreachable!(),
+            };
             self.clear_pairing_prompt();
             let _ = log_device_props("post-pair", dev_path);
             if self.is_cancelled() {
                 self.status_text = "接続を中止しました".to_string();
                 return Err("キャンセルされました".to_string());
             }
+            return Ok(PairOutcome {
+                just_paired: true,
+                resolved_mac,
+            });
         }
-        Ok(just_paired)
+
+        Ok(PairOutcome {
+            just_paired: false,
+            resolved_mac: None,
+        })
     }
 
     /// Calls `Device1.Connect` (never unsupported `ConnectProfile`), handles timeout/cancel
@@ -308,5 +419,63 @@ impl MtkBluedroidBackend {
             return Err(format!("接続できません: {}", short_err(&reason)));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pair_completion, PairCompletion};
+    use crate::ui::BtDeviceRow;
+    use std::collections::HashSet;
+
+    fn device(mac: &str, paired: bool) -> BtDeviceRow {
+        BtDeviceRow {
+            mac: mac.to_string(),
+            name: mac.to_string(),
+            paired,
+            connected: false,
+            is_hid_candidate: false,
+            is_keyboard_hint: false,
+        }
+    }
+
+    #[test]
+    fn resolves_new_identity_after_timeout_or_already_exists() {
+        let before = HashSet::new();
+        let managed = vec![device("A1:B2:C3:D4:E5:F6", true)];
+
+        for pair_result in ["timeout", "AlreadyExists"] {
+            let completion = pair_completion(false, "53:43:4E:1F:39:49", &managed, &before);
+            assert_eq!(
+                completion,
+                PairCompletion::Resolved("A1:B2:C3:D4:E5:F6".to_string()),
+                "pair result: {pair_result}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_pairing_pending_when_no_new_bond_exists() {
+        let before = HashSet::new();
+        let managed = vec![device("53:43:4E:1F:39:49", false)];
+
+        assert_eq!(
+            pair_completion(false, "53:43:4E:1F:39:49", &managed, &before),
+            PairCompletion::Pending
+        );
+    }
+
+    #[test]
+    fn fails_closed_when_multiple_new_bonds_are_present() {
+        let before = HashSet::new();
+        let managed = vec![
+            device("A1:B2:C3:D4:E5:F6", true),
+            device("A1:B2:C3:D4:E5:F7", true),
+        ];
+
+        assert_eq!(
+            pair_completion(false, "53:43:4E:1F:39:49", &managed, &before),
+            PairCompletion::Pending
+        );
     }
 }
