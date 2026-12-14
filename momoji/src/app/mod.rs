@@ -224,6 +224,14 @@ impl WriterApp {
         self.bt.active_pairing_prompt().is_some()
     }
 
+    pub fn reset_pairing_modal_state(&mut self) {
+        self.last_rendered_pairing_prompt_id = None;
+    }
+
+    pub fn clear_transient_notice(&mut self) {
+        self.status_notice = None;
+    }
+
     pub fn request_exit(&mut self, reason: ExitReason) {
         self.exit_requested = true;
         self.exit_reason = Some(reason);

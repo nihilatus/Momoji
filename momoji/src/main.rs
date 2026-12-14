@@ -11,7 +11,7 @@ mod writer;
 
 use app::{ExitReason, RefreshMode, WriterApp};
 use bluetooth::mtk::MtkBluedroidBackend;
-use bluetooth::{BluetoothService, BtCommand};
+use bluetooth::{BluetoothService, BtCommand, SuspendAck};
 use config::AppConfig;
 use display::EinkDisplay;
 use hardware::KoboHardware;
@@ -36,7 +36,20 @@ const SOFT_SLEEP_RETRY_SECS: &[u64] = &[15, 30, 60];
 const SOFT_SLEEP_BATTERY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
 const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(4);
+const BT_SUSPEND_POWER_OFF_ACK_TIMEOUT: Duration = Duration::from_secs(6);
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+fn bt_suspend_ack_timeout() -> Duration {
+    if std::env::var("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        BT_SUSPEND_POWER_OFF_ACK_TIMEOUT
+    } else {
+        BT_SUSPEND_ACK_TIMEOUT
+    }
+}
 
 fn trim_tmp_log_if_needed(path: &Path, max_bytes: u64, keep_lines: usize) -> std::io::Result<()> {
     if std::fs::metadata(path)?.len() <= max_bytes {
@@ -126,7 +139,14 @@ fn run_sleep_cycle(
     }
 
     // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
-    app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
+    let suspend_ack = app.bt.prepare_suspend(bt_suspend_ack_timeout());
+    app.reset_pairing_modal_state();
+    if suspend_ack != SuspendAck::Acked {
+        eprintln!(
+            "[bt-suspend] Proceeding to sleep without full ACK ({:?}); wake will reconcile state",
+            suspend_ack
+        );
+    }
 
     let _ = Command::new("sync").status();
     thread::sleep(Duration::from_millis(400));
@@ -151,7 +171,8 @@ fn run_sleep_cycle(
             {
                 match input_rx.recv_timeout(Duration::from_millis(150)) {
                     Ok(InputEvent::PowerKey) => break,
-                    Ok(InputEvent::KeyboardStateChanged { active_name }) => {
+                    Ok(InputEvent::KeyboardStateChanged { active_name })
+                    | Ok(InputEvent::KeyboardLifecycleChanged { active_name, .. }) => {
                         app.active_keyboard_name = active_name;
                     }
                     Ok(_) => {}
@@ -208,25 +229,15 @@ fn run_sleep_cycle(
 
     thread::sleep(Duration::from_millis(300));
 
-    // Give the input hotplug watcher one bounded pass to re-register real readers.
+    // Give the input hotplug watcher one bounded pass to re-register real readers, then discard
+    // pre-sleep / teardown input events so disconnect noise does not trigger a spurious retry.
     thread::sleep(Duration::from_millis(500));
-    while let Ok(ev) = input_rx.try_recv() {
-        match ev {
-            InputEvent::KeyboardStateChanged { active_name } => {
-                app.active_keyboard_name = active_name;
-            }
-            InputEvent::KeyboardLifecycleChanged {
-                active_name,
-                lifecycle,
-            } => {
-                let _ = app.handle_keyboard_lifecycle_changed(active_name, lifecycle);
-            }
-            _ => {}
-        }
-    }
+    while input_rx.try_recv().is_ok() {}
 
     let existing_keyboard = find_existing_keyboard(fb.width, fb.height);
     app.active_keyboard_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());
+    app.clear_transient_notice();
+    app.reset_pairing_modal_state();
 
     app.device_state = hw.read_state();
     if app.device_state.is_low_battery_exit() {
@@ -243,7 +254,7 @@ fn run_sleep_cycle(
             .as_ref()
             .map(|(_, is_uhid)| *is_uhid)
             .unwrap_or(false);
-        app.bt.send(BtCommand::OnWake { evdev_connected });
+        app.bt.notify_wake(evdev_connected);
         app.render_and_flush(fb, RefreshMode::ForceFull);
     }
 
@@ -451,8 +462,7 @@ fn main() {
         final_shutdown_flush.configuration,
         final_shutdown_flush.ime_learning
     );
-    app.bt.prepare_suspend(BT_SUSPEND_ACK_TIMEOUT);
-    app.bt.send(BtCommand::Shutdown);
+    app.bt.shutdown(bt_suspend_ack_timeout());
     hw.restore_initial_frontlight();
 
     let exit_reason = app.exit_reason.unwrap_or(ExitReason::ReturnToKobo);
