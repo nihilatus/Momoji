@@ -2,6 +2,7 @@ use super::layout::{draw_button, pair_row_rects, MenuLayout};
 use super::{BtDeviceRow, MenuTouchAction, OverlayMenuState};
 use crate::config::WriterFontFamily;
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use std::collections::HashMap;
 
 const DEVICES_PER_PAGE: usize = 4;
 const LIST_BASE_OFFSET: f32 = 142.0;
@@ -9,6 +10,65 @@ const DEVICE_ROW_STRIDE: f32 = 74.0;
 const DEVICE_ROW_HEIGHT: f32 = 64.0;
 const REMOVE_BTN_WIDTH: f32 = 116.0;
 const REMOVE_BTN_GAP: f32 = 10.0;
+
+fn is_mac_like_name(name: &str, mac: &str) -> bool {
+    let norm_name = name.trim().replace('-', ":");
+    let norm_mac = mac.trim().replace('-', ":");
+    norm_name.eq_ignore_ascii_case(&norm_mac)
+}
+
+fn duplicate_name_counts(devices: &[BtDeviceRow]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for dev in devices {
+        *counts.entry(dev.name.trim().to_lowercase()).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn device_display_name(dev: &BtDeviceRow, name_counts: &HashMap<String, usize>) -> String {
+    let is_duplicate = name_counts
+        .get(&dev.name.trim().to_lowercase())
+        .copied()
+        .unwrap_or(0)
+        > 1;
+    if is_duplicate && !is_mac_like_name(&dev.name, &dev.mac) {
+        let mut tail_chars: Vec<char> = dev.mac.trim().chars().rev().take(5).collect();
+        tail_chars.reverse();
+        let tail: String = tail_chars.into_iter().collect();
+        if !tail.is_empty() {
+            return format!("{} ({})", dev.name, tail);
+        }
+    }
+    dev.name.clone()
+}
+
+fn device_row_label(
+    state: &OverlayMenuState,
+    dev: &BtDeviceRow,
+    name_counts: &HashMap<String, usize>,
+) -> String {
+    let is_connecting = is_connecting_device(state, dev);
+    let tag = if is_connecting {
+        "接続中... / タップで中止"
+    } else if dev.connected {
+        if state.bt_active_keyboard_name.is_some() {
+            "接続中(入力可) / タップで切断"
+        } else {
+            "BT接続済(HID未確立) / タップで切断"
+        }
+    } else if dev.paired {
+        if dev.is_hid_candidate {
+            "HID・ペア済 / タップで接続"
+        } else {
+            "ペア済 / タップで接続"
+        }
+    } else if dev.is_hid_candidate {
+        "HID・未ペア / タップで接続"
+    } else {
+        "未ペア / タップで接続"
+    };
+    format!("{}  [{}]", device_display_name(dev, name_counts), tag)
+}
 
 fn is_connecting_device(state: &OverlayMenuState, dev: &BtDeviceRow) -> bool {
     state
@@ -137,6 +197,7 @@ pub(super) fn render(
             0x44,
         );
     } else {
+        let name_counts = duplicate_name_counts(&state.bt_devices);
         for (slot, dev) in state
             .bt_devices
             .iter()
@@ -148,26 +209,7 @@ pub(super) fn render(
             let can_remove = (dev.paired || dev.connected) && !is_connecting;
             let (main_rect, remove_rect) =
                 device_row_rects(left, right, list_top, slot, can_remove);
-            let tag = if is_connecting {
-                "接続中... / タップで中止"
-            } else if dev.connected {
-                if state.bt_active_keyboard_name.is_some() {
-                    "接続中(入力可) / タップで切断"
-                } else {
-                    "BT接続済(HID未確立) / タップで切断"
-                }
-            } else if dev.paired {
-                if dev.is_hid_candidate {
-                    "HID・ペア済 / タップで接続"
-                } else {
-                    "ペア済 / タップで接続"
-                }
-            } else if dev.is_hid_candidate {
-                "HID・未ペア / タップで接続"
-            } else {
-                "未ペア / タップで接続"
-            };
-            let label = format!("{}  [{}]", dev.name, tag);
+            let label = device_row_label(state, dev, &name_counts);
             draw_button(
                 canvas,
                 fonts,
@@ -248,4 +290,99 @@ pub(super) fn hit_test(
     }
 
     MenuTouchAction::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ScreenOrientation, WriterFontFamily};
+    use crate::ime::{ImePrefs, WritingDirection};
+    use crate::ui::MenuTab;
+
+    #[test]
+    fn duplicate_device_names_add_mac_tail_in_ui_labels_without_mutating_rows() {
+        let state = OverlayMenuState {
+            active_tab: MenuTab::Bluetooth,
+            exit_confirm_armed: false,
+            brightness: 40,
+            warmth: 20,
+            has_brightness: true,
+            has_warmth: true,
+            battery_pct: 85,
+            is_charging: false,
+            direction: WritingDirection::VerticalRl,
+            orientation: ScreenOrientation::Landscape90,
+            font_size_px: 44,
+            font_weight: 0,
+            font_family: WriterFontFamily::Mincho,
+            ime: ImePrefs::default(),
+            draft_focus_mode: false,
+            drafts: Vec::new(),
+            current_draft_id: String::new(),
+            draft_page: 0,
+            user_dict_word_count: 0,
+            bt_powered: true,
+            bt_scanning: false,
+            bt_status_text: "Bluetooth ON".into(),
+            bt_connecting_mac: None,
+            bt_active_keyboard_name: Some("Momoji JIS KB".into()),
+            bt_devices: vec![
+                BtDeviceRow {
+                    mac: "5A:11:22:33:44:55".into(),
+                    name: "Momoji JIS KB".into(),
+                    paired: true,
+                    connected: true,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: true,
+                },
+                BtDeviceRow {
+                    mac: "E4:17:D8:EC:04:1E".into(),
+                    name: "HHKB-Hybrid_1".into(),
+                    paired: true,
+                    connected: false,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: true,
+                },
+                BtDeviceRow {
+                    mac: "11:22:33:44:55:66".into(),
+                    name: "11-22-33-44-55-66".into(),
+                    paired: false,
+                    connected: false,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: false,
+                },
+                BtDeviceRow {
+                    mac: "11:22:33:44:55:66".into(),
+                    name: "11-22-33-44-55-66".into(),
+                    paired: false,
+                    connected: false,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: false,
+                },
+                BtDeviceRow {
+                    mac: "6B:11:22:33:AA:BB".into(),
+                    name: "momoji jis kb".into(),
+                    paired: true,
+                    connected: false,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: true,
+                },
+            ],
+            bt_page: 0,
+        };
+
+        let counts = duplicate_name_counts(&state.bt_devices);
+        assert!(device_row_label(&state, &state.bt_devices[0], &counts)
+            .starts_with("Momoji JIS KB (44:55)  ["));
+        assert!(
+            device_row_label(&state, &state.bt_devices[1], &counts).starts_with("HHKB-Hybrid_1  [")
+        );
+        assert!(device_row_label(&state, &state.bt_devices[2], &counts)
+            .starts_with("11-22-33-44-55-66  ["));
+        assert!(device_row_label(&state, &state.bt_devices[4], &counts)
+            .starts_with("momoji jis kb (AA:BB)  ["));
+
+        assert_eq!(state.bt_devices[0].name, "Momoji JIS KB");
+        assert_eq!(state.bt_devices[4].name, "momoji jis kb");
+    }
 }

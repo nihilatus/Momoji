@@ -1,6 +1,6 @@
 use super::dbus_cli::{dbus_call, is_mtk_bus_running_bounded, ADAPTER_PATH, MTK_DBUS_DEST};
 use super::diag::{bt_debug_enabled, log_introspection};
-use super::parser::{disambiguate_duplicate_names, is_mac_like_name, parse_managed_objects};
+use super::parser::{is_mac_like_name, parse_managed_objects};
 use super::radio::{
     ensure_wmt_loaded, is_wmt_ready, stop_mtk_processes, MTK_PROCESSES, MTK_STATE_DIR,
 };
@@ -193,6 +193,24 @@ impl MtkBluedroidBackend {
         );
     }
 
+    pub(super) fn resolve_managed_devices(&mut self, dbus_output: &str) -> Vec<BtDeviceRow> {
+        parse_managed_objects(dbus_output)
+            .into_iter()
+            .map(|mut d| {
+                let key = d.mac.to_ascii_uppercase();
+                if !is_mac_like_name(&d.name, &d.mac) && !d.name.trim().is_empty() {
+                    self.known_names.insert(key, d.name.clone());
+                } else if let Some(cached) = self.known_names.get(&key) {
+                    d.name = cached.clone();
+                }
+                d
+            })
+            .filter(|d| {
+                d.paired || d.connected || d.is_hid_candidate || !is_mac_like_name(&d.name, &d.mac)
+            })
+            .collect()
+    }
+
     pub(super) fn query_devices(&mut self) -> Vec<BtDeviceRow> {
         self.query_devices_until(None)
     }
@@ -208,28 +226,7 @@ impl MtkBluedroidBackend {
             2_500,
             deadline,
         ) {
-            Ok(out) => {
-                let mut devs: Vec<BtDeviceRow> = parse_managed_objects(&out)
-                    .into_iter()
-                    .map(|mut d| {
-                        let key = d.mac.to_ascii_uppercase();
-                        if !is_mac_like_name(&d.name, &d.mac) && !d.name.trim().is_empty() {
-                            self.known_names.insert(key, d.name.clone());
-                        } else if let Some(cached) = self.known_names.get(&key) {
-                            d.name = cached.clone();
-                        }
-                        d
-                    })
-                    .filter(|d| {
-                        d.paired
-                            || d.connected
-                            || d.is_hid_candidate
-                            || !is_mac_like_name(&d.name, &d.mac)
-                    })
-                    .collect();
-                disambiguate_duplicate_names(&mut devs);
-                devs
-            }
+            Ok(out) => self.resolve_managed_devices(&out),
             Err(_) => Vec::new(),
         }
     }
@@ -430,5 +427,136 @@ impl MtkBluedroidBackend {
             any_connected,
             agent_re_registered: self.agent_registered,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_managed_devices_preserves_duplicate_raw_names_and_restores_known_names() {
+        let mut backend = MtkBluedroidBackend::new();
+        let initial_sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "5A:11:22:33:44:55"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean true
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_6B_11_22_33_AA_BB"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "6B:11:22:33:AA:BB"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let first = backend.resolve_managed_devices(initial_sample);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].mac, "5A:11:22:33:44:55");
+        assert_eq!(first[0].name, "Momoji JIS KB");
+        assert_eq!(first[1].mac, "6B:11:22:33:AA:BB");
+        assert_eq!(first[1].name, "Momoji JIS KB");
+
+        let cleared_name_sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "5A:11:22:33:44:55"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string ""
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean true
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_6B_11_22_33_AA_BB"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "6B:11:22:33:AA:BB"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let restored = backend.resolve_managed_devices(cleared_name_sample);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].mac, "5A:11:22:33:44:55");
+        assert_eq!(restored[0].name, "Momoji JIS KB");
+        assert_eq!(restored[1].mac, "6B:11:22:33:AA:BB");
+        assert_eq!(restored[1].name, "Momoji JIS KB");
     }
 }

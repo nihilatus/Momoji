@@ -1,5 +1,5 @@
 use crate::ui::BtDeviceRow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub(super) const UUID_CLASSIC_HID: &str = "00001124-0000-1000-8000-00805f9b34fb";
 pub(super) const UUID_BLE_HOGP: &str = "00001812-0000-1000-8000-00805f9b34fb";
@@ -134,31 +134,6 @@ pub(super) fn is_mac_like_name(name: &str, mac: &str) -> bool {
     let norm_name = name.trim().replace('-', ":");
     let norm_mac = mac.trim().replace('-', ":");
     norm_name.eq_ignore_ascii_case(&norm_mac)
-}
-
-pub(super) fn disambiguate_duplicate_names(devices: &mut [BtDeviceRow]) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for d in devices.iter() {
-        *counts.entry(d.name.to_lowercase()).or_insert(0) += 1;
-    }
-    for d in devices.iter_mut() {
-        if counts.get(&d.name.to_lowercase()).copied().unwrap_or(0) > 1
-            && !is_mac_like_name(&d.name, &d.mac)
-        {
-            let tail: String = d
-                .mac
-                .chars()
-                .rev()
-                .take(5)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            if !tail.is_empty() {
-                d.name = format!("{} ({})", d.name, tail);
-            }
-        }
-    }
 }
 
 /// Parses `dbus-send --system --print-reply ... GetManagedObjects` output into `BtDeviceRow`s.
@@ -720,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn prioritizes_unnamed_ble_hid_devices_and_disambiguates_duplicate_names() {
+    fn prioritizes_unnamed_ble_hid_devices_and_preserves_duplicate_names() {
         let sample = r#"
       dict entry(
          object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
@@ -777,27 +752,58 @@ mod tests {
         assert_eq!(devs[1].name, "RandomSpeaker");
         assert!(!devs[1].is_hid_candidate);
 
-        let mut dup = vec![
-            BtDeviceRow {
-                mac: "5A:11:22:33:44:55".into(),
-                name: "Momoji JIS KB".into(),
-                paired: true,
-                connected: false,
-                is_hid_candidate: true,
-                is_keyboard_hint: true,
-            },
-            BtDeviceRow {
-                mac: "6B:11:22:33:AA:BB".into(),
-                name: "Momoji JIS KB".into(),
-                paired: false,
-                connected: false,
-                is_hid_candidate: true,
-                is_keyboard_hint: true,
-            },
-        ];
-        disambiguate_duplicate_names(&mut dup);
-        assert_eq!(dup[0].name, "Momoji JIS KB (44:55)");
-        assert_eq!(dup[1].name, "Momoji JIS KB (AA:BB)");
+        let dup_sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "5A:11:22:33:44:55"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_6B_11_22_33_AA_BB"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "6B:11:22:33:AA:BB"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let dup = parse_managed_objects(dup_sample);
+        assert_eq!(dup.len(), 2);
+        assert_eq!(dup[0].mac, "5A:11:22:33:44:55");
+        assert_eq!(dup[0].name, "Momoji JIS KB");
+        assert_eq!(dup[1].mac, "6B:11:22:33:AA:BB");
+        assert_eq!(dup[1].name, "Momoji JIS KB");
     }
 
     #[test]
