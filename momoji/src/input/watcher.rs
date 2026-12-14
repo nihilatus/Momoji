@@ -95,6 +95,22 @@ impl ActiveKeyboardRegistry {
         (generation, self.primary_name())
     }
 
+    fn register_and_notify(
+        &mut self,
+        path: PathBuf,
+        name: String,
+        sysfs_target: String,
+        cancel: Arc<AtomicBool>,
+        tx: &mpsc::Sender<InputEvent>,
+    ) -> u64 {
+        let (generation, primary) = self.register(path, name, sysfs_target, cancel);
+        let _ = tx.send(InputEvent::KeyboardLifecycleChanged {
+            active_name: primary,
+            lifecycle: KeyboardLifecycle::ReaderAttached,
+        });
+        generation
+    }
+
     /// Removes the entry only if its generation matches, preventing a late-exiting
     /// old reader thread from clobbering a newly attached keyboard at the same path.
     fn unregister_if_gen(&mut self, path: &Path, generation: u64) -> Option<Option<String>> {
@@ -105,6 +121,20 @@ impl ActiveKeyboardRegistry {
             Some(self.primary_name())
         } else {
             None
+        }
+    }
+
+    fn unregister_if_gen_and_notify(
+        &mut self,
+        path: &Path,
+        generation: u64,
+        tx: &mpsc::Sender<InputEvent>,
+    ) {
+        if let Some(primary) = self.unregister_if_gen(path, generation) {
+            let _ = tx.send(InputEvent::KeyboardLifecycleChanged {
+                active_name: primary,
+                lifecycle: KeyboardLifecycle::Disconnected,
+            });
         }
     }
 
@@ -293,20 +323,13 @@ fn spawn_keyboard_hotplug_watcher(
                 let grabbed = grab_evdev_device(&file, &dev.path, &dev.name);
                 let cancel_flag = Arc::new(AtomicBool::new(false));
                 let generation = if let Ok(mut reg) = registry.lock() {
-                    let (kbd_gen, primary) = reg.register(
+                    reg.register_and_notify(
                         dev.path.clone(),
                         dev.name.clone(),
                         dev.sysfs_target.clone(),
                         Arc::clone(&cancel_flag),
-                    );
-                    let _ = tx_hotplug.send(InputEvent::KeyboardStateChanged {
-                        active_name: primary.clone(),
-                    });
-                    let _ = tx_hotplug.send(InputEvent::KeyboardLifecycleChanged {
-                        active_name: primary,
-                        lifecycle: KeyboardLifecycle::ReaderAttached,
-                    });
-                    kbd_gen
+                        &tx_hotplug,
+                    )
                 } else {
                     ungrab_evdev_device(&file);
                     continue;
@@ -466,15 +489,7 @@ fn spawn_keyboard_reader_thread(
             detach_reason
         );
         if let Ok(mut reg) = reg_c.lock() {
-            if let Some(primary) = reg.unregister_if_gen(&path_c, generation) {
-                let _ = tx_k.send(InputEvent::KeyboardStateChanged {
-                    active_name: primary.clone(),
-                });
-                let _ = tx_k.send(InputEvent::KeyboardLifecycleChanged {
-                    active_name: primary,
-                    lifecycle: KeyboardLifecycle::Disconnected,
-                });
-            }
+            reg.unregister_if_gen_and_notify(&path_c, generation, &tx_k);
         }
     });
 }
@@ -523,5 +538,100 @@ mod tests {
         // Clean exit of gen2 removes it and emits None
         assert_eq!(reg.unregister_if_gen(&path, gen2), Some(None));
         assert_eq!(reg.primary_name(), None);
+    }
+
+    #[test]
+    fn keyboard_hotplug_registry_emits_single_lifecycle_event_per_transition() {
+        let mut reg = ActiveKeyboardRegistry::default();
+        let (tx, rx) = mpsc::channel::<InputEvent>();
+        let drain_events = |rx: &mpsc::Receiver<InputEvent>| -> Vec<InputEvent> {
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            events
+        };
+
+        let event3 = PathBuf::from("/dev/input/event3");
+        let event4 = PathBuf::from("/dev/input/event4");
+
+        // 1. First attach emits exactly one ReaderAttached event
+        assert!(reg.prepare_attach(&event3, "uhid/0001/input3/event3"));
+        let cancel1 = Arc::new(AtomicBool::new(false));
+        let gen1 = reg.register_and_notify(
+            event3.clone(),
+            "KB1".into(),
+            "uhid/0001/input3/event3".into(),
+            Arc::clone(&cancel1),
+            &tx,
+        );
+        assert_eq!(
+            drain_events(&rx),
+            vec![InputEvent::KeyboardLifecycleChanged {
+                active_name: Some("KB1".into()),
+                lifecycle: KeyboardLifecycle::ReaderAttached,
+            }]
+        );
+
+        // 2. Second attach emits exactly one ReaderAttached event with primary remaining KB1
+        assert!(reg.prepare_attach(&event4, "uhid/0002/input4/event4"));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let gen2 = reg.register_and_notify(
+            event4.clone(),
+            "KB2".into(),
+            "uhid/0002/input4/event4".into(),
+            Arc::clone(&cancel2),
+            &tx,
+        );
+        assert_eq!(
+            drain_events(&rx),
+            vec![InputEvent::KeyboardLifecycleChanged {
+                active_name: Some("KB1".into()),
+                lifecycle: KeyboardLifecycle::ReaderAttached,
+            }]
+        );
+
+        // 3. Disconnecting event3 promotes KB2 and emits exactly one Disconnected event
+        reg.unregister_if_gen_and_notify(&event3, gen1, &tx);
+        assert_eq!(
+            drain_events(&rx),
+            vec![InputEvent::KeyboardLifecycleChanged {
+                active_name: Some("KB2".into()),
+                lifecycle: KeyboardLifecycle::Disconnected,
+            }]
+        );
+
+        // 4. Replacing event4 with a new sysfs_target cancels gen2 and emits one ReaderAttached
+        assert!(reg.prepare_attach(&event4, "uhid/0003/input5/event4"));
+        assert!(cancel2.load(Ordering::Relaxed));
+        let cancel3 = Arc::new(AtomicBool::new(false));
+        let gen3 = reg.register_and_notify(
+            event4.clone(),
+            "KB2".into(),
+            "uhid/0003/input5/event4".into(),
+            Arc::clone(&cancel3),
+            &tx,
+        );
+        assert_eq!(
+            drain_events(&rx),
+            vec![InputEvent::KeyboardLifecycleChanged {
+                active_name: Some("KB2".into()),
+                lifecycle: KeyboardLifecycle::ReaderAttached,
+            }]
+        );
+
+        // 5. Late exit of stale gen2 emits 0 events
+        reg.unregister_if_gen_and_notify(&event4, gen2, &tx);
+        assert!(drain_events(&rx).is_empty());
+
+        // 6. Clean exit of gen3 emits exactly one Disconnected event with None
+        reg.unregister_if_gen_and_notify(&event4, gen3, &tx);
+        assert_eq!(
+            drain_events(&rx),
+            vec![InputEvent::KeyboardLifecycleChanged {
+                active_name: None,
+                lifecycle: KeyboardLifecycle::Disconnected,
+            }]
+        );
     }
 }

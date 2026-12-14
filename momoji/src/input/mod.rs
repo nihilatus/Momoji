@@ -52,9 +52,6 @@ pub enum InputEvent {
     },
     PowerKey,
     KeyStroke(HardwareKeyStroke),
-    KeyboardStateChanged {
-        active_name: Option<String>,
-    },
     KeyboardLifecycleChanged {
         active_name: Option<String>,
         lifecycle: KeyboardLifecycle,

@@ -95,6 +95,23 @@ fn load_dictionary(ime_dir: &Path) -> Box<dyn KkcDictionary + Send + Sync> {
     }
 }
 
+/// Handles a single input event while holding in soft sleep.
+/// Tracks keyboard attach/detach without issuing BT/UI side effects and returns
+/// `true` when the power key requests waking up.
+fn handle_soft_sleep_input_event(
+    active_keyboard_name: &mut Option<String>,
+    ev: InputEvent,
+) -> bool {
+    match ev {
+        InputEvent::PowerKey => true,
+        InputEvent::KeyboardLifecycleChanged { active_name, .. } => {
+            *active_keyboard_name = active_name;
+            false
+        }
+        InputEvent::TouchTap { .. } | InputEvent::KeyStroke(_) => false,
+    }
+}
+
 fn run_sleep_cycle(
     app: &mut WriterApp,
     fb: &EinkDisplay,
@@ -179,12 +196,11 @@ fn run_sleep_cycle(
                 && !app.exit_requested
             {
                 match input_rx.recv_timeout(Duration::from_millis(150)) {
-                    Ok(InputEvent::PowerKey) => break,
-                    Ok(InputEvent::KeyboardStateChanged { active_name })
-                    | Ok(InputEvent::KeyboardLifecycleChanged { active_name, .. }) => {
-                        app.active_keyboard_name = active_name;
+                    Ok(ev) => {
+                        if handle_soft_sleep_input_event(&mut app.active_keyboard_name, ev) {
+                            break;
+                        }
                     }
-                    Ok(_) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -382,10 +398,6 @@ fn main() {
                             pending_refresh =
                                 pending_refresh.merge(app.handle_touch_tap(x, y, &mut hw));
                         }
-                        InputEvent::KeyboardStateChanged { active_name } => {
-                            pending_refresh = pending_refresh
-                                .merge(app.handle_keyboard_state_changed(active_name));
-                        }
                         InputEvent::KeyboardLifecycleChanged {
                             active_name,
                             lifecycle,
@@ -579,5 +591,56 @@ mod tests {
             "line3\nline4\nline5\n"
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn soft_sleep_tracks_keyboard_lifecycle_and_wakes_only_on_power_key() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+        use crate::input::KeyboardLifecycle;
+
+        let mut active_keyboard_name = None;
+
+        assert!(!handle_soft_sleep_input_event(
+            &mut active_keyboard_name,
+            InputEvent::KeyboardLifecycleChanged {
+                active_name: Some("WriterDeck KB".into()),
+                lifecycle: KeyboardLifecycle::ReaderAttached,
+            },
+        ));
+        assert_eq!(active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+
+        assert!(!handle_soft_sleep_input_event(
+            &mut active_keyboard_name,
+            InputEvent::KeyboardLifecycleChanged {
+                active_name: Some("WriterDeck KB".into()),
+                lifecycle: KeyboardLifecycle::InputObserved,
+            },
+        ));
+        assert_eq!(active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+
+        assert!(!handle_soft_sleep_input_event(
+            &mut active_keyboard_name,
+            InputEvent::TouchTap { x: 100, y: 200 },
+        ));
+        assert!(!handle_soft_sleep_input_event(
+            &mut active_keyboard_name,
+            InputEvent::KeyStroke(HardwareKeyStroke::simple(KeyCode::A)),
+        ));
+        assert_eq!(active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+
+        assert!(!handle_soft_sleep_input_event(
+            &mut active_keyboard_name,
+            InputEvent::KeyboardLifecycleChanged {
+                active_name: None,
+                lifecycle: KeyboardLifecycle::Disconnected,
+            },
+        ));
+        assert_eq!(active_keyboard_name, None);
+
+        assert!(handle_soft_sleep_input_event(
+            &mut active_keyboard_name,
+            InputEvent::PowerKey,
+        ));
+        assert_eq!(active_keyboard_name, None);
     }
 }
