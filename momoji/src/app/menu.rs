@@ -144,7 +144,11 @@ impl WriterApp {
         RefreshMode::None
     }
 
-    fn apply_menu_action(&mut self, action: MenuTouchAction, hw: &mut KoboHardware) -> RefreshMode {
+    pub(super) fn apply_menu_action(
+        &mut self,
+        action: MenuTouchAction,
+        hw: &mut KoboHardware,
+    ) -> RefreshMode {
         if !matches!(
             action,
             MenuTouchAction::ArmExitConfirm | MenuTouchAction::ConfirmExit
@@ -199,23 +203,29 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetJapaneseMode(en) => {
-                self.ime.japanese_mode = en;
-                self.update_config(|config| config.japanese_mode = en);
+                if !en {
+                    let flushed = self.ime.flush_and_commit_all();
+                    if !flushed.is_empty() {
+                        self.clear_phantom_gap();
+                        self.doc_buffer.insert(&flushed);
+                        self.mark_doc_dirty();
+                        self.viewport.reset_to_cursor();
+                    }
+                    self.sync_learning_dirty();
+                }
+                self.update_config(|config| config.ime.japanese_mode = en);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetKeyboardLayout(lay) => {
-                self.ime.keyboard_layout = lay;
-                self.update_config(|config| config.keyboard_layout = lay);
+                self.update_config(|config| config.ime.keyboard_layout = lay);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetSpaceWidthMode(m) => {
-                self.ime.space_width_mode = m;
-                self.update_config(|config| config.space_width_mode = m);
+                self.update_config(|config| config.ime.space_width_mode = m);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetVerticalArrowMode(m) => {
-                self.ime.vertical_arrow_mode = m;
-                self.update_config(|config| config.vertical_arrow_mode = m);
+                self.update_config(|config| config.ime.vertical_arrow_mode = m);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetDraftFocusMode(en) => {
@@ -355,10 +365,7 @@ impl WriterApp {
             font_size_px: self.config.font_size_px,
             font_weight: self.config.font_weight,
             font_family: self.config.font_family,
-            japanese_mode: self.ime.japanese_mode,
-            keyboard_layout: self.ime.keyboard_layout,
-            space_width_mode: self.ime.space_width_mode,
-            vertical_arrow_mode: self.ime.vertical_arrow_mode,
+            ime: self.config.ime,
             draft_focus_mode: self.config.draft_focus_mode,
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id.clone(),

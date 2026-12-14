@@ -40,6 +40,35 @@ impl WritingDirection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImePrefs {
+    pub japanese_mode: bool,
+    pub keyboard_layout: PhysicalKeyboardLayout,
+    pub space_width_mode: SpaceWidthMode,
+    pub vertical_arrow_mode: VerticalImeArrowMode,
+}
+
+impl Default for ImePrefs {
+    fn default() -> Self {
+        Self {
+            japanese_mode: true,
+            keyboard_layout: PhysicalKeyboardLayout::Us,
+            space_width_mode: SpaceWidthMode::GenkoFullWidth,
+            vertical_arrow_mode: VerticalImeArrowMode::StandardIme,
+        }
+    }
+}
+
+impl ImePrefs {
+    pub fn mode_badge(self) -> &'static str {
+        if self.japanese_mode {
+            "あ"
+        } else {
+            "A"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImePhase {
     Idle,
     PreEdit,
@@ -56,7 +85,6 @@ pub struct InlineClauseSpan {
 
 #[derive(Debug, Clone)]
 pub struct ImeRenderState {
-    pub japanese_mode: bool,
     pub phase: ImePhase,
     pub inline_text: String,
     pub inline_cursor_byte: usize,
@@ -72,14 +100,6 @@ impl ImeRenderState {
 
     pub fn show_candidate_bar(&self) -> bool {
         self.phase == ImePhase::CandidateBar && !self.active_candidates.is_empty()
-    }
-
-    pub fn mode_badge(&self) -> &'static str {
-        if self.japanese_mode {
-            "あ"
-        } else {
-            "A"
-        }
     }
 }
 
@@ -119,10 +139,6 @@ enum TranslitCmd {
 
 pub struct JapaneseImeController {
     pub kkc_engine: ViterbiKkcEngine,
-    pub japanese_mode: bool,
-    pub keyboard_layout: PhysicalKeyboardLayout,
-    pub space_width_mode: SpaceWidthMode,
-    pub vertical_arrow_mode: VerticalImeArrowMode,
     phase: ImePhase,
     hiragana_buf: String,
     raw_romaji_buf: String,
@@ -136,10 +152,6 @@ impl JapaneseImeController {
     pub fn new(kkc_engine: ViterbiKkcEngine) -> Self {
         Self {
             kkc_engine,
-            japanese_mode: true,
-            keyboard_layout: PhysicalKeyboardLayout::Us,
-            space_width_mode: SpaceWidthMode::GenkoFullWidth,
-            vertical_arrow_mode: VerticalImeArrowMode::StandardIme,
             phase: ImePhase::Idle,
             hiragana_buf: String::new(),
             raw_romaji_buf: String::new(),
@@ -157,7 +169,6 @@ impl JapaneseImeController {
     pub fn render_state(&self) -> ImeRenderState {
         match self.phase {
             ImePhase::Idle => ImeRenderState {
-                japanese_mode: self.japanese_mode,
                 phase: ImePhase::Idle,
                 inline_text: String::new(),
                 inline_cursor_byte: 0,
@@ -166,7 +177,8 @@ impl JapaneseImeController {
                 selected_candidate_index: 0,
             },
             ImePhase::PreEdit => {
-                let mut inline = String::with_capacity(self.hiragana_buf.len() + self.pending_romaji.len());
+                let mut inline =
+                    String::with_capacity(self.hiragana_buf.len() + self.pending_romaji.len());
                 inline.push_str(&self.hiragana_buf);
                 inline.push_str(&self.pending_romaji);
                 let len = inline.len();
@@ -185,7 +197,6 @@ impl JapaneseImeController {
                     }]
                 };
                 ImeRenderState {
-                    japanese_mode: self.japanese_mode,
                     phase,
                     inline_text: inline,
                     inline_cursor_byte: len,
@@ -214,7 +225,6 @@ impl JapaneseImeController {
                 }
                 let active = self.clauses.get(self.focused_clause_index);
                 ImeRenderState {
-                    japanese_mode: self.japanese_mode,
                     phase: self.phase,
                     inline_text: inline,
                     inline_cursor_byte: cursor_byte,
@@ -276,52 +286,59 @@ impl JapaneseImeController {
     pub fn handle_key(
         &mut self,
         stroke: HardwareKeyStroke,
+        prefs: &mut ImePrefs,
         writing_direction: WritingDirection,
         preceding_doc_text: &str,
         visible_page_range: Option<RangeInclusive<usize>>,
     ) -> ImeKeyOutcome {
         if is_mode_toggle_stroke(stroke) {
             let flushed = self.flush_and_commit_all();
-            self.japanese_mode = !self.japanese_mode;
+            prefs.japanese_mode = !prefs.japanese_mode;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
         if matches!(stroke.key, KeyCode::Kana | KeyCode::KatakanaHiragana) {
-            let flushed = if !self.japanese_mode {
+            let flushed = if !prefs.japanese_mode {
                 self.flush_and_commit_all()
             } else {
                 String::new()
             };
-            self.japanese_mode = true;
+            prefs.japanese_mode = true;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
         if stroke.key == KeyCode::Eisu {
             let flushed = self.flush_and_commit_all();
-            self.japanese_mode = false;
+            prefs.japanese_mode = false;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
 
+        let snapshot_prefs = *prefs;
         match self.phase {
-            ImePhase::Idle => self.handle_idle_key(stroke, preceding_doc_text),
-            ImePhase::PreEdit => self.handle_pre_edit_key(stroke),
-            ImePhase::InlineConvert | ImePhase::CandidateBar => {
-                self.handle_convert_key(stroke, writing_direction, preceding_doc_text, visible_page_range)
-            }
+            ImePhase::Idle => self.handle_idle_key(stroke, snapshot_prefs, preceding_doc_text),
+            ImePhase::PreEdit => self.handle_pre_edit_key(stroke, snapshot_prefs),
+            ImePhase::InlineConvert | ImePhase::CandidateBar => self.handle_convert_key(
+                stroke,
+                snapshot_prefs,
+                writing_direction,
+                preceding_doc_text,
+                visible_page_range,
+            ),
         }
     }
 
     fn handle_idle_key(
         &mut self,
         stroke: HardwareKeyStroke,
+        prefs: ImePrefs,
         preceding_doc_text: &str,
     ) -> ImeKeyOutcome {
         if stroke.ctrl || stroke.alt {
             return ImeKeyOutcome::NotHandled;
         }
         if stroke.key == KeyCode::Space {
-            if !self.japanese_mode {
+            if !prefs.japanese_mode {
                 return ImeKeyOutcome::consumed_commit(" ");
             }
-            let use_full = match self.space_width_mode {
+            let use_full = match prefs.space_width_mode {
                 SpaceWidthMode::GenkoFullWidth => !stroke.shift,
                 SpaceWidthMode::MarkdownHalfWidth => stroke.shift,
             };
@@ -331,11 +348,11 @@ impl JapaneseImeController {
             return ImeKeyOutcome::consumed_commit("\n");
         }
 
-        let Some(ch) = resolve_printable_char(stroke, self.keyboard_layout) else {
+        let Some(ch) = resolve_printable_char(stroke, prefs.keyboard_layout) else {
             return ImeKeyOutcome::NotHandled;
         };
 
-        if !self.japanese_mode {
+        if !prefs.japanese_mode {
             return ImeKeyOutcome::consumed_commit(ch.to_string());
         }
         if ch.is_ascii_digit() {
@@ -358,7 +375,7 @@ impl JapaneseImeController {
         }
     }
 
-    fn handle_pre_edit_key(&mut self, stroke: HardwareKeyStroke) -> ImeKeyOutcome {
+    fn handle_pre_edit_key(&mut self, stroke: HardwareKeyStroke, prefs: ImePrefs) -> ImeKeyOutcome {
         if let Some(cmd) = resolve_translit_cmd(stroke) {
             self.apply_pre_edit_transliteration(cmd);
             return ImeKeyOutcome::consumed_empty();
@@ -382,8 +399,7 @@ impl JapaneseImeController {
                     {
                         self.raw_romaji_buf.truncate(start);
                         if replaced_chars > 0 {
-                            let (hiragana, pending) =
-                                replay_pre_edit_romaji(&self.raw_romaji_buf);
+                            let (hiragana, pending) = replay_pre_edit_romaji(&self.raw_romaji_buf);
                             self.hiragana_buf = hiragana;
                             self.pending_romaji = pending;
                         } else {
@@ -424,7 +440,7 @@ impl JapaneseImeController {
             _ => {}
         }
 
-        let Some(ch) = resolve_printable_char(stroke, self.keyboard_layout) else {
+        let Some(ch) = resolve_printable_char(stroke, prefs.keyboard_layout) else {
             return ImeKeyOutcome::NotHandled;
         };
 
@@ -441,6 +457,7 @@ impl JapaneseImeController {
     fn handle_convert_key(
         &mut self,
         stroke: HardwareKeyStroke,
+        prefs: ImePrefs,
         writing_direction: WritingDirection,
         preceding_doc_text: &str,
         visible_page_range: Option<RangeInclusive<usize>>,
@@ -454,12 +471,28 @@ impl JapaneseImeController {
         }
 
         let use_visual_vertical = writing_direction == WritingDirection::VerticalRl
-            && self.vertical_arrow_mode == VerticalImeArrowMode::VisualDirection;
+            && prefs.vertical_arrow_mode == VerticalImeArrowMode::VisualDirection;
 
-        let prev_clause_key = if use_visual_vertical { KeyCode::Up } else { KeyCode::Left };
-        let next_clause_key = if use_visual_vertical { KeyCode::Down } else { KeyCode::Right };
-        let prev_cand_arrow = if use_visual_vertical { KeyCode::Left } else { KeyCode::Up };
-        let next_cand_arrow = if use_visual_vertical { KeyCode::Right } else { KeyCode::Down };
+        let prev_clause_key = if use_visual_vertical {
+            KeyCode::Up
+        } else {
+            KeyCode::Left
+        };
+        let next_clause_key = if use_visual_vertical {
+            KeyCode::Down
+        } else {
+            KeyCode::Right
+        };
+        let prev_cand_arrow = if use_visual_vertical {
+            KeyCode::Left
+        } else {
+            KeyCode::Up
+        };
+        let next_cand_arrow = if use_visual_vertical {
+            KeyCode::Right
+        } else {
+            KeyCode::Down
+        };
 
         match stroke.key {
             KeyCode::Escape | KeyCode::Backspace => {
@@ -531,7 +564,7 @@ impl JapaneseImeController {
             _ => {}
         }
 
-        let Some(ch) = resolve_printable_char(stroke, self.keyboard_layout) else {
+        let Some(ch) = resolve_printable_char(stroke, prefs.keyboard_layout) else {
             return ImeKeyOutcome::NotHandled;
         };
 
@@ -554,20 +587,21 @@ impl JapaneseImeController {
         // Next-character auto-commit
         let auto_committed = self.commit_converted_clauses();
         let combined_preceding = format!("{}{}", preceding_doc_text, auto_committed);
-        match self.handle_idle_key(stroke, &combined_preceding) {
+        match self.handle_idle_key(stroke, prefs, &combined_preceding) {
             ImeKeyOutcome::Consumed {
                 commit_text,
                 delete_before_chars,
             } => {
-                let replaced_auto_chars =
-                    delete_before_chars.min(auto_committed.chars().count());
+                let replaced_auto_chars = delete_before_chars.min(auto_committed.chars().count());
                 let mut committed_text = auto_committed;
                 if replaced_auto_chars > 0 {
                     let truncate_at = committed_text
                         .char_indices()
                         .rev()
                         .nth(replaced_auto_chars - 1)
-                        .expect("replacement count is bounded by the auto-committed character count")
+                        .expect(
+                            "replacement count is bounded by the auto-committed character count",
+                        )
                         .0;
                     committed_text.truncate(truncate_at);
                 }
@@ -692,7 +726,11 @@ impl JapaneseImeController {
         };
 
         if let Some(clause_mut) = self.clauses.get_mut(self.focused_clause_index) {
-            if let Some(pos) = clause_mut.candidates.iter().position(|c| c.surface == target) {
+            if let Some(pos) = clause_mut
+                .candidates
+                .iter()
+                .position(|c| c.surface == target)
+            {
                 clause_mut.selected_index = pos;
             } else {
                 clause_mut.candidates.insert(

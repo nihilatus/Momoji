@@ -38,7 +38,7 @@ impl WriterApp {
             doc_dirty: self.doc_dirty,
             committed_char_count: metrics.visible_grapheme_count,
             committed_genko_cells: metrics.genko_cells,
-            ime_mode_badge: ime_state.mode_badge(),
+            ime_mode_badge: self.config.ime.mode_badge(),
             draft_focus_mode: self.config.draft_focus_mode,
             battery_pct: self.device_state.battery_pct,
             is_charging: self.device_state.is_charging,

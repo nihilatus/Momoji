@@ -129,7 +129,7 @@
 - **底層系統 I/O 與安全封裝標準**：
   - 新寫或重構系統層程式碼一律以 `display/fbdev.rs` 為標準：使用 `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`、`std::ptr::NonNull` 與 `usize::try_from`（逐步淘汰 `input/evdev.rs` 的裸 `as_raw_fd()` 與 `ime/mozc_dict.rs` 的裸 `*mut c_void` / `as usize`），且每個 `unsafe` 區塊必須附上說明安全前置條件的 `// SAFETY:` 註解。
   - 散落於 `config.rs`、`ime/user_dict.rs`、`writer/drafts.rs` 的 FAT32 原子寫檔流程（`.tmp` + `sync_all` + `rename` + `sync_dir`）與布林環境變數解析，重構時允許抽取為內部共用 helper。
+- **IME 偏好設定單一來源**：`japanese_mode`、`keyboard_layout`、`space_width_mode`、`vertical_arrow_mode` 由 `ime::ImePrefs` 定義並統一收斂於 `AppConfig.ime` 單一持有；`JapaneseImeController` 對偏好設定保持無狀態，僅透過 `handle_key(..., &mut ImePrefs, ...)` 讀取與回寫切換結果。所有設定異動一律經由 `WriterApp::update_config` 維護 dirty 追蹤（選單切回英數時須先 flush 未確定組字），禁止在控制器或 UI 重複快取偏好欄位。
 - **已知過渡期遺留（修改相關區域時請往下列標準收斂，禁止擴散舊寫法）**：
   1. **顯示層僅強型別化 Rust 介面（嚴禁更動 `hwtcon` 底層數值）**：`EinkDisplay` 的 `native`/`mock` 同型別雙欄位、魔術整數 `waveform: i32`（`0`/`1`/`2`）與 `Result<(), i32>` 為移除 FBInk C shim 後的過渡殘留。未來重構**僅限強型別化 Rust 介面**（改用 `Waveform` enum、合併單一 `FbDev` 欄位、標準 Rust 錯誤型別），**絕對不可更動 `display/hwtcon.rs` 中已於實機驗證的 ioctl 編號、`#[repr(C)]` UAPI struct 佈局與 `HWTCON_WAVEFORM_MODE_*` 硬體常數數值**。
   2. **鍵盤熱插拔事件單一化**：`InputEvent::KeyboardStateChanged` 與 `KeyboardLifecycleChanged` 雙發為過渡遺留；未來應收斂為單一 `KeyboardLifecycleChanged`（含軟休眠迴圈內的鍵盤狀態追蹤），請勿新增依賴 `KeyboardStateChanged` 的邏輯。
-  3. **IME 偏好設定單一來源**：`japanese_mode`、`keyboard_layout`、`space_width_mode`、`vertical_arrow_mode` 目前在 `AppConfig` 與 `JapaneseImeController` 雙重持有屬於待收斂狀態，未來應抽為單一設定結構（如 `ImePrefs`）以消除手動同步；在此重構完成前，任何觸及這 4 個欄位的修改仍須確保 `app.config` 與 `app.ime` 雙邊同步。

@@ -9,7 +9,9 @@ mod tab_text;
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::config::{ScreenOrientation, WriterFontFamily};
-use crate::ime::{PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection};
+use crate::ime::{
+    ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
+};
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::DraftSummary;
 use layout::draw_button;
@@ -68,10 +70,7 @@ pub struct OverlayMenuState {
     pub font_size_px: u16,
     pub font_weight: i8,
     pub font_family: WriterFontFamily,
-    pub japanese_mode: bool,
-    pub keyboard_layout: PhysicalKeyboardLayout,
-    pub space_width_mode: SpaceWidthMode,
-    pub vertical_arrow_mode: VerticalImeArrowMode,
+    pub ime: ImePrefs,
     pub draft_focus_mode: bool,
     pub drafts: Vec<DraftSummary>,
     pub current_draft_id: String,

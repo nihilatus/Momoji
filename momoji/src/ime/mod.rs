@@ -7,7 +7,7 @@ pub mod user_dict;
 pub mod viterbi;
 
 pub use controller::{
-    ImeKeyOutcome, ImePhase, ImeRenderState, JapaneseImeController, WritingDirection,
+    ImeKeyOutcome, ImePhase, ImePrefs, ImeRenderState, JapaneseImeController, WritingDirection,
 };
 pub use key_layout::{
     HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
@@ -86,9 +86,11 @@ mod tests {
 
         for (keys, transliteration_key) in cases {
             let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+            let mut prefs = ImePrefs::default();
             for key in keys {
                 ime.handle_key(
                     HardwareKeyStroke::simple(key),
+                    &mut prefs,
                     WritingDirection::Horizontal,
                     "",
                     None,
@@ -96,6 +98,7 @@ mod tests {
             }
             ime.handle_key(
                 HardwareKeyStroke::simple(KeyCode::Backspace),
+                &mut prefs,
                 WritingDirection::Horizontal,
                 "",
                 None,
@@ -104,6 +107,7 @@ mod tests {
 
             ime.handle_key(
                 transliteration_key,
+                &mut prefs,
                 WritingDirection::Horizontal,
                 "",
                 None,
@@ -115,9 +119,11 @@ mod tests {
     #[test]
     fn preedit_backspace_preserves_sokuon_before_the_last_syllable() {
         let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+        let mut prefs = ImePrefs::default();
         for key in [KeyCode::K, KeyCode::K, KeyCode::A] {
             ime.handle_key(
                 HardwareKeyStroke::simple(key),
+                &mut prefs,
                 WritingDirection::Horizontal,
                 "",
                 None,
@@ -126,6 +132,7 @@ mod tests {
 
         ime.handle_key(
             HardwareKeyStroke::simple(KeyCode::Backspace),
+            &mut prefs,
             WritingDirection::Horizontal,
             "",
             None,
@@ -219,9 +226,23 @@ mod tests {
 
         let engine = ViterbiKkcEngine::new(Box::new(dict), user_store);
         let mut ime = JapaneseImeController::new(engine);
+        let mut prefs = ImePrefs::default();
 
-        for key in [KeyCode::K, KeyCode::Y, KeyCode::O, KeyCode::U, KeyCode::H, KeyCode::A] {
-            ime.handle_key(HardwareKeyStroke::simple(key), WritingDirection::VerticalRl, "", None);
+        for key in [
+            KeyCode::K,
+            KeyCode::Y,
+            KeyCode::O,
+            KeyCode::U,
+            KeyCode::H,
+            KeyCode::A,
+        ] {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::VerticalRl,
+                "",
+                None,
+            );
         }
         assert_eq!(ime.phase(), ImePhase::PreEdit);
         assert_eq!(ime.render_state().inline_text, "きょうは");
@@ -229,6 +250,7 @@ mod tests {
         // First Space -> inline convert (candidate bar still hidden)
         ime.handle_key(
             HardwareKeyStroke::simple(KeyCode::Space),
+            &mut prefs,
             WritingDirection::VerticalRl,
             "",
             None,
@@ -241,6 +263,7 @@ mod tests {
         // Second Space -> candidate bar opens and steps to candidate #2
         ime.handle_key(
             HardwareKeyStroke::simple(KeyCode::Space),
+            &mut prefs,
             WritingDirection::VerticalRl,
             "",
             None,
@@ -252,11 +275,14 @@ mod tests {
         // Enter commits and learns
         let out = ime.handle_key(
             HardwareKeyStroke::simple(KeyCode::Enter),
+            &mut prefs,
             WritingDirection::VerticalRl,
             "",
             None,
         );
-        assert!(matches!(out, ImeKeyOutcome::Consumed { commit_text, .. } if !commit_text.is_empty()));
+        assert!(
+            matches!(out, ImeKeyOutcome::Consumed { commit_text, .. } if !commit_text.is_empty())
+        );
         assert_eq!(ime.phase(), ImePhase::Idle);
     }
 
@@ -319,9 +345,9 @@ mod tests {
                     comment: None,
                 }],
             };
-            let engine =
-                ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+            let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
             let mut ime = JapaneseImeController::new(engine);
+            let mut prefs = ImePrefs::default();
 
             for key in [
                 KeyCode::K,
@@ -333,6 +359,7 @@ mod tests {
             ] {
                 ime.handle_key(
                     HardwareKeyStroke::simple(key),
+                    &mut prefs,
                     WritingDirection::Horizontal,
                     "",
                     None,
@@ -340,13 +367,19 @@ mod tests {
             }
             ime.handle_key(
                 HardwareKeyStroke::simple(KeyCode::Space),
+                &mut prefs,
                 WritingDirection::Horizontal,
                 "",
                 None,
             );
 
-            let outcome =
-                ime.handle_key(trigger, WritingDirection::Horizontal, preceding_text, None);
+            let outcome = ime.handle_key(
+                trigger,
+                &mut prefs,
+                WritingDirection::Horizontal,
+                preceding_text,
+                None,
+            );
             assert_eq!(
                 outcome,
                 ImeKeyOutcome::Consumed {
@@ -356,6 +389,252 @@ mod tests {
                 "converted suffix should be replaced inside the auto-committed text: {surface}"
             );
         }
+    }
+
+    #[test]
+    fn ime_prefs_defaults_and_mode_badge() {
+        let mut prefs = ImePrefs::default();
+        assert!(prefs.japanese_mode);
+        assert_eq!(prefs.keyboard_layout, PhysicalKeyboardLayout::Us);
+        assert_eq!(prefs.space_width_mode, SpaceWidthMode::GenkoFullWidth);
+        assert_eq!(prefs.vertical_arrow_mode, VerticalImeArrowMode::StandardIme);
+        assert_eq!(prefs.mode_badge(), "あ");
+
+        prefs.japanese_mode = false;
+        assert_eq!(prefs.mode_badge(), "A");
+    }
+
+    #[test]
+    fn handle_key_mutates_prefs_and_applies_external_pref_changes() {
+        let make_dict = || MockDict {
+            entries: vec![
+                DictToken {
+                    yomi: "きょう".into(),
+                    surface: "今日".into(),
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "てんき".into(),
+                    surface: "天気".into(),
+                    lid: 1,
+                    rid: 1,
+                    cost: 500,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+            ],
+        };
+
+        let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(make_dict()),
+            UserDictionaryStore::in_memory(),
+        ));
+        let mut prefs = ImePrefs::default();
+
+        // Pre-edit "か", then Ctrl+Space switches to English and flushes pre-edit
+        for key in [KeyCode::K, KeyCode::A] {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+        }
+        assert_eq!(ime.phase(), ImePhase::PreEdit);
+        let toggled_off = ime.handle_key(
+            HardwareKeyStroke::with_mods(KeyCode::Space, false, true, false),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert_eq!(
+            toggled_off,
+            ImeKeyOutcome::Consumed {
+                commit_text: "か".into(),
+                delete_before_chars: 0,
+            }
+        );
+        assert!(!prefs.japanese_mode);
+        assert_eq!(ime.phase(), ImePhase::Idle);
+
+        // Keyboard layout changes take effect immediately without syncing to controller
+        assert_eq!(
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::LeftBracket),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            ),
+            ImeKeyOutcome::Consumed {
+                commit_text: "[".into(),
+                delete_before_chars: 0,
+            }
+        );
+        prefs.keyboard_layout = PhysicalKeyboardLayout::Jis;
+        assert_eq!(
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::LeftBracket),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            ),
+            ImeKeyOutcome::Consumed {
+                commit_text: "@".into(),
+                delete_before_chars: 0,
+            }
+        );
+
+        // Kana key restores Japanese mode, Eisu sets English mode, ZenkakuHankaku toggles
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Kana),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(prefs.japanese_mode);
+
+        // Space width preference takes effect immediately
+        assert_eq!(
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::Space),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            ),
+            ImeKeyOutcome::Consumed {
+                commit_text: "\u{3000}".into(),
+                delete_before_chars: 0,
+            }
+        );
+        prefs.space_width_mode = SpaceWidthMode::MarkdownHalfWidth;
+        assert_eq!(
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::Space),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            ),
+            ImeKeyOutcome::Consumed {
+                commit_text: " ".into(),
+                delete_before_chars: 0,
+            }
+        );
+
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Eisu),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(!prefs.japanese_mode);
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::ZenkakuHankaku),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(prefs.japanese_mode);
+
+        // Vertical arrow mode takes effect immediately during VerticalRl conversion
+        for key in [
+            KeyCode::K,
+            KeyCode::Y,
+            KeyCode::O,
+            KeyCode::U,
+            KeyCode::T,
+            KeyCode::E,
+            KeyCode::N,
+            KeyCode::K,
+            KeyCode::I,
+        ] {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::VerticalRl,
+                "",
+                None,
+            );
+        }
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Space),
+            &mut prefs,
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        assert_eq!(ime.phase(), ImePhase::InlineConvert);
+        assert_eq!(ime.render_state().clause_spans.len(), 2);
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Down),
+            &mut prefs,
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        let st_std = ime.render_state();
+        assert_eq!(st_std.phase, ImePhase::CandidateBar);
+        assert!(st_std.clause_spans[0].is_focused);
+
+        // Commit and test VisualDirection on a fresh 2-clause conversion
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Enter),
+            &mut prefs,
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        prefs.vertical_arrow_mode = VerticalImeArrowMode::VisualDirection;
+        for key in [
+            KeyCode::K,
+            KeyCode::Y,
+            KeyCode::O,
+            KeyCode::U,
+            KeyCode::T,
+            KeyCode::E,
+            KeyCode::N,
+            KeyCode::K,
+            KeyCode::I,
+        ] {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::VerticalRl,
+                "",
+                None,
+            );
+        }
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Space),
+            &mut prefs,
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        assert_eq!(ime.render_state().clause_spans.len(), 2);
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Down),
+            &mut prefs,
+            WritingDirection::VerticalRl,
+            "",
+            None,
+        );
+        let st_vis = ime.render_state();
+        assert_eq!(st_vis.phase, ImePhase::InlineConvert);
+        assert!(!st_vis.clause_spans[0].is_focused);
+        assert!(st_vis.clause_spans[1].is_focused);
     }
 
     #[test]

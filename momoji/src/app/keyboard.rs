@@ -68,19 +68,22 @@ impl WriterApp {
         // 2. Route through Japanese IME
         let was_idle_with_sel =
             self.ime.phase() == ImePhase::Idle && self.doc_buffer.has_selection();
-        let prev_jp_mode = self.ime.japanese_mode;
+        let mut ime_prefs = self.config.ime;
         let preceding = self.doc_buffer.preceding_context(4);
         let vis_range = self
             .last_candidate_bar
             .as_ref()
             .map(|b| b.visible_range.clone());
 
-        let outcome = self
-            .ime
-            .handle_key(stroke, self.config.direction, &preceding, vis_range);
-        if self.ime.japanese_mode != prev_jp_mode {
-            let japanese_mode = self.ime.japanese_mode;
-            self.update_config(|config| config.japanese_mode = japanese_mode);
+        let outcome = self.ime.handle_key(
+            stroke,
+            &mut ime_prefs,
+            self.config.direction,
+            &preceding,
+            vis_range,
+        );
+        if ime_prefs != self.config.ime {
+            self.update_config(|config| config.ime = ime_prefs);
         }
         self.sync_learning_dirty();
 

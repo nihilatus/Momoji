@@ -132,7 +132,7 @@ impl WriterApp {
     pub fn new(
         config: AppConfig,
         config_path: PathBuf,
-        mut ime: JapaneseImeController,
+        ime: JapaneseImeController,
         mut drafts: DraftRepository,
         fonts: SwashFontEngine,
         bt: BluetoothService,
@@ -140,11 +140,6 @@ impl WriterApp {
         native_w: usize,
         native_h: usize,
     ) -> Self {
-        ime.japanese_mode = config.japanese_mode;
-        ime.keyboard_layout = config.keyboard_layout;
-        ime.space_width_mode = config.space_width_mode;
-        ime.vertical_arrow_mode = config.vertical_arrow_mode;
-
         let pending_recoveries = drafts.scan_recovery_candidates();
         if !pending_recoveries.is_empty() {
             eprintln!(
@@ -668,6 +663,10 @@ mod tests {
     }
 
     pub(super) fn test_app(tag: &str) -> (WriterApp, PathBuf) {
+        test_app_with_config(tag, AppConfig::default())
+    }
+
+    pub(super) fn test_app_with_config(tag: &str, config: AppConfig) -> (WriterApp, PathBuf) {
         let root = test_dir(tag);
         let user_store = UserDictionaryStore::open(&root.join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
@@ -675,7 +674,7 @@ mod tests {
             user_store,
         ));
         let app = WriterApp::new(
-            AppConfig::default(),
+            config,
             root.join("momoji.conf"),
             ime,
             DraftRepository::open(root.join("drafts")),
@@ -725,7 +724,7 @@ mod tests {
         app.update_config(|config| {
             config.brightness = Some(60);
             config.font_size_px = saved_font_size + 2;
-            config.japanese_mode = false;
+            config.ime.japanese_mode = false;
         });
         assert!(app.config_dirty);
         assert!(!app.config_path.exists());
@@ -733,7 +732,7 @@ mod tests {
         app.update_config(|config| {
             config.brightness = None;
             config.font_size_px = saved_font_size;
-            config.japanese_mode = true;
+            config.ime.japanese_mode = true;
         });
         assert!(!app.config_dirty);
         assert!(app.dirty_since.is_none());
@@ -1045,6 +1044,137 @@ mod tests {
                 PairingUiAction::Confirm { prompt_id },
                 PairingUiAction::Cancel { prompt_id },
             ]
+        );
+
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn non_default_ime_prefs_take_effect_on_startup_without_manual_sync() {
+        use crate::ime::{
+            HardwareKeyStroke, ImePrefs, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
+        };
+
+        let config = AppConfig {
+            ime: ImePrefs {
+                japanese_mode: false,
+                keyboard_layout: PhysicalKeyboardLayout::Jis,
+                space_width_mode: SpaceWidthMode::MarkdownHalfWidth,
+                ..ImePrefs::default()
+            },
+            ..AppConfig::default()
+        };
+
+        let (mut app, root) = test_app_with_config("non_default_ime_startup", config);
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::LeftBracket));
+        assert_eq!(app.doc_buffer.text(), "@");
+
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Kana));
+        assert!(app.config.ime.japanese_mode);
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
+        assert_eq!(app.doc_buffer.text(), "@ ");
+
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+
+        let (mut app, root) = test_app("keyboard_toggle_dirty");
+        assert!(app.config.ime.japanese_mode);
+        assert!(!app.config_dirty);
+
+        app.handle_key_stroke(HardwareKeyStroke::with_mods(
+            KeyCode::Space,
+            false,
+            true,
+            false,
+        ));
+        assert!(!app.config.ime.japanese_mode);
+        assert_eq!(app.config.ime.mode_badge(), "A");
+        assert!(app.config_dirty);
+        assert!(app.dirty_since.is_some());
+
+        app.handle_key_stroke(HardwareKeyStroke::with_mods(
+            KeyCode::Space,
+            false,
+            true,
+            false,
+        ));
+        assert!(app.config.ime.japanese_mode);
+        assert_eq!(app.config.ime.mode_badge(), "あ");
+        assert!(!app.config_dirty);
+        assert!(app.dirty_since.is_none());
+
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
+        use crate::hardware::KoboHardware;
+        use crate::ime::{
+            HardwareKeyStroke, ImePhase, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
+            VerticalImeArrowMode,
+        };
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root) = test_app("menu_ime_single_source");
+        let mut hw = KoboHardware::detect();
+
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::K));
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+        assert_eq!(app.ime.phase(), ImePhase::PreEdit);
+        assert_eq!(app.doc_buffer.text(), "");
+        assert!(!app.doc_dirty);
+
+        let refresh = app.apply_menu_action(MenuTouchAction::SetJapaneseMode(false), &mut hw);
+        assert_eq!(refresh, RefreshMode::QualityGc16);
+        assert_eq!(app.ime.phase(), ImePhase::Idle);
+        assert_eq!(app.doc_buffer.text(), "か");
+        assert!(app.doc_dirty);
+        assert!(!app.config.ime.japanese_mode);
+        assert!(!app.build_menu_state().ime.japanese_mode);
+
+        app.apply_menu_action(
+            MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Jis),
+            &mut hw,
+        );
+        assert_eq!(app.config.ime.keyboard_layout, PhysicalKeyboardLayout::Jis);
+        assert_eq!(
+            app.build_menu_state().ime.keyboard_layout,
+            PhysicalKeyboardLayout::Jis
+        );
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::LeftBracket));
+        assert_eq!(app.doc_buffer.text(), "か@");
+
+        app.apply_menu_action(MenuTouchAction::SetJapaneseMode(true), &mut hw);
+        app.apply_menu_action(
+            MenuTouchAction::SetSpaceWidthMode(SpaceWidthMode::MarkdownHalfWidth),
+            &mut hw,
+        );
+        assert_eq!(
+            app.config.ime.space_width_mode,
+            SpaceWidthMode::MarkdownHalfWidth
+        );
+        assert_eq!(
+            app.build_menu_state().ime.space_width_mode,
+            SpaceWidthMode::MarkdownHalfWidth
+        );
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
+        assert_eq!(app.doc_buffer.text(), "か@ ");
+
+        app.apply_menu_action(
+            MenuTouchAction::SetVerticalArrowMode(VerticalImeArrowMode::VisualDirection),
+            &mut hw,
+        );
+        assert_eq!(
+            app.config.ime.vertical_arrow_mode,
+            VerticalImeArrowMode::VisualDirection
+        );
+        assert_eq!(
+            app.build_menu_state().ime.vertical_arrow_mode,
+            VerticalImeArrowMode::VisualDirection
         );
 
         stop_test_app(app, &root);
