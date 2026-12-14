@@ -1,11 +1,12 @@
 use super::evdev_probe::evdev_keyboard_nodes;
 use super::reconnect::{ReconnectState, RetrySchedule};
 use super::{
-    AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingSink,
+    AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingPrompt,
+    PairingPromptKind, PairingSink, PairingUiAction,
 };
 use crate::ui::BtDeviceRow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -399,9 +400,10 @@ impl BtWorker {
 pub struct BluetoothService {
     cmd_tx: mpsc::Sender<BtCommand>,
     evt_rx: mpsc::Receiver<BtEvent>,
-    hint_rx: mpsc::Receiver<Option<String>>,
+    prompt_rx: mpsc::Receiver<Option<PairingPrompt>>,
+    pairing_sink: PairingSink,
     op_cancel: Arc<AtomicBool>,
-    passkey_hint: Option<String>,
+    pairing_prompt: Option<PairingPrompt>,
     latest: BtStatusSnapshot,
 }
 
@@ -409,12 +411,11 @@ impl BluetoothService {
     pub fn spawn(mut backend: Box<dyn BluetoothBackend>) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BtCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BtEvent>();
-        let (hint_tx, hint_rx) = mpsc::channel::<Option<String>>();
+        let (prompt_tx, prompt_rx) = mpsc::channel::<Option<PairingPrompt>>();
         let op_cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&op_cancel);
-        backend.attach_pairing_sink(PairingSink {
-            tx: Arc::new(Mutex::new(hint_tx)),
-        });
+        let pairing_sink = PairingSink::new(prompt_tx);
+        backend.attach_pairing_sink(pairing_sink.clone());
         backend.attach_cancel_flag(Arc::clone(&op_cancel));
 
         let worker = BtWorker {
@@ -432,11 +433,17 @@ impl BluetoothService {
         Self {
             cmd_tx,
             evt_rx,
-            hint_rx,
+            prompt_rx,
+            pairing_sink,
             op_cancel,
-            passkey_hint: None,
+            pairing_prompt: None,
             latest: BtStatusSnapshot::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pairing_sink(&self) -> PairingSink {
+        self.pairing_sink.clone()
     }
 
     pub fn send(&self, cmd: BtCommand) {
@@ -467,38 +474,124 @@ impl BluetoothService {
         acked
     }
 
+    pub fn active_pairing_prompt(&self) -> Option<&PairingPrompt> {
+        self.pairing_prompt.as_ref()
+    }
+
+    pub fn notify_pairing_prompt_rendered(&self, prompt_id: u64) {
+        if self
+            .pairing_prompt
+            .as_ref()
+            .is_some_and(|p| p.id == prompt_id)
+        {
+            self.pairing_sink
+                .dispatch_ui_action(PairingUiAction::Rendered { prompt_id });
+        }
+    }
+
+    pub fn confirm_pairing_prompt(&mut self, prompt_id: u64) -> bool {
+        let Some(prompt) = self.pairing_prompt.as_mut() else {
+            return false;
+        };
+        if prompt.id != prompt_id
+            || prompt.kind != PairingPromptKind::ConfirmPasskey
+            || prompt.confirmed_by_user
+        {
+            return false;
+        }
+        prompt.confirmed_by_user = true;
+        prompt.summary = "確認済：相手側でペアリング完了をお待ちください...".to_string();
+        self.latest.pairing_prompt = Some(prompt.clone());
+        self.pairing_sink
+            .dispatch_ui_action(PairingUiAction::Confirm { prompt_id });
+        true
+    }
+
+    pub fn cancel_pairing_prompt(&mut self, prompt_id: u64) -> bool {
+        if !self
+            .pairing_prompt
+            .as_ref()
+            .is_some_and(|p| p.id == prompt_id)
+        {
+            return false;
+        }
+        self.pairing_sink
+            .dispatch_ui_action(PairingUiAction::Cancel { prompt_id });
+        self.pairing_sink.mark_inactive();
+        self.pairing_prompt = None;
+        self.latest.pairing_prompt = None;
+        self.send(BtCommand::CancelOp);
+        true
+    }
+
+    fn enrich_prompt_device_name(prompt: &mut PairingPrompt, devices: &[BtDeviceRow]) -> bool {
+        let Some(dev_name) = devices
+            .iter()
+            .find(|d| d.mac.eq_ignore_ascii_case(&prompt.device_mac))
+            .map(|d| d.name.trim())
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(&prompt.device_mac))
+        else {
+            return false;
+        };
+        if prompt.device_name != dev_name {
+            prompt.device_name = dev_name.to_string();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn poll_events(&mut self) -> Vec<BtEvent> {
         let mut out = Vec::new();
 
         // Pairing prompts from the D-Bus agent thread (passkey / confirmation code).
-        let mut hint_changed = false;
-        while let Ok(hint) = self.hint_rx.try_recv() {
-            if let Some(ref text) = hint {
-                out.push(BtEvent::Notice(text.clone()));
+        let mut prompt_changed = false;
+        while let Ok(incoming) = self.prompt_rx.try_recv() {
+            let next_prompt = incoming.map(|mut prompt| {
+                Self::enrich_prompt_device_name(&mut prompt, &self.latest.devices);
+                if let Some(prev) = self.pairing_prompt.as_ref() {
+                    if prev.id == prompt.id && prev.confirmed_by_user {
+                        prompt.confirmed_by_user = true;
+                        prompt.summary = prev.summary.clone();
+                    }
+                }
+                prompt
+            });
+            if self.pairing_prompt != next_prompt {
+                self.pairing_prompt = next_prompt;
+                prompt_changed = true;
             }
-            self.passkey_hint = hint;
-            hint_changed = true;
         }
 
         while let Ok(ev) = self.evt_rx.try_recv() {
             match ev {
                 BtEvent::StatusUpdated(mut snap) => {
-                    snap.passkey_hint = self.passkey_hint.clone();
+                    if let Some(ref mut prompt) = self.pairing_prompt {
+                        if Self::enrich_prompt_device_name(prompt, &snap.devices) {
+                            prompt_changed = true;
+                        }
+                    }
+                    snap.pairing_prompt = self.pairing_prompt.clone();
                     self.latest = snap.clone();
                     out.push(BtEvent::StatusUpdated(snap));
                 }
                 BtEvent::DeviceConnected { .. } => {
-                    // Pairing finished: drop the passkey banner.
-                    self.passkey_hint = None;
-                    self.latest.passkey_hint = None;
+                    // Pairing finished: drop the pairing modal.
+                    if self.pairing_prompt.take().is_some() {
+                        self.pairing_sink.mark_inactive();
+                        self.latest.pairing_prompt = None;
+                        prompt_changed = false;
+                        out.push(BtEvent::PairingPromptChanged(None));
+                    }
                     out.push(ev);
                 }
                 other => out.push(other),
             }
         }
 
-        if hint_changed {
-            self.latest.passkey_hint = self.passkey_hint.clone();
+        if prompt_changed {
+            self.latest.pairing_prompt = self.pairing_prompt.clone();
+            out.push(BtEvent::PairingPromptChanged(self.pairing_prompt.clone()));
             out.push(BtEvent::StatusUpdated(self.latest.clone()));
         }
         out
@@ -518,6 +611,7 @@ mod tests {
     use super::*;
     use crate::bluetooth::{ConnectOutcome, WakeHealthReport};
     use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
 
     struct FakeBackend {
         powered: bool,
@@ -528,6 +622,8 @@ mod tests {
         next_outcome: Arc<Mutex<AutoReconnectOutcome>>,
         connect_mac: Option<String>,
         reconnect_mac: Arc<Mutex<Option<String>>>,
+        devices: Vec<BtDeviceRow>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     }
 
     impl FakeBackend {
@@ -546,6 +642,8 @@ mod tests {
                 next_outcome: Arc::new(Mutex::new(outcome)),
                 connect_mac: None,
                 reconnect_mac: Arc::new(Mutex::new(None)),
+                devices: Vec::new(),
+                cancel_flag: None,
             };
             (backend, reconnect_calls, wake_calls, suspend_calls)
         }
@@ -571,10 +669,14 @@ mod tests {
     }
 
     impl BluetoothBackend for FakeBackend {
+        fn attach_cancel_flag(&mut self, cancel: Arc<AtomicBool>) {
+            self.cancel_flag = Some(cancel);
+        }
         fn refresh_status(&mut self) -> BtStatusSnapshot {
             BtStatusSnapshot {
                 powered: self.powered,
                 scanning: self.scanning,
+                devices: self.devices.clone(),
                 ..BtStatusSnapshot::default()
             }
         }
@@ -759,6 +861,107 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        svc.send(BtCommand::Shutdown);
+    }
+
+    #[test]
+    fn pairing_prompt_enriches_device_name_confirms_cancels_and_clears_on_connect() {
+        let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        backend.devices = vec![BtDeviceRow {
+            mac: "5A:4A:5D:5D:A6:D8".into(),
+            name: "WriterDeck KB".into(),
+            paired: false,
+            connected: false,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
+        }];
+        let mut svc = BluetoothService::spawn(Box::new(backend));
+        svc.send(BtCommand::Refresh);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && svc.latest().devices.is_empty() {
+            let _ = svc.poll_events();
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(svc.latest().devices.len(), 1);
+
+        let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
+        let actions_cb = Arc::clone(&actions);
+        let sink = svc.pairing_sink();
+        sink.set_responder(Arc::new(move |action| {
+            actions_cb.lock().unwrap().push(action);
+        }));
+
+        let prompt_id = sink.next_prompt_id();
+        sink.show(PairingPrompt {
+            id: prompt_id,
+            kind: PairingPromptKind::ConfirmPasskey,
+            device_mac: "5A:4A:5D:5D:A6:D8".into(),
+            device_name: "5A:4A:5D:5D:A6:D8".into(),
+            code: Some("042815".into()),
+            entered: None,
+            summary: "confirm".into(),
+            confirmed_by_user: false,
+        });
+
+        let events = svc.poll_events();
+        assert!(!events.iter().any(|ev| matches!(ev, BtEvent::Notice(_))));
+        let changed = events.iter().find_map(|ev| match ev {
+            BtEvent::PairingPromptChanged(Some(p)) => Some(p.clone()),
+            _ => None,
+        });
+        let changed = changed.expect("PairingPromptChanged(Some)");
+        assert_eq!(changed.device_name, "WriterDeck KB");
+        assert!(!changed.confirmed_by_user);
+
+        assert!(svc.confirm_pairing_prompt(prompt_id));
+        assert!(!svc.confirm_pairing_prompt(prompt_id));
+        assert!(svc.active_pairing_prompt().unwrap().confirmed_by_user);
+
+        assert!(svc.cancel_pairing_prompt(prompt_id));
+        assert!(svc.active_pairing_prompt().is_none());
+        assert!(!sink.is_active());
+        assert!(svc.op_cancel.load(Ordering::SeqCst));
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[
+                PairingUiAction::Confirm { prompt_id },
+                PairingUiAction::Cancel { prompt_id },
+            ]
+        );
+
+        // DeviceConnected clears an active prompt and emits PairingPromptChanged(None).
+        let prompt_id_2 = sink.next_prompt_id();
+        sink.show(PairingPrompt {
+            id: prompt_id_2,
+            kind: PairingPromptKind::EnterOnKeyboard,
+            device_mac: "5A:4A:5D:5D:A6:D8".into(),
+            device_name: "WriterDeck KB".into(),
+            code: Some("112233".into()),
+            entered: None,
+            summary: "enter".into(),
+            confirmed_by_user: false,
+        });
+        let _ = svc.poll_events();
+        assert!(svc.active_pairing_prompt().is_some());
+
+        svc.send(BtCommand::Connect("5A:4A:5D:5D:A6:D8".into()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_cleared = false;
+        let mut saw_connected = false;
+        while Instant::now() < deadline && (!saw_cleared || !saw_connected) {
+            for ev in svc.poll_events() {
+                match ev {
+                    BtEvent::PairingPromptChanged(None) => saw_cleared = true,
+                    BtEvent::DeviceConnected { .. } => saw_connected = true,
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(saw_cleared);
+        assert!(saw_connected);
+        assert!(svc.active_pairing_prompt().is_none());
         svc.send(BtCommand::Shutdown);
     }
 }

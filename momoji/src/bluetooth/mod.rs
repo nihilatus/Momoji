@@ -7,15 +7,64 @@ mod service;
 pub use service::BluetoothService;
 
 use crate::ui::BtDeviceRow;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingPromptKind {
+    /// SSP numeric comparison (`RequestConfirmation`): user verifies the 6-digit number on both
+    /// devices and confirms or cancels on Kobo.
+    ConfirmPasskey,
+    /// Legacy PIN or SSP passkey entry (`DisplayPinCode` / `DisplayPasskey`): user types the
+    /// displayed code on the physical Bluetooth keyboard and presses Enter.
+    EnterOnKeyboard,
+    /// Incoming service/device authorization (`RequestAuthorization`).
+    Authorizing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingPrompt {
+    pub id: u64,
+    pub kind: PairingPromptKind,
+    pub device_mac: String,
+    pub device_name: String,
+    pub code: Option<String>,
+    pub entered: Option<u16>,
+    pub summary: String,
+    pub confirmed_by_user: bool,
+}
+
+impl PairingPrompt {
+    /// Formats a 6-digit numeric code as `"123 456"` for readability on E-Ink.
+    pub fn formatted_code(&self) -> Option<String> {
+        let raw = self.code.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if raw.len() == 6 && raw.chars().all(|c| c.is_ascii_digit()) {
+            Some(format!("{} {}", &raw[..3], &raw[3..]))
+        } else {
+            Some(raw.to_string())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingUiAction {
+    Rendered { prompt_id: u64 },
+    Confirm { prompt_id: u64 },
+    Cancel { prompt_id: u64 },
+    Cleared,
+}
+
+type PairingResponder = Arc<dyn Fn(PairingUiAction) + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct BtStatusSnapshot {
     pub powered: bool,
     pub scanning: bool,
     pub status_text: String,
-    pub passkey_hint: Option<String>,
+    pub pairing_prompt: Option<PairingPrompt>,
     pub connecting_mac: Option<String>,
     pub devices: Vec<BtDeviceRow>,
     pub was_activated: bool,
@@ -27,7 +76,7 @@ impl Default for BtStatusSnapshot {
             powered: false,
             scanning: false,
             status_text: "Bluetooth 待機中".to_string(),
-            passkey_hint: None,
+            pairing_prompt: None,
             connecting_mac: None,
             devices: Vec::new(),
             was_activated: false,
@@ -68,22 +117,69 @@ pub struct WakeHealthReport {
 }
 
 /// Thread-safe handle the pairing agent (running on the D-Bus executor thread) uses to push
-/// passkey / confirmation prompts to the E-Ink UI while the BT worker is blocked in `Pair`.
+/// passkey / confirmation prompts to the E-Ink UI while the BT worker is blocked in `Pair`,
+/// and to receive user confirmation / render acknowledgements back from the UI.
 #[derive(Clone)]
 pub struct PairingSink {
-    tx: Arc<Mutex<mpsc::Sender<Option<String>>>>,
+    tx: Arc<Mutex<mpsc::Sender<Option<PairingPrompt>>>>,
+    next_id: Arc<AtomicU64>,
+    active: Arc<AtomicBool>,
+    responder: Arc<Mutex<Option<PairingResponder>>>,
 }
 
 impl PairingSink {
-    pub fn show(&self, text: String) {
+    pub(crate) fn new(tx: mpsc::Sender<Option<PairingPrompt>>) -> Self {
+        Self {
+            tx: Arc::new(Mutex::new(tx)),
+            next_id: Arc::new(AtomicU64::new(0)),
+            active: Arc::new(AtomicBool::new(false)),
+            responder: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn next_prompt_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn show(&self, prompt: PairingPrompt) {
+        self.active.store(true, Ordering::SeqCst);
         if let Ok(tx) = self.tx.lock() {
-            let _ = tx.send(Some(text));
+            let _ = tx.send(Some(prompt));
         }
     }
 
     pub fn clear(&self) {
+        self.active.store(false, Ordering::SeqCst);
+        self.dispatch_ui_action(PairingUiAction::Cleared);
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(None);
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    pub fn mark_inactive(&self) {
+        self.active.store(false, Ordering::SeqCst);
+    }
+
+    pub fn set_responder(&self, responder: PairingResponder) {
+        if let Ok(mut guard) = self.responder.lock() {
+            *guard = Some(responder);
+        }
+    }
+
+    pub fn clear_responder(&self) {
+        if let Ok(mut guard) = self.responder.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn dispatch_ui_action(&self, action: PairingUiAction) {
+        let responder = self.responder.lock().ok().and_then(|guard| guard.clone());
+        if let Some(cb) = responder {
+            cb(action);
         }
     }
 }
@@ -165,6 +261,7 @@ pub enum BtCommand {
 #[derive(Debug, Clone)]
 pub enum BtEvent {
     StatusUpdated(BtStatusSnapshot),
+    PairingPromptChanged(Option<PairingPrompt>),
     DeviceConnected {
         mac: String,
         name: String,

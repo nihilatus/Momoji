@@ -2,8 +2,8 @@ use super::{RefreshMode, WriterApp};
 use crate::display::EinkDisplay;
 use crate::render::plan_dirty_rects;
 use crate::ui::{
-    render_overlay_menu, render_recovery_dialog, render_sleep_screen_native, render_writer_screen,
-    WriterRenderModel,
+    render_overlay_menu, render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
+    render_writer_screen, WriterRenderModel,
 };
 
 impl WriterApp {
@@ -11,7 +11,10 @@ impl WriterApp {
         if mode == RefreshMode::None {
             return;
         }
-        let (lw, lh) = self.config.orientation.logical_size(self.native_w, self.native_h);
+        let (lw, lh) = self
+            .config
+            .orientation
+            .logical_size(self.native_w, self.native_h);
         self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
 
         let ime_state = self.ime.render_state();
@@ -22,6 +25,7 @@ impl WriterApp {
             .as_ref()
             .map(|(s, _)| s.as_str())
             .or(self.save_error_notice.as_deref());
+        let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
 
         let model = WriterRenderModel {
             content: &snap.display_text,
@@ -42,6 +46,7 @@ impl WriterApp {
             phantom_gap: self.phantom_gap.as_ref(),
             show_candidate_bar: !self.menu_open
                 && !self.has_pending_recovery()
+                && active_pairing_prompt.is_none()
                 && ime_state.show_candidate_bar(),
             candidates: &ime_state.active_candidates,
             selected_candidate_index: ime_state.selected_candidate_index,
@@ -69,6 +74,14 @@ impl WriterApp {
                 self.pending_recoveries.len(),
             );
         }
+
+        if let Some(ref prompt) = active_pairing_prompt {
+            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
+        }
+        let newly_rendered_prompt_id = active_pairing_prompt
+            .as_ref()
+            .map(|p| p.id)
+            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
 
         self.logical_canvas.project_to_native(
             self.config.orientation,
@@ -113,7 +126,19 @@ impl WriterApp {
             }
         }
 
-        self.prev_native_gray.copy_from_slice(&self.curr_native_gray);
+        if let Some(prompt_id) = newly_rendered_prompt_id {
+            if let Err(error) = fb.wait_for_complete() {
+                eprintln!(
+                    "[display] Pairing modal wait_for_complete failed (rc={})",
+                    error
+                );
+            }
+            self.last_rendered_pairing_prompt_id = Some(prompt_id);
+            self.bt.notify_pairing_prompt_rendered(prompt_id);
+        }
+
+        self.prev_native_gray
+            .copy_from_slice(&self.curr_native_gray);
     }
 
     pub fn render_sleep_screen(&mut self) -> Vec<u8> {

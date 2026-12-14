@@ -4,6 +4,21 @@ use crate::writer::{move_cursor_horizontal, move_cursor_vertical_rl};
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
+        if let Some(prompt) = self.bt.active_pairing_prompt().cloned() {
+            if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {
+                return RefreshMode::ForceFull;
+            }
+            if !stroke.ctrl
+                && !stroke.alt
+                && stroke.key == KeyCode::Escape
+                && self.bt.cancel_pairing_prompt(prompt.id)
+            {
+                self.last_rendered_pairing_prompt_id = None;
+                return RefreshMode::ForceFull;
+            }
+            return RefreshMode::None;
+        }
+
         // 0. Startup recovery modal confirmation ([Y] recover / [N] discard / [Esc] defer)
         if !self.menu_open && self.has_pending_recovery() {
             if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {

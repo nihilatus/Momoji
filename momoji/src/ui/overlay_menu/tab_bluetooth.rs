@@ -5,7 +5,6 @@ use crate::render::{GrayCanvas, RectF, SwashFontEngine};
 
 const DEVICES_PER_PAGE: usize = 4;
 const LIST_BASE_OFFSET: f32 = 142.0;
-const PASSKEY_BANNER_STEP: f32 = 66.0;
 const DEVICE_ROW_STRIDE: f32 = 74.0;
 const DEVICE_ROW_HEIGHT: f32 = 64.0;
 const REMOVE_BTN_WIDTH: f32 = 116.0;
@@ -120,21 +119,7 @@ pub(super) fn render(
         None,
     );
 
-    let mut list_top = top + LIST_BASE_OFFSET;
-    if let Some(ref passkey) = state.bt_passkey_hint {
-        let box_r = RectF::new(left, list_top, right, list_top + 56.0);
-        canvas.fill_rect(box_r, 0x00);
-        fonts.draw_text_centered(
-            canvas,
-            passkey,
-            box_r,
-            WriterFontFamily::Gothic,
-            24.0,
-            2,
-            0xFF,
-        );
-        list_top += PASSKEY_BANNER_STEP;
-    }
+    let list_top = top + LIST_BASE_OFFSET;
 
     let total_pages = state.bt_devices.len().div_ceil(DEVICES_PER_PAGE).max(1);
     let page = state.bt_page.min(total_pages - 1);
@@ -221,11 +206,7 @@ pub(super) fn hit_test(
         return MenuTouchAction::BtToggleScan;
     }
 
-    let list_top = if state.bt_passkey_hint.is_some() {
-        top + LIST_BASE_OFFSET + PASSKEY_BANNER_STEP
-    } else {
-        top + LIST_BASE_OFFSET
-    };
+    let list_top = top + LIST_BASE_OFFSET;
     let total_pages = state.bt_devices.len().div_ceil(DEVICES_PER_PAGE).max(1);
     let page = state.bt_page.min(total_pages - 1);
     let start = page * DEVICES_PER_PAGE;

@@ -43,7 +43,7 @@ fn pair_completion(
 }
 
 impl MtkBluedroidBackend {
-    fn cancel_pairing(&self, dev_path: &str) {
+    pub(super) fn cancel_pairing(&self, dev_path: &str) {
         match dbus_call_timeout(
             dev_path,
             "org.bluez.Device1.CancelPairing",
@@ -58,7 +58,7 @@ impl MtkBluedroidBackend {
     /// Best-effort abort of a daemon-side `Device1.Connect` attempt after `dbus-send` was
     /// cancelled or timed out. Skipped if an evdev keyboard is already active so we never
     /// tear down a working link.
-    fn abort_pending_connect(&self, dev_path: &str) {
+    pub(super) fn abort_pending_connect(&self, dev_path: &str) {
         if has_evdev_keyboard() {
             return;
         }
@@ -74,6 +74,17 @@ impl MtkBluedroidBackend {
                 dev_path,
                 short_err(&e)
             ),
+        }
+    }
+
+    pub(super) fn wait_for_active_pairing_prompt_to_finish(&self, dev_path: &str, total: Duration) {
+        let started = Instant::now();
+        while self.has_active_pairing_prompt() && !self.is_cancelled() && started.elapsed() < total
+        {
+            if self.get_device_bool(dev_path, "Paired") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
         }
     }
 
@@ -248,6 +259,30 @@ impl MtkBluedroidBackend {
         };
         let direct_ok = self.wait_device_bool(dev_path, "Connected", Duration::from_secs(5));
         if direct_ok {
+            if self.has_active_pairing_prompt() {
+                eprintln!(
+                    "[bt-mtk] Direct BLE Connect({}) has active pairing prompt; waiting for pairing completion",
+                    mac
+                );
+                self.wait_for_active_pairing_prompt_to_finish(
+                    dev_path,
+                    Duration::from_millis(PAIR_TIMEOUT_MS as u64),
+                );
+                if self.is_cancelled() {
+                    self.cancel_pairing(dev_path);
+                    self.abort_pending_connect(dev_path);
+                    self.clear_pairing_prompt();
+                    self.status_text = "接続を中止しました".to_string();
+                    return Err("キャンセルされました".to_string());
+                }
+                if !self.get_device_bool(dev_path, "Connected") {
+                    eprintln!(
+                        "[bt-mtk] Direct BLE Connect({}) dropped during pairing; falling back to Pair -> Connect",
+                        mac
+                    );
+                    return Ok(false);
+                }
+            }
             return Ok(true);
         }
         if !self.is_cancelled() {

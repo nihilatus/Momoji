@@ -7,7 +7,7 @@ use super::parser::{
 use super::radio::is_wmt_ready;
 use super::{
     device_path, MtkBluedroidBackend, AUTO_RECONNECT_CONNECT_TIMEOUT_MS, COLD_BOOT_DISCOVERY_WAIT,
-    COLD_BOOT_POLL_STEP,
+    COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS,
 };
 use crate::bluetooth::evdev_probe::{
     evdev_keyboard_nodes, has_evdev_keyboard, has_keyboard_for_device, log_input_devices,
@@ -23,6 +23,7 @@ impl MtkBluedroidBackend {
         connect_timeout_ms: u32,
         ble_connect_timeout_ms: u32,
     ) -> Result<ConnectOutcome, String> {
+        self.clear_pairing_prompt();
         if !self.powered {
             self.set_powered_inner(true)?;
         }
@@ -63,6 +64,7 @@ impl MtkBluedroidBackend {
         }
 
         if self.is_cancelled() {
+            self.clear_pairing_prompt();
             return Err("キャンセルされました".to_string());
         }
 
@@ -108,6 +110,24 @@ impl MtkBluedroidBackend {
             self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
         }
 
+        if self.has_active_pairing_prompt() {
+            eprintln!(
+                "[bt-mtk] Waiting for active pairing prompt before checking HID keyboard for {}",
+                target_mac
+            );
+            self.wait_for_active_pairing_prompt_to_finish(
+                &target_path,
+                Duration::from_millis(PAIR_TIMEOUT_MS as u64),
+            );
+            if self.is_cancelled() {
+                self.cancel_pairing(&target_path);
+                self.abort_pending_connect(&target_path);
+                self.clear_pairing_prompt();
+                self.status_text = "接続を中止しました".to_string();
+                return Err("キャンセルされました".to_string());
+            }
+        }
+
         if let Ok(props) = log_device_props("post-connect", &target_path) {
             let has_hid = props.contains(UUID_CLASSIC_HID) || props.contains(UUID_BLE_HOGP);
             eprintln!("[bt-mtk] post-connect HID UUID present={}", has_hid);
@@ -127,6 +147,7 @@ impl MtkBluedroidBackend {
         let display = name.as_deref().unwrap_or(&target_mac);
 
         if kbd_ready {
+            self.clear_pairing_prompt();
             self.status_text = format!("接続済（入力可能）: {}", display);
             Ok(ConnectOutcome {
                 mac: target_mac,
@@ -138,6 +159,7 @@ impl MtkBluedroidBackend {
                 "[bt-mtk] WARNING: {} connected on D-Bus, but no associated HID keyboard evdev appeared",
                 mac
             );
+            self.clear_pairing_prompt();
             if self.is_cancelled() {
                 self.status_text = "接続を中止しました".to_string();
                 return Err("キャンセルされました".to_string());

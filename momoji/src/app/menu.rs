@@ -4,9 +4,9 @@ use crate::hardware::KoboHardware;
 use crate::ime::WritingDirection;
 use crate::render::native_touch_to_logical;
 use crate::ui::{
-    bt_badge_rect, hit_test_overlay_menu, hit_test_recovery_dialog, menu_trigger_rect,
-    CandidateTapAction, MenuTab, MenuTouchAction, OverlayMenuState, RecoveryDialogAction,
-    STATUS_BAR_HEIGHT,
+    bt_badge_rect, hit_test_overlay_menu, hit_test_pairing_dialog, hit_test_recovery_dialog,
+    menu_trigger_rect, CandidateTapAction, MenuTab, MenuTouchAction, OverlayMenuState,
+    PairingDialogAction, RecoveryDialogAction, STATUS_BAR_HEIGHT,
 };
 
 impl WriterApp {
@@ -22,6 +22,27 @@ impl WriterApp {
             nx,
             ny,
         );
+
+        if let Some(prompt) = self.bt.active_pairing_prompt().cloned() {
+            return match hit_test_pairing_dialog(lw, lh, &prompt, lx, ly) {
+                PairingDialogAction::Confirm => {
+                    if self.bt.confirm_pairing_prompt(prompt.id) {
+                        RefreshMode::QualityGc16
+                    } else {
+                        RefreshMode::None
+                    }
+                }
+                PairingDialogAction::Cancel => {
+                    if self.bt.cancel_pairing_prompt(prompt.id) {
+                        self.last_rendered_pairing_prompt_id = None;
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::None
+                    }
+                }
+                PairingDialogAction::None => RefreshMode::None,
+            };
+        }
 
         if self.menu_open {
             let state = self.build_menu_state();
@@ -346,7 +367,6 @@ impl WriterApp {
             bt_powered: bt_snap.powered,
             bt_scanning: bt_snap.scanning,
             bt_status_text: bt_snap.status_text.clone(),
-            bt_passkey_hint: bt_snap.passkey_hint.clone(),
             bt_connecting_mac: bt_snap.connecting_mac.clone(),
             bt_active_keyboard_name: self.active_keyboard_name.clone(),
             bt_devices: bt_snap.devices.clone(),

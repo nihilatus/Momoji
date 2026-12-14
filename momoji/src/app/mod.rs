@@ -112,6 +112,7 @@ pub struct WriterApp {
     pub(super) status_notice: Option<(String, Instant)>,
     pub(super) save_error_notice: Option<String>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
+    pub(super) last_rendered_pairing_prompt_id: Option<u64>,
     pub(super) dirty_since: Option<Instant>,
     pub(super) flush_retry_after: Option<Instant>,
     pub(super) logical_canvas: GrayCanvas,
@@ -206,6 +207,7 @@ impl WriterApp {
             status_notice: None,
             save_error_notice: initial_save_err,
             pending_recoveries,
+            last_rendered_pairing_prompt_id: None,
             dirty_since: initial_dirty.then(Instant::now),
             flush_retry_after: None,
             logical_canvas: GrayCanvas::new(lw, lh),
@@ -215,6 +217,11 @@ impl WriterApp {
             native_h,
             has_drawn_once: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn has_active_pairing_prompt(&self) -> bool {
+        self.bt.active_pairing_prompt().is_some()
     }
 
     pub fn request_exit(&mut self, reason: ExitReason) {
@@ -836,5 +843,188 @@ mod tests {
         assert!(low_battery_app.exit_requested);
         assert_eq!(low_battery_app.exit_reason, Some(ExitReason::LowBattery));
         stop_test_app(low_battery_app, &low_battery_root);
+    }
+
+    fn logical_to_native_tap(
+        orientation: crate::config::ScreenOrientation,
+        native_w: usize,
+        native_h: usize,
+        lx: f32,
+        ly: f32,
+    ) -> (u16, u16) {
+        use crate::config::ScreenOrientation;
+        let lx = lx.round() as usize;
+        let ly = ly.round() as usize;
+        let (nx, ny) = match orientation {
+            ScreenOrientation::Portrait0 => (lx, ly),
+            ScreenOrientation::Landscape90 => (native_w.saturating_sub(1).saturating_sub(ly), lx),
+            ScreenOrientation::Portrait180 => (
+                native_w.saturating_sub(1).saturating_sub(lx),
+                native_h.saturating_sub(1).saturating_sub(ly),
+            ),
+            ScreenOrientation::Landscape270 => (ly, native_h.saturating_sub(1).saturating_sub(lx)),
+        };
+        (nx as u16, ny as u16)
+    }
+
+    #[test]
+    fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
+        use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+        use crate::display::EinkDisplay;
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+        use std::sync::{Arc, Mutex};
+
+        let (mut app, root) = test_app("pairing_modal_ack");
+        let fb = EinkDisplay::open().unwrap();
+        let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
+        let actions_cb = Arc::clone(&actions);
+        let sink = app.bt.pairing_sink();
+        sink.set_responder(Arc::new(move |action| {
+            actions_cb.lock().unwrap().push(action);
+        }));
+
+        let prompt_id = sink.next_prompt_id();
+        sink.show(PairingPrompt {
+            id: prompt_id,
+            kind: PairingPromptKind::EnterOnKeyboard,
+            device_mac: "E4:17:D8:EC:04:1E".to_string(),
+            device_name: "HHKB-Hybrid_1".to_string(),
+            code: Some("839201".to_string()),
+            entered: None,
+            summary: "キーボードで 839201 を入力して Enter".to_string(),
+            confirmed_by_user: false,
+        });
+
+        assert!(!app.menu_open);
+        let refresh = app.tick_timers();
+        assert_eq!(refresh, RefreshMode::QualityGc16);
+        assert!(app.has_active_pairing_prompt());
+
+        app.render_and_flush(&fb, refresh);
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[PairingUiAction::Rendered { prompt_id }]
+        );
+
+        let escape_mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape));
+        assert_eq!(escape_mode, RefreshMode::ForceFull);
+        assert!(!app.has_active_pairing_prompt());
+        assert_eq!(app.doc_buffer.text(), "");
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[
+                PairingUiAction::Rendered { prompt_id },
+                PairingUiAction::Cancel { prompt_id },
+            ]
+        );
+
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
+        use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+        use crate::hardware::KoboHardware;
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+        use crate::ui::{hit_test_pairing_dialog, PairingDialogAction};
+        use std::sync::{Arc, Mutex};
+
+        let (mut app, root) = test_app("pairing_modal_overlay");
+        let mut hw = KoboHardware::detect();
+        app.menu_open = true;
+        app.active_tab = MenuTab::Bluetooth;
+
+        let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
+        let actions_cb = Arc::clone(&actions);
+        let sink = app.bt.pairing_sink();
+        sink.set_responder(Arc::new(move |action| {
+            actions_cb.lock().unwrap().push(action);
+        }));
+
+        let prompt_id = sink.next_prompt_id();
+        let prompt = PairingPrompt {
+            id: prompt_id,
+            kind: PairingPromptKind::ConfirmPasskey,
+            device_mac: "5A:4A:5D:5D:A6:D8".to_string(),
+            device_name: "Android KB".to_string(),
+            code: Some("042815".to_string()),
+            entered: None,
+            summary: String::new(),
+            confirmed_by_user: false,
+        };
+        sink.show(prompt.clone());
+        assert_eq!(app.tick_timers(), RefreshMode::QualityGc16);
+
+        // Non-Escape typing must not close the menu or insert into the manuscript.
+        let key_mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+        assert_eq!(key_mode, RefreshMode::None);
+        assert!(app.menu_open);
+        assert_eq!(app.doc_buffer.text(), "");
+
+        // Tapping outside the modal must NOT close the underlying overlay menu.
+        let (out_nx, out_ny) =
+            logical_to_native_tap(app.config.orientation, app.native_w, app.native_h, 4.0, 4.0);
+        assert_eq!(
+            app.handle_touch_tap(out_nx, out_ny, &mut hw),
+            RefreshMode::None
+        );
+        assert!(app.menu_open);
+        assert!(app.has_active_pairing_prompt());
+
+        // Tap the Confirm button using logical coordinates verified against hit_test_pairing_dialog.
+        let (lw, lh) = app
+            .config
+            .orientation
+            .logical_size(app.native_w, app.native_h);
+        assert_eq!(
+            hit_test_pairing_dialog(lw, lh, &prompt, 226.0, 483.0),
+            PairingDialogAction::Confirm
+        );
+        let (conf_nx, conf_ny) = logical_to_native_tap(
+            app.config.orientation,
+            app.native_w,
+            app.native_h,
+            226.0,
+            483.0,
+        );
+        assert_eq!(
+            app.handle_touch_tap(conf_nx, conf_ny, &mut hw),
+            RefreshMode::QualityGc16
+        );
+        let updated = app.bt.active_pairing_prompt().unwrap().clone();
+        assert!(updated.confirmed_by_user);
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[PairingUiAction::Confirm { prompt_id }]
+        );
+
+        // Now Cancel button spans the bottom row; tapping it cancels while keeping menu_open.
+        assert_eq!(
+            hit_test_pairing_dialog(lw, lh, &updated, 574.0, 483.0),
+            PairingDialogAction::Cancel
+        );
+        let (cancel_nx, cancel_ny) = logical_to_native_tap(
+            app.config.orientation,
+            app.native_w,
+            app.native_h,
+            574.0,
+            483.0,
+        );
+        assert_eq!(
+            app.handle_touch_tap(cancel_nx, cancel_ny, &mut hw),
+            RefreshMode::ForceFull
+        );
+        assert!(app.menu_open);
+        assert!(!app.has_active_pairing_prompt());
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[
+                PairingUiAction::Confirm { prompt_id },
+                PairingUiAction::Cancel { prompt_id },
+            ]
+        );
+
+        stop_test_app(app, &root);
     }
 }
