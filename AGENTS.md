@@ -54,6 +54,7 @@
 - `momoji/src/main.rs`：程序生命週期入口，負責 80ms 視窗批次抽乾 `InputEvent` 合併為單次電子紙刷新、協調 Suspend-to-RAM／軟休眠退避迴圈與退出碼交接。
 - `momoji/src/app/`：`WriterApp` 協調狀態機，串接鍵盤／觸控路由、啟動異常復原互動、延遲刪除重排計時，以及草稿／設定／學習詞頻共用的 30 秒靜默持久化排程。
 - `momoji/src/config.rs`：`momoji.conf` 的手寫 `key=value` 解析、換行注入過濾與 FAT32 原子存檔，不直接操作硬體或 UI。
+- `momoji/src/sys_util.rs`：FAT32 原子寫檔（`.tmp` + `sync_all` + `rename` + 忽略 `InvalidInput`/`Unsupported` 的 `sync_dir`）與布林環境變數／設定字串解析共用 helper，零 `unsafe`。
 - `momoji/src/hardware.rs`：封裝 Kobo Clara BW 的 LM3630A 三節點前光混光曲線與電流保護、電量監控、`/sys/power/state` 核心休眠，以及退出時還原 Nickel 初始前光快照。
 - `momoji/src/display/`：純 Rust `OwnedFd` + `mmap` 寫入 `/dev/fb0` 並透過 MTK `hwtcon` ioctl 送出局部／閃黑全刷波形更新。
 - `momoji/src/input/`：以背景執行緒獨佔（`EVIOCGRAB`）讀取觸控與電源鍵（含 `EVIOCGKEY` 輪詢回退）、統一維護唯讀 `/sys/class/input` 探測與 4 鍵鍵盤判定基準（`KEY_A + KEY_Z + KEY_SPACE + KEY_ENTER`），並自動 `mknod` 修補節點與依世代編號（generation）無競態熱插拔接管 `uhid` 鍵盤（`bluetooth/` 單向依賴此模組）。
@@ -127,8 +128,8 @@
   - `bluetooth/agent.rs` 使用純 Rust `zbus` 長駐匯出 Pairing Agent 並監聽 Signal。
   - `bluetooth/mtk/` 控制指令刻意保留透過 `dbus_cli.rs` 呼叫外部 `dbus-send` 子行程，以便在 MTK Bluedroid 卡死時能直接 `child.kill()` 實施硬逾時與合作式取消。**請勿將 `mtk/` 控制呼叫改寫為無法中途強制中斷的阻塞式 `zbus` 呼叫。**
 - **底層系統 I/O 與安全封裝標準**：
-  - 新寫或重構系統層程式碼一律以 `display/fbdev.rs` 為標準：使用 `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`、`std::ptr::NonNull` 與 `usize::try_from`（逐步淘汰 `input/evdev.rs` 的裸 `as_raw_fd()` 與 `ime/mozc_dict.rs` 的裸 `*mut c_void` / `as usize`），且每個 `unsafe` 區塊必須附上說明安全前置條件的 `// SAFETY:` 註解。
-  - 散落於 `config.rs`、`ime/user_dict.rs`、`writer/drafts.rs` 的 FAT32 原子寫檔流程（`.tmp` + `sync_all` + `rename` + `sync_dir`）與布林環境變數解析，重構時允許抽取為內部共用 helper。
+  - 系統層 `mmap` / fd / FFI 程式碼（`display/fbdev.rs`、`ime/mozc_dict.rs`、`input/evdev.rs`）統一以 `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`、`std::ptr::NonNull` 與 `usize::try_from`（含 `isize::MAX` 邊界檢查）實作，且每個 `unsafe` 區塊／實作皆附上說明安全前置條件的 `// SAFETY:` 註解。
+  - FAT32 原子寫檔流程（`sync_dir`、`write_atomic_with`、`write_atomic_bytes`、`append_path_suffix`）與布林字串／環境變數解析（`parse_bool_str`、`env_bool`、`env_flag_enabled`）集中於 `momoji/src/sys_util.rs`；僅 `writer/drafts.rs::write_and_replace_target` 保留兩階段異常復原流程（`.tmp.save` → `.bak` → `.tmp` → 正式檔）並共用 `sync_dir`。
 - **IME 偏好設定單一來源**：`japanese_mode`、`keyboard_layout`、`space_width_mode`、`vertical_arrow_mode` 由 `ime::ImePrefs` 定義並統一收斂於 `AppConfig.ime` 單一持有；`JapaneseImeController` 對偏好設定保持無狀態，僅透過 `handle_key(..., &mut ImePrefs, ...)` 讀取與回寫切換結果。所有設定異動一律經由 `WriterApp::update_config` 維護 dirty 追蹤（選單切回英數時須先 flush 未確定組字），禁止在控制器或 UI 重複快取偏好欄位。
 - **鍵盤熱插拔事件單一化**：`input/watcher.rs` 統一僅發送 `InputEvent::KeyboardLifecycleChanged { active_name, lifecycle }`（涵蓋 `ReaderAttached`、`InputObserved`、`Disconnected`）；主迴圈統一經由 `WriterApp::handle_keyboard_lifecycle_changed` 處理狀態切換、提示與藍牙通知，軟休眠迴圈則僅追蹤其 `active_name` 更新（不觸發藍牙指令或畫面刷新）。
 - **已知過渡期遺留（修改相關區域時請往下列標準收斂，禁止擴散舊寫法）**：

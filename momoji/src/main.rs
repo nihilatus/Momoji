@@ -6,6 +6,7 @@ mod hardware;
 mod ime;
 mod input;
 mod render;
+mod sys_util;
 mod ui;
 mod writer;
 
@@ -40,11 +41,7 @@ const BT_SUSPEND_POWER_OFF_ACK_TIMEOUT: Duration = Duration::from_secs(6);
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn bt_suspend_ack_timeout() -> Duration {
-    if std::env::var("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if sys_util::env_flag_enabled("MOMOJI_BT_POWER_OFF_ON_SUSPEND") {
         BT_SUSPEND_POWER_OFF_ACK_TIMEOUT
     } else {
         BT_SUSPEND_ACK_TIMEOUT
@@ -120,7 +117,7 @@ fn run_sleep_cycle(
     running: &AtomicBool,
 ) -> Instant {
     eprintln!("[sleep] Entering Momoji sleep...");
-    if env::var("MOMOJI_MANAGED_LAUNCHER").ok().as_deref() == Some("1") {
+    if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {
         if let Err(e) = trim_tmp_log_if_needed(Path::new("/tmp/momoji.log"), 512 * 1024, 300) {
             eprintln!("[sleep] Could not trim /tmp/momoji.log: {}", e);
         }
@@ -357,6 +354,8 @@ fn main() {
         fb.height as usize,
     );
 
+    // SAFETY: `request_termination` is an `extern "C"` signal handler whose body only
+    // performs an async-signal-safe atomic store on `TERMINATION_REQUESTED`.
     unsafe {
         libc::signal(
             libc::SIGTERM,
@@ -547,7 +546,7 @@ fn main() {
 
     drop(fb);
 
-    if env::var("MOMOJI_MANAGED_LAUNCHER").ok().as_deref() == Some("1") {
+    if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {
         std::process::exit(exit_code);
     }
 

@@ -246,10 +246,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
         if !self.is_cancelled()
             && remaining_budget_ms(Some(deadline), 1_000).is_some()
-            && std::env::var("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
-                .ok()
-                .as_deref()
-                == Some("1")
+            && crate::sys_util::env_flag_enabled("MOMOJI_BT_POWER_OFF_ON_SUSPEND")
         {
             if let Err(e) = self.set_powered_off_until(Some(deadline)) {
                 eprintln!("[bt-suspend] Strategy B Bluetooth power-off failed: {}", e);

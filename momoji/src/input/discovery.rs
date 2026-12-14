@@ -226,24 +226,16 @@ fn probe_device(
             max_y,
             screen_w,
             screen_h,
-            swap_xy: env_bool("MOMOJI_TOUCH_SWAP_XY").unwrap_or(auto_swap),
-            mirror_x: env_bool("MOMOJI_TOUCH_MIRROR_X").unwrap_or(default_mirror_x),
-            mirror_y: env_bool("MOMOJI_TOUCH_MIRROR_Y").unwrap_or(false),
+            swap_xy: crate::sys_util::env_bool("MOMOJI_TOUCH_SWAP_XY").unwrap_or(auto_swap),
+            mirror_x: crate::sys_util::env_bool("MOMOJI_TOUCH_MIRROR_X")
+                .unwrap_or(default_mirror_x),
+            mirror_y: crate::sys_util::env_bool("MOMOJI_TOUCH_MIRROR_Y").unwrap_or(false),
         })
     } else {
         None
     };
 
     (caps.has_touch, caps.has_power, caps.has_keyboard, cal)
-}
-
-fn env_bool(key: &str) -> Option<bool> {
-    let val = env::var(key).ok()?;
-    match val.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

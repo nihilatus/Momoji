@@ -855,15 +855,6 @@ fn write_sysfs_int(path: &Path, val: i32) -> std::io::Result<()> {
     fs::write(path, format!("{}\n", val))
 }
 
-fn env_bool(key: &str) -> Option<bool> {
-    let val = env::var(key).ok()?;
-    match val.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
-    }
-}
-
 fn detect_lm3630a_backend_at(root: &Path) -> Option<FrontlightBackend> {
     let read_channel = |name: &str| -> Option<(PathBuf, i32, i32)> {
         let directory = root.join("class/backlight").join(name);
@@ -901,7 +892,7 @@ impl AxisOverrides {
         Self {
             path: env::var(path_key).ok().map(PathBuf::from),
             max: env::var(max_key).ok(),
-            inverted: env_bool(inverted_key),
+            inverted: crate::sys_util::env_bool(inverted_key),
         }
     }
 }
