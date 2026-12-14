@@ -10,6 +10,7 @@ extern "C" {
         wfm_code: i32,
         is_flashing: i32,
     ) -> i32;
+    fn kdp_fb_print_probe_info();
 }
 
 pub struct FbInk {
@@ -61,6 +62,12 @@ impl FbInk {
             Err(rc)
         } else {
             Ok(())
+        }
+    }
+
+    pub fn print_probe_info(&self) {
+        unsafe {
+            kdp_fb_print_probe_info();
         }
     }
 }
