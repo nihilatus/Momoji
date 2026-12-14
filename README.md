@@ -4,7 +4,7 @@
 
 - **100% Kobo 本機純 Rust 靜態執行檔（免手機、免 Wi-Fi）**：
   - 透過 `mmap` 零拷貝直接載入內建的 **150 萬詞 Google Mozc 開源辭典＋品詞連接矩陣**，啟動時間 `< 0.5 秒`、常駐記憶體極低、全程關閉 Wi-Fi 極致省電。
-  - 直接獨佔攔截 Linux `evdev` 藍牙／USB 鍵盤事件並於單次電子紙刷新前合併輸入佇列，長按方向鍵與 `Backspace` 放開即停、**零按鍵過衝**。
+  - 直接獨佔攔截 Linux `evdev` 藍牙鍵盤事件並於單次電子紙刷新前合併輸入佇列，長按方向鍵與 `Backspace` 放開即停、**零按鍵過衝**。
 - **內建 MediaTek 藍牙管理分頁（`[ 接続 ]`）＋ 鍵盤自動重連**：
   - 透過 Kobo MTK 專用 D-Bus（`com.kobo.mtk.bluedroid`）直接在電子紙選單中開關藍牙、掃描周邊鍵盤、配對與自動重連（亦支援冷開機自動喚醒 MTK WMT 無線晶片並維持 Wi-Fi 關閉）。
   - 鍵盤休眠斷線再喚醒時自動透過 `uhid` 熱插拔重新接管，無須重開程式。
@@ -56,22 +56,26 @@ Momoji 啟動後會接管寫作期間的前景，不會暫停後恢復 Nickel；
 
 ```text
 momoji/
+├── AGENTS.md                 # AI 開發護欄、硬體實測紅線與架構標準
 ├── Cargo.toml                # Rust Workspace (momoji + xtask)
 ├── .github/workflows/
 │   └── build-kobo.yml        # GitHub Actions 雲端測試 + 編譯辭典字型 + ARMv7 靜態打包
+├── docs/hardware/
+│   └── kobo-clara-bw.md      # Kobo Clara BW 實機硬體與系統規格基準
 ├── xtask/                    # 離線資產建置工具（驗證下載日文字型 + 編譯 mmap Mozc 辭典）
-└── momoji/                 # Kobo 原生單機 Writer Deck (Rust + swash + MTK BT)
+└── momoji/                   # Kobo 原生單機 Writer Deck (Rust + swash + MTK BT)
     ├── scripts/              # NickelMenu 設定與免 Wi-Fi 啟動腳本
     └── src/
+        ├── app/              # 單機狀態機、按鍵／觸控路由與 30 秒自動存檔
         ├── bluetooth/        # 平台抽象藍牙層 + MTK com.kobo.mtk.bluedroid D-Bus 後端
         ├── display/          # 純 Rust /dev/fb0 + MTK hwtcon 電子紙顯示後端
         ├── ime/              # Romaji、mmap Mozc 辭典、Viterbi、同音語短註、TSV 用戶辭典
+        ├── input/            # 觸控、電源鍵與藍牙 uhid 鍵盤 evdev 熱插拔攔截
         ├── render/           # Swash Variable Font 引擎、8-bit 灰階畫布、Dirty-Rect 規劃
         ├── ui/               # 直橫排原稿視圖、底欄選字列、五分頁選單、原生休眠畫面
         ├── writer/           # 原稿緩衝區、禁則與英文換行、PhantomDeletionGap、原子草稿庫
-        ├── app.rs            # 單機狀態機、按鍵／觸控路由與 30 秒自動存檔
-        ├── hardware.rs       # 前光亮度／色溫、電量監控與 Suspend-to-RAM
-        ├── input.rs          # 觸控、電源鍵與藍牙／USB 鍵盤 evdev 熱插拔攔截
+        ├── config.rs         # momoji.conf 設定解析與 FAT32 原子存檔
+        ├── hardware.rs       # LM3630A 前光亮度／色溫、電量監控與 Suspend-to-RAM
         └── main.rs           # 主事件迴圈（佇列合併零過衝、休眠喚醒與安全退出）
 ```
 
