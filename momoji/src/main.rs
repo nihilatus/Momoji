@@ -13,7 +13,7 @@ use app::{ExitReason, RefreshMode, WriterApp};
 use bluetooth::mtk::MtkBluedroidBackend;
 use bluetooth::{BluetoothService, BtCommand, SuspendAck};
 use config::AppConfig;
-use display::EinkDisplay;
+use display::{EinkDisplay, Waveform};
 use hardware::KoboHardware;
 use ime::{
     EmptyKkcDictionary, JapaneseImeController, KkcDictionary, MozcMmapDictionary,
@@ -119,9 +119,18 @@ fn run_sleep_cycle(
         return Instant::now() + WAKE_COOLDOWN;
     }
     let saved_fl = hw.suspend_frontlight();
+    app.invalidate_display_state();
     let sleep_pixels = app.render_sleep_screen();
     if sleep_pixels.len() == (fb.width as usize) * (fb.height as usize) {
-        if let Err(error) = fb.draw_gray(&sleep_pixels, fb.width, fb.height, 0, 0, 2, true) {
+        if let Err(error) = fb.draw_gray(
+            &sleep_pixels,
+            fb.width,
+            fb.height,
+            0,
+            0,
+            Waveform::Gc16,
+            true,
+        ) {
             eprintln!("[sleep] Status screen update failed (rc={})", error);
         }
     } else {
@@ -497,7 +506,15 @@ fn main() {
     let status_pixels = app.render_status_screen(status);
     let expected_pixels = (fb.width as usize) * (fb.height as usize);
     if status_pixels.len() == expected_pixels {
-        if let Err(error) = fb.draw_gray(&status_pixels, fb.width, fb.height, 0, 0, 2, true) {
+        if let Err(error) = fb.draw_gray(
+            &status_pixels,
+            fb.width,
+            fb.height,
+            0,
+            0,
+            Waveform::Gc16,
+            true,
+        ) {
             eprintln!("[shutdown] Status screen update failed (rc={})", error);
         }
     } else {

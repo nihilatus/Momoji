@@ -26,6 +26,14 @@ impl WriterApp {
             }
         }
 
+        // 4. Retry pending display update after bounded backoff
+        if let Some(retry_at) = self.display_retry_at {
+            if now >= retry_at {
+                self.display_retry_at = None;
+                refresh = refresh.merge(self.pending_retry_mode);
+            }
+        }
+
         // All persistent state shares a quiet period measured from its first dirty change.
         self.sync_learning_dirty();
         let retry_ready = self

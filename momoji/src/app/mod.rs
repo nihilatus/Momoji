@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const DISPLAY_RETRY_BACKOFFS_MS: &[u64] = &[100, 250, 500];
 const FLUSH_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
 const NOTICE_DURATION: Duration = Duration::from_secs(3);
@@ -116,11 +117,14 @@ pub struct WriterApp {
     pub(super) dirty_since: Option<Instant>,
     pub(super) flush_retry_after: Option<Instant>,
     pub(super) logical_canvas: GrayCanvas,
-    pub(super) prev_native_gray: Vec<u8>,
-    pub(super) curr_native_gray: Vec<u8>,
+    pub(super) submitted_native_gray: Vec<u8>,
+    pub(super) rendered_native_gray: Vec<u8>,
     pub(super) native_w: usize,
     pub(super) native_h: usize,
-    pub(super) has_drawn_once: bool,
+    pub(super) needs_full_refresh: bool,
+    pub(super) pending_retry_mode: RefreshMode,
+    pub(super) display_retry_at: Option<Instant>,
+    pub(super) display_retry_attempts: usize,
 }
 
 impl WriterApp {
@@ -211,12 +215,22 @@ impl WriterApp {
             dirty_since: initial_dirty.then(Instant::now),
             flush_retry_after: None,
             logical_canvas: GrayCanvas::new(lw, lh),
-            prev_native_gray: vec![0xFFu8; native_w * native_h],
-            curr_native_gray: vec![0xFFu8; native_w * native_h],
+            submitted_native_gray: vec![0xFFu8; native_w * native_h],
+            rendered_native_gray: vec![0xFFu8; native_w * native_h],
             native_w,
             native_h,
-            has_drawn_once: false,
+            needs_full_refresh: true,
+            pending_retry_mode: RefreshMode::None,
+            display_retry_at: None,
+            display_retry_attempts: 0,
         }
+    }
+
+    pub fn invalidate_display_state(&mut self) {
+        self.needs_full_refresh = true;
+        self.pending_retry_mode = RefreshMode::None;
+        self.display_retry_at = None;
+        self.display_retry_attempts = 0;
     }
 
     #[cfg(test)]
@@ -653,7 +667,7 @@ mod tests {
         path
     }
 
-    fn test_app(tag: &str) -> (WriterApp, PathBuf) {
+    pub(super) fn test_app(tag: &str) -> (WriterApp, PathBuf) {
         let root = test_dir(tag);
         let user_store = UserDictionaryStore::open(&root.join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
@@ -681,7 +695,7 @@ mod tests {
         (app, root)
     }
 
-    fn stop_test_app(app: WriterApp, root: &PathBuf) {
+    pub(super) fn stop_test_app(app: WriterApp, root: &std::path::Path) {
         app.bt.send(BtCommand::Shutdown);
         drop(app);
         fs::remove_dir_all(root).unwrap();
