@@ -62,11 +62,11 @@ momoji/
 ├── .github/workflows/
 │   └── build-kobo.yml        # GitHub Actions 雲端測試 + 編譯辭典字型 + ARMv7 靜態打包
 ├── xtask/                    # 離線資產建置工具（驗證下載日文字型 + 編譯 mmap Mozc 辭典）
-└── momoji/                 # Kobo 原生單機 Writer Deck (Rust + FBInk + swash + MTK BT)
-    ├── c_shim/fbink_shim.c   # FBInk 波形刷新與 Linux evdev ioctl 封裝
+└── momoji/                 # Kobo 原生單機 Writer Deck (Rust + swash + MTK BT)
     ├── scripts/              # NickelMenu 設定與免 Wi-Fi 啟動腳本
     └── src/
         ├── bluetooth/        # 平台抽象藍牙層 + MTK com.kobo.mtk.bluedroid D-Bus 後端
+        ├── display/          # 純 Rust /dev/fb0 + MTK hwtcon 電子紙顯示後端
         ├── ime/              # Romaji、mmap Mozc 辭典、Viterbi、同音語短註、TSV 用戶辭典
         ├── render/           # Swash Variable Font 引擎、8-bit 灰階畫布、Dirty-Rect 規劃
         ├── ui/               # 直橫排原稿視圖、底欄選字列、五分頁選單、原生休眠畫面
@@ -76,6 +76,8 @@ momoji/
         ├── input.rs          # 觸控、電源鍵與藍牙／USB 鍵盤 evdev 熱插拔攔截
         └── main.rs           # 主事件迴圈（佇列合併零過衝、休眠喚醒與安全退出）
 ```
+
+顯示直接使用 Linux `/dev/fb0` framebuffer 與 Kobo MTK `hwtcon` ioctl，由 Rust 實作；建置不需下載或編譯外部顯示函式庫，也不需設定 `FBINK_DIR`。CI 使用 `armv7-unknown-linux-musleabihf` Rust target 及其 musl linker 建置 Kobo 執行檔。
 
 ---
 

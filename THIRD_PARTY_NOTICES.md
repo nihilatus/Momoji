@@ -128,19 +128,24 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## Native and Rust Dependencies
+## Rust Dependencies
 
-- **FBInk** — Copyright NiLuJe (<https://github.com/NiLuJe/FBInk>), licensed under **GPL-3.0-or-later**.
-  FBInk provides the Kobo/Linux framebuffer and e-paper refresh integration; Momoji links a static build where supported.
-- **cc** — Apache-2.0 or MIT; build-time C/C++ compilation support.
-- **libc** — MIT or Apache-2.0; safe Rust bindings for Linux and Kobo system APIs.
+The following are the direct dependencies declared by the current workspace manifests:
+
+### Momoji runtime (`momoji`)
+
+- **libc** — MIT or Apache-2.0; Rust bindings for Linux system calls and Kobo system APIs.
 - **swash** — MIT or Apache-2.0; variable-font shaping and glyph rasterization.
 - **unicode-segmentation** — MIT or Apache-2.0; Unicode grapheme segmentation.
 - **zbus** — MIT; pure-Rust D-Bus support for the Kobo MediaTek Bluetooth pairing agent.
-- **sha2** — MIT or Apache-2.0; build-time SHA-256 asset verification used by `xtask`.
 
-The Rust build may also include license-compatible transitive dependencies recorded in `Cargo.lock`.
-Dependency licenses remain governed by their respective upstream packages.
+The display backend accesses `/dev/fb0` and MTK `hwtcon` through the Rust implementation; it has no separate C shim or native display-library dependency.
+
+### Build utility (`xtask`)
+
+- **sha2** — MIT or Apache-2.0; SHA-256 asset verification during the build-utility workflow. `xtask` is not included in the Kobo runtime bundle.
+
+The build may also include transitive dependencies recorded in `Cargo.lock`; their licenses remain governed by their respective upstream packages.
 
 ---
 

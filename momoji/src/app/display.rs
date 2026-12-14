@@ -1,5 +1,5 @@
 use super::{RefreshMode, WriterApp};
-use crate::fbink::FbInk;
+use crate::display::EinkDisplay;
 use crate::render::plan_dirty_rects;
 use crate::ui::{
     render_overlay_menu, render_recovery_dialog, render_sleep_screen_native, render_writer_screen,
@@ -7,7 +7,7 @@ use crate::ui::{
 };
 
 impl WriterApp {
-    pub fn render_and_flush(&mut self, fb: &FbInk, mode: RefreshMode) {
+    pub fn render_and_flush(&mut self, fb: &EinkDisplay, mode: RefreshMode) {
         if mode == RefreshMode::None {
             return;
         }

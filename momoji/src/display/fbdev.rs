@@ -1,10 +1,10 @@
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 use super::hwtcon::{
     next_update_marker, update_mode, waveform_mode, HwtconRect, HwtconUpdateData,
     HwtconUpdateMarkerData, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, HWTCON_SEND_UPDATE,
     HWTCON_WAIT_FOR_UPDATE_COMPLETE,
 };
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 use std::cell::Cell;
 #[cfg(test)]
 use std::mem::{offset_of, size_of};
@@ -152,33 +152,6 @@ fn channel_value(gray: u8, channel: Channel, opaque: bool) -> Result<u32, i32> {
 }
 
 fn pack_gray_pixel(gray: u8, info: BlitInfo) -> Result<[u8; 4], i32> {
-    if info.red
-        == (Channel {
-            offset: 0,
-            length: 8,
-            msb_right: 0,
-        })
-        && info.green
-            == (Channel {
-                offset: 8,
-                length: 8,
-                msb_right: 0,
-            })
-        && info.blue
-            == (Channel {
-                offset: 16,
-                length: 8,
-                msb_right: 0,
-            })
-        && info.transp
-            == (Channel {
-                offset: 24,
-                length: 8,
-                msb_right: 0,
-            })
-    {
-        return Ok([gray, gray, gray, 0xff]);
-    }
     let pixel = channel_value(gray, info.red, false)?
         | channel_value(gray, info.green, false)?
         | channel_value(gray, info.blue, false)?
@@ -231,6 +204,30 @@ fn blit_gray(
             }
         }
         32 => {
+            let standard_rgba = info.red
+                == (Channel {
+                    offset: 0,
+                    length: 8,
+                    msb_right: 0,
+                })
+                && info.green
+                    == (Channel {
+                        offset: 8,
+                        length: 8,
+                        msb_right: 0,
+                    })
+                && info.blue
+                    == (Channel {
+                        offset: 16,
+                        length: 8,
+                        msb_right: 0,
+                    })
+                && info.transp
+                    == (Channel {
+                        offset: 24,
+                        length: 8,
+                        msb_right: 0,
+                    });
             for row in 0..rect.height {
                 let fb_y = rect
                     .y
@@ -247,19 +244,20 @@ fn blit_gray(
                     .and_then(|v| v.checked_mul(width))
                     .and_then(|v| v.checked_add(rect.x - x))
                     .ok_or(-1)?;
-                for col in 0..rect.width {
-                    let gray = *data
-                        .get(source_start.checked_add(col).ok_or(-1)?)
-                        .ok_or(-1)?;
-                    let pixel = pack_gray_pixel(gray, info)?;
-                    let start = dest_start
-                        .checked_add(col.checked_mul(4).ok_or(-1)?)
-                        .ok_or(-1)?;
-                    let end = start.checked_add(4).ok_or(-1)?;
-                    framebuffer
-                        .get_mut(start..end)
-                        .ok_or(-1)?
-                        .copy_from_slice(&pixel);
+                let source_end = source_start.checked_add(rect.width).ok_or(-1)?;
+                let dest_end = dest_start
+                    .checked_add(rect.width.checked_mul(4).ok_or(-1)?)
+                    .ok_or(-1)?;
+                let src_row = data.get(source_start..source_end).ok_or(-1)?;
+                let dst_row = framebuffer.get_mut(dest_start..dest_end).ok_or(-1)?;
+                if standard_rgba {
+                    for (dst_pixel, &gray) in dst_row.chunks_exact_mut(4).zip(src_row) {
+                        dst_pixel.copy_from_slice(&[gray, gray, gray, 0xff]);
+                    }
+                } else {
+                    for (dst_pixel, &gray) in dst_row.chunks_exact_mut(4).zip(src_row) {
+                        dst_pixel.copy_from_slice(&pack_gray_pixel(gray, info)?);
+                    }
                 }
             }
         }
@@ -268,7 +266,7 @@ fn blit_gray(
     Ok(Some(rect))
 }
 
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 fn blit_info(fix: &FbFixScreenInfo, var: &FbVarScreenInfo) -> BlitInfo {
     let channel = |field: FbBitfield| Channel {
         offset: field.offset,
@@ -289,7 +287,7 @@ fn blit_info(fix: &FbFixScreenInfo, var: &FbVarScreenInfo) -> BlitInfo {
     }
 }
 
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 pub struct FbDev {
     fd: libc::c_int,
     mapping: std::ptr::NonNull<u8>,
@@ -300,7 +298,7 @@ pub struct FbDev {
     last_marker: Cell<u32>,
 }
 
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 impl FbDev {
     pub fn open() -> Result<Self, i32> {
         let path = b"/dev/fb0\0";
@@ -494,7 +492,7 @@ impl FbDev {
     }
 }
 
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 impl Drop for FbDev {
     fn drop(&mut self) {
         unsafe {
@@ -504,25 +502,25 @@ impl Drop for FbDev {
     }
 }
 
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 unsafe fn ioctl_ptr<T>(fd: libc::c_int, request: u32, argument: *mut T) -> libc::c_int {
     libc::ioctl(fd, request as _, argument)
 }
 
-#[cfg(all(target_os = "linux", not(feature = "legacy-fbink"), not(test)))]
+#[cfg(all(target_os = "linux", not(test)))]
 fn last_errno() -> i32 {
     std::io::Error::last_os_error()
         .raw_os_error()
         .unwrap_or(libc::EIO)
 }
 
-#[cfg(all(not(feature = "legacy-fbink"), any(not(target_os = "linux"), test)))]
+#[cfg(any(not(target_os = "linux"), test))]
 pub struct FbDev {
     width: u16,
     height: u16,
 }
 
-#[cfg(all(not(feature = "legacy-fbink"), any(not(target_os = "linux"), test)))]
+#[cfg(any(not(target_os = "linux"), test))]
 impl FbDev {
     pub fn open() -> Result<Self, i32> {
         Ok(Self {
