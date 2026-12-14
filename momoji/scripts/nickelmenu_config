@@ -1,7 +1,6 @@
 # 將此檔案複製到 Kobo 的 .adds/nm/momoji（無副檔名）
-# 即可在 Kobo 右下角 NickelMenu 中秒速啟動單機版 Momoji（免 Wi-Fi、免手機）
 
-menu_item :main :啟動 Momoji :cmd_spawn :quiet :/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh
-menu_item :main :診斷硬體與鍵盤 (Probe) :cmd_output :2000:/mnt/onboard/.adds/momoji/momoji --probe-hw
-menu_item :main :查看 Momoji Log :cmd_output :2000:/bin/sh -c "if [ -f /tmp/momoji.log ]; then tail -n 25 /tmp/momoji.log; else tail -n 25 /mnt/onboard/.adds/momoji/momoji.log; fi"
-menu_item :main :重啟 Kobo :power :reboot
+menu_item :main :Momoji :cmd_spawn :quiet :/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh
+# 診斷硬體與鍵盤 (Probe) :cmd_output :2000:/mnt/onboard/.adds/momoji/momoji --probe-hw
+# menu_item :main :查看 Momoji Log :cmd_output :2000:/bin/sh -c "if [ -f /tmp/momoji.log ]; then tail -n 25 /tmp/momoji.log; else tail -n 25 /mnt/onboard/.adds/momoji/momoji.log; fi"
+# menu_item :main :重啟 Kobo :power :reboot
