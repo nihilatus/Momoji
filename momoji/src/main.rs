@@ -110,7 +110,11 @@ fn run_sleep_cycle(
     if sleep_pixels.len() == (fb.width as usize) * (fb.height as usize) {
         let _ = fb.draw_gray(&sleep_pixels, fb.width, fb.height, 0, 0, 2, true);
     } else {
-        fb.print_status("一行書けば、\n一行進む。");
+        eprintln!(
+            "[sleep] Status screen pixel length mismatch: expected {}, got {}",
+            (fb.width as usize) * (fb.height as usize),
+            sleep_pixels.len()
+        );
     }
 
     // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
@@ -471,7 +475,17 @@ fn main() {
         app.bt.was_activated()
     );
     eprintln!("[momoji] {}", status.replace('\n', " "));
-    fb.print_status(status);
+    let status_pixels = app.render_status_screen(status);
+    let expected_pixels = (fb.width as usize) * (fb.height as usize);
+    if status_pixels.len() == expected_pixels {
+        let _ = fb.draw_gray(&status_pixels, fb.width, fb.height, 0, 0, 2, true);
+    } else {
+        eprintln!(
+            "[momoji] Status screen pixel length mismatch: expected {}, got {}",
+            expected_pixels,
+            status_pixels.len()
+        );
+    }
     let _ = Command::new("sync").status();
     thread::sleep(Duration::from_millis(300));
 

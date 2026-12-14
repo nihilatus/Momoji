@@ -1,5 +1,3 @@
-use std::ffi::CString;
-
 extern "C" {
     fn kdp_fb_init(out_w: *mut i32, out_h: *mut i32) -> i32;
     fn kdp_fb_close();
@@ -12,7 +10,6 @@ extern "C" {
         wfm_code: i32,
         is_flashing: i32,
     ) -> i32;
-    fn kdp_fb_print_status(msg: *const std::os::raw::c_char) -> i32;
 }
 
 pub struct FbInk {
@@ -64,14 +61,6 @@ impl FbInk {
             Err(rc)
         } else {
             Ok(())
-        }
-    }
-
-    pub fn print_status(&self, msg: &str) {
-        if let Ok(c_str) = CString::new(msg) {
-            unsafe {
-                let _ = kdp_fb_print_status(c_str.as_ptr());
-            }
         }
     }
 }

@@ -120,4 +120,71 @@ impl WriterApp {
             &mut self.fonts,
         )
     }
+
+    pub fn render_status_screen(&mut self, message: &str) -> Vec<u8> {
+        let (lw, lh) = self
+            .config
+            .orientation
+            .logical_size(self.native_w, self.native_h);
+        let mut canvas = crate::render::GrayCanvas::new(lw, lh);
+        canvas.clear(0xFF);
+
+        if !message.is_empty() && lw > 0 && lh > 0 {
+            let lines: Vec<&str> = message.split('\n').collect();
+            let target_size = 72.0f32;
+            let max_line_width = lines
+                .iter()
+                .map(|line| {
+                    self.fonts.measure_text(
+                        line,
+                        self.config.font_family,
+                        target_size,
+                        self.config.font_weight,
+                    )
+                })
+                .fold(0.0f32, f32::max);
+            let width_scale = if max_line_width > 0.0 {
+                ((lw as f32 * 0.9) / max_line_width).min(1.0)
+            } else {
+                1.0
+            };
+            let line_count = lines.len() as f32;
+            let line_step_scale = 1.45;
+            let height_scale =
+                ((lh as f32 * 0.8) / (line_count * target_size * line_step_scale)).min(1.0);
+            let font_size = (target_size * width_scale.min(height_scale)).max(10.0);
+            let line_step = font_size * line_step_scale;
+            let total_height = (line_count - 1.0) * line_step + font_size;
+            let start_y = (lh as f32 - total_height) * 0.5 + font_size * 0.85;
+
+            for (index, line) in lines.iter().enumerate() {
+                let width = self.fonts.measure_text(
+                    line,
+                    self.config.font_family,
+                    font_size,
+                    self.config.font_weight,
+                );
+                self.fonts.draw_text(
+                    &mut canvas,
+                    line,
+                    (lw as f32 - width) * 0.5,
+                    start_y + index as f32 * line_step,
+                    self.config.font_family,
+                    font_size,
+                    self.config.font_weight,
+                    0x00,
+                    None,
+                );
+            }
+        }
+
+        let mut native = vec![0xFFu8; self.native_w * self.native_h];
+        canvas.project_to_native(
+            self.config.orientation,
+            self.native_w,
+            self.native_h,
+            &mut native,
+        );
+        native
+    }
 }
