@@ -1,16 +1,17 @@
-//! BlueZ-compatible `org.bluez.Agent1` pairing agent for the MTK `com.kobo.mtk.bluedroid` stack.
+//! Pairing agent (`org.bluez.Agent1` + `com.kobo.bluetooth.BroadcastAgent1`) for the
+//! Kobo MTK `com.kobo.mtk.bluedroid` system D-Bus stack.
 //!
 //! Why this exists:
-//! `Device1.Pair` needs a registered pairing agent to answer SSP questions
-//! (numeric comparison / passkey display / PIN). Without one, or while Nickel's own agent is
-//! frozen by `killall -STOP nickel`, the MTK stack rejects the confirmation and the remote
-//! side reports "pairing failed / key mismatch".
+//! `start_momoji.sh` terminates `nickel` (which normally owns `com.kobo.bluetooth.Agent`).
+//! Without an active pairing agent, `Device1.Pair` cannot complete SSP numeric comparison or
+//! PIN/passkey prompts and Bluedroid fails pairing.
 //!
 //! This agent:
-//! * registers itself as the default agent with capability `KeyboardDisplay`;
-//! * auto-accepts numeric comparison (Android HID keyboard emulator) while showing the 6-digit
-//!   code on the E-Ink screen so the user can compare it with the phone;
-//! * shows the passkey/PIN a real keyboard must type (then press Enter) on the E-Ink screen;
+//! * claims `com.kobo.bluetooth.Agent` and exports `/com/kobo/bluetooth/Agent` (plus `/com/momoji/agent`);
+//! * registers with capability `"DisplayYesNo"` (the only capability MTK Bluedroid accepts) via
+//!   both `org.bluez.AgentManager1` and `com.kobo.bluetooth.BroadcastAgentManager1`;
+//! * listens for `BroadcastAgentManager1` `RequestConfirmation` / `DisplayPinCode` signals, renders
+//!   the 6-digit code or PIN on the E-Ink screen, and emits `BroadcastAgent1` confirmation signals;
 //! * auto-authorizes the HID service.
 
 use crate::bluetooth::PairingSink;
