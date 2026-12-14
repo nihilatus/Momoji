@@ -81,7 +81,6 @@ pub struct OverlayMenuState {
     pub bt_powered: bool,
     pub bt_scanning: bool,
     pub bt_status_text: String,
-    pub bt_passkey_hint: Option<String>,
     pub bt_connecting_mac: Option<String>,
     pub bt_active_keyboard_name: Option<String>,
     pub bt_devices: Vec<BtDeviceRow>,

@@ -201,7 +201,7 @@ impl MtkBluedroidBackend {
             powered: self.powered,
             scanning: self.scanning,
             status_text: self.status_text.clone(),
-            passkey_hint: None,
+            pairing_prompt: None,
             connecting_mac: None,
             devices: self.devices.clone(),
             was_activated: self.was_activated,

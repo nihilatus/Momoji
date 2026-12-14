@@ -23,9 +23,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Bounded timeouts so a stalled Pair/Connect never freezes the BT worker for a full minute.
-pub(super) const BLE_CONNECT_TIMEOUT_MS: u32 = 25_000;
-pub(super) const PAIR_TIMEOUT_MS: u32 = 25_000;
+/// Bounded timeouts so a stalled Pair/Connect never freezes the BT worker forever, while still
+/// giving physical keyboard users 60 seconds to read and type a 6-digit PIN on E-Ink.
+pub(super) const BLE_CONNECT_TIMEOUT_MS: u32 = 60_000;
+pub(super) const PAIR_TIMEOUT_MS: u32 = 60_000;
 pub(super) const CONNECT_TIMEOUT_MS: u32 = 18_000;
 pub(super) const AUTO_RECONNECT_CONNECT_TIMEOUT_MS: u32 = 8_000;
 pub(super) const CANCEL_PAIR_TIMEOUT_MS: u32 = 3_000;
@@ -91,6 +92,10 @@ impl MtkBluedroidBackend {
             .as_ref()
             .map(|c| c.load(Ordering::Relaxed))
             .unwrap_or(false)
+    }
+
+    pub(super) fn has_active_pairing_prompt(&self) -> bool {
+        self.sink.as_ref().map(|s| s.is_active()).unwrap_or(false)
     }
 
     pub(super) fn clear_pairing_prompt(&self) {

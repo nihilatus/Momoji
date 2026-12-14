@@ -10,15 +10,17 @@
 //! * claims `com.kobo.bluetooth.Agent` and exports `/com/kobo/bluetooth/Agent` (plus `/com/momoji/agent`);
 //! * registers with capability `"DisplayYesNo"` (the only capability MTK Bluedroid accepts) via
 //!   both `org.bluez.AgentManager1` and `com.kobo.bluetooth.BroadcastAgentManager1`;
-//! * listens for `BroadcastAgentManager1` `RequestConfirmation` / `DisplayPinCode` signals, renders
-//!   the 6-digit code or PIN on the E-Ink screen, and emits `BroadcastAgent1` confirmation signals;
+//! * listens for `BroadcastAgentManager1` `RequestConfirmation` / `DisplayPinCode` /
+//!   `DisplayPasskey` / `Cancel` signals, drives structured prompts in the E-Ink UI, and emits
+//!   `BroadcastAgent1` signals only after user confirmation or after the E-Ink prompt finishes
+//!   rendering;
 //! * auto-authorizes the HID service.
 
-use crate::bluetooth::PairingSink;
+use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
 use std::fs::File;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zbus::blocking::{connection, Connection, Proxy};
@@ -30,6 +32,8 @@ pub const AGENT_PATH: &str = "/com/momoji/agent";
 pub const KOBO_AGENT_PATH: &str = "/com/kobo/bluetooth/Agent";
 /// Kobo MTK Bluedroid only accepts `"DisplayYesNo"`.
 const AGENT_CAPABILITIES: &[&str] = &["DisplayYesNo"];
+const AGENT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_DISPLAY_PIN_FALLBACK_DELAY: Duration = Duration::from_millis(1_500);
 const STALE_AGENT_PATHS: &[&str] = &[
     AGENT_PATH,
     "/com/kobo/bluetooth/Agent",
@@ -41,8 +45,504 @@ const STALE_AGENT_PATHS: &[&str] = &[
     "/",
 ];
 
-struct MomojiAgent {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BroadcastReply {
+    RequestConfirmed {
+        device: OwnedObjectPath,
+        accepted: bool,
+    },
+    DisplayedPinCode {
+        device: OwnedObjectPath,
+        accepted: bool,
+    },
+}
+
+struct PendingPrompt {
+    id: u64,
+    kind: PairingPromptKind,
+    device: OwnedObjectPath,
+    code: Option<String>,
+    entered: Option<u16>,
+    broadcast: bool,
+    broadcast_replied: bool,
+    confirmed: bool,
+    agent1_reply_tx: Option<mpsc::Sender<bool>>,
+}
+
+struct PairingCoordinator {
     sink: PairingSink,
+    reply_tx: mpsc::Sender<BroadcastReply>,
+    pending: Mutex<Option<PendingPrompt>>,
+    display_pin_fallback_delay: Duration,
+    agent_confirm_timeout: Duration,
+}
+
+impl PairingCoordinator {
+    fn new(sink: PairingSink, reply_tx: mpsc::Sender<BroadcastReply>) -> Arc<Self> {
+        Self::with_timeouts(
+            sink,
+            reply_tx,
+            DEFAULT_DISPLAY_PIN_FALLBACK_DELAY,
+            AGENT_CONFIRM_TIMEOUT,
+        )
+    }
+
+    fn with_timeouts(
+        sink: PairingSink,
+        reply_tx: mpsc::Sender<BroadcastReply>,
+        display_pin_fallback_delay: Duration,
+        agent_confirm_timeout: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            sink,
+            reply_tx,
+            pending: Mutex::new(None),
+            display_pin_fallback_delay,
+            agent_confirm_timeout,
+        })
+    }
+
+    fn on_broadcast_request_confirmation(&self, device: OwnedObjectPath, code: String) {
+        let mut guard = self.pending.lock().unwrap();
+        if let Some(existing) = guard.as_mut() {
+            if existing.kind == PairingPromptKind::ConfirmPasskey
+                && existing.device == device
+                && existing.code.as_deref() == Some(code.as_str())
+            {
+                existing.broadcast = true;
+                if existing.confirmed && !existing.broadcast_replied {
+                    existing.broadcast_replied = true;
+                    let dev = existing.device.clone();
+                    drop(guard);
+                    let _ = self.reply_tx.send(BroadcastReply::RequestConfirmed {
+                        device: dev,
+                        accepted: true,
+                    });
+                }
+                return;
+            }
+        }
+
+        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let id = self.sink.next_prompt_id();
+        *guard = Some(PendingPrompt {
+            id,
+            kind: PairingPromptKind::ConfirmPasskey,
+            device: device.clone(),
+            code: Some(code.clone()),
+            entered: None,
+            broadcast: true,
+            broadcast_replied: false,
+            confirmed: false,
+            agent1_reply_tx: None,
+        });
+        drop(guard);
+
+        if let Some(tx) = replaced_tx {
+            let _ = tx.send(false);
+        }
+        self.sink
+            .show(make_confirm_prompt(id, &device, code, false));
+    }
+
+    fn on_broadcast_display_pin(
+        self: &Arc<Self>,
+        device: OwnedObjectPath,
+        code: String,
+        entered: Option<u16>,
+    ) {
+        let mut guard = self.pending.lock().unwrap();
+        if let Some(existing) = guard.as_mut() {
+            if existing.kind == PairingPromptKind::EnterOnKeyboard
+                && existing.device == device
+                && existing.code.as_deref() == Some(code.as_str())
+            {
+                let was_broadcast = existing.broadcast;
+                existing.broadcast = true;
+                let should_spawn_fallback = !was_broadcast && !existing.broadcast_replied;
+                let entered_changed = entered.is_some() && existing.entered != entered;
+                if entered_changed {
+                    existing.entered = entered;
+                }
+                let id = existing.id;
+                let effective_entered = existing.entered;
+                drop(guard);
+
+                if entered_changed {
+                    self.sink
+                        .show(make_enter_prompt(id, &device, code, effective_entered));
+                }
+                if should_spawn_fallback {
+                    self.spawn_display_pin_fallback(id);
+                }
+                return;
+            }
+        }
+
+        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let id = self.sink.next_prompt_id();
+        *guard = Some(PendingPrompt {
+            id,
+            kind: PairingPromptKind::EnterOnKeyboard,
+            device: device.clone(),
+            code: Some(code.clone()),
+            entered,
+            broadcast: true,
+            broadcast_replied: false,
+            confirmed: false,
+            agent1_reply_tx: None,
+        });
+        drop(guard);
+
+        if let Some(tx) = replaced_tx {
+            let _ = tx.send(false);
+        }
+        self.sink
+            .show(make_enter_prompt(id, &device, code, entered));
+        self.spawn_display_pin_fallback(id);
+    }
+
+    fn spawn_display_pin_fallback(self: &Arc<Self>, prompt_id: u64) {
+        let coord = Arc::clone(self);
+        let delay = self.display_pin_fallback_delay;
+        thread::spawn(move || {
+            thread::sleep(delay);
+            coord.send_display_pin_ack_if_pending(prompt_id, "fallback-timeout");
+        });
+    }
+
+    fn send_display_pin_ack_if_pending(&self, prompt_id: u64, reason: &str) {
+        let mut guard = self.pending.lock().unwrap();
+        let Some(pending) = guard.as_mut() else {
+            return;
+        };
+        if pending.id != prompt_id
+            || pending.kind != PairingPromptKind::EnterOnKeyboard
+            || !pending.broadcast
+            || pending.broadcast_replied
+        {
+            return;
+        }
+        pending.broadcast_replied = true;
+        let device = pending.device.clone();
+        drop(guard);
+
+        eprintln!(
+            "[bt-agent] DisplayPinCode ack ({}, prompt={}) -> queuing DisplayedPinCode({}, true)",
+            reason,
+            prompt_id,
+            device.as_str()
+        );
+        let _ = self.reply_tx.send(BroadcastReply::DisplayedPinCode {
+            device,
+            accepted: true,
+        });
+    }
+
+    fn on_agent1_request_confirmation(
+        &self,
+        device: OwnedObjectPath,
+        passkey: u32,
+    ) -> zbus::fdo::Result<()> {
+        let code = format!("{:06}", passkey);
+        let (tx, rx) = mpsc::channel::<bool>();
+        let mut prompt_to_show: Option<PairingPrompt> = None;
+        let prompt_id: u64;
+
+        {
+            let mut guard = self.pending.lock().unwrap();
+            let matching_active = guard.as_ref().is_some_and(|existing| {
+                existing.kind == PairingPromptKind::ConfirmPasskey
+                    && existing.device == device
+                    && existing.code.as_deref() == Some(code.as_str())
+            });
+            if matching_active {
+                let existing = guard.as_mut().unwrap();
+                if existing.confirmed {
+                    return Ok(());
+                }
+                if let Some(prev_tx) = existing.agent1_reply_tx.take() {
+                    let _ = prev_tx.send(false);
+                }
+                existing.agent1_reply_tx = Some(tx);
+                prompt_id = existing.id;
+            } else {
+                let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+                prompt_id = self.sink.next_prompt_id();
+                *guard = Some(PendingPrompt {
+                    id: prompt_id,
+                    kind: PairingPromptKind::ConfirmPasskey,
+                    device: device.clone(),
+                    code: Some(code.clone()),
+                    entered: None,
+                    broadcast: false,
+                    broadcast_replied: false,
+                    confirmed: false,
+                    agent1_reply_tx: Some(tx),
+                });
+                drop(guard);
+                if let Some(prev_tx) = replaced_tx {
+                    let _ = prev_tx.send(false);
+                }
+                prompt_to_show = Some(make_confirm_prompt(prompt_id, &device, code, false));
+            }
+        }
+
+        if let Some(prompt) = prompt_to_show {
+            self.sink.show(prompt);
+        }
+
+        match rx.recv_timeout(self.agent_confirm_timeout) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(zbus::fdo::Error::Failed(
+                "org.bluez.Error.Rejected".to_string(),
+            )),
+            Err(_) => {
+                let mut timed_out_own = false;
+                {
+                    let mut guard = self.pending.lock().unwrap();
+                    if guard.as_ref().is_some_and(|p| p.id == prompt_id) {
+                        guard.take();
+                        timed_out_own = true;
+                    }
+                }
+                if timed_out_own {
+                    self.sink.clear();
+                }
+                Err(zbus::fdo::Error::Failed(
+                    "org.bluez.Error.Rejected".to_string(),
+                ))
+            }
+        }
+    }
+
+    fn show_enter_prompt_agent1(
+        &self,
+        device: &OwnedObjectPath,
+        code: String,
+        entered: Option<u16>,
+    ) {
+        let mut guard = self.pending.lock().unwrap();
+        if let Some(existing) = guard.as_mut() {
+            if existing.kind == PairingPromptKind::EnterOnKeyboard
+                && existing.device == *device
+                && existing.code.as_deref() == Some(code.as_str())
+            {
+                existing.entered = entered;
+                let id = existing.id;
+                drop(guard);
+                self.sink.show(make_enter_prompt(id, device, code, entered));
+                return;
+            }
+        }
+
+        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let id = self.sink.next_prompt_id();
+        *guard = Some(PendingPrompt {
+            id,
+            kind: PairingPromptKind::EnterOnKeyboard,
+            device: device.clone(),
+            code: Some(code.clone()),
+            entered,
+            broadcast: false,
+            broadcast_replied: false,
+            confirmed: false,
+            agent1_reply_tx: None,
+        });
+        drop(guard);
+
+        if let Some(tx) = replaced_tx {
+            let _ = tx.send(false);
+        }
+        self.sink.show(make_enter_prompt(id, device, code, entered));
+    }
+
+    fn on_agent1_display_passkey(&self, device: OwnedObjectPath, passkey: u32, entered: u16) {
+        let code = format!("{:06}", passkey);
+        self.show_enter_prompt_agent1(&device, code, Some(entered));
+    }
+
+    fn on_agent1_display_pin(&self, device: OwnedObjectPath, pincode: String) {
+        self.show_enter_prompt_agent1(&device, pincode, None);
+    }
+
+    fn on_agent1_request_pin_code(&self, device: OwnedObjectPath) -> String {
+        let pin = format!("{:06}", random_six_digits());
+        self.show_enter_prompt_agent1(&device, pin.clone(), None);
+        pin
+    }
+
+    fn on_agent1_request_passkey(&self, device: OwnedObjectPath) -> u32 {
+        let pk = random_six_digits();
+        self.show_enter_prompt_agent1(&device, format!("{:06}", pk), None);
+        pk
+    }
+
+    fn on_agent1_request_authorization(&self, device: OwnedObjectPath) {
+        let mut guard = self.pending.lock().unwrap();
+        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let id = self.sink.next_prompt_id();
+        let mac = short_dev(&device);
+        *guard = Some(PendingPrompt {
+            id,
+            kind: PairingPromptKind::Authorizing,
+            device,
+            code: None,
+            entered: None,
+            broadcast: false,
+            broadcast_replied: false,
+            confirmed: false,
+            agent1_reply_tx: None,
+        });
+        drop(guard);
+
+        if let Some(tx) = replaced_tx {
+            let _ = tx.send(false);
+        }
+        self.sink.show(PairingPrompt {
+            id,
+            kind: PairingPromptKind::Authorizing,
+            device_mac: mac.clone(),
+            device_name: mac.clone(),
+            code: None,
+            entered: None,
+            summary: format!("ペアリング承認中 ({})...", mac),
+            confirmed_by_user: false,
+        });
+    }
+
+    fn handle_ui_action(&self, action: PairingUiAction) {
+        match action {
+            PairingUiAction::Rendered { prompt_id } => {
+                self.send_display_pin_ack_if_pending(prompt_id, "rendered");
+            }
+            PairingUiAction::Confirm { prompt_id } => {
+                let mut guard = self.pending.lock().unwrap();
+                let Some(pending) = guard.as_mut() else {
+                    return;
+                };
+                if pending.id != prompt_id || pending.kind != PairingPromptKind::ConfirmPasskey {
+                    return;
+                }
+                pending.confirmed = true;
+                let broadcast_reply = if pending.broadcast && !pending.broadcast_replied {
+                    pending.broadcast_replied = true;
+                    Some(BroadcastReply::RequestConfirmed {
+                        device: pending.device.clone(),
+                        accepted: true,
+                    })
+                } else {
+                    None
+                };
+                let agent1_tx = pending.agent1_reply_tx.take();
+                drop(guard);
+
+                if let Some(reply) = broadcast_reply {
+                    let _ = self.reply_tx.send(reply);
+                }
+                if let Some(tx) = agent1_tx {
+                    let _ = tx.send(true);
+                }
+            }
+            PairingUiAction::Cancel { prompt_id } => {
+                let mut guard = self.pending.lock().unwrap();
+                if !guard.as_ref().is_some_and(|p| p.id == prompt_id) {
+                    return;
+                }
+                let removed = guard.take().unwrap();
+                drop(guard);
+
+                if removed.broadcast && !removed.broadcast_replied {
+                    let reply = match removed.kind {
+                        PairingPromptKind::ConfirmPasskey => {
+                            Some(BroadcastReply::RequestConfirmed {
+                                device: removed.device,
+                                accepted: false,
+                            })
+                        }
+                        PairingPromptKind::EnterOnKeyboard => {
+                            Some(BroadcastReply::DisplayedPinCode {
+                                device: removed.device,
+                                accepted: false,
+                            })
+                        }
+                        PairingPromptKind::Authorizing => None,
+                    };
+                    if let Some(reply) = reply {
+                        let _ = self.reply_tx.send(reply);
+                    }
+                }
+                if let Some(tx) = removed.agent1_reply_tx {
+                    let _ = tx.send(false);
+                }
+            }
+            PairingUiAction::Cleared => {
+                let removed = {
+                    let mut guard = self.pending.lock().unwrap();
+                    guard.take()
+                };
+                if let Some(pending) = removed {
+                    if let Some(tx) = pending.agent1_reply_tx {
+                        let _ = tx.send(false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn make_confirm_prompt(
+    id: u64,
+    device: &OwnedObjectPath,
+    code: String,
+    confirmed_by_user: bool,
+) -> PairingPrompt {
+    let mac = short_dev(device);
+    let summary = if confirmed_by_user {
+        "確認済：相手側でペアリング完了をお待ちください...".to_string()
+    } else {
+        format!(
+            "確認コード {}：相手側と一致したら「ペア設定（確認）」をタップ",
+            code
+        )
+    };
+    PairingPrompt {
+        id,
+        kind: PairingPromptKind::ConfirmPasskey,
+        device_mac: mac.clone(),
+        device_name: mac,
+        code: Some(code),
+        entered: None,
+        summary,
+        confirmed_by_user,
+    }
+}
+
+fn make_enter_prompt(
+    id: u64,
+    device: &OwnedObjectPath,
+    code: String,
+    entered: Option<u16>,
+) -> PairingPrompt {
+    let mac = short_dev(device);
+    let summary = match entered {
+        Some(n) => format!("キーボードで {} を入力して Enter（{}桁入力済）", code, n),
+        None => format!("キーボードで {} を入力して Enter", code),
+    };
+    PairingPrompt {
+        id,
+        kind: PairingPromptKind::EnterOnKeyboard,
+        device_mac: mac.clone(),
+        device_name: mac,
+        code: Some(code),
+        entered,
+        summary,
+        confirmed_by_user: false,
+    }
+}
+
+struct MomojiAgent {
+    coord: Arc<PairingCoordinator>,
 }
 
 fn short_dev(device: &OwnedObjectPath) -> String {
@@ -73,15 +573,13 @@ fn random_six_digits() -> u32 {
 impl MomojiAgent {
     fn release(&self) {
         eprintln!("[bt-agent] Release()");
-        self.sink.clear();
+        self.coord.sink.clear();
     }
 
     /// Legacy (pre-SSP) keyboards: Kobo picks a PIN, user types it on the keyboard + Enter.
     fn request_pin_code(&self, device: OwnedObjectPath) -> String {
-        let pin = format!("{:06}", random_six_digits());
+        let pin = self.coord.on_agent1_request_pin_code(device.clone());
         eprintln!("[bt-agent] RequestPinCode({}) -> {}", device.as_str(), pin);
-        self.sink
-            .show(format!("キーボードで {} を入力して Enter", pin));
         pin
     }
 
@@ -91,19 +589,16 @@ impl MomojiAgent {
             device.as_str(),
             pincode
         );
-        self.sink
-            .show(format!("キーボードで {} を入力して Enter", pincode));
+        self.coord.on_agent1_display_pin(device, pincode);
     }
 
     fn request_passkey(&self, device: OwnedObjectPath) -> u32 {
-        let pk = random_six_digits();
+        let pk = self.coord.on_agent1_request_passkey(device.clone());
         eprintln!(
             "[bt-agent] RequestPasskey({}) -> {:06}",
             device.as_str(),
             pk
         );
-        self.sink
-            .show(format!("キーボードで {:06} を入力して Enter", pk));
         pk
     }
 
@@ -115,24 +610,27 @@ impl MomojiAgent {
             passkey,
             entered
         );
-        self.sink.show(format!(
-            "キーボードで {:06} を入力して Enter（{}桁入力済）",
-            passkey, entered
-        ));
+        self.coord
+            .on_agent1_display_passkey(device, passkey, entered);
     }
 
-    /// SSP numeric comparison (e.g. Android HID keyboard emulator). Auto-accepted on the Kobo
-    /// side; the user confirms on the phone after checking the number matches.
-    fn request_confirmation(&self, device: OwnedObjectPath, passkey: u32) {
+    /// SSP numeric comparison (e.g. Android HID keyboard emulator). Waits for user confirmation
+    /// or cancellation in the E-Ink UI.
+    fn request_confirmation(&self, device: OwnedObjectPath, passkey: u32) -> zbus::fdo::Result<()> {
         eprintln!(
-            "[bt-agent] RequestConfirmation({}, {:06}) -> accept",
+            "[bt-agent] RequestConfirmation({}, {:06}) -> waiting for user",
             device.as_str(),
             passkey
         );
-        self.sink.show(format!(
-            "確認コード {:06}：スマホ側で同じ番号なら「ペア設定」をタップ",
-            passkey
-        ));
+        let res = self
+            .coord
+            .on_agent1_request_confirmation(device.clone(), passkey);
+        eprintln!(
+            "[bt-agent] RequestConfirmation({}) -> {:?}",
+            device.as_str(),
+            res.is_ok()
+        );
+        res
     }
 
     fn request_authorization(&self, device: OwnedObjectPath) {
@@ -140,8 +638,7 @@ impl MomojiAgent {
             "[bt-agent] RequestAuthorization({}) -> accept",
             device.as_str()
         );
-        self.sink
-            .show(format!("ペアリング承認中 ({})...", short_dev(&device)));
+        self.coord.on_agent1_request_authorization(device);
     }
 
     fn authorize_service(&self, device: OwnedObjectPath, uuid: String) {
@@ -154,7 +651,7 @@ impl MomojiAgent {
 
     fn cancel(&self) {
         eprintln!("[bt-agent] Cancel()");
-        self.sink.clear();
+        self.coord.sink.clear();
     }
 }
 
@@ -181,6 +678,7 @@ impl MomojiBroadcastAgent {
 pub struct PairingAgent {
     conn: Connection,
     sink: PairingSink,
+    coord: Arc<PairingCoordinator>,
     broadcast_stop: Arc<AtomicBool>,
     broadcast_started: Arc<AtomicBool>,
     broadcast_introspected: AtomicBool,
@@ -189,22 +687,92 @@ pub struct PairingAgent {
 impl Drop for PairingAgent {
     fn drop(&mut self) {
         self.broadcast_stop.store(true, Ordering::SeqCst);
+        self.sink.clear_responder();
     }
 }
 
 impl PairingAgent {
     /// Opens a dedicated system-bus connection and exports both pairing-agent interfaces.
     pub fn start(sink: PairingSink) -> Result<Self, String> {
-        let conn = connection::Builder::system()
-            .map_err(|e| format!("system bus: {}", e))?
-            .serve_at(KOBO_AGENT_PATH, MomojiAgent { sink: sink.clone() })
-            .map_err(|e| format!("serve_at: {}", e))?
-            .serve_at(KOBO_AGENT_PATH, MomojiBroadcastAgent)
-            .map_err(|e| format!("serve_at BroadcastAgent1: {}", e))?
-            .serve_at(AGENT_PATH, MomojiAgent { sink: sink.clone() })
-            .map_err(|e| format!("serve_at: {}", e))?
-            .build()
-            .map_err(|e| format!("D-Bus connect: {}", e))?;
+        let (reply_tx, reply_rx) = mpsc::channel::<BroadcastReply>();
+        let coord = PairingCoordinator::new(sink.clone(), reply_tx);
+        let coord_for_ui = Arc::clone(&coord);
+        sink.set_responder(Arc::new(move |action| {
+            coord_for_ui.handle_ui_action(action);
+        }));
+
+        let conn_res = connection::Builder::system()
+            .map_err(|e| format!("system bus: {}", e))
+            .and_then(|b| {
+                b.serve_at(
+                    KOBO_AGENT_PATH,
+                    MomojiAgent {
+                        coord: Arc::clone(&coord),
+                    },
+                )
+                .map_err(|e| format!("serve_at: {}", e))
+            })
+            .and_then(|b| {
+                b.serve_at(KOBO_AGENT_PATH, MomojiBroadcastAgent)
+                    .map_err(|e| format!("serve_at BroadcastAgent1: {}", e))
+            })
+            .and_then(|b| {
+                b.serve_at(
+                    AGENT_PATH,
+                    MomojiAgent {
+                        coord: Arc::clone(&coord),
+                    },
+                )
+                .map_err(|e| format!("serve_at: {}", e))
+            })
+            .and_then(|b| b.build().map_err(|e| format!("D-Bus connect: {}", e)));
+
+        let conn = match conn_res {
+            Ok(c) => c,
+            Err(e) => {
+                sink.clear_responder();
+                return Err(e);
+            }
+        };
+
+        let reply_conn = conn.clone();
+        thread::spawn(move || {
+            for reply in reply_rx {
+                match reply {
+                    BroadcastReply::RequestConfirmed { device, accepted } => {
+                        match emit_broadcast_confirmation(&reply_conn, &device, accepted) {
+                            Ok(()) => eprintln!(
+                                "[bt-agent] Emitted BroadcastAgent1.RequestConfirmed({}, {}) -> OK",
+                                device.as_str(),
+                                accepted
+                            ),
+                            Err(e) => eprintln!(
+                                "[bt-agent] Emitted BroadcastAgent1.RequestConfirmed({}, {}) -> {}",
+                                device.as_str(),
+                                accepted,
+                                e
+                            ),
+                        }
+                    }
+                    BroadcastReply::DisplayedPinCode { device, accepted } => {
+                        match emit_broadcast_pin_displayed(&reply_conn, &device, accepted) {
+                            Ok(()) => eprintln!(
+                                "[bt-agent] Emitted BroadcastAgent1.DisplayedPinCode({}, {}) -> OK",
+                                device.as_str(),
+                                accepted
+                            ),
+                            Err(e) => eprintln!(
+                                "[bt-agent] Emitted BroadcastAgent1.DisplayedPinCode({}, {}) -> {}",
+                                device.as_str(),
+                                accepted,
+                                e
+                            ),
+                        }
+                    }
+                }
+            }
+        });
+
         match conn.request_name("com.kobo.bluetooth.Agent") {
             Ok(()) => eprintln!("[bt-agent] Acquired D-Bus name com.kobo.bluetooth.Agent"),
             Err(e) => eprintln!(
@@ -223,6 +791,7 @@ impl PairingAgent {
         Ok(Self {
             conn,
             sink,
+            coord,
             broadcast_stop: Arc::new(AtomicBool::new(false)),
             broadcast_started: Arc::new(AtomicBool::new(false)),
             broadcast_introspected: AtomicBool::new(false),
@@ -393,6 +962,7 @@ impl PairingAgent {
         }
         let conn = self.conn.clone();
         let sink = self.sink.clone();
+        let coord = Arc::clone(&self.coord);
         let stop = Arc::clone(&self.broadcast_stop);
         let started = Arc::clone(&self.broadcast_started);
         let dest_owned = dest.to_string();
@@ -438,28 +1008,22 @@ impl PairingAgent {
                         if let Ok((device, passkey)) =
                             msg.body().deserialize::<(OwnedObjectPath, u32)>()
                         {
+                            let code = format!("{:06}", passkey);
                             eprintln!(
-                                "[bt-agent] Broadcast RequestConfirmation({}, {:06})",
+                                "[bt-agent] Broadcast RequestConfirmation({}, {})",
                                 device.as_str(),
-                                passkey
+                                code
                             );
-                            sink.show(format!(
-                                "確認コード {:06}：スマホ側で同じ番号なら「ペア設定」をタップ",
-                                passkey
-                            ));
-                            thread::sleep(Duration::from_millis(200));
-                            let result = emit_broadcast_confirmation(&conn, &device, true);
-                            match result {
-                                Ok(()) => eprintln!(
-                                    "[bt-agent] Emitted BroadcastAgent1.RequestConfirmed({}, true) -> OK",
-                                    device.as_str()
-                                ),
-                                Err(e) => eprintln!(
-                                    "[bt-agent] Emitted BroadcastAgent1.RequestConfirmed({}, true) -> {}",
-                                    device.as_str(),
-                                    e
-                                ),
-                            }
+                            coord.on_broadcast_request_confirmation(device, code);
+                        } else if let Ok((device, code)) =
+                            msg.body().deserialize::<(OwnedObjectPath, String)>()
+                        {
+                            eprintln!(
+                                "[bt-agent] Broadcast RequestConfirmation({}, {})",
+                                device.as_str(),
+                                code
+                            );
+                            coord.on_broadcast_request_confirmation(device, code);
                         } else {
                             eprintln!("[bt-agent] Broadcast RequestConfirmation (unparsed body)");
                         }
@@ -473,23 +1037,50 @@ impl PairingAgent {
                                 device.as_str(),
                                 pincode
                             );
-                            sink.show(format!("キーボードで {} を入力して Enter", pincode));
-                            thread::sleep(Duration::from_millis(200));
-                            let result = emit_broadcast_pin_displayed(&conn, &device, true);
-                            match result {
-                                Ok(()) => eprintln!(
-                                    "[bt-agent] Emitted BroadcastAgent1.DisplayedPinCode({}, true) -> OK",
-                                    device.as_str()
-                                ),
-                                Err(e) => eprintln!(
-                                    "[bt-agent] Emitted BroadcastAgent1.DisplayedPinCode({}, true) -> {}",
-                                    device.as_str(),
-                                    e
-                                ),
-                            }
+                            coord.on_broadcast_display_pin(device, pincode, None);
+                        } else if let Ok((device, pincode_num)) =
+                            msg.body().deserialize::<(OwnedObjectPath, u32)>()
+                        {
+                            let pincode = format!("{:06}", pincode_num);
+                            eprintln!(
+                                "[bt-agent] Broadcast DisplayPinCode({}, {})",
+                                device.as_str(),
+                                pincode
+                            );
+                            coord.on_broadcast_display_pin(device, pincode, None);
                         } else {
                             eprintln!("[bt-agent] Broadcast DisplayPinCode (unparsed body)");
                         }
+                    }
+                    Some("DisplayPasskey") => {
+                        if let Ok((device, passkey, entered)) =
+                            msg.body().deserialize::<(OwnedObjectPath, u32, u16)>()
+                        {
+                            let code = format!("{:06}", passkey);
+                            eprintln!(
+                                "[bt-agent] Broadcast DisplayPasskey({}, {}, entered={})",
+                                device.as_str(),
+                                code,
+                                entered
+                            );
+                            coord.on_broadcast_display_pin(device, code, Some(entered));
+                        } else if let Ok((device, passkey)) =
+                            msg.body().deserialize::<(OwnedObjectPath, u32)>()
+                        {
+                            let code = format!("{:06}", passkey);
+                            eprintln!(
+                                "[bt-agent] Broadcast DisplayPasskey({}, {})",
+                                device.as_str(),
+                                code
+                            );
+                            coord.on_broadcast_display_pin(device, code, None);
+                        } else {
+                            eprintln!("[bt-agent] Broadcast DisplayPasskey (unparsed body)");
+                        }
+                    }
+                    Some("Cancel") => {
+                        eprintln!("[bt-agent] Broadcast Cancel");
+                        sink.clear();
                     }
                     Some(other) => {
                         eprintln!("[bt-agent] Broadcast signal: {}", other);
@@ -660,12 +1251,241 @@ fn emit_broadcast_pin_displayed(
 
 #[cfg(test)]
 mod tests {
-    use super::{KOBO_AGENT_PATH, STALE_AGENT_PATHS};
+    use super::{BroadcastReply, PairingCoordinator, KOBO_AGENT_PATH, STALE_AGENT_PATHS};
+    use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+    use std::time::Duration;
+    use zbus::zvariant::OwnedObjectPath;
+
+    fn dev_path(suffix: &str) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(format!("/org/bluez/hci0/dev_{}", suffix)).unwrap()
+    }
+
+    fn setup_coordinator(
+        fallback_delay: Duration,
+        confirm_timeout: Duration,
+    ) -> (
+        PairingSink,
+        mpsc::Receiver<Option<PairingPrompt>>,
+        mpsc::Receiver<BroadcastReply>,
+        Arc<PairingCoordinator>,
+    ) {
+        let (prompt_tx, prompt_rx) = mpsc::channel();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let sink = PairingSink::new(prompt_tx);
+        let coord = PairingCoordinator::with_timeouts(
+            sink.clone(),
+            reply_tx,
+            fallback_delay,
+            confirm_timeout,
+        );
+        let coord_for_ui = Arc::clone(&coord);
+        sink.set_responder(Arc::new(move |action| {
+            coord_for_ui.handle_ui_action(action);
+        }));
+        (sink, prompt_rx, reply_rx, coord)
+    }
 
     #[test]
     fn kobo_agent_path_uses_native_case_and_cleans_legacy_path() {
         assert_eq!(KOBO_AGENT_PATH, "/com/kobo/bluetooth/Agent");
         assert!(STALE_AGENT_PATHS.contains(&"/com/kobo/bluetooth/Agent"));
         assert!(STALE_AGENT_PATHS.contains(&"/com/kobo/bluetooth/agent"));
+    }
+
+    #[test]
+    fn broadcast_request_confirmation_waits_for_user_confirm_or_cancel() {
+        let (sink, prompt_rx, reply_rx, coord) =
+            setup_coordinator(Duration::from_millis(200), Duration::from_secs(5));
+        let dev = dev_path("AA_BB_CC_DD_EE_FF");
+
+        coord.on_broadcast_request_confirmation(dev.clone(), "042815".to_string());
+        let prompt = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("confirm prompt");
+        assert_eq!(prompt.kind, PairingPromptKind::ConfirmPasskey);
+        assert_eq!(prompt.formatted_code().as_deref(), Some("042 815"));
+
+        // Regression guard: must NOT auto-accept after 200ms/350ms.
+        assert!(reply_rx.recv_timeout(Duration::from_millis(350)).is_err());
+
+        sink.dispatch_ui_action(PairingUiAction::Confirm {
+            prompt_id: prompt.id,
+        });
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+            BroadcastReply::RequestConfirmed {
+                device: dev.clone(),
+                accepted: true,
+            }
+        );
+
+        // A new confirmation prompt that is cancelled must send accepted=false.
+        sink.clear();
+        let _ = prompt_rx.recv_timeout(Duration::from_millis(200)).unwrap();
+        coord.on_broadcast_request_confirmation(dev.clone(), "654321".to_string());
+        let prompt2 = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("second prompt");
+        sink.dispatch_ui_action(PairingUiAction::Cancel {
+            prompt_id: prompt2.id,
+        });
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+            BroadcastReply::RequestConfirmed {
+                device: dev,
+                accepted: false,
+            }
+        );
+    }
+
+    #[test]
+    fn broadcast_display_pin_waits_for_render_ack_and_cancels_cleanly() {
+        let (sink, prompt_rx, reply_rx, coord) =
+            setup_coordinator(Duration::from_millis(250), Duration::from_secs(5));
+        let dev = dev_path("11_22_33_44_55_66");
+
+        // 1. Rendered ack sends DisplayedPinCode(true) once without waiting for fallback.
+        coord.on_broadcast_display_pin(dev.clone(), "839201".to_string(), None);
+        let prompt = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("pin prompt");
+        assert_eq!(prompt.kind, PairingPromptKind::EnterOnKeyboard);
+        assert_eq!(prompt.formatted_code().as_deref(), Some("839 201"));
+
+        assert!(reply_rx.recv_timeout(Duration::from_millis(80)).is_err());
+        sink.dispatch_ui_action(PairingUiAction::Rendered {
+            prompt_id: prompt.id,
+        });
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+            BroadcastReply::DisplayedPinCode {
+                device: dev.clone(),
+                accepted: true,
+            }
+        );
+        // Fallback timer expires later and must NOT emit a duplicate true.
+        assert!(reply_rx.recv_timeout(Duration::from_millis(300)).is_err());
+
+        // 2. Cancelling before Rendered emits false and prevents fallback from emitting true.
+        sink.clear();
+        let _ = prompt_rx.recv_timeout(Duration::from_millis(200)).unwrap();
+        coord.on_broadcast_display_pin(dev.clone(), "112233".to_string(), None);
+        let prompt2 = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("pin prompt 2");
+        sink.dispatch_ui_action(PairingUiAction::Cancel {
+            prompt_id: prompt2.id,
+        });
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+            BroadcastReply::DisplayedPinCode {
+                device: dev.clone(),
+                accepted: false,
+            }
+        );
+        assert!(reply_rx.recv_timeout(Duration::from_millis(350)).is_err());
+
+        // 3. If Rendered never arrives, fallback timer sends DisplayedPinCode(true).
+        sink.clear();
+        let _ = prompt_rx.recv_timeout(Duration::from_millis(200)).unwrap();
+        coord.on_broadcast_display_pin(dev.clone(), "445566".to_string(), None);
+        let _prompt3 = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("pin prompt 3");
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_millis(500)).unwrap(),
+            BroadcastReply::DisplayedPinCode {
+                device: dev,
+                accepted: true,
+            }
+        );
+    }
+
+    #[test]
+    fn agent1_request_confirmation_merges_with_broadcast_and_unblocks_on_user_action() {
+        let (sink, prompt_rx, reply_rx, coord) =
+            setup_coordinator(Duration::from_millis(250), Duration::from_secs(5));
+        let dev = dev_path("AA_11_BB_22_CC_33");
+
+        coord.on_broadcast_request_confirmation(dev.clone(), "012345".to_string());
+        let prompt = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("confirm prompt");
+
+        let coord_bg = Arc::clone(&coord);
+        let dev_bg = dev.clone();
+        let handle = thread::spawn(move || coord_bg.on_agent1_request_confirmation(dev_bg, 12_345));
+
+        thread::sleep(Duration::from_millis(50));
+        // Merged with existing broadcast prompt, so no duplicate prompt was emitted.
+        assert!(prompt_rx.try_recv().is_err());
+
+        sink.dispatch_ui_action(PairingUiAction::Confirm {
+            prompt_id: prompt.id,
+        });
+        assert!(handle.join().unwrap().is_ok());
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+            BroadcastReply::RequestConfirmed {
+                device: dev.clone(),
+                accepted: true,
+            }
+        );
+
+        // Standalone Agent1 confirmation rejects when cancelled or cleared.
+        sink.clear();
+        let _ = prompt_rx.recv_timeout(Duration::from_millis(200)).unwrap();
+        let coord_bg2 = Arc::clone(&coord);
+        let dev_bg2 = dev.clone();
+        let handle2 =
+            thread::spawn(move || coord_bg2.on_agent1_request_confirmation(dev_bg2, 999_999));
+        let prompt2 = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("agent1 confirm prompt");
+        sink.dispatch_ui_action(PairingUiAction::Cancel {
+            prompt_id: prompt2.id,
+        });
+        assert!(handle2.join().unwrap().is_err());
+
+        let coord_bg3 = Arc::clone(&coord);
+        let handle3 = thread::spawn(move || coord_bg3.on_agent1_request_confirmation(dev, 888_888));
+        let _prompt3 = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("agent1 confirm prompt 3");
+        sink.clear();
+        assert!(handle3.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn display_passkey_updates_entered_digits_without_changing_prompt_id() {
+        let (_sink, prompt_rx, _reply_rx, coord) =
+            setup_coordinator(Duration::from_millis(250), Duration::from_secs(5));
+        let dev = dev_path("77_88_99_AA_BB_CC");
+
+        coord.on_agent1_display_passkey(dev.clone(), 5_432, 0);
+        let first = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("initial passkey");
+        assert_eq!(first.code.as_deref(), Some("005432"));
+        assert_eq!(first.entered, Some(0));
+
+        coord.on_agent1_display_passkey(dev, 5_432, 3);
+        let updated = prompt_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("updated passkey");
+        assert_eq!(updated.id, first.id);
+        assert_eq!(updated.entered, Some(3));
     }
 }

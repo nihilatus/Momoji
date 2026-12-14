@@ -64,6 +64,14 @@ impl WriterApp {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     }
                 }
+                BtEvent::PairingPromptChanged(prompt) => {
+                    if prompt.is_some() {
+                        refresh = refresh.merge(RefreshMode::QualityGc16);
+                    } else {
+                        self.last_rendered_pairing_prompt_id = None;
+                        refresh = refresh.merge(RefreshMode::ForceFull);
+                    }
+                }
                 BtEvent::DeviceConnected { mac, name, paired } => {
                     if paired {
                         self.update_config(|config| {

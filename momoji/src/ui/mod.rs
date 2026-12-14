@@ -1,10 +1,12 @@
 pub mod overlay_menu;
+pub mod pairing_dialog;
 pub mod writer_view;
 
 pub use overlay_menu::{
     hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuTab, MenuTouchAction,
     OverlayMenuState,
 };
+pub use pairing_dialog::{hit_test_pairing_dialog, render_pairing_dialog, PairingDialogAction};
 pub use writer_view::{
     bt_badge_rect, hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
     render_sleep_screen_native, render_writer_screen, CandidateBarLayout, CandidateTapAction,
@@ -52,7 +54,6 @@ mod tests {
             bt_powered: false,
             bt_scanning: false,
             bt_status_text: "待機中".into(),
-            bt_passkey_hint: None,
             bt_connecting_mac: None,
             bt_active_keyboard_name: None,
             bt_devices: vec![BtDeviceRow {
