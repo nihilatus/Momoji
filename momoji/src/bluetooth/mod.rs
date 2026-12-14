@@ -1,5 +1,5 @@
 pub mod agent;
-pub(crate) mod evdev_probe;
+mod keyboard_match;
 pub mod mtk;
 mod reconnect;
 mod service;

@@ -1,15 +1,15 @@
-use super::discovery::{discover_input_devices, read_sysfs_target, DiscoveredInput};
+use super::discovery::{discover_input_devices, DiscoveredInput};
 use super::evdev::{
     grab_evdev_device, poll_evdev_readable, read_next_evdev_event, read_power_key_pressed,
     ungrab_evdev_device, EvdevPollResult, RawEvdevEvent,
 };
+use super::sysfs::{enumerate_event_indices, read_sysfs_attribute, read_sysfs_target};
 use super::{
     InputEvent, KeyboardLifecycle, KeyboardStateMachine, TouchCalibration, TouchStateMachine,
     EV_KEY, KEY_POWER, KEY_SLEEP,
 };
-use crate::bluetooth::evdev_probe::enumerate_event_indices;
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -345,10 +345,11 @@ fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
                     .map(|prev| prev != &target)
                     .unwrap_or(true);
                 if changed {
-                    let name =
-                        fs::read_to_string(format!("/sys/class/input/event{}/device/name", idx))
-                            .map(|s| s.trim().to_string())
-                            .unwrap_or_else(|_| "?".to_string());
+                    let name = read_sysfs_attribute(Path::new(&format!(
+                        "/sys/class/input/event{}/device/name",
+                        idx
+                    )))
+                    .unwrap_or_else(|| "?".to_string());
                     let is_uhid = target.contains("uhid");
                     let dev_exists = Path::new(&format!("/dev/input/event{}", idx)).exists();
                     eprintln!(

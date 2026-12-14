@@ -1,6 +1,7 @@
 mod discovery;
 mod evdev;
 mod keyboard;
+mod sysfs;
 mod touch;
 mod watcher;
 
@@ -15,6 +16,9 @@ pub use discovery::{
 pub use evdev::{parse_input_event_16, parse_input_event_24, RawEvdevEvent};
 #[allow(unused_imports)]
 pub use keyboard::{linux_keycode_to_ime, KeyboardStateMachine};
+pub(crate) use sysfs::{
+    describe_sysfs_input_devices, has_uhid_keyboard, uhid_keyboard_nodes, SysfsKeyboardNode,
+};
 pub use touch::{TouchCalibration, TouchStateMachine};
 #[allow(unused_imports)]
 pub use watcher::{spawn_input_watchers, PowerKeyStateMachine};
@@ -24,6 +28,11 @@ pub(super) const EV_KEY: u16 = 0x01;
 pub(super) const EV_ABS: u16 = 0x03;
 
 pub(super) const SYN_REPORT: u16 = 0x00;
+pub(super) const KEY_ENTER: usize = 28;
+pub(super) const KEY_A: usize = 30;
+pub(super) const KEY_Z: usize = 44;
+pub(super) const KEY_SPACE: usize = 57;
+pub(super) const REQUIRED_KEYBOARD_KEYS: [usize; 4] = [KEY_A, KEY_Z, KEY_SPACE, KEY_ENTER];
 pub(super) const KEY_POWER: u16 = 116;
 pub(super) const KEY_SLEEP: u16 = 142;
 pub(super) const BTN_TOUCH: u16 = 330;
