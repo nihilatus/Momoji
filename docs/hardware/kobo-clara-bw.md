@@ -106,7 +106,25 @@ RSSI:             -50
 
 ## 4. Display, Frontlight, Power & Suspend
 
-- **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON)
+- **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON).
+  Physical-device probe (Kobo Clara BW, ARMv7 32-bit):
+  - `finfo`: `id="hwtcon"`, `smem_len=6243328`, `type=0`, `visual=2`, `line_length=4288`.
+  - `vinfo`: `xres=1072`, `yres=1448`, virtual resolution `1072x1448`, offsets `(0,0)`,
+    `bits_per_pixel=32`, `grayscale=0`, `rotate=3`.
+  - Pixel channels are 32-bit RGBA in framebuffer bitfield order:
+    `red=(0,8,0)`, `green=(8,8,0)`, `blue=(16,8,0)`, `transp=(24,8,0)`.
+  - MTK `hwtcon` UAPI: `hwtcon_rect` is 16 bytes with fields
+    `top@0`, `left@4`, `width@8`, `height@12`; `hwtcon_update_marker_data` is 8 bytes
+    (`update_marker@0`, `collision_test@4`); `hwtcon_update_data` is 36 bytes
+    (`update_region@0`, `waveform_mode@16`, `update_mode@20`, `update_marker@24`,
+    `flags@28`, `dither_mode@32`).
+  - Relevant ioctls: `FBIOGET_VSCREENINFO=0x4600`, `FBIOGET_FSCREENINFO=0x4602`,
+    `HWTCON_SEND_UPDATE=0x4024462e`,
+    `HWTCON_WAIT_FOR_UPDATE_SUBMISSION=0x40044637`,
+    `HWTCON_WAIT_FOR_UPDATE_COMPLETE=0xc008462f`.
+    Waveforms: `DU=1`, `GC16=2`, `GL16=3`, `GLR16=4`, `A2=6`, `AUTO=0x101`;
+    update modes are partial `0` and full `1`. Passthrough updates use `flags=0`,
+    `dither_mode=0`.
 - **Frontlight & Warmth (direct sysfs control, independent of `nickel`):**
   - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — verified master frontlight level (matches native UI `0..100%` slider) and master off gate (`0` turns off frontlight).
   - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — **cool/white LED channel** (active alone at native warmth `0`; observed native max `251` at 100% brightness).

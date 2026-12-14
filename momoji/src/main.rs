@@ -1,6 +1,7 @@
 mod app;
 mod bluetooth;
 mod config;
+mod display;
 mod fbink;
 mod hardware;
 mod ime;
@@ -108,12 +109,20 @@ fn run_sleep_cycle(
     let saved_fl = hw.suspend_frontlight();
     let sleep_pixels = app.render_sleep_screen();
     if sleep_pixels.len() == (fb.width as usize) * (fb.height as usize) {
-        let _ = fb.draw_gray(&sleep_pixels, fb.width, fb.height, 0, 0, 2, true);
+        if let Err(error) = fb.draw_gray(&sleep_pixels, fb.width, fb.height, 0, 0, 2, true) {
+            eprintln!("[sleep] Status screen update failed (rc={})", error);
+        }
     } else {
         eprintln!(
             "[sleep] Status screen pixel length mismatch: expected {}, got {}",
             (fb.width as usize) * (fb.height as usize),
             sleep_pixels.len()
+        );
+    }
+    if let Err(error) = fb.wait_for_complete() {
+        eprintln!(
+            "[sleep] Display update did not complete cleanly (rc={})",
+            error
         );
     }
 
@@ -249,7 +258,7 @@ fn main() {
     let fb = match FbInk::open() {
         Ok(f) => f,
         Err(rc) => {
-            eprintln!("[fbink] Failed to initialize FBInk (rc={})", rc);
+            eprintln!("[display] Failed to initialize framebuffer (rc={})", rc);
             std::process::exit(1);
         }
     };
@@ -479,12 +488,20 @@ fn main() {
     let status_pixels = app.render_status_screen(status);
     let expected_pixels = (fb.width as usize) * (fb.height as usize);
     if status_pixels.len() == expected_pixels {
-        let _ = fb.draw_gray(&status_pixels, fb.width, fb.height, 0, 0, 2, true);
+        if let Err(error) = fb.draw_gray(&status_pixels, fb.width, fb.height, 0, 0, 2, true) {
+            eprintln!("[shutdown] Status screen update failed (rc={})", error);
+        }
     } else {
         eprintln!(
             "[momoji] Status screen pixel length mismatch: expected {}, got {}",
             expected_pixels,
             status_pixels.len()
+        );
+    }
+    if let Err(error) = fb.wait_for_complete() {
+        eprintln!(
+            "[shutdown] Display update did not complete cleanly (rc={})",
+            error
         );
     }
     let _ = Command::new("sync").status();
