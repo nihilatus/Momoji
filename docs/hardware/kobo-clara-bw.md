@@ -82,6 +82,7 @@ RSSI:             -50
    `com.kobo.bluetooth.Agent` is owned by `nickel`.
    - Never call it synchronously from a NickelMenu `cmd_output` script (blocks `nickel` main thread -> D-Bus deadlock).
    - When `nickel` is killed, `momoji` must register its own agent via `/org/bluez` (`org.bluez.AgentManager1` / `com.kobo.bluetooth.BroadcastAgentManager1`) for in-app pairing and PIN display.
+   - 实机验证：Agent 名称 `com.kobo.bluetooth.Agent` 的物件路徑為 `/com/kobo/bluetooth/Agent`（大寫 `A`），同時匯出 `org.bluez.Agent1` 與 `com.kobo.bluetooth.BroadcastAgent1`。後者提供 `RequestConfirmed(o device, b accepted)`、`DisplayedPinCode(o device, b accepted)` signals。配對期間，MTK 的 `BroadcastAgentManager1` 發出 `RequestConfirmation(o, u)` 或 `DisplayPinCode(o, s)` 後會等待相應的 `BroadcastAgent1` signal；Agent 顯示確認碼／PIN 後回送 `(device, true)`，喚醒 Bluedroid 並完成配對。
 
 ---
 

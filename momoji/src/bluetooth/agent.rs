@@ -19,17 +19,19 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zbus::blocking::{connection, Connection, Proxy};
 use zbus::interface;
+use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
 pub const AGENT_PATH: &str = "/com/momoji/agent";
-pub const KOBO_AGENT_PATH: &str = "/com/kobo/bluetooth/agent";
+pub const KOBO_AGENT_PATH: &str = "/com/kobo/bluetooth/Agent";
 /// Kobo MTK Bluedroid only accepts `"DisplayYesNo"`.
 const AGENT_CAPABILITIES: &[&str] = &["DisplayYesNo"];
 const STALE_AGENT_PATHS: &[&str] = &[
     AGENT_PATH,
+    "/com/kobo/bluetooth/Agent",
     "/com/kobo/bluetooth/agent",
     "/org/bluez/agent",
     "/com/kobo/agent",
@@ -155,6 +157,25 @@ impl MomojiAgent {
     }
 }
 
+struct MomojiBroadcastAgent;
+
+#[interface(name = "com.kobo.bluetooth.BroadcastAgent1")]
+impl MomojiBroadcastAgent {
+    #[zbus(signal)]
+    async fn request_confirmed(
+        emitter: &SignalEmitter<'_>,
+        device: OwnedObjectPath,
+        accepted: bool,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn displayed_pin_code(
+        emitter: &SignalEmitter<'_>,
+        device: OwnedObjectPath,
+        accepted: bool,
+    ) -> zbus::Result<()>;
+}
+
 /// Keeps the private D-Bus connection (and therefore the exported agent object) alive.
 pub struct PairingAgent {
     conn: Connection,
@@ -171,12 +192,14 @@ impl Drop for PairingAgent {
 }
 
 impl PairingAgent {
-    /// Opens a dedicated system-bus connection and exports the Agent1 object.
+    /// Opens a dedicated system-bus connection and exports both pairing-agent interfaces.
     pub fn start(sink: PairingSink) -> Result<Self, String> {
         let conn = connection::Builder::system()
             .map_err(|e| format!("system bus: {}", e))?
             .serve_at(KOBO_AGENT_PATH, MomojiAgent { sink: sink.clone() })
             .map_err(|e| format!("serve_at: {}", e))?
+            .serve_at(KOBO_AGENT_PATH, MomojiBroadcastAgent)
+            .map_err(|e| format!("serve_at BroadcastAgent1: {}", e))?
             .serve_at(AGENT_PATH, MomojiAgent { sink: sink.clone() })
             .map_err(|e| format!("serve_at: {}", e))?
             .build()
@@ -299,7 +322,7 @@ impl PairingAgent {
         }
     }
 
-    fn register_broadcast_agent(&self, dest: &str, path: &ObjectPath<'_>, cap: &str) {
+    fn register_broadcast_agent(&self, dest: &str, path: &ObjectPath<'_>, cap: &str) -> bool {
         let reg_args = self.inspect_broadcast_agent_manager(dest);
         let res = match reg_args {
             Some(1) => self
@@ -340,17 +363,27 @@ impl PairingAgent {
                 }
             },
         };
-        match res {
-            Ok(sig) => eprintln!(
-                "[bt-agent] BroadcastAgentManager1.RegisterAgent {} -> OK",
-                sig
-            ),
-            Err(e) if e.contains("AlreadyExists") => eprintln!(
-                "[bt-agent] BroadcastAgentManager1.RegisterAgent -> shared slot (AlreadyExists)"
-            ),
-            Err(e) => eprintln!("[bt-agent] BroadcastAgentManager1.RegisterAgent -> {}", e),
-        }
+        let registered = match res {
+            Ok(sig) => {
+                eprintln!(
+                    "[bt-agent] BroadcastAgentManager1.RegisterAgent {} -> OK",
+                    sig
+                );
+                true
+            }
+            Err(e) if e.contains("AlreadyExists") => {
+                eprintln!(
+                    "[bt-agent] BroadcastAgentManager1.RegisterAgent -> shared slot (AlreadyExists)"
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!("[bt-agent] BroadcastAgentManager1.RegisterAgent -> {}", e);
+                false
+            }
+        };
         self.start_broadcast_listener(dest);
+        registered
     }
 
     fn start_broadcast_listener(&self, dest: &str) {
@@ -413,6 +446,19 @@ impl PairingAgent {
                                 "確認コード {:06}：スマホ側で同じ番号なら「ペア設定」をタップ",
                                 passkey
                             ));
+                            thread::sleep(Duration::from_millis(200));
+                            let result = emit_broadcast_confirmation(&conn, &device, true);
+                            match result {
+                                Ok(()) => eprintln!(
+                                    "[bt-agent] Emitted BroadcastAgent1.RequestConfirmed({}, true) -> OK",
+                                    device.as_str()
+                                ),
+                                Err(e) => eprintln!(
+                                    "[bt-agent] Emitted BroadcastAgent1.RequestConfirmed({}, true) -> {}",
+                                    device.as_str(),
+                                    e
+                                ),
+                            }
                         } else {
                             eprintln!("[bt-agent] Broadcast RequestConfirmation (unparsed body)");
                         }
@@ -427,6 +473,19 @@ impl PairingAgent {
                                 pincode
                             );
                             sink.show(format!("キーボードで {} を入力して Enter", pincode));
+                            thread::sleep(Duration::from_millis(200));
+                            let result = emit_broadcast_pin_displayed(&conn, &device, true);
+                            match result {
+                                Ok(()) => eprintln!(
+                                    "[bt-agent] Emitted BroadcastAgent1.DisplayedPinCode({}, true) -> OK",
+                                    device.as_str()
+                                ),
+                                Err(e) => eprintln!(
+                                    "[bt-agent] Emitted BroadcastAgent1.DisplayedPinCode({}, true) -> {}",
+                                    device.as_str(),
+                                    e
+                                ),
+                            }
                         } else {
                             eprintln!("[bt-agent] Broadcast DisplayPinCode (unparsed body)");
                         }
@@ -470,6 +529,8 @@ impl PairingAgent {
 
     pub fn register(&self, dest: &str) -> Result<&'static str, String> {
         let path = ObjectPath::try_from(KOBO_AGENT_PATH).map_err(|e| e.to_string())?;
+        let mut broadcast_registered =
+            self.register_broadcast_agent(dest, &path, AGENT_CAPABILITIES[0]);
         let mut last_err = String::new();
         for &cap in AGENT_CAPABILITIES {
             let first_err = match self.conn.call_method(
@@ -488,6 +549,7 @@ impl PairingAgent {
                     eprintln!("[bt-agent] RegisterAgent ({}) first try -> {}", cap, msg);
                     if msg.contains("AlreadyExists") {
                         self.try_unregister_stale(dest);
+                        broadcast_registered = false;
                         self.conn
                             .call_method(
                                 Some(dest),
@@ -525,14 +587,24 @@ impl PairingAgent {
             ) {
                 eprintln!("[bt-agent] RequestDefaultAgent failed: {}", e);
             }
-            self.register_broadcast_agent(dest, &path, cap);
+            if !broadcast_registered {
+                self.register_broadcast_agent(dest, &path, cap);
+            }
             eprintln!(
                 "[bt-agent] Registered {} (capability=\"{}\") via {}/org/bluez",
                 KOBO_AGENT_PATH, cap, dest
             );
             return Ok(cap);
         }
-        Err(last_err)
+        if broadcast_registered {
+            eprintln!(
+                "[bt-agent] Registered {} (capability=\"{}\") via BroadcastAgentManager1",
+                KOBO_AGENT_PATH, AGENT_CAPABILITIES[0]
+            );
+            Ok(AGENT_CAPABILITIES[0])
+        } else {
+            Err(last_err)
+        }
     }
 
     pub fn unregister(&self, dest: &str) {
@@ -554,5 +626,45 @@ impl PairingAgent {
                 );
             }
         }
+    }
+}
+
+fn emit_broadcast_confirmation(
+    conn: &Connection,
+    device: &OwnedObjectPath,
+    accepted: bool,
+) -> zbus::Result<()> {
+    conn.emit_signal(
+        None::<&str>,
+        KOBO_AGENT_PATH,
+        "com.kobo.bluetooth.BroadcastAgent1",
+        "RequestConfirmed",
+        &(device, accepted),
+    )
+}
+
+fn emit_broadcast_pin_displayed(
+    conn: &Connection,
+    device: &OwnedObjectPath,
+    accepted: bool,
+) -> zbus::Result<()> {
+    conn.emit_signal(
+        None::<&str>,
+        KOBO_AGENT_PATH,
+        "com.kobo.bluetooth.BroadcastAgent1",
+        "DisplayedPinCode",
+        &(device, accepted),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KOBO_AGENT_PATH, STALE_AGENT_PATHS};
+
+    #[test]
+    fn kobo_agent_path_uses_native_case_and_cleans_legacy_path() {
+        assert_eq!(KOBO_AGENT_PATH, "/com/kobo/bluetooth/Agent");
+        assert!(STALE_AGENT_PATHS.contains(&"/com/kobo/bluetooth/Agent"));
+        assert!(STALE_AGENT_PATHS.contains(&"/com/kobo/bluetooth/agent"));
     }
 }
