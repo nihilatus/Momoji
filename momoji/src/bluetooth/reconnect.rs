@@ -1,4 +1,5 @@
-use super::evdev_probe::{has_keyboard_for_device, EvdevKeyboardNode};
+use super::keyboard_match::has_keyboard_for_device;
+use crate::input::SysfsKeyboardNode;
 use crate::ui::BtDeviceRow;
 use std::time::{Duration, Instant};
 
@@ -74,7 +75,7 @@ impl ReconnectState {
     fn live_keyboard_candidate<'a>(
         &self,
         devices: &'a [BtDeviceRow],
-        keyboard_nodes: &[EvdevKeyboardNode],
+        keyboard_nodes: &[SysfsKeyboardNode],
     ) -> Option<&'a BtDeviceRow> {
         let connected_devices = devices
             .iter()
@@ -110,7 +111,7 @@ impl ReconnectState {
     pub(super) fn adopt_connected_device(
         &mut self,
         devices: &[BtDeviceRow],
-        keyboard_nodes: &[EvdevKeyboardNode],
+        keyboard_nodes: &[SysfsKeyboardNode],
     ) -> Option<BtDeviceRow> {
         if self.prefer_live_adoption && self.evdev_connected {
             if let Some(dev) = self.live_keyboard_candidate(devices, keyboard_nodes) {
@@ -151,8 +152,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn keyboard_node(name: &str, uniq: Option<&str>) -> EvdevKeyboardNode {
-        EvdevKeyboardNode {
+    fn keyboard_node(name: &str, uniq: Option<&str>) -> SysfsKeyboardNode {
+        SysfsKeyboardNode {
             name: name.to_string(),
             uniq: uniq.map(str::to_string),
             phys: None,

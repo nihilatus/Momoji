@@ -35,14 +35,6 @@ const ABS_MT_POSITION_X: usize = 0x35;
 const ABS_MT_POSITION_Y: usize = 0x36;
 
 #[cfg(any(target_os = "linux", test))]
-const KEY_ENTER: usize = 28;
-#[cfg(any(target_os = "linux", test))]
-const KEY_A: usize = 30;
-#[cfg(any(target_os = "linux", test))]
-const KEY_Z: usize = 44;
-#[cfg(any(target_os = "linux", test))]
-const KEY_SPACE: usize = 57;
-#[cfg(any(target_os = "linux", test))]
 const KEY_POWER: usize = 116;
 #[cfg(any(target_os = "linux", test))]
 const KEY_SLEEP: usize = 142;
@@ -406,10 +398,9 @@ fn touch_capability(event_bits: &[u8], abs_bits: &[u8]) -> bool {
 
 #[cfg(any(target_os = "linux", test))]
 fn keyboard_keys_present(bits: &[u8]) -> bool {
-    bit_is_set(bits, KEY_A)
-        && bit_is_set(bits, KEY_Z)
-        && bit_is_set(bits, KEY_SPACE)
-        && bit_is_set(bits, KEY_ENTER)
+    super::REQUIRED_KEYBOARD_KEYS
+        .iter()
+        .all(|&key| bit_is_set(bits, key))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -419,6 +410,7 @@ fn power_key_present(bits: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{KEY_A, KEY_ENTER, KEY_SPACE, KEY_Z, REQUIRED_KEYBOARD_KEYS};
     use super::*;
 
     fn bitset_with(bits: &[usize]) -> [u8; KEY_BITS_LEN] {
@@ -453,11 +445,11 @@ mod tests {
 
     #[test]
     fn keyboard_requires_all_four_keys() {
-        let all_keys = [KEY_A, KEY_Z, KEY_SPACE, KEY_ENTER];
-        let all = bitset_with(&all_keys);
+        assert_eq!(REQUIRED_KEYBOARD_KEYS, [KEY_A, KEY_Z, KEY_SPACE, KEY_ENTER]);
+        let all = bitset_with(&REQUIRED_KEYBOARD_KEYS);
         assert!(keyboard_keys_present(&all));
-        for missing in all_keys {
-            let remaining = all_keys
+        for missing in REQUIRED_KEYBOARD_KEYS {
+            let remaining = REQUIRED_KEYBOARD_KEYS
                 .iter()
                 .copied()
                 .filter(|key| *key != missing)

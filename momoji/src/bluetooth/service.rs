@@ -1,9 +1,9 @@
-use super::evdev_probe::evdev_keyboard_nodes;
 use super::reconnect::{ReconnectState, RetrySchedule};
 use super::{
     AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingPrompt,
     PairingPromptKind, PairingSink, PairingUiAction, SuspendAck,
 };
+use crate::input::uhid_keyboard_nodes;
 use crate::ui::BtDeviceRow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -233,7 +233,7 @@ impl BtWorker {
         if !self.scanning {
             self.scan_started = None;
         }
-        let keyboard_nodes = evdev_keyboard_nodes();
+        let keyboard_nodes = uhid_keyboard_nodes();
         if let Some(device) = self
             .reconnect
             .adopt_connected_device(&snap.devices, &keyboard_nodes)

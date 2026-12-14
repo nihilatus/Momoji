@@ -56,7 +56,7 @@
 - `momoji/src/config.rs`：`momoji.conf` 的手寫 `key=value` 解析、換行注入過濾與 FAT32 原子存檔，不直接操作硬體或 UI。
 - `momoji/src/hardware.rs`：封裝 Kobo Clara BW 的 LM3630A 三節點前光混光曲線與電流保護、電量監控、`/sys/power/state` 核心休眠，以及退出時還原 Nickel 初始前光快照。
 - `momoji/src/display/`：純 Rust `OwnedFd` + `mmap` 寫入 `/dev/fb0` 並透過 MTK `hwtcon` ioctl 送出局部／閃黑全刷波形更新。
-- `momoji/src/input/`：以背景執行緒獨佔（`EVIOCGRAB`）讀取觸控與電源鍵（含 `EVIOCGKEY` 輪詢回退），並輪詢 `/sys/class/input`、自動 `mknod` 修補節點與依世代編號（generation）無競態熱插拔接管 `uhid` 鍵盤。
+- `momoji/src/input/`：以背景執行緒獨佔（`EVIOCGRAB`）讀取觸控與電源鍵（含 `EVIOCGKEY` 輪詢回退）、統一維護唯讀 `/sys/class/input` 探測與 4 鍵鍵盤判定基準（`KEY_A + KEY_Z + KEY_SPACE + KEY_ENTER`），並自動 `mknod` 修補節點與依世代編號（generation）無競態熱插拔接管 `uhid` 鍵盤（`bluetooth/` 單向依賴此模組）。
 - `momoji/src/bluetooth/`：以背景 worker 隔離慢速 D-Bus 操作與有限次數重連狀態機，透過 `mtk/` 操作 `com.kobo.mtk.bluedroid`（含冷啟動喚醒 WMT 晶片）並以 `agent.rs` 匯出配對 Agent。
 - `momoji/src/ime/`：無 UI／硬體依賴的離線日文輸入法核心（US/JIS 鍵位、ローマ字與小說符號捷徑、`mmap` Mozc 辭典、Lattice + Viterbi 兩段式連文節轉換、同音語短註、TSV 用戶與學習辭典）。
 - `momoji/src/writer/`：以 extended grapheme cluster 對齊的原稿緩衝區（合併式 Undo/Redo）、直橫排禁則與 400 字原稿紙換算、`PhantomDeletionGap` 延遲重排視圖，以及 `.tmp`/`.bak` 原子草稿庫與異常復原。
@@ -130,7 +130,6 @@
   - 新寫或重構系統層程式碼一律以 `display/fbdev.rs` 為標準：使用 `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`、`std::ptr::NonNull` 與 `usize::try_from`（逐步淘汰 `input/evdev.rs` 的裸 `as_raw_fd()` 與 `ime/mozc_dict.rs` 的裸 `*mut c_void` / `as usize`），且每個 `unsafe` 區塊必須附上說明安全前置條件的 `// SAFETY:` 註解。
   - 散落於 `config.rs`、`ime/user_dict.rs`、`writer/drafts.rs` 的 FAT32 原子寫檔流程（`.tmp` + `sync_all` + `rename` + `sync_dir`）與布林環境變數解析，重構時允許抽取為內部共用 helper。
 - **已知過渡期遺留（修改相關區域時請往下列標準收斂，禁止擴散舊寫法）**：
-  1. **`evdev` 探測歸屬與唯一鍵盤判定標準**：目前 `input/` 反向引用 `bluetooth::evdev_probe` 且存在兩套按鍵位元檢查為歷史遺留。標準方向為將 `evdev`/sysfs 探測統一收歸 `input/`（改由 `bluetooth` 依賴 `input`），並統一採用 **`KEY_A (30) + KEY_Z (44) + KEY_SPACE (57) + KEY_ENTER (28)`** 四鍵同時具備作為鍵盤能力唯一判定標準。
-  2. **顯示層僅強型別化 Rust 介面（嚴禁更動 `hwtcon` 底層數值）**：`EinkDisplay` 的 `native`/`mock` 同型別雙欄位、魔術整數 `waveform: i32`（`0`/`1`/`2`）與 `Result<(), i32>` 為移除 FBInk C shim 後的過渡殘留。未來重構**僅限強型別化 Rust 介面**（改用 `Waveform` enum、合併單一 `FbDev` 欄位、標準 Rust 錯誤型別），**絕對不可更動 `display/hwtcon.rs` 中已於實機驗證的 ioctl 編號、`#[repr(C)]` UAPI struct 佈局與 `HWTCON_WAVEFORM_MODE_*` 硬體常數數值**。
-  3. **鍵盤熱插拔事件單一化**：`InputEvent::KeyboardStateChanged` 與 `KeyboardLifecycleChanged` 雙發為過渡遺留；未來應收斂為單一 `KeyboardLifecycleChanged`（含軟休眠迴圈內的鍵盤狀態追蹤），請勿新增依賴 `KeyboardStateChanged` 的邏輯。
-  4. **IME 偏好設定單一來源**：`japanese_mode`、`keyboard_layout`、`space_width_mode`、`vertical_arrow_mode` 目前在 `AppConfig` 與 `JapaneseImeController` 雙重持有屬於待收斂狀態，未來應抽為單一設定結構（如 `ImePrefs`）以消除手動同步；在此重構完成前，任何觸及這 4 個欄位的修改仍須確保 `app.config` 與 `app.ime` 雙邊同步。
+  1. **顯示層僅強型別化 Rust 介面（嚴禁更動 `hwtcon` 底層數值）**：`EinkDisplay` 的 `native`/`mock` 同型別雙欄位、魔術整數 `waveform: i32`（`0`/`1`/`2`）與 `Result<(), i32>` 為移除 FBInk C shim 後的過渡殘留。未來重構**僅限強型別化 Rust 介面**（改用 `Waveform` enum、合併單一 `FbDev` 欄位、標準 Rust 錯誤型別），**絕對不可更動 `display/hwtcon.rs` 中已於實機驗證的 ioctl 編號、`#[repr(C)]` UAPI struct 佈局與 `HWTCON_WAVEFORM_MODE_*` 硬體常數數值**。
+  2. **鍵盤熱插拔事件單一化**：`InputEvent::KeyboardStateChanged` 與 `KeyboardLifecycleChanged` 雙發為過渡遺留；未來應收斂為單一 `KeyboardLifecycleChanged`（含軟休眠迴圈內的鍵盤狀態追蹤），請勿新增依賴 `KeyboardStateChanged` 的邏輯。
+  3. **IME 偏好設定單一來源**：`japanese_mode`、`keyboard_layout`、`space_width_mode`、`vertical_arrow_mode` 目前在 `AppConfig` 與 `JapaneseImeController` 雙重持有屬於待收斂狀態，未來應抽為單一設定結構（如 `ImePrefs`）以消除手動同步；在此重構完成前，任何觸及這 4 個欄位的修改仍須確保 `app.config` 與 `app.ime` 雙邊同步。

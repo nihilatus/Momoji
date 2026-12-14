@@ -1,6 +1,8 @@
 use super::evdev::{get_abs_range, probe_caps, stat_evdev_rdev};
+use super::sysfs::{
+    enumerate_event_indices, read_sysfs_attribute, read_sysfs_target, sysfs_probe_keyboard,
+};
 use super::{TouchCalibration, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y};
-use crate::bluetooth::evdev_probe::{enumerate_event_indices, input_caps_have_keyboard};
 use std::env;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -17,18 +19,6 @@ pub struct DiscoveredInput {
     pub has_power: bool,
     pub has_keyboard: bool,
     pub calibration: Option<TouchCalibration>,
-}
-
-pub(super) fn read_sysfs_target(idx: usize) -> Option<String> {
-    let sys_link = format!("/sys/class/input/event{}", idx);
-    if !Path::new(&sys_link).exists() {
-        return None;
-    }
-    Some(
-        fs::read_link(&sys_link)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| format!("event{}", idx)),
-    )
 }
 
 fn ensure_event_dev_node(idx: usize, dev_path: &Path) {
@@ -85,17 +75,12 @@ fn ensure_event_dev_node(idx: usize, dev_path: &Path) {
     );
 }
 
-fn sysfs_probe_keyboard(idx: usize) -> bool {
-    sysfs_probe_keyboard_in(Path::new("/sys/class/input"), idx)
-}
-
-fn sysfs_probe_keyboard_in(class_input: &Path, idx: usize) -> bool {
-    let capabilities = class_input
-        .join(format!("event{idx}"))
-        .join("device/capabilities");
-    let ev_cap = fs::read_to_string(capabilities.join("ev")).unwrap_or_default();
-    let key_cap = fs::read_to_string(capabilities.join("key")).unwrap_or_default();
-    input_caps_have_keyboard(&ev_cap, &key_cap)
+fn discover_input_device_name(idx: usize) -> String {
+    read_sysfs_attribute(Path::new(&format!(
+        "/sys/class/input/event{}/device/name",
+        idx
+    )))
+    .unwrap_or_else(|| format!("event{}", idx))
 }
 
 pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInput> {
@@ -112,9 +97,7 @@ pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInp
             continue;
         }
         let is_uhid = sysfs_target.contains("uhid");
-        let name = fs::read_to_string(format!("/sys/class/input/event{}/device/name", idx))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| format!("event{}", idx));
+        let name = discover_input_device_name(idx);
 
         let (mut has_touch, has_power, mut has_keyboard, calibration) =
             probe_device(&dev_path, screen_w, screen_h);
@@ -265,8 +248,7 @@ fn env_bool(key: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::sysfs_probe_keyboard_in;
-    use crate::bluetooth::evdev_probe::enumerate_event_indices;
+    use super::super::sysfs::{enumerate_event_indices, sysfs_probe_keyboard_in};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -291,6 +273,20 @@ mod tests {
         .unwrap();
 
         assert!(!sysfs_probe_keyboard_in(&class_input, 128));
+        let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn sysfs_probe_requires_all_four_keys() {
+        let class_input = temp_input_class("four-keys");
+        let capabilities = class_input.join("event128/device/capabilities");
+        fs::create_dir_all(&capabilities).unwrap();
+        fs::write(capabilities.join("ev"), "2").unwrap();
+        fs::write(capabilities.join("key"), "50010000").unwrap();
+        assert!(!sysfs_probe_keyboard_in(&class_input, 128));
+
+        fs::write(capabilities.join("key"), "2001000 50000000").unwrap();
+        assert!(sysfs_probe_keyboard_in(&class_input, 128));
         let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
     }
 

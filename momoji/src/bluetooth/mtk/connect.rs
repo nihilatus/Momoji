@@ -1,5 +1,5 @@
 use super::dbus_cli::{dbus_call, ADAPTER_PATH};
-use super::diag::{bt_debug_enabled, log_bt_kernel_tail, log_device_props};
+use super::diag::{bt_debug_enabled, log_bt_kernel_tail, log_device_props, log_input_devices};
 use super::parser::{
     find_reconnect_candidate, is_auth_failure, parse_connect_info, parse_managed_objects,
     short_err, DeviceConnectInfo, UUID_BLE_HOGP, UUID_CLASSIC_HID,
@@ -9,10 +9,9 @@ use super::{
     device_path, MtkBluedroidBackend, AUTO_RECONNECT_CONNECT_TIMEOUT_MS, COLD_BOOT_DISCOVERY_WAIT,
     COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS,
 };
-use crate::bluetooth::evdev_probe::{
-    evdev_keyboard_nodes, has_evdev_keyboard, has_keyboard_for_device, log_input_devices,
-};
+use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
+use crate::input::{has_uhid_keyboard, uhid_keyboard_nodes};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -164,7 +163,7 @@ impl MtkBluedroidBackend {
                 self.status_text = "接続を中止しました".to_string();
                 return Err("キャンセルされました".to_string());
             }
-            if !has_evdev_keyboard() {
+            if !has_uhid_keyboard() {
                 let disconnect = super::dbus_cli::dbus_call_timeout(
                     &target_path,
                     "org.bluez.Device1.Disconnect",
@@ -212,7 +211,7 @@ impl MtkBluedroidBackend {
                 (device.mac.clone(), name)
             })
             .collect();
-        let keyboard_nodes = evdev_keyboard_nodes();
+        let keyboard_nodes = uhid_keyboard_nodes();
         has_keyboard_for_device(mac, &connected_devices, &keyboard_nodes)
     }
 
@@ -243,7 +242,7 @@ impl MtkBluedroidBackend {
             );
             return AutoReconnectOutcome::AlreadyActive;
         }
-        if has_evdev_keyboard() {
+        if has_uhid_keyboard() {
             eprintln!("[bt-mtk] Stale/zombie uhid detected; proceeding with reconnect");
         }
         if self.is_cancelled() {

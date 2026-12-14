@@ -9,7 +9,7 @@ use super::parser::{
 use super::{
     MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
 };
-use crate::bluetooth::evdev_probe::has_evdev_keyboard;
+use crate::input::has_uhid_keyboard;
 use std::collections::HashSet;
 use std::path::Path;
 use std::thread;
@@ -59,7 +59,7 @@ impl MtkBluedroidBackend {
     /// cancelled or timed out. Skipped if an evdev keyboard is already active so we never
     /// tear down a working link.
     pub(super) fn abort_pending_connect(&self, dev_path: &str) {
-        if has_evdev_keyboard() {
+        if has_uhid_keyboard() {
             return;
         }
         match dbus_call_timeout(

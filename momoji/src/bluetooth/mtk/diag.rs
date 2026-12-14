@@ -100,7 +100,12 @@ pub(super) fn log_device_introspection_once(dev_path: &str) {
                             || l.starts_with("<signal name=")
                     })
                     .collect();
-                eprintln!("[bt-mtk] Introspect {} ({}) -> {}", label, path, items.join(" "));
+                eprintln!(
+                    "[bt-mtk] Introspect {} ({}) -> {}",
+                    label,
+                    path,
+                    items.join(" ")
+                );
             }
             Err(e) => eprintln!("[bt-mtk] Introspect {} failed: {}", label, e),
         }
@@ -174,4 +179,12 @@ pub(super) fn log_bt_kernel_tail() {
             eprintln!("[bt-dmesg] {}", line.trim());
         }
     }
+}
+
+pub(super) fn log_input_devices(tag: &str) {
+    eprintln!(
+        "[bt-mtk] {} inputs: [{}]",
+        tag,
+        crate::input::describe_sysfs_input_devices()
+    );
 }
