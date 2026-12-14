@@ -3,38 +3,60 @@ pub mod hwtcon;
 
 use fbdev::FbDev;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waveform {
+    Du,
+    #[allow(dead_code)]
+    A2,
+    Gc16,
+    #[allow(dead_code)]
+    Auto,
+}
+
+impl Waveform {
+    fn code(self) -> i32 {
+        match self {
+            Self::Du => 0,
+            Self::A2 => 1,
+            Self::Gc16 => 2,
+            Self::Auto => 3,
+        }
+    }
+}
+
+pub trait DisplayBackend {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_gray(
+        &self,
+        data: &[u8],
+        width: u16,
+        height: u16,
+        x: u16,
+        y: u16,
+        waveform: Waveform,
+        is_flashing: bool,
+    ) -> Result<(), i32>;
+
+    fn wait_for_complete(&self) -> Result<(), i32>;
+}
+
 pub struct EinkDisplay {
     pub width: u16,
     pub height: u16,
-    #[cfg(all(target_os = "linux", not(test)))]
-    native: FbDev,
-    #[cfg(any(not(target_os = "linux"), test))]
-    mock: FbDev,
+    fb: FbDev,
 }
 
 impl EinkDisplay {
     pub fn open() -> Result<Self, i32> {
-        #[cfg(all(target_os = "linux", not(test)))]
-        {
-            let native = FbDev::open()?;
-            Ok(Self {
-                width: native.width(),
-                height: native.height(),
-                native,
-            })
-        }
-
-        #[cfg(any(not(target_os = "linux"), test))]
-        {
-            let mock = FbDev::open()?;
-            Ok(Self {
-                width: mock.width(),
-                height: mock.height(),
-                mock,
-            })
-        }
+        let fb = FbDev::open()?;
+        Ok(Self {
+            width: fb.width(),
+            height: fb.height(),
+            fb,
+        })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_gray(
         &self,
         data: &[u8],
@@ -42,7 +64,7 @@ impl EinkDisplay {
         height: u16,
         x: u16,
         y: u16,
-        waveform: i32,
+        waveform: Waveform,
         is_flashing: bool,
     ) -> Result<(), i32> {
         let required_len = usize::from(width)
@@ -52,45 +74,48 @@ impl EinkDisplay {
             return Err(-1);
         }
 
-        #[cfg(all(target_os = "linux", not(test)))]
-        {
-            self.native
-                .draw_gray(data, width, height, x, y, waveform, is_flashing)
-        }
-
-        #[cfg(any(not(target_os = "linux"), test))]
-        {
-            self.mock
-                .draw_gray(data, width, height, x, y, waveform, is_flashing)
-        }
+        self.fb
+            .draw_gray(data, width, height, x, y, waveform.code(), is_flashing)
     }
 
     pub fn wait_for_complete(&self) -> Result<(), i32> {
-        #[cfg(all(target_os = "linux", not(test)))]
-        {
-            self.native.wait_for_complete()
-        }
-        #[cfg(any(not(target_os = "linux"), test))]
-        {
-            self.mock.wait_for_complete()
-        }
+        self.fb.wait_for_complete()
     }
 
     pub fn print_probe_info(&self) {
-        #[cfg(all(target_os = "linux", not(test)))]
-        self.native.print_probe_info();
-        #[cfg(any(not(target_os = "linux"), test))]
-        self.mock.print_probe_info();
+        self.fb.print_probe_info();
+    }
+}
+
+impl DisplayBackend for EinkDisplay {
+    fn draw_gray(
+        &self,
+        data: &[u8],
+        width: u16,
+        height: u16,
+        x: u16,
+        y: u16,
+        waveform: Waveform,
+        is_flashing: bool,
+    ) -> Result<(), i32> {
+        EinkDisplay::draw_gray(self, data, width, height, x, y, waveform, is_flashing)
+    }
+
+    fn wait_for_complete(&self) -> Result<(), i32> {
+        EinkDisplay::wait_for_complete(self)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::EinkDisplay;
+    use super::{EinkDisplay, Waveform};
 
     #[test]
     fn draw_gray_rejects_a_buffer_shorter_than_its_dimensions() {
         let display = EinkDisplay::open().unwrap();
-        assert_eq!(display.draw_gray(&[0; 3], 2, 2, 0, 0, 2, false), Err(-1));
+        assert_eq!(
+            display.draw_gray(&[0; 3], 2, 2, 0, 0, Waveform::Gc16, false),
+            Err(-1)
+        );
     }
 }
