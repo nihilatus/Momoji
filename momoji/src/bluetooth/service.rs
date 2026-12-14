@@ -3,7 +3,7 @@ use super::{
     AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingPrompt,
     PairingPromptKind, PairingSink, PairingUiAction, SuspendAck,
 };
-use crate::input::uhid_keyboard_nodes;
+use crate::input::{uhid_keyboard_nodes, SysfsKeyboardNode};
 use crate::ui::BtDeviceRow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -122,6 +122,8 @@ struct QueuedCommand {
     cmd: BtCommand,
 }
 
+type KeyboardNodesProvider = Box<dyn Fn() -> Vec<SysfsKeyboardNode> + Send>;
+
 struct BtWorker {
     backend: Box<dyn BluetoothBackend>,
     cmd_rx: mpsc::Receiver<QueuedCommand>,
@@ -133,6 +135,7 @@ struct BtWorker {
     scan_started: Option<Instant>,
     last_devices: Vec<BtDeviceRow>,
     reconnect: ReconnectState,
+    keyboard_nodes_fn: KeyboardNodesProvider,
 }
 
 impl BtWorker {
@@ -233,7 +236,7 @@ impl BtWorker {
         if !self.scanning {
             self.scan_started = None;
         }
-        let keyboard_nodes = uhid_keyboard_nodes();
+        let keyboard_nodes = (self.keyboard_nodes_fn)();
         if let Some(device) = self
             .reconnect
             .adopt_connected_device(&snap.devices, &keyboard_nodes)
@@ -644,7 +647,25 @@ pub struct BluetoothService {
 }
 
 impl BluetoothService {
-    pub fn spawn(mut backend: Box<dyn BluetoothBackend>) -> Self {
+    pub fn spawn(backend: Box<dyn BluetoothBackend>) -> Self {
+        Self::spawn_inner(backend, Box::new(uhid_keyboard_nodes))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_with_keyboard_nodes<F>(
+        backend: Box<dyn BluetoothBackend>,
+        keyboard_nodes: F,
+    ) -> Self
+    where
+        F: Fn() -> Vec<SysfsKeyboardNode> + Send + 'static,
+    {
+        Self::spawn_inner(backend, Box::new(keyboard_nodes))
+    }
+
+    fn spawn_inner(
+        mut backend: Box<dyn BluetoothBackend>,
+        keyboard_nodes_fn: KeyboardNodesProvider,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<QueuedCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BtEvent>();
         let (prompt_tx, prompt_rx) = mpsc::channel::<Option<PairingPrompt>>();
@@ -665,6 +686,7 @@ impl BluetoothService {
             scan_started: None,
             last_devices: Vec::new(),
             reconnect: ReconnectState::default(),
+            keyboard_nodes_fn,
         };
         thread::spawn(move || worker.run());
 
@@ -995,6 +1017,7 @@ mod tests {
                 scan_started: None,
                 last_devices: Vec::new(),
                 reconnect: ReconnectState::default(),
+                keyboard_nodes_fn: Box::new(uhid_keyboard_nodes),
             },
             reconnect_calls,
         )

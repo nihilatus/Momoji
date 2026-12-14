@@ -528,20 +528,21 @@ impl WriterApp {
         active_name: Option<String>,
         lifecycle: KeyboardLifecycle,
     ) -> RefreshMode {
+        let mut requested_live_adoption = false;
         match lifecycle {
             KeyboardLifecycle::ReaderAttached | KeyboardLifecycle::InputObserved => {
                 if let Some(name) = active_name.as_ref() {
                     eprintln!("[app] Keyboard {:?}: {}", lifecycle, name);
                     if matches!(lifecycle, KeyboardLifecycle::ReaderAttached) {
+                        let preferred_name = Some(name.clone())
+                            .filter(|live| !live.trim().is_empty())
+                            .or_else(|| self.config.bt_last_name.clone());
                         self.bt.send(BtCommand::SetReconnectTarget {
                             mac: self.config.bt_last_mac.clone(),
-                            name: self
-                                .config
-                                .bt_last_name
-                                .clone()
-                                .or_else(|| Some(name.clone())),
+                            name: preferred_name,
                             prefer_live_adoption: true,
                         });
+                        requested_live_adoption = true;
                     }
                 }
             }
@@ -550,6 +551,11 @@ impl WriterApp {
             }
         }
         if self.active_keyboard_name == active_name {
+            if requested_live_adoption {
+                self.bt
+                    .send(BtCommand::NotifyEvdevState { connected: true });
+                self.bt.send(BtCommand::Refresh);
+            }
             return RefreshMode::None;
         }
         eprintln!("[app] Active keyboard changed -> {:?}", active_name);
@@ -562,8 +568,9 @@ impl WriterApp {
         // Inform BT worker so host-side backoff reconnect can kick in after unexpected disconnect
         // (and cancel pending retries as soon as the keyboard comes back on its own).
         self.bt.send(BtCommand::NotifyEvdevState { connected });
-        // Keep the Bluetooth tab's D-Bus device list in sync with live evdev attach/detach
-        if self.menu_open && self.active_tab == MenuTab::Bluetooth {
+        // Refresh D-Bus state whenever live adoption was requested (even if the Bluetooth tab is
+        // closed) or while the Bluetooth tab is open to keep its device list in sync.
+        if requested_live_adoption || (self.menu_open && self.active_tab == MenuTab::Bluetooth) {
             self.bt.send(BtCommand::Refresh);
         }
         RefreshMode::QualityGc16
@@ -1312,31 +1319,21 @@ mod tests {
             ),
             RefreshMode::QualityGc16
         );
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
-
-        app.menu_open = true;
-        app.active_tab = MenuTab::Bluetooth;
-        assert_eq!(
-            app.handle_keyboard_lifecycle_changed(
-                Some("KB".into()),
-                KeyboardLifecycle::InputObserved,
-            ),
-            RefreshMode::None
-        );
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
-
-        assert_eq!(
-            app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
-            RefreshMode::QualityGc16
-        );
         let deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline && refresh_calls.load(Ordering::SeqCst) < 1 {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
 
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+            RefreshMode::QualityGc16
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+
+        app.menu_open = true;
+        app.active_tab = MenuTab::Bluetooth;
         assert_eq!(
             app.handle_keyboard_lifecycle_changed(
                 Some("KB".into()),
@@ -1348,7 +1345,199 @@ mod tests {
         while Instant::now() < deadline && refresh_calls.load(Ordering::SeqCst) < 2 {
             std::thread::sleep(Duration::from_millis(10));
         }
+        std::thread::sleep(Duration::from_millis(30));
         assert_eq!(refresh_calls.load(Ordering::SeqCst), 2);
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("KB".into()),
+                KeyboardLifecycle::InputObserved,
+            ),
+            RefreshMode::None
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 2);
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+            RefreshMode::QualityGc16
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline && refresh_calls.load(Ordering::SeqCst) < 3 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 3);
+
+        app.bt.shutdown(Duration::from_secs(2));
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
+        use crate::input::SysfsKeyboardNode;
+        use crate::ui::BtDeviceRow;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct LiveAdoptionBackend {
+            refresh_calls: Arc<AtomicUsize>,
+            devices: Arc<Mutex<Vec<BtDeviceRow>>>,
+        }
+
+        impl BluetoothBackend for LiveAdoptionBackend {
+            fn refresh_status(&mut self) -> BtStatusSnapshot {
+                self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+                BtStatusSnapshot {
+                    powered: true,
+                    devices: self.devices.lock().unwrap().clone(),
+                    ..BtStatusSnapshot::default()
+                }
+            }
+
+            fn set_powered(&mut self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+                Ok(ConnectOutcome {
+                    mac: mac.to_string(),
+                    name: None,
+                    paired: false,
+                })
+            }
+
+            fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let devices = Arc::new(Mutex::new(vec![
+            BtDeviceRow {
+                mac: "AA:AA:AA:AA:AA:AA".into(),
+                name: "Stale KB".into(),
+                paired: true,
+                connected: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
+            },
+            BtDeviceRow {
+                mac: "11:22:33:44:55:66".into(),
+                name: "Live KB".into(),
+                paired: true,
+                connected: true,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
+            },
+        ]));
+        let nodes = Arc::new(Mutex::new(vec![
+            SysfsKeyboardNode {
+                name: "Stale KB".into(),
+                uniq: Some("AA:AA:AA:AA:AA:AA".into()),
+                phys: None,
+                sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input3/event3"),
+            },
+            SysfsKeyboardNode {
+                name: "Live KB".into(),
+                uniq: Some("11:22:33:44:55:66".into()),
+                phys: None,
+                sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input4/event4"),
+            },
+        ]));
+        let nodes_provider = Arc::clone(&nodes);
+
+        let root = test_dir("reader_attached_live_adoption");
+        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(EmptyKkcDictionary),
+            user_store,
+        ));
+        let config = AppConfig {
+            bt_last_mac: Some("AA:AA:AA:AA:AA:AA".into()),
+            bt_last_name: Some("Stale KB".into()),
+            ..AppConfig::default()
+        };
+        let mut app = WriterApp::new(
+            config,
+            root.join("momoji.conf"),
+            ime,
+            DraftRepository::open(root.join("drafts")),
+            SwashFontEngine::empty(),
+            BluetoothService::spawn_with_keyboard_nodes(
+                Box::new(LiveAdoptionBackend {
+                    refresh_calls: Arc::clone(&refresh_calls),
+                    devices: Arc::clone(&devices),
+                }),
+                move || nodes_provider.lock().unwrap().clone(),
+            ),
+            DeviceState {
+                brightness: 0,
+                warmth: 0,
+                battery_pct: 100,
+                has_brightness: false,
+                has_warmth: false,
+                is_charging: true,
+            },
+            600,
+            800,
+        );
+
+        app.menu_open = false;
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("Live KB".into()),
+                KeyboardLifecycle::ReaderAttached,
+            ),
+            RefreshMode::QualityGc16
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline
+            && app.config.bt_last_mac.as_deref() != Some("11:22:33:44:55:66")
+        {
+            let _ = app.tick_timers();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.config.bt_last_mac.as_deref(), Some("11:22:33:44:55:66"));
+        assert_eq!(app.config.bt_last_name.as_deref(), Some("Live KB"));
+        assert!(refresh_calls.load(Ordering::SeqCst) >= 1);
+
+        // Same-name reader replacement must also trigger Refresh and adopt the updated MAC.
+        *devices.lock().unwrap() = vec![BtDeviceRow {
+            mac: "22:33:44:55:66:77".into(),
+            name: "Live KB".into(),
+            paired: true,
+            connected: true,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
+        }];
+        *nodes.lock().unwrap() = vec![SysfsKeyboardNode {
+            name: "Live KB".into(),
+            uniq: Some("22:33:44:55:66:77".into()),
+            phys: None,
+            sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input5/event5"),
+        }];
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("Live KB".into()),
+                KeyboardLifecycle::ReaderAttached,
+            ),
+            RefreshMode::None
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline
+            && app.config.bt_last_mac.as_deref() != Some("22:33:44:55:66:77")
+        {
+            let _ = app.tick_timers();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.config.bt_last_mac.as_deref(), Some("22:33:44:55:66:77"));
+        assert_eq!(app.config.bt_last_name.as_deref(), Some("Live KB"));
 
         app.bt.shutdown(Duration::from_secs(2));
         stop_test_app(app, &root);

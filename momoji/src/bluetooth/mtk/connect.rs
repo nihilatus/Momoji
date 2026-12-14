@@ -12,8 +12,25 @@ use super::{
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
 use crate::input::{has_uhid_keyboard, uhid_keyboard_nodes};
+use crate::ui::BtDeviceRow;
 use std::thread;
 use std::time::{Duration, Instant};
+
+fn build_connect_outcome(
+    devices: &[BtDeviceRow],
+    target_mac: &str,
+    paired: bool,
+) -> ConnectOutcome {
+    let name = devices
+        .iter()
+        .find(|d| d.mac.eq_ignore_ascii_case(target_mac))
+        .map(|d| d.name.clone());
+    ConnectOutcome {
+        mac: target_mac.to_string(),
+        name,
+        paired,
+    }
+}
 
 impl MtkBluedroidBackend {
     pub(super) fn connect_device_inner(
@@ -139,20 +156,13 @@ impl MtkBluedroidBackend {
 
         let paired_now = self.get_device_bool(&target_path, "Paired");
         let devices = self.query_devices();
-        let name = devices
-            .iter()
-            .find(|d| d.mac.eq_ignore_ascii_case(&target_mac))
-            .map(|d| d.name.clone());
-        let display = name.as_deref().unwrap_or(&target_mac);
+        let outcome = build_connect_outcome(&devices, &target_mac, paired_now);
+        let display = outcome.name.as_deref().unwrap_or(&target_mac).to_string();
 
         if kbd_ready {
             self.clear_pairing_prompt();
             self.status_text = format!("接続済（入力可能）: {}", display);
-            Ok(ConnectOutcome {
-                mac: target_mac,
-                name,
-                paired: paired_now,
-            })
+            Ok(outcome)
         } else {
             eprintln!(
                 "[bt-mtk] WARNING: {} connected on D-Bus, but no associated HID keyboard evdev appeared",
@@ -202,14 +212,7 @@ impl MtkBluedroidBackend {
         let connected_devices: Vec<(String, String)> = devices
             .iter()
             .filter(|device| device.connected)
-            .map(|device| {
-                let name = self
-                    .known_names
-                    .get(&device.mac.to_ascii_uppercase())
-                    .unwrap_or(&device.name)
-                    .clone();
-                (device.mac.clone(), name)
-            })
+            .map(|device| (device.mac.clone(), device.name.clone()))
             .collect();
         let keyboard_nodes = uhid_keyboard_nodes();
         has_keyboard_for_device(mac, &connected_devices, &keyboard_nodes)
@@ -345,5 +348,129 @@ impl MtkBluedroidBackend {
         eprintln!("[bt-mtk] RemoveDevice({}) OK", mac);
         self.status_text = format!("ペア解除済 ({})", mac);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bluetooth::reconnect::ReconnectState;
+    use crate::input::SysfsKeyboardNode;
+    use std::path::PathBuf;
+
+    #[test]
+    fn duplicate_name_devices_keep_raw_name_across_query_connect_outcome_rpa_and_adoption() {
+        let mut backend = MtkBluedroidBackend::new();
+        let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "5A:11:22:33:44:55"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean true
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_6B_11_22_33_AA_BB"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "6B:11:22:33:AA:BB"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "Momoji JIS KB"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+        let devices = backend.resolve_managed_devices(sample);
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].name, "Momoji JIS KB");
+        assert_eq!(devices[1].name, "Momoji JIS KB");
+
+        let outcome = build_connect_outcome(&devices, "5A:11:22:33:44:55", true);
+        assert_eq!(outcome.mac, "5A:11:22:33:44:55");
+        assert_eq!(outcome.name.as_deref(), Some("Momoji JIS KB"));
+        assert!(outcome.paired);
+
+        let connected_devices: Vec<(String, String)> = devices
+            .iter()
+            .filter(|device| device.connected)
+            .map(|device| (device.mac.clone(), device.name.clone()))
+            .collect();
+        let nodes = [SysfsKeyboardNode {
+            name: "Momoji JIS KB".to_string(),
+            uniq: None,
+            phys: None,
+            sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input3/event3"),
+        }];
+        assert!(has_keyboard_for_device(
+            "5A:11:22:33:44:55",
+            &connected_devices,
+            &nodes
+        ));
+
+        let rpa_rotated = vec![BtDeviceRow {
+            mac: "DE:AD:BE:EF:00:01".to_string(),
+            name: "Momoji JIS KB".to_string(),
+            paired: true,
+            connected: false,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
+        }];
+        assert_eq!(
+            find_reconnect_candidate(&rpa_rotated, "5A:11:22:33:44:55", outcome.name.as_deref())
+                .map(|dev| dev.mac.as_str()),
+            Some("DE:AD:BE:EF:00:01")
+        );
+
+        let mut reconnect = ReconnectState {
+            want_mac: Some("OLD:MAC:00:00:00:01".to_string()),
+            want_name: outcome.name.clone(),
+            prefer_live_adoption: true,
+            evdev_connected: true,
+            ..ReconnectState::default()
+        };
+        let adopted = reconnect.adopt_connected_device(&devices, &nodes);
+        assert_eq!(
+            adopted
+                .as_ref()
+                .map(|dev| (dev.mac.as_str(), dev.name.as_str())),
+            Some(("5A:11:22:33:44:55", "Momoji JIS KB"))
+        );
+        assert_eq!(reconnect.want_mac.as_deref(), Some("5A:11:22:33:44:55"));
+        assert_eq!(reconnect.want_name.as_deref(), Some("Momoji JIS KB"));
     }
 }

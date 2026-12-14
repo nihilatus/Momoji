@@ -280,6 +280,38 @@ fn run_sleep_cycle(
     Instant::now() + WAKE_COOLDOWN
 }
 
+/// Schedules startup Bluetooth reconciliation:
+/// - If a live `uhid` keyboard is already attached, adopt its paired D-Bus identity via
+///   read-only `Refresh` instead of racing `AutoReconnect` against a possibly stale saved MAC.
+/// - Otherwise, run `AutoReconnect` when enabled and a remembered MAC exists.
+fn schedule_startup_bluetooth(
+    bt: &BluetoothService,
+    config: &AppConfig,
+    existing_keyboard: Option<(String, bool)>,
+) {
+    if let Some((existing_name, true)) = existing_keyboard {
+        eprintln!(
+            "[bt] Existing uhid keyboard detected at startup (\"{}\"); adopting live BT device",
+            existing_name
+        );
+        bt.send(BtCommand::SetReconnectTarget {
+            mac: config.bt_last_mac.clone(),
+            name: Some(existing_name),
+            prefer_live_adoption: true,
+        });
+        bt.send(BtCommand::NotifyEvdevState { connected: true });
+        bt.send(BtCommand::Refresh);
+    } else if config.bt_auto_connect {
+        if let Some(ref mac) = config.bt_last_mac {
+            eprintln!("[bt] Auto-reconnecting remembered keyboard {}...", mac);
+            bt.send(BtCommand::AutoReconnect {
+                mac: mac.clone(),
+                fallback_name: config.bt_last_name.clone(),
+            });
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let probe_only = args.iter().any(|a| a == "--probe-hw");
@@ -328,16 +360,8 @@ fn main() {
     let drafts = DraftRepository::open(base_dir.join("drafts"));
     let bt = BluetoothService::spawn(Box::new(MtkBluedroidBackend::new()));
 
-    // Startup reconnect is scheduled only when no reader lifecycle event has connected a keyboard.
-    if config.bt_auto_connect {
-        if let Some(ref mac) = config.bt_last_mac {
-            eprintln!("[bt] Auto-reconnecting remembered keyboard {}...", mac);
-            bt.send(BtCommand::AutoReconnect {
-                mac: mac.clone(),
-                fallback_name: config.bt_last_name.clone(),
-            });
-        }
-    }
+    let existing_keyboard = find_existing_keyboard(fb.width, fb.height);
+    schedule_startup_bluetooth(&bt, &config, existing_keyboard);
 
     let mut app = WriterApp::new(
         config,
@@ -638,5 +662,178 @@ mod tests {
             InputEvent::PowerKey,
         ));
         assert_eq!(active_keyboard_name, None);
+    }
+
+    type ReconnectTargetSlot = Arc<std::sync::Mutex<Option<(String, Option<String>)>>>;
+
+    struct StartupTestBackend {
+        refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
+        reconnect_calls: Arc<std::sync::atomic::AtomicUsize>,
+        reconnect_target: ReconnectTargetSlot,
+        devices: Vec<crate::ui::BtDeviceRow>,
+    }
+
+    impl crate::bluetooth::BluetoothBackend for StartupTestBackend {
+        fn refresh_status(&mut self) -> crate::bluetooth::BtStatusSnapshot {
+            self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+            crate::bluetooth::BtStatusSnapshot {
+                powered: true,
+                devices: self.devices.clone(),
+                ..crate::bluetooth::BtStatusSnapshot::default()
+            }
+        }
+
+        fn set_powered(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn connect_device(
+            &mut self,
+            mac: &str,
+        ) -> Result<crate::bluetooth::ConnectOutcome, String> {
+            Ok(crate::bluetooth::ConnectOutcome {
+                mac: mac.to_string(),
+                name: None,
+                paired: true,
+            })
+        }
+
+        fn auto_reconnect_device(
+            &mut self,
+            mac: &str,
+            fallback_name: Option<&str>,
+        ) -> crate::bluetooth::AutoReconnectOutcome {
+            self.reconnect_calls.fetch_add(1, Ordering::SeqCst);
+            *self.reconnect_target.lock().unwrap() =
+                Some((mac.to_string(), fallback_name.map(str::to_string)));
+            crate::bluetooth::AutoReconnectOutcome::AlreadyActive
+        }
+
+        fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn startup_bluetooth_adopts_existing_uhid_keyboard_without_auto_reconnect() {
+        use crate::bluetooth::BtEvent;
+        use crate::input::SysfsKeyboardNode;
+        use crate::ui::BtDeviceRow;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let reconnect_calls = Arc::new(AtomicUsize::new(0));
+        let reconnect_target = Arc::new(Mutex::new(None));
+        let backend = StartupTestBackend {
+            refresh_calls: Arc::clone(&refresh_calls),
+            reconnect_calls: Arc::clone(&reconnect_calls),
+            reconnect_target,
+            devices: vec![
+                BtDeviceRow {
+                    mac: "11:22:33:44:55:66".into(),
+                    name: "WriterDeck KB".into(),
+                    paired: true,
+                    connected: true,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: true,
+                },
+                BtDeviceRow {
+                    mac: "22:33:44:55:66:77".into(),
+                    name: "WriterDeck KB".into(),
+                    paired: true,
+                    connected: false,
+                    is_hid_candidate: true,
+                    is_keyboard_hint: true,
+                },
+            ],
+        };
+        let mut bt = BluetoothService::spawn_with_keyboard_nodes(Box::new(backend), || {
+            vec![SysfsKeyboardNode {
+                name: "WriterDeck KB".into(),
+                uniq: None,
+                phys: None,
+                sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input3/event3"),
+            }]
+        });
+        let config = AppConfig {
+            bt_auto_connect: true,
+            bt_last_mac: Some("AA:BB:CC:DD:EE:FF".into()),
+            bt_last_name: Some("Old KB".into()),
+            ..AppConfig::default()
+        };
+
+        schedule_startup_bluetooth(&bt, &config, Some(("WriterDeck KB".into(), true)));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut connected = None;
+        while Instant::now() < deadline && connected.is_none() {
+            for ev in bt.poll_events() {
+                if let BtEvent::DeviceConnected { mac, name, paired } = ev {
+                    connected = Some((mac, name, paired));
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert_eq!(
+            connected,
+            Some((
+                "11:22:33:44:55:66".to_string(),
+                "WriterDeck KB".to_string(),
+                true
+            ))
+        );
+        assert!(refresh_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(reconnect_calls.load(Ordering::SeqCst), 0);
+
+        bt.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn startup_bluetooth_auto_reconnects_when_no_uhid_keyboard_is_present() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+
+        let config = AppConfig {
+            bt_auto_connect: true,
+            bt_last_mac: Some("AA:BB:CC:DD:EE:FF".into()),
+            bt_last_name: Some("Remembered KB".into()),
+            ..AppConfig::default()
+        };
+
+        for existing in [None, Some(("Built-in KB".to_string(), false))] {
+            let refresh_calls = Arc::new(AtomicUsize::new(0));
+            let reconnect_calls = Arc::new(AtomicUsize::new(0));
+            let reconnect_target = Arc::new(Mutex::new(None));
+            let backend = StartupTestBackend {
+                refresh_calls,
+                reconnect_calls: Arc::clone(&reconnect_calls),
+                reconnect_target: Arc::clone(&reconnect_target),
+                devices: Vec::new(),
+            };
+            let mut bt = BluetoothService::spawn_with_keyboard_nodes(Box::new(backend), Vec::new);
+
+            schedule_startup_bluetooth(&bt, &config, existing);
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && reconnect_calls.load(Ordering::SeqCst) == 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(reconnect_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                *reconnect_target.lock().unwrap(),
+                Some((
+                    "AA:BB:CC:DD:EE:FF".to_string(),
+                    Some("Remembered KB".to_string())
+                ))
+            );
+            bt.shutdown(Duration::from_secs(2));
+        }
     }
 }
