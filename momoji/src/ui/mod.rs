@@ -17,10 +17,7 @@ pub use writer_view::{
 mod tests {
     use super::*;
     use crate::config::{ScreenOrientation, WriterFontFamily};
-    use crate::ime::{
-        KkcCandidate, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
-        WritingDirection,
-    };
+    use crate::ime::{ImePrefs, KkcCandidate, WritingDirection};
     use crate::render::{GrayCanvas, SwashFontEngine};
     use crate::ui::overlay_menu::compute_menu_layout;
     use crate::writer::{DraftSummary, RecoveryCandidate, RecoveryKind};
@@ -42,10 +39,7 @@ mod tests {
             font_size_px: 44,
             font_weight: 0,
             font_family: WriterFontFamily::Mincho,
-            japanese_mode: true,
-            keyboard_layout: PhysicalKeyboardLayout::Us,
-            space_width_mode: SpaceWidthMode::GenkoFullWidth,
-            vertical_arrow_mode: VerticalImeArrowMode::StandardIme,
+            ime: ImePrefs::default(),
             draft_focus_mode: false,
             drafts: Vec::new(),
             current_draft_id: String::new(),

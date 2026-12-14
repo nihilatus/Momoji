@@ -1,4 +1,6 @@
-use crate::ime::{PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection};
+use crate::ime::{
+    ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
+};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -172,10 +174,7 @@ pub struct AppConfig {
     pub font_weight: i8,
     pub brightness: Option<u8>,
     pub warmth: Option<u8>,
-    pub japanese_mode: bool,
-    pub keyboard_layout: PhysicalKeyboardLayout,
-    pub space_width_mode: SpaceWidthMode,
-    pub vertical_arrow_mode: VerticalImeArrowMode,
+    pub ime: ImePrefs,
     pub draft_focus_mode: bool,
     pub last_draft_id: Option<String>,
     pub bt_last_mac: Option<String>,
@@ -193,10 +192,7 @@ impl Default for AppConfig {
             font_weight: FONT_WEIGHT_DEFAULT,
             brightness: None,
             warmth: None,
-            japanese_mode: true,
-            keyboard_layout: PhysicalKeyboardLayout::Us,
-            space_width_mode: SpaceWidthMode::GenkoFullWidth,
-            vertical_arrow_mode: VerticalImeArrowMode::StandardIme,
+            ime: ImePrefs::default(),
             draft_focus_mode: false,
             last_draft_id: None,
             bt_last_mac: None,
@@ -254,13 +250,13 @@ impl AppConfig {
                         self.warmth = Some(w.min(100));
                     }
                 }
-                "japanese_mode" => self.japanese_mode = parse_bool(v, true),
+                "japanese_mode" => self.ime.japanese_mode = parse_bool(v, true),
                 "keyboard_layout" => {
-                    self.keyboard_layout = PhysicalKeyboardLayout::from_conf_str(v)
+                    self.ime.keyboard_layout = PhysicalKeyboardLayout::from_conf_str(v)
                 }
-                "space_width_mode" => self.space_width_mode = SpaceWidthMode::from_conf_str(v),
+                "space_width_mode" => self.ime.space_width_mode = SpaceWidthMode::from_conf_str(v),
                 "vertical_arrow_mode" => {
-                    self.vertical_arrow_mode = VerticalImeArrowMode::from_conf_str(v)
+                    self.ime.vertical_arrow_mode = VerticalImeArrowMode::from_conf_str(v)
                 }
                 "draft_focus_mode" => self.draft_focus_mode = parse_bool(v, false),
                 "last_draft_id" if !v.is_empty() => self.last_draft_id = Some(v.to_string()),
@@ -291,18 +287,18 @@ impl AppConfig {
         if let Some(w) = self.warmth {
             s.push_str(&format!("warmth={}\n", w.min(100)));
         }
-        s.push_str(&format!("japanese_mode={}\n", self.japanese_mode));
+        s.push_str(&format!("japanese_mode={}\n", self.ime.japanese_mode));
         s.push_str(&format!(
             "keyboard_layout={}\n",
-            self.keyboard_layout.as_conf_str()
+            self.ime.keyboard_layout.as_conf_str()
         ));
         s.push_str(&format!(
             "space_width_mode={}\n",
-            self.space_width_mode.as_conf_str()
+            self.ime.space_width_mode.as_conf_str()
         ));
         s.push_str(&format!(
             "vertical_arrow_mode={}\n",
-            self.vertical_arrow_mode.as_conf_str()
+            self.ime.vertical_arrow_mode.as_conf_str()
         ));
         s.push_str(&format!("draft_focus_mode={}\n", self.draft_focus_mode));
         if let Some(ref id) = self.last_draft_id {
@@ -404,5 +400,28 @@ mod tests {
         assert!(serialized.contains("bt_last_mac=AA:BBinjected=value\n"));
         assert!(serialized.contains("bt_last_name=keyboardorientation=0\n"));
         assert!(!serialized.contains("\r"));
+    }
+
+    #[test]
+    fn ime_prefs_conf_round_trip_preserves_legacy_keys() {
+        let config = AppConfig {
+            ime: ImePrefs {
+                japanese_mode: false,
+                keyboard_layout: PhysicalKeyboardLayout::Jis,
+                space_width_mode: SpaceWidthMode::MarkdownHalfWidth,
+                vertical_arrow_mode: VerticalImeArrowMode::VisualDirection,
+            },
+            ..AppConfig::default()
+        };
+
+        let serialized = config.to_conf_string();
+        assert!(serialized.contains("japanese_mode=false\n"));
+        assert!(serialized.contains("keyboard_layout=jis\n"));
+        assert!(serialized.contains("space_width_mode=half\n"));
+        assert!(serialized.contains("vertical_arrow_mode=visual\n"));
+
+        let mut parsed = AppConfig::default();
+        parsed.apply_str(&serialized);
+        assert_eq!(parsed.ime, config.ime);
     }
 }

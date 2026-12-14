@@ -14,24 +14,29 @@ pub(super) fn render(
 ) {
     let (left, right, top) = layout.body_bounds();
     let rows = [
-        ("内蔵IME 入力モード", "あ 日本語", "A 直接英数", state.japanese_mode),
+        (
+            "内蔵IME 入力モード",
+            "あ 日本語",
+            "A 直接英数",
+            state.ime.japanese_mode,
+        ),
         (
             "物理キーボード配列",
             PhysicalKeyboardLayout::Us.jp_label(),
             PhysicalKeyboardLayout::Jis.jp_label(),
-            state.keyboard_layout == PhysicalKeyboardLayout::Us,
+            state.ime.keyboard_layout == PhysicalKeyboardLayout::Us,
         ),
         (
             "未変換時の空白キー",
             SpaceWidthMode::GenkoFullWidth.jp_label(),
             SpaceWidthMode::MarkdownHalfWidth.jp_label(),
-            state.space_width_mode == SpaceWidthMode::GenkoFullWidth,
+            state.ime.space_width_mode == SpaceWidthMode::GenkoFullWidth,
         ),
         (
             "縦書き変換中の矢印キー",
             VerticalImeArrowMode::StandardIme.jp_label(),
             VerticalImeArrowMode::VisualDirection.jp_label(),
-            state.vertical_arrow_mode == VerticalImeArrowMode::StandardIme,
+            state.ime.vertical_arrow_mode == VerticalImeArrowMode::StandardIme,
         ),
         (
             "執筆モード (Ctrl+D)",
