@@ -156,7 +156,10 @@ impl WriterApp {
             }
             KeyCode::S => {
                 self.clear_phantom_gap();
-                self.flush_and_save_draft(true);
+                let flush = self.flush_and_save_draft_result(true);
+                if flush.manuscript_saved() {
+                    self.log_auxiliary_flush_failure("Ctrl+S", &flush);
+                }
                 RefreshMode::QualityGc16
             }
             KeyCode::N => {
