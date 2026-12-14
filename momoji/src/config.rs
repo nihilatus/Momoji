@@ -1,9 +1,8 @@
 use crate::ime::{
     ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
 };
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenOrientation {
@@ -315,35 +314,9 @@ impl AppConfig {
     }
 
     pub fn save_file(&self, path: &Path) -> std::io::Result<()> {
-        let mut tmp = path.as_os_str().to_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        let result = (|| -> io::Result<()> {
-            let parent = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            fs::create_dir_all(parent)?;
-
-            let mut file = File::create(&tmp)?;
-            file.write_all(self.to_conf_string().as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&tmp, path)?;
-            sync_dir(parent)?;
-            Ok(())
-        })();
-
+        let result = crate::sys_util::write_atomic_bytes(path, self.to_conf_string().as_bytes());
         if let Err(ref err) = result {
             eprintln!("[config] Failed to save {}: {}", path.display(), err);
-            if let Err(cleanup_err) = fs::remove_file(&tmp) {
-                if cleanup_err.kind() != io::ErrorKind::NotFound {
-                    eprintln!(
-                        "[config] Failed to remove temporary file {}: {}",
-                        tmp.display(),
-                        cleanup_err
-                    );
-                }
-            }
         }
         result
     }
@@ -353,34 +326,8 @@ fn filter_conf_line_breaks(value: &str) -> String {
     value.replace('\r', "").replace('\n', "")
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let directory = File::open(dir)?;
-        match directory.sync_all() {
-            Ok(()) => Ok(()),
-            Err(error)
-                if error.kind() == io::ErrorKind::InvalidInput
-                    || error.kind() == io::ErrorKind::Unsupported =>
-            {
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
-}
-
 fn parse_bool(s: &str, default: bool) -> bool {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => true,
-        "0" | "false" | "no" | "off" => false,
-        _ => default,
-    }
+    crate::sys_util::parse_bool_str(s).unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -423,5 +370,40 @@ mod tests {
         let mut parsed = AppConfig::default();
         parsed.apply_str(&serialized);
         assert_eq!(parsed.ime, config.ime);
+    }
+
+    #[test]
+    fn save_file_and_load_file_round_trip_leaves_no_tmp() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "momoji_config_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let path = root.join("nested/momoji.conf");
+        let tmp = crate::sys_util::append_path_suffix(&path, ".tmp");
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait180,
+            font_size_px: 34,
+            draft_focus_mode: true,
+            bt_auto_connect: false,
+            last_draft_id: Some("chapter1.txt".to_string()),
+            ..AppConfig::default()
+        };
+
+        config.save_file(&path).unwrap();
+        assert!(path.is_file());
+        assert!(!tmp.exists());
+
+        let loaded = AppConfig::load_file(&path);
+        assert_eq!(loaded.to_conf_string(), config.to_conf_string());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

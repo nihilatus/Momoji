@@ -43,6 +43,7 @@ struct FbFixScreenInfo {
 
 impl Default for FbFixScreenInfo {
     fn default() -> Self {
+        // SAFETY: `FbFixScreenInfo` is a plain-old-data C struct whose all-zero bit pattern is valid.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -314,9 +315,11 @@ impl FbDev {
 
         let mut finfo = FbFixScreenInfo::default();
         let mut vinfo = FbVarScreenInfo::default();
+        // SAFETY: `fd` is a live `/dev/fb0` descriptor and `finfo` matches `FBIOGET_FSCREENINFO`.
         if unsafe { ioctl_ptr(fd.as_fd(), FBIOGET_FSCREENINFO, &mut finfo) } < 0 {
             return Err(last_errno());
         }
+        // SAFETY: `fd` is a live `/dev/fb0` descriptor and `vinfo` matches `FBIOGET_VSCREENINFO`.
         if unsafe { ioctl_ptr(fd.as_fd(), FBIOGET_VSCREENINFO, &mut vinfo) } < 0 {
             return Err(last_errno());
         }
@@ -329,6 +332,8 @@ impl FbDev {
         {
             return Err(-1);
         }
+        // SAFETY: `fd` refers to `/dev/fb0`, `mapping_len` is non-zero and fits in `isize`, and
+        // `MAP_SHARED` maps the framebuffer memory with offset 0.
         let mapping_ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -345,6 +350,7 @@ impl FbDev {
         let mapping = match std::ptr::NonNull::new(mapping_ptr.cast::<u8>()) {
             Some(ptr) => ptr,
             None => {
+                // SAFETY: `mapping_ptr` came from the preceding successful `libc::mmap` call with `mapping_len` bytes.
                 unsafe { libc::munmap(mapping_ptr, mapping_len) };
                 return Err(-1);
             }
@@ -409,6 +415,7 @@ impl FbDev {
             flags: 0,
             dither_mode: 0,
         };
+        // SAFETY: `self.fd` is the live `/dev/fb0` descriptor and `update` is a valid `HwtconUpdateData`.
         if unsafe { ioctl_ptr(self.fd.as_fd(), HWTCON_SEND_UPDATE, &mut update) } < 0 {
             return Err(last_errno());
         }
@@ -427,6 +434,7 @@ impl FbDev {
             collision_test: 0,
         };
         loop {
+            // SAFETY: `self.fd` is the live `/dev/fb0` descriptor and `request` is a valid `HwtconUpdateMarkerData`.
             let rc = unsafe {
                 ioctl_ptr(
                     self.fd.as_fd(),
@@ -496,12 +504,16 @@ impl FbDev {
 impl Drop for FbDev {
     fn drop(&mut self) {
         // Rust runs Drop before releasing fields, so munmap completes before OwnedFd closes.
+        // SAFETY: `self.mapping` was returned by `libc::mmap` with `self.mapping_len` and `Drop` runs once.
         unsafe { libc::munmap(self.mapping.as_ptr().cast(), self.mapping_len) };
     }
 }
 
+/// # Safety
+/// Caller must ensure `argument` points to valid, properly aligned storage matching `request` on `fd`.
 #[cfg(all(target_os = "linux", not(test)))]
 unsafe fn ioctl_ptr<T>(fd: BorrowedFd<'_>, request: u32, argument: *mut T) -> libc::c_int {
+    // SAFETY: Caller guarantees `argument` matches the kernel ioctl `request` on the live `fd`.
     libc::ioctl(fd.as_raw_fd(), request as _, argument)
 }
 

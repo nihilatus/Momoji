@@ -1,7 +1,11 @@
 #[cfg(unix)]
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
+#[cfg(unix)]
+use std::ptr::NonNull;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PosRole {
@@ -71,43 +75,69 @@ impl KkcDictionary for EmptyKkcDictionary {
     }
 }
 
+#[cfg(any(unix, test))]
+fn validate_mmap_len(file_len: u64) -> io::Result<usize> {
+    let len = usize::try_from(file_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file length exceeds platform address space",
+        )
+    })?;
+    if len == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "empty file"));
+    }
+    if len > isize::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file length exceeds slice maximum",
+        ));
+    }
+    Ok(len)
+}
+
 /// Backing storage that can either be a zero-copy `mmap` file mapping or an owned `Vec<u8>` (for tests).
 pub enum ByteBacking {
     #[cfg(any(test, not(unix)))]
     Owned(Vec<u8>),
     #[cfg(unix)]
-    Mmap {
-        ptr: *mut libc::c_void,
-        len: usize,
-    },
+    Mmap { ptr: NonNull<u8>, len: usize },
 }
 
-// SAFETY: Read-only mmap regions are immutable and safe to send/share across threads.
+// SAFETY: `ByteBacking::Mmap` maps a private read-only (`PROT_READ | MAP_PRIVATE`) region whose
+// backing memory is never mutated through `ptr` and remains valid until `Drop` calls `munmap`.
 unsafe impl Send for ByteBacking {}
+// SAFETY: Concurrent readers only borrow `&[u8]` over an immutable read-only mapping (`PROT_READ`).
 unsafe impl Sync for ByteBacking {}
 
 impl ByteBacking {
     #[cfg(unix)]
     pub fn mmap_file(path: &Path) -> io::Result<Self> {
-        use std::os::unix::io::AsRawFd;
         let file = File::open(path)?;
-        let len = file.metadata()?.len() as usize;
-        if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "empty file"));
-        }
-        let ptr = unsafe {
+        let len = validate_mmap_len(file.metadata()?.len())?;
+        let fd = file.as_fd();
+        // SAFETY: `fd` refers to a live open file, `len` is non-zero and validated within `isize::MAX`,
+        // `MAP_PRIVATE | PROT_READ` requests a read-only mapping, and offset 0 is page-aligned.
+        let raw_ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 len,
                 libc::PROT_READ,
                 libc::MAP_PRIVATE,
-                file.as_raw_fd(),
+                fd.as_raw_fd(),
                 0,
             )
         };
-        if ptr == libc::MAP_FAILED {
+        if raw_ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
+        let Some(ptr) = NonNull::new(raw_ptr.cast::<u8>()) else {
+            // SAFETY: `raw_ptr` came from a successful `libc::mmap` call with length `len`.
+            unsafe { libc::munmap(raw_ptr, len) };
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "mmap returned null pointer",
+            ));
+        };
         Ok(ByteBacking::Mmap { ptr, len })
     }
 
@@ -121,19 +151,27 @@ impl ByteBacking {
             #[cfg(any(test, not(unix)))]
             ByteBacking::Owned(v) => v.as_slice(),
             #[cfg(unix)]
-            ByteBacking::Mmap { ptr, len } => unsafe {
-                std::slice::from_raw_parts(*ptr as *const u8, *len)
-            },
+            ByteBacking::Mmap { ptr, len } => {
+                // SAFETY: `ptr` is non-null, points to a live read-only `mmap` of `*len` bytes
+                // (validated <= `isize::MAX`), and is unmapped only in `Drop` after borrows end.
+                unsafe { std::slice::from_raw_parts(ptr.as_ptr(), *len) }
+            }
         }
     }
 }
 
 impl Drop for ByteBacking {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let ByteBacking::Mmap { ptr, len } = self {
-            unsafe {
-                libc::munmap(*ptr, *len);
+        match self {
+            #[cfg(any(test, not(unix)))]
+            ByteBacking::Owned(_) => {}
+            #[cfg(unix)]
+            ByteBacking::Mmap { ptr, len } => {
+                // SAFETY: `ptr` and `*len` come directly from the matching `libc::mmap` call,
+                // and `Drop` executes once when the `ByteBacking` is destroyed.
+                unsafe {
+                    libc::munmap(ptr.as_ptr().cast(), *len);
+                }
             }
         }
     }
@@ -541,5 +579,72 @@ mod tests {
 
         let dictionary = MozcMmapDictionary::from_bytes(dict, conn).unwrap();
         assert!(dictionary.lookup_exact("a", 1).is_empty());
+    }
+
+    #[test]
+    fn validate_mmap_len_rejects_zero_and_oversized_lengths() {
+        assert_eq!(
+            validate_mmap_len(0).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(validate_mmap_len(1).unwrap(), 1);
+        assert_eq!(
+            validate_mmap_len(isize::MAX as u64).unwrap(),
+            isize::MAX as usize
+        );
+        assert_eq!(
+            validate_mmap_len((isize::MAX as u64) + 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            validate_mmap_len(u64::MAX).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn mmap_open_round_trip_and_error_cases() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "momoji_mozc_mmap_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let (dict, conn) = dictionary_bytes();
+        let dict_path = root.join("momoji_mozc.bin");
+        let conn_path = root.join("momoji_conn.bin");
+        std::fs::write(&dict_path, &dict).unwrap();
+        std::fs::write(&conn_path, &conn).unwrap();
+
+        let dictionary = MozcMmapDictionary::open(&dict_path, &conn_path).unwrap();
+        let tokens = dictionary.lookup_exact("a", 1);
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].surface, "a");
+
+        let empty_path = root.join("empty.bin");
+        std::fs::write(&empty_path, b"").unwrap();
+        assert_eq!(
+            ByteBacking::mmap_file(&empty_path).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+
+        let missing_path = root.join("missing.bin");
+        assert_eq!(
+            ByteBacking::mmap_file(&missing_path)
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

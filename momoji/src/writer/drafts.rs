@@ -1,3 +1,4 @@
+use crate::sys_util::{sync_dir, write_atomic_bytes};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -101,39 +102,8 @@ fn file_mtime_secs(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-/// 親ディレクトリを同期し、rename / remove の永続性を可能な限り保証する
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let d = File::open(dir)?;
-        match d.sync_all() {
-            Ok(()) => Ok(()),
-            // 一部の組み込みファイルシステム（FAT32 / FUSE 等）ではディレクトリの fsync が未対応
-            Err(e)
-                if e.kind() == io::ErrorKind::InvalidInput
-                    || e.kind() == io::ErrorKind::Unsupported =>
-            {
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
-}
-
 /// .bak バックアップを原子的に更新する（失敗してもメイン保存自体は止めない）
 fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
-    let backup_tmp = append_suffix(backup, ".tmp");
     let bytes = match fs::read(target) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -157,26 +127,12 @@ fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
         return false;
     }
 
-    let res = (|| -> io::Result<()> {
-        {
-            let mut f = File::create(&backup_tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-        }
-        fs::rename(&backup_tmp, backup)?;
-        if let Some(parent) = backup.parent() {
-            sync_dir(parent)?;
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = res {
+    if let Err(err) = write_atomic_bytes(backup, &bytes) {
         eprintln!(
             "[draft] Failed to update backup {}: {}",
             backup.display(),
             err
         );
-        let _ = fs::remove_file(&backup_tmp);
         false
     } else {
         true

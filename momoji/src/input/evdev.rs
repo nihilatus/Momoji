@@ -3,9 +3,9 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
 #[cfg(target_os = "linux")]
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 #[cfg(target_os = "linux")]
-use std::os::unix::io::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::thread;
@@ -193,7 +193,7 @@ pub(super) fn stat_evdev_rdev(_path: &Path) -> Option<(u32, u32)> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn grab_evdev_device(file: &File, path: &Path, name: &str) -> bool {
-    let fd = file.as_raw_fd();
+    let fd = file.as_fd();
     let rc = evdev_grab(fd, 1);
     if rc == 0 {
         eprintln!(
@@ -204,8 +204,8 @@ pub(super) fn grab_evdev_device(file: &File, path: &Path, name: &str) -> bool {
         return true;
     }
     let err = std::io::Error::last_os_error();
-    // On fast hotplug replacement, the previous reader may still be releasing its fd; retry once on EBUSY (16).
-    if err.raw_os_error() == Some(16) {
+    // On fast hotplug replacement, the previous reader may still be releasing its fd; retry once on EBUSY.
+    if err.raw_os_error() == Some(libc::EBUSY) {
         thread::sleep(Duration::from_millis(100));
         if evdev_grab(fd, 1) == 0 {
             eprintln!(
@@ -244,7 +244,7 @@ pub(super) fn grab_evdev_device(_file: &File, _path: &Path, _name: &str) -> bool
 
 #[cfg(target_os = "linux")]
 pub(super) fn ungrab_evdev_device(file: &File) {
-    let _ = evdev_grab(file.as_raw_fd(), 0);
+    let _ = evdev_grab(file.as_fd(), 0);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -358,9 +358,9 @@ const fn ev_iocgkey(size: usize) -> libc::Ioctl {
 }
 
 #[cfg(target_os = "linux")]
-fn evdev_grab(fd: libc::c_int, grab: libc::c_int) -> libc::c_int {
-    // SAFETY: fd is borrowed from the live File; EVIOCGRAB takes the 0/1 scalar as its ioctl argument.
-    unsafe { libc::ioctl(fd, ev_iocgrab(), grab as libc::c_ulong) }
+fn evdev_grab(fd: BorrowedFd<'_>, grab: libc::c_int) -> libc::c_int {
+    // SAFETY: `fd` is borrowed from a live `File`; `EVIOCGRAB` takes a 0/1 scalar as its ioctl argument.
+    unsafe { libc::ioctl(fd.as_raw_fd(), ev_iocgrab(), grab as libc::c_ulong) }
 }
 
 #[cfg(target_os = "linux")]
@@ -525,7 +525,7 @@ mod tests {
         use std::os::unix::net::UnixStream;
 
         let (reader, mut writer) = UnixStream::pair().unwrap();
-        let reader = File::from(std::os::unix::io::OwnedFd::from(reader));
+        let reader = File::from(std::os::fd::OwnedFd::from(reader));
         assert_eq!(poll_evdev_readable(&reader, 0), EvdevPollResult::Timeout);
         writer.write_all(b"x").unwrap();
         assert_eq!(poll_evdev_readable(&reader, 0), EvdevPollResult::Ready);

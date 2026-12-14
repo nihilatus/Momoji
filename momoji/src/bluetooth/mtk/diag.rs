@@ -1,19 +1,10 @@
 use super::dbus_cli::{dbus_call, ADAPTER_PATH};
 use super::parser::extract_quoted_string;
-use std::env;
 use std::fs;
 use std::process::Command;
 
 pub(super) fn bt_debug_enabled() -> bool {
-    env::var("MOMOJI_BT_DEBUG")
-        .ok()
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+    crate::sys_util::env_flag_enabled("MOMOJI_BT_DEBUG")
 }
 
 pub(super) fn log_introspection() {

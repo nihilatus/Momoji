@@ -1,6 +1,6 @@
 use crate::ime::mozc_dict::{DictToken, PosRole};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -47,34 +47,6 @@ pub fn normalize_reading_to_hiragana(raw: &str) -> String {
             }
         })
         .collect()
-}
-
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let d = File::open(dir)?;
-        match d.sync_all() {
-            Ok(()) => Ok(()),
-            Err(e)
-                if e.kind() == io::ErrorKind::InvalidInput
-                    || e.kind() == io::ErrorKind::Unsupported =>
-            {
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
 }
 
 pub struct UserDictionaryStore {
@@ -226,34 +198,14 @@ impl UserDictionaryStore {
             return Ok(());
         };
 
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let tmp = append_suffix(&path, ".tmp");
-        let write_res = (|| -> io::Result<()> {
-            let file = File::create(&tmp)?;
+        let learned = &self.learned;
+        crate::sys_util::write_atomic_with(&path, |file| {
             let mut writer = BufWriter::new(file);
-            for (k, stat) in &self.learned {
+            for (k, stat) in learned {
                 writeln!(writer, "{}\t{}\t{}", k, stat.count, stat.last_seq)?;
             }
-            writer.flush()?;
-            writer
-                .into_inner()
-                .map_err(|e| e.into_error())?
-                .sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(e) = write_res {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-
-        fs::rename(&tmp, &path)?;
-        if let Some(parent) = path.parent() {
-            sync_dir(parent)?;
-        }
+            writer.flush()
+        })?;
 
         self.clear_learning_dirty();
         Ok(())
@@ -449,5 +401,37 @@ mod tests {
         let noun = store.lookup_user_exact("まどうしょ");
         assert_eq!((person[0].lid, person[0].rid), (1921, 1921));
         assert_eq!((noun[0].lid, noun[0].rid), (1851, 1851));
+    }
+
+    #[test]
+    fn open_record_flush_and_reload_persists_without_tmp() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "momoji_user_dict_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+
+        let mut store = UserDictionaryStore::open(&root);
+        store.record_selection("カタカナ", "片仮名");
+        assert!(store.is_learning_dirty());
+        store.flush_learning_now().unwrap();
+        assert!(!store.is_learning_dirty());
+
+        let learned_path = root.join("learned_freq.tsv");
+        let tmp_path = crate::sys_util::append_path_suffix(&learned_path, ".tmp");
+        assert!(learned_path.is_file());
+        assert!(!tmp_path.exists());
+
+        let reloaded = UserDictionaryStore::open(&root);
+        assert!(reloaded.is_learned("かたかな", "片仮名"));
+        assert!(reloaded.learning_cost_delta("かたかな", "片仮名") < 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
