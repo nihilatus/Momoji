@@ -7,6 +7,7 @@ use crate::bluetooth::{BluetoothService, BtCommand};
 use crate::config::AppConfig;
 use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
+use crate::input::KeyboardLifecycle;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
 use crate::writer::{
@@ -522,34 +523,11 @@ impl WriterApp {
         self.status_notice = Some((msg.into(), Instant::now() + NOTICE_DURATION));
     }
 
-    pub fn handle_keyboard_state_changed(&mut self, active_name: Option<String>) -> RefreshMode {
-        if self.active_keyboard_name == active_name {
-            return RefreshMode::None;
-        }
-        eprintln!("[app] Active keyboard changed -> {:?}", active_name);
-        let connected = active_name.is_some();
-        self.active_keyboard_name = active_name.clone();
-        match active_name {
-            Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
-            None => self.set_notice("キーボード切断"),
-        }
-        // Inform BT worker so host-side backoff reconnect can kick in after unexpected disconnect
-        // (and cancel pending retries as soon as the keyboard comes back on its own).
-        self.bt.send(BtCommand::NotifyEvdevState { connected });
-        // Keep the Bluetooth tab's D-Bus device list in sync with live evdev attach/detach
-        if self.menu_open && self.active_tab == MenuTab::Bluetooth {
-            self.bt.send(BtCommand::Refresh);
-        }
-        RefreshMode::QualityGc16
-    }
-
     pub fn handle_keyboard_lifecycle_changed(
         &mut self,
         active_name: Option<String>,
-        lifecycle: crate::input::KeyboardLifecycle,
+        lifecycle: KeyboardLifecycle,
     ) -> RefreshMode {
-        use crate::input::KeyboardLifecycle;
-
         match lifecycle {
             KeyboardLifecycle::ReaderAttached | KeyboardLifecycle::InputObserved => {
                 if let Some(name) = active_name.as_ref() {
@@ -571,7 +549,24 @@ impl WriterApp {
                 eprintln!("[app] Keyboard reader disconnected");
             }
         }
-        self.handle_keyboard_state_changed(active_name)
+        if self.active_keyboard_name == active_name {
+            return RefreshMode::None;
+        }
+        eprintln!("[app] Active keyboard changed -> {:?}", active_name);
+        let connected = active_name.is_some();
+        self.active_keyboard_name = active_name.clone();
+        match active_name {
+            Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
+            None => self.set_notice("キーボード切断"),
+        }
+        // Inform BT worker so host-side backoff reconnect can kick in after unexpected disconnect
+        // (and cancel pending retries as soon as the keyboard comes back on its own).
+        self.bt.send(BtCommand::NotifyEvdevState { connected });
+        // Keep the Bluetooth tab's D-Bus device list in sync with live evdev attach/detach
+        if self.menu_open && self.active_tab == MenuTab::Bluetooth {
+            self.bt.send(BtCommand::Refresh);
+        }
+        RefreshMode::QualityGc16
     }
 
     pub(super) fn record_phantom_delete(
@@ -1177,6 +1172,185 @@ mod tests {
             VerticalImeArrowMode::VisualDirection
         );
 
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn keyboard_lifecycle_events_update_active_name_notices_and_deduplicate_refresh() {
+        let (mut app, root) = test_app("keyboard_lifecycle_notices");
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("WriterDeck KB".into()),
+                KeyboardLifecycle::ReaderAttached,
+            ),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+        assert_eq!(
+            app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("キーボード接続: WriterDeck KB")
+        );
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("WriterDeck KB".into()),
+                KeyboardLifecycle::InputObserved,
+            ),
+            RefreshMode::None
+        );
+        assert_eq!(app.active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("WriterDeck KB".into()),
+                KeyboardLifecycle::ReaderAttached,
+            ),
+            RefreshMode::None
+        );
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("Backup KB".into()),
+                KeyboardLifecycle::Disconnected,
+            ),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_keyboard_name.as_deref(), Some("Backup KB"));
+        assert_eq!(
+            app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("キーボード接続: Backup KB")
+        );
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_keyboard_name, None);
+        assert_eq!(
+            app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("キーボード切断")
+        );
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+            RefreshMode::None
+        );
+
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingBluetoothBackend {
+            refresh_calls: Arc<AtomicUsize>,
+        }
+
+        impl BluetoothBackend for CountingBluetoothBackend {
+            fn refresh_status(&mut self) -> BtStatusSnapshot {
+                self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+                BtStatusSnapshot::default()
+            }
+
+            fn set_powered(&mut self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+                Ok(ConnectOutcome {
+                    mac: mac.to_string(),
+                    name: None,
+                    paired: false,
+                })
+            }
+
+            fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let root = test_dir("keyboard_lifecycle_bt_refresh");
+        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+            Box::new(EmptyKkcDictionary),
+            user_store,
+        ));
+        let mut app = WriterApp::new(
+            AppConfig::default(),
+            root.join("momoji.conf"),
+            ime,
+            DraftRepository::open(root.join("drafts")),
+            SwashFontEngine::empty(),
+            BluetoothService::spawn(Box::new(CountingBluetoothBackend {
+                refresh_calls: Arc::clone(&refresh_calls),
+            })),
+            DeviceState {
+                brightness: 0,
+                warmth: 0,
+                battery_pct: 100,
+                has_brightness: false,
+                has_warmth: false,
+                is_charging: true,
+            },
+            600,
+            800,
+        );
+
+        app.menu_open = false;
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("KB".into()),
+                KeyboardLifecycle::ReaderAttached,
+            ),
+            RefreshMode::QualityGc16
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+
+        app.menu_open = true;
+        app.active_tab = MenuTab::Bluetooth;
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("KB".into()),
+                KeyboardLifecycle::InputObserved,
+            ),
+            RefreshMode::None
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+            RefreshMode::QualityGc16
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline && refresh_calls.load(Ordering::SeqCst) < 1 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+
+        assert_eq!(
+            app.handle_keyboard_lifecycle_changed(
+                Some("KB".into()),
+                KeyboardLifecycle::ReaderAttached,
+            ),
+            RefreshMode::QualityGc16
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline && refresh_calls.load(Ordering::SeqCst) < 2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 2);
+
+        app.bt.shutdown(Duration::from_secs(2));
         stop_test_app(app, &root);
     }
 }
