@@ -2,7 +2,6 @@ mod app;
 mod bluetooth;
 mod config;
 mod display;
-mod fbink;
 mod hardware;
 mod ime;
 mod input;
@@ -14,7 +13,7 @@ use app::{ExitReason, RefreshMode, WriterApp};
 use bluetooth::mtk::MtkBluedroidBackend;
 use bluetooth::{BluetoothService, BtCommand};
 use config::AppConfig;
-use fbink::FbInk;
+use display::EinkDisplay;
 use hardware::KoboHardware;
 use ime::{
     EmptyKkcDictionary, JapaneseImeController, KkcDictionary, MozcMmapDictionary,
@@ -85,7 +84,7 @@ fn load_dictionary(ime_dir: &Path) -> Box<dyn KkcDictionary + Send + Sync> {
 
 fn run_sleep_cycle(
     app: &mut WriterApp,
-    fb: &FbInk,
+    fb: &EinkDisplay,
     hw: &mut KoboHardware,
     input_rx: &mpsc::Receiver<InputEvent>,
     running: &AtomicBool,
@@ -255,7 +254,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let probe_only = args.iter().any(|a| a == "--probe-hw");
 
-    let fb = match FbInk::open() {
+    let fb = match EinkDisplay::open() {
         Ok(f) => f,
         Err(rc) => {
             eprintln!("[display] Failed to initialize framebuffer (rc={})", rc);
@@ -265,7 +264,7 @@ fn main() {
 
     let mut hw = KoboHardware::detect();
     if probe_only {
-        println!("[probe] FBInk screen: {}x{}", fb.width, fb.height);
+        println!("[probe] Display screen: {}x{}", fb.width, fb.height);
         fb.print_probe_info();
         hw.print_probe_report();
         print_input_probe_report(fb.width, fb.height);

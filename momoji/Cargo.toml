@@ -6,7 +6,6 @@ description = "Standalone native Japanese E-Ink Writer Deck for Kobo Clara BW + 
 
 [features]
 default = []
-legacy-fbink = []
 
 [dependencies]
 libc = "0.2"
@@ -15,6 +14,3 @@ unicode-segmentation = "1"
 # Pure-Rust D-Bus (no libdbus needed → still a static musl binary).
 # Used to export the org.bluez.Agent1 pairing agent that the MTK bluedroid stack calls back.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-
-[build-dependencies]
-cc = "1.1"
