@@ -79,7 +79,7 @@ impl WriterApp {
 
         let full_screen = !self.has_drawn_once || mode == RefreshMode::ForceFull;
         if full_screen {
-            let _ = fb.draw_gray(
+            if let Err(error) = fb.draw_gray(
                 &self.curr_native_gray,
                 self.native_w as u16,
                 self.native_h as u16,
@@ -87,7 +87,9 @@ impl WriterApp {
                 0,
                 2,    // WFM_GC16
                 true, // flashing full refresh
-            );
+            ) {
+                eprintln!("[display] Full-screen update failed (rc={})", error);
+            }
             self.has_drawn_once = true;
         } else {
             let rects = plan_dirty_rects(
@@ -102,7 +104,12 @@ impl WriterApp {
             };
             for r in rects {
                 let slice = r.extract_pixels(&self.curr_native_gray, self.native_w);
-                let _ = fb.draw_gray(&slice, r.w, r.h, r.x, r.y, wfm_code, false);
+                if let Err(error) = fb.draw_gray(&slice, r.w, r.h, r.x, r.y, wfm_code, false) {
+                    eprintln!(
+                        "[display] Partial update at ({},{}) {}x{} failed (rc={})",
+                        r.x, r.y, r.w, r.h, error
+                    );
+                }
             }
         }
 

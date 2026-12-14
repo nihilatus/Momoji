@@ -2,6 +2,10 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_LEGACY_FBINK").is_none() {
+        return;
+    }
+
     println!("cargo:rerun-if-changed=c_shim/kdp_shim.h");
     println!("cargo:rerun-if-changed=c_shim/fbink_shim.c");
     println!("cargo:rerun-if-env-changed=FBINK_DIR");
@@ -37,7 +41,7 @@ fn main() {
         }
         println!("cargo:rustc-link-lib=m");
     } else {
-        // Host/unit-test build without Kobo FBInk headers
+        // Keep host tests for the compatibility backend independent of the Kobo SDK.
         build.define("KDP_MOCK_FBINK", "1");
         build.compile("fbink_shim");
     }
