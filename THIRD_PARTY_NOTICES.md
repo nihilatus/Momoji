@@ -146,12 +146,3 @@ The display backend accesses `/dev/fb0` and MTK `hwtcon` through the Rust implem
 - **sha2** — MIT or Apache-2.0; SHA-256 asset verification during the build-utility workflow. `xtask` is not included in the Kobo runtime bundle.
 
 The build may also include transitive dependencies recorded in `Cargo.lock`; their licenses remain governed by their respective upstream packages.
-
----
-
-## Historical Android Pivot
-
-Momoji was previously prototyped around an Android APK + Kobo Wi-Fi architecture.
-The Android-specific implementation and dependencies are retained only in Git tag
-`v0.2-android-kdp`; they are not compiled, linked, bundled, or distributed by the
-current native Momoji build.
