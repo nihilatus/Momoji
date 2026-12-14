@@ -1,6 +1,6 @@
 # Momoji — Kobo Clara BW × 藍牙鍵盤 單機純 Rust 日文電子紙 Writer Deck
 
-將封閉式 **Kobo Clara BW（韌體 4.46，6 吋 300 PPI Carta 1300）** 直接化身為**完全免手機、免 Wi-Fi、零分心**的日文小說與原稿寫作專用終端。只需攜帶 **Kobo 本體 ＋ 一把實體藍牙鍵盤**（硬體限制，絕對無法相容 USB-C OTG 鍵盤），即可獲得超越 **King Jim Pomera** 的純粹寫作體驗：
+將封閉式 **Kobo Clara BW（韌體 4.46，6 吋 300 PPI Carta 1300）** 直接化身為**完全免手機、免 Wi-Fi、零分心**的日文小說與原稿寫作專用終端。只需攜帶 **Kobo 本體 ＋ 一把實體藍牙鍵盤**（硬體限制，絕對無法相容 USB-C OTG 鍵盤），就能有類似 **King Jim Pomera** 的純粹寫作體驗：
 
 - **100% Kobo 本機純 Rust 靜態執行檔（免手機、免 Wi-Fi）**：
   - 透過 `mmap` 零拷貝直接載入內建的 **150 萬詞 Google Mozc 開源辭典＋品詞連接矩陣**，啟動時間 `< 0.5 秒`、常駐記憶體極低、全程關閉 Wi-Fi 極致省電。
@@ -18,8 +18,6 @@
 - **本機隱藏目錄草稿庫與用戶辭典（`/mnt/onboard/.adds/momoji/`）**：
   - 天然不被 Kobo 原生書庫掃描成電子書，支援 **30 秒靜默自動存檔**（原子 `.tmp` 寫入＋`.bak` 備份）。
   - 接上電腦開啟顯示隱藏檔即可直接存取 `drafts/*.txt` 原稿與編輯 Mozc 相容 `dict/user_dict.tsv` 用戶辭典。
-
-> 註：舊版「Android 手機 ＋ Kobo Wi-Fi 雙機架構」已完整封存於 Git Tag `v0.2-android-kdp`。
 
 ---
 
@@ -95,21 +93,3 @@ momoji/
    - 點擊 Kobo 右下角 **NickelMenu → 啟動 Momoji**（免開 Wi-Fi，秒速進入原稿畫面）。
    - 點擊右下角 **`[ ☰ 設定 ]` → `[ 接続 ]`** 開啟藍牙並掃描連線你的藍牙鍵盤（之後啟動與休眠喚醒皆會自動重連）。
    - 若要備份原稿或編輯用戶辭典，接上電腦並存取 Kobo 的 `.adds/momoji/drafts/` 與 `.adds/momoji/dict/user_dict.tsv` 即可。
-
----
-
-## 打包 LLM 閱讀上下文
-
-在專案根目錄執行以下命令，將 Git 已追蹤的文字程式碼、設定與文件合併成 Markdown 分卷：
-
-```sh
-python pack_for_llm.py
-```
-
-一般分卷約在 8000 行換下一份，且不會讓單一分卷超過 10000 行；每個程式碼或文件會保留完整，不會從中間截斷。`Cargo.lock` 與 `THIRD_PARTY_NOTICES.md` 分別輸出成獨立的 Markdown 檔案：
-
-- `target/llm-context-cargo-lock.md`
-- `target/llm-context-third-party-notices.md`
-- `target/llm-context-001.md`、`target/llm-context-002.md` 等一般分卷
-
-二進位檔、非 UTF-8 檔案、符號連結及 `target/`、`vendor/` 等產物目錄會略過；未追蹤的新檔案不會納入。腳本本身與打包結果都已從 Git 追蹤中排除。分享前請先檢查輸出內容，確認不含憑證或私人資料。
