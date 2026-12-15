@@ -145,7 +145,7 @@ fn run_sleep_cycle(
             Waveform::Gc16,
             true,
         ) {
-            eprintln!("[sleep] Status screen update failed (rc={})", error);
+            eprintln!("[sleep] Status screen update failed: {}", error);
         }
     } else {
         eprintln!(
@@ -155,10 +155,7 @@ fn run_sleep_cycle(
         );
     }
     if let Err(error) = fb.wait_for_complete() {
-        eprintln!(
-            "[sleep] Display update did not complete cleanly (rc={})",
-            error
-        );
+        eprintln!("[sleep] Display update did not complete cleanly: {}", error);
     }
 
     // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
@@ -289,8 +286,8 @@ fn main() {
 
     let fb = match EinkDisplay::open() {
         Ok(f) => f,
-        Err(rc) => {
-            eprintln!("[display] Failed to initialize framebuffer (rc={})", rc);
+        Err(error) => {
+            eprintln!("[display] Failed to initialize framebuffer: {}", error);
             std::process::exit(1);
         }
     };
@@ -526,7 +523,7 @@ fn main() {
             Waveform::Gc16,
             true,
         ) {
-            eprintln!("[shutdown] Status screen update failed (rc={})", error);
+            eprintln!("[shutdown] Status screen update failed: {}", error);
         }
     } else {
         eprintln!(
@@ -537,7 +534,7 @@ fn main() {
     }
     if let Err(error) = fb.wait_for_complete() {
         eprintln!(
-            "[shutdown] Display update did not complete cleanly (rc={})",
+            "[shutdown] Display update did not complete cleanly: {}",
             error
         );
     }

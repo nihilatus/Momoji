@@ -1,3 +1,5 @@
+use super::Waveform;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HwtconRect {
@@ -43,12 +45,12 @@ pub const HWTCON_WAVEFORM_MODE_AUTO: u32 = 0x101;
 pub const UPDATE_MODE_PARTIAL: u32 = 0;
 pub const UPDATE_MODE_FULL: u32 = 1;
 
-pub fn waveform_mode(waveform: i32) -> u32 {
+pub fn waveform_mode(waveform: Waveform) -> u32 {
     match waveform {
-        0 => HWTCON_WAVEFORM_MODE_DU,
-        1 => HWTCON_WAVEFORM_MODE_A2,
-        2 => HWTCON_WAVEFORM_MODE_GC16,
-        _ => HWTCON_WAVEFORM_MODE_AUTO,
+        Waveform::Du => HWTCON_WAVEFORM_MODE_DU,
+        Waveform::A2 => HWTCON_WAVEFORM_MODE_A2,
+        Waveform::Gc16 => HWTCON_WAVEFORM_MODE_GC16,
+        Waveform::Auto => HWTCON_WAVEFORM_MODE_AUTO,
     }
 }
 
@@ -98,12 +100,19 @@ mod tests {
 
     #[test]
     fn waveform_and_update_modes_map_to_hwtcon_values() {
+        assert_eq!(HWTCON_WAVEFORM_MODE_DU, 1);
+        assert_eq!(HWTCON_WAVEFORM_MODE_GC16, 2);
         assert_eq!(HWTCON_WAVEFORM_MODE_GL16, 3);
         assert_eq!(HWTCON_WAVEFORM_MODE_GLR16, 4);
-        assert_eq!(waveform_mode(0), HWTCON_WAVEFORM_MODE_DU);
-        assert_eq!(waveform_mode(1), HWTCON_WAVEFORM_MODE_A2);
-        assert_eq!(waveform_mode(2), HWTCON_WAVEFORM_MODE_GC16);
-        assert_eq!(waveform_mode(3), HWTCON_WAVEFORM_MODE_AUTO);
+        assert_eq!(HWTCON_WAVEFORM_MODE_A2, 6);
+        assert_eq!(HWTCON_WAVEFORM_MODE_AUTO, 0x101);
+        assert_eq!(UPDATE_MODE_PARTIAL, 0);
+        assert_eq!(UPDATE_MODE_FULL, 1);
+
+        assert_eq!(waveform_mode(Waveform::Du), HWTCON_WAVEFORM_MODE_DU);
+        assert_eq!(waveform_mode(Waveform::A2), HWTCON_WAVEFORM_MODE_A2);
+        assert_eq!(waveform_mode(Waveform::Gc16), HWTCON_WAVEFORM_MODE_GC16);
+        assert_eq!(waveform_mode(Waveform::Auto), HWTCON_WAVEFORM_MODE_AUTO);
         assert_eq!(update_mode(true), UPDATE_MODE_FULL);
         assert_eq!(update_mode(false), UPDATE_MODE_PARTIAL);
         assert_eq!(FBIOGET_VSCREENINFO, 0x4600);
