@@ -26,6 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
       - name: Cache Rust dependencies and build outputs
         uses: actions/cache@v6
         with:

@@ -199,15 +199,18 @@ fn describe_sysfs_input_devices_from_sysfs(sysfs_root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::{describe_sysfs_input_devices_from_sysfs, uhid_keyboard_nodes_from_roots};
     use super::{
-        describe_sysfs_input_devices_from_sysfs, enumerate_event_indices, input_caps_have_keyboard,
-        parse_event_index, sysfs_key_cap_has_keyboard, uhid_keyboard_nodes_from_roots,
+        enumerate_event_indices, input_caps_have_keyboard, parse_event_index,
+        sysfs_key_cap_has_keyboard,
     };
     use crate::input::{KEY_A, KEY_ENTER, KEY_SPACE, KEY_Z, REQUIRED_KEYBOARD_KEYS};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(unix)]
     const KEY_Q: usize = 16;
 
     fn sysfs_bitmap_32_with_bits(bits: &[usize]) -> String {
@@ -246,6 +249,7 @@ mod tests {
         std::env::temp_dir().join(format!("momoji-sysfs-{label}-{nonce}"))
     }
 
+    #[cfg(unix)]
     fn add_event_fixture(
         root: &Path,
         index: usize,
@@ -306,6 +310,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn discovers_only_present_uhid_keyboard_nodes_including_high_indices() {
         let root = temp_root("evdev");
@@ -450,6 +455,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn describe_sysfs_input_devices_checks_ev_key_and_four_keys() {
         let root = temp_root("describe");
