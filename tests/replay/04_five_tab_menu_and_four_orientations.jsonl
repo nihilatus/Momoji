@@ -1,0 +1,60 @@
+{"seq":1,"op":"seed_file","rel_path":"drafts/draft_01.txt","content":"第一章　夜汽車"}
+{"seq":2,"op":"seed_file","rel_path":"drafts/draft_02.txt","content":"第二章　朝霧の駅"}
+{"seq":3,"op":"seed_file","rel_path":"drafts/draft_03.txt","content":"第三章　雪国の灯"}
+{"seq":4,"op":"seed_file","rel_path":"drafts/draft_04.txt","content":"第四章　風の峠道"}
+{"seq":5,"op":"seed_file","rel_path":"drafts/draft_05.txt","content":"第五章　星の海岸"}
+{"seq":6,"op":"seed_file","rel_path":"drafts/draft_06.txt","content":"第六章　春の便り"}
+{"seq":7,"op":"seed_file","rel_path":"momoji.conf","content":"last_draft_id=draft_01.txt\n"}
+{"seq":8,"op":"bt_mock_init","powered":true,"status_text":"接続済: HHKB-Hybrid_1","devices":[{"mac":"11:22:33:44:55:66","name":"HHKB-Hybrid_1","paired":true,"connected":true,"is_hid_candidate":true,"is_keyboard_hint":true},{"mac":"AA:BB:CC:DD:EE:FF","name":"WriterDeck KB","paired":false,"connected":false,"is_hid_candidate":true,"is_keyboard_hint":true}],"uhid_nodes":[{"name":"HHKB-Hybrid_1","sysfs_path":"/sys/devices/virtual/misc/uhid/input/input3/event3"}]}
+{"seq":9,"op":"keyboard_lifecycle","active_name":"HHKB-Hybrid_1","lifecycle":"ReaderAttached"}
+{"seq":10,"op":"render_initial"}
+{"seq":11,"op":"tap_menu_trigger"}
+{"seq":12,"op":"assert_state","check":"menu_open","expected_str":"true"}
+{"seq":13,"op":"tap_menu_action","action":"SetBrightness","arg_int":40}
+{"seq":14,"op":"tap_menu_action","action":"SetWarmth","arg_int":30}
+{"seq":15,"op":"assert_state","check":"hw_frontlight","expected_str":"40,30"}
+{"seq":16,"op":"checkpoint","id":"04_tab_basic","title":"設定選單 [ 基本 ] 分頁","note":"透過格點反查點擊前光亮度 40% 與色溫 30%，驗證 VirtualHardware 與 AppConfig 同步"}
+{"seq":17,"op":"tap_menu_action","action":"SelectTab","arg_str":"Text"}
+{"seq":18,"op":"checkpoint","id":"04_tab_text","title":"設定選單 [ 文字 ] 分頁","note":"字型預覽與尺寸／粗細／書體選單"}
+{"seq":19,"op":"tap_menu_action","action":"SelectTab","arg_str":"Input"}
+{"seq":20,"op":"tap_menu_action","action":"SetSpaceWidthMode","arg_str":"MarkdownHalfWidth"}
+{"seq":21,"op":"tap_menu_action","action":"SetVerticalArrowMode","arg_str":"VisualDirection"}
+{"seq":22,"op":"assert_state","check":"ime_prefs_input_tab"}
+{"seq":23,"op":"checkpoint","id":"04_tab_input","title":"設定選單 [ 入力 ] 分頁","note":"切換空白鍵半角 MD 與縱書轉換視覺方向鍵模式"}
+{"seq":24,"op":"tap_menu_action","action":"SelectTab","arg_str":"Draft"}
+{"seq":25,"op":"checkpoint","id":"04_tab_draft","title":"設定選單 [ 原稿 ] 分頁","note":"列出本機草稿清單並顯示字數與原稿用紙枚數"}
+{"seq":26,"op":"tap_menu_action","action":"SelectTab","arg_str":"Bluetooth"}
+{"seq":27,"op":"drain_bt_until_devices","expected_len":2,"timeout_ms":2000}
+{"seq":28,"op":"checkpoint","id":"04_tab_bluetooth","title":"設定選單 [ 接続 ] 分頁","note":"顯示模擬藍牙裝置清單與作用中 HHKB-Hybrid_1 鍵盤狀態"}
+{"seq":29,"op":"tap_menu_action","action":"CloseMenu"}
+{"seq":30,"op":"assert_state","check":"menu_open","expected_str":"false"}
+{"seq":31,"op":"type_ascii","text":"kaiten,hyouji,tesuto."}
+{"seq":32,"op":"press_key","key":"Enter"}
+{"seq":33,"op":"press_key","key":"O","ctrl":true}
+{"seq":34,"op":"checkpoint","id":"04_orient_portrait180","title":"四向旋轉：縦 180°","note":"驗證 Ctrl+O 旋轉、Native->Logical 反投影與觸控座標嚴格對稱"}
+{"seq":35,"op":"tap_menu_trigger"}
+{"seq":36,"op":"assert_state","check":"menu_open","expected_str":"true"}
+{"seq":37,"op":"press_key","key":"Escape"}
+{"seq":38,"op":"assert_state","check":"menu_open","expected_str":"false"}
+{"seq":39,"op":"drain_draw_calls"}
+{"seq":40,"op":"press_key","key":"O","ctrl":true}
+{"seq":41,"op":"checkpoint","id":"04_orient_landscape270","title":"四向旋轉：横 270°","note":"驗證 Ctrl+O 旋轉、Native->Logical 反投影與觸控座標嚴格對稱"}
+{"seq":42,"op":"tap_menu_trigger"}
+{"seq":43,"op":"assert_state","check":"menu_open","expected_str":"true"}
+{"seq":44,"op":"press_key","key":"Escape"}
+{"seq":45,"op":"assert_state","check":"menu_open","expected_str":"false"}
+{"seq":46,"op":"drain_draw_calls"}
+{"seq":47,"op":"press_key","key":"O","ctrl":true}
+{"seq":48,"op":"checkpoint","id":"04_orient_portrait0","title":"四向旋轉：縦 0°","note":"驗證 Ctrl+O 旋轉、Native->Logical 反投影與觸控座標嚴格對稱"}
+{"seq":49,"op":"tap_menu_trigger"}
+{"seq":50,"op":"assert_state","check":"menu_open","expected_str":"true"}
+{"seq":51,"op":"press_key","key":"Escape"}
+{"seq":52,"op":"assert_state","check":"menu_open","expected_str":"false"}
+{"seq":53,"op":"drain_draw_calls"}
+{"seq":54,"op":"press_key","key":"O","ctrl":true}
+{"seq":55,"op":"checkpoint","id":"04_orient_landscape90","title":"四向旋轉：横 90°","note":"驗證 Ctrl+O 旋轉、Native->Logical 反投影與觸控座標嚴格對稱"}
+{"seq":56,"op":"tap_menu_trigger"}
+{"seq":57,"op":"assert_state","check":"menu_open","expected_str":"true"}
+{"seq":58,"op":"press_key","key":"Escape"}
+{"seq":59,"op":"assert_state","check":"menu_open","expected_str":"false"}
+{"seq":60,"op":"drain_draw_calls"}

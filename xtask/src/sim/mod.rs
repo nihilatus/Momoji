@@ -2,6 +2,7 @@ mod fallback_dict;
 mod gallery;
 mod harness;
 mod image;
+mod replay;
 mod scenarios;
 
 use harness::{ScenarioResult, SimAssets, SimRenderOptions};

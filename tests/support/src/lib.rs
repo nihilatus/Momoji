@@ -1,3 +1,5 @@
+pub mod replay;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -279,6 +281,30 @@ pub fn fixture_text(relative_path: &str) -> String {
     let path = fixture_path(relative_path);
     String::from_utf8(fixture_bytes(relative_path))
         .unwrap_or_else(|error| panic!("fixture {} is not UTF-8: {error}", path.display()))
+}
+
+/// Returns a path below `tests/replay`, independent of the process cwd.
+///
+/// Only normal relative path components are accepted so replay names
+/// cannot escape the replay root.
+pub fn replay_path(relative_path: &str) -> PathBuf {
+    let relative = validate_relative_path(relative_path);
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../replay")
+        .join(relative)
+}
+
+/// Reads a replay file without changing its bytes.
+pub fn replay_bytes(relative_path: &str) -> Vec<u8> {
+    let path = replay_path(relative_path);
+    fs::read(&path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+}
+
+/// Reads a UTF-8 replay file without trimming or normalizing line endings.
+pub fn replay_text(relative_path: &str) -> String {
+    let path = replay_path(relative_path);
+    String::from_utf8(replay_bytes(relative_path))
+        .unwrap_or_else(|error| panic!("replay {} is not UTF-8: {error}", path.display()))
 }
 
 fn parse_bool_strict(value: &str, context: &str) -> bool {
@@ -871,5 +897,30 @@ mod tests {
 
         let retained = lm3630a_retained_channel("off_retained_mixed");
         assert_eq!((retained.led, retained.leda, retained.ledb), (0, 177, 153));
+    }
+
+    #[test]
+    fn replay_json_parser_decodes_escapes_and_rejects_malformed_input() {
+        let parsed = replay::parse_json_object_line(
+            r#"{"seq":1,"op":"seed_file","rel_path":"dict/user_dict.tsv","content":"あおい\t葵\t人名\t\"主人公・姉\"\\備考\n"}"#,
+        )
+        .unwrap();
+        assert_eq!(replay::obj_req_i64(&parsed, "seq", "test"), 1);
+        assert_eq!(
+            replay::obj_req_str(&parsed, "content", "test"),
+            "あおい\t葵\t人名\t\"主人公・姉\"\\備考\n"
+        );
+
+        let unicode =
+            replay::parse_json_object_line(r#"{"text":"\u3042\uD83C\uDDEF\uD83C\uDDF5"}"#).unwrap();
+        assert_eq!(replay::obj_req_str(&unicode, "text", "test"), "あ🇯🇵");
+
+        assert!(replay::parse_json_object_line(r#"{"a":1,"a":2}"#).is_err());
+        assert!(replay::parse_json_object_line("{\"a\":\"raw\nnewline\"}").is_err());
+        assert!(replay::is_windows_safe_filename(
+            "01_vertical_novel_typesetting.jsonl"
+        ));
+        assert!(!replay::is_windows_safe_filename("bad:name.jsonl"));
+        assert!(!replay::is_windows_safe_filename("CON.jsonl"));
     }
 }

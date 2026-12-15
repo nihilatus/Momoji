@@ -1,0 +1,23 @@
+{"seq":1,"op":"render_initial"}
+{"seq":2,"op":"drain_draw_calls"}
+{"seq":3,"op":"render_sleep"}
+{"seq":4,"op":"checkpoint","id":"06_sleep_vertical_landscape90","title":"休眠畫面（縦書き / Landscape90）","note":"直接透過 VirtualEinkDisplay::draw_gray(Gc16, flashing=true) 輸出「一行書けば、一行進む。」"}
+{"seq":5,"op":"press_key","key":"O","ctrl":true}
+{"seq":6,"op":"press_key","key":"O","ctrl":true}
+{"seq":7,"op":"press_key","key":"O","ctrl":true}
+{"seq":8,"op":"press_key","key":"L","ctrl":true}
+{"seq":9,"op":"assert_state","check":"orientation","expected_str":"Portrait0"}
+{"seq":10,"op":"assert_state","check":"direction","expected_str":"Horizontal"}
+{"seq":11,"op":"drain_draw_calls"}
+{"seq":12,"op":"render_sleep"}
+{"seq":13,"op":"checkpoint","id":"06_sleep_horizontal_portrait0","title":"休眠畫面（横書き / Portrait0）","note":"依目前螢幕旋轉與橫書設定繪製橫排休眠頁"}
+{"seq":14,"op":"tap_menu_trigger"}
+{"seq":15,"op":"tap_menu_action","action":"ArmExitConfirm"}
+{"seq":16,"op":"checkpoint","id":"06_exit_confirm_armed","title":"兩段退出確認武裝態","note":"點擊「Koboに戻る」後進入「もう一度タップで終了」高對比確認狀態"}
+{"seq":17,"op":"tap_menu_action","action":"ConfirmExit"}
+{"seq":18,"op":"assert_state","check":"exit_requested","expected_str":"ReturnToKobo"}
+{"seq":19,"op":"drain_draw_calls"}
+{"seq":20,"op":"render_status","message":"Returning to Kobo...\n\nRebooting cleanly..."}
+{"seq":21,"op":"checkpoint","id":"06_status_return_to_kobo","title":"退出狀態頁（返回 Kobo 重開機）","note":"ExitReason::ReturnToKobo 經 VirtualEinkDisplay 輸出閃黑全刷狀態畫面"}
+{"seq":22,"op":"render_status","message":"Low battery.\nDraft saved. Powering off..."}
+{"seq":23,"op":"checkpoint","id":"06_status_low_battery","title":"退出狀態頁（低電量存檔關機）","note":"ExitReason::LowBattery (exit 42) 經 VirtualEinkDisplay 輸出關機前提示畫面"}

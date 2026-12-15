@@ -1,0 +1,37 @@
+{"seq":1,"op":"render_initial"}
+{"seq":2,"op":"drain_draw_calls"}
+{"seq":3,"op":"press_key","key":"L","ctrl":true}
+{"seq":4,"op":"assert_state","check":"direction","expected_str":"Horizontal"}
+{"seq":5,"op":"press_key","key":"Space","ctrl":true}
+{"seq":6,"op":"assert_state","check":"japanese_mode","expected_str":"false"}
+{"seq":7,"op":"type_ascii","text":"Momoji Writer Deck Supercalifragilisticexpialidocious wrap check "}
+{"seq":8,"op":"press_key","key":"LeftBracket"}
+{"seq":9,"op":"assert_state","check":"text_ends_with","expected_str":"["}
+{"seq":10,"op":"tap_menu_trigger"}
+{"seq":11,"op":"tap_menu_action","action":"SelectTab","arg_str":"Input"}
+{"seq":12,"op":"tap_menu_action","action":"SetKeyboardLayout","arg_str":"Jis"}
+{"seq":13,"op":"tap_menu_action","action":"CloseMenu"}
+{"seq":14,"op":"press_key","key":"LeftBracket"}
+{"seq":15,"op":"assert_state","check":"text_ends_with","expected_str":"@"}
+{"seq":16,"op":"press_key","key":"Enter"}
+{"seq":17,"op":"tap_menu_trigger"}
+{"seq":18,"op":"tap_menu_action","action":"SelectTab","arg_str":"Input"}
+{"seq":19,"op":"tap_menu_action","action":"SetKeyboardLayout","arg_str":"Us"}
+{"seq":20,"op":"tap_menu_action","action":"SetJapaneseMode","arg_bool":true}
+{"seq":21,"op":"tap_menu_action","action":"CloseMenu"}
+{"seq":22,"op":"type_ascii","text":"yokogaki,to,eigo,konzai,no,gyoumatu,orikaeshi."}
+{"seq":23,"op":"set_hw_charging","is_charging":true}
+{"seq":24,"op":"press_key","key":"Enter"}
+{"seq":25,"op":"checkpoint","id":"03_horizontal_mixed_text","title":"横書き日英混排與長單字不斷字換行 (充電狀態列)","note":"驗證橫排下長英文單字整體換行、US/JIS 實體鍵位差異、中英切換與充電中狀態列"}
+{"seq":26,"op":"tap_menu_trigger"}
+{"seq":27,"op":"tap_menu_action","action":"SelectTab","arg_str":"Text"}
+{"seq":28,"op":"tap_menu_action","action":"SetFontFamily","arg_str":"Gothic"}
+{"seq":29,"op":"tap_menu_action","action":"SetFontWeight","arg_int":3}
+{"seq":30,"op":"checkpoint","id":"03_text_tab_gothic_bold","title":"[ 文字 ] 分頁：ゴシック＋字重 +3 預覽","note":"即時示範句預覽並調整 Variable Font wght 軸至くっきり (+3)"}
+{"seq":31,"op":"tap_menu_action","action":"SetFontFamily","arg_str":"Kyokasho"}
+{"seq":32,"op":"tap_menu_action","action":"CloseMenu"}
+{"seq":33,"op":"press_key","key":"D","ctrl":true}
+{"seq":34,"op":"assert_state","check":"draft_focus_mode","expected_str":"true"}
+{"seq":35,"op":"press_key","key":"Left"}
+{"seq":36,"op":"assert_state","check":"last_key_refresh_none"}
+{"seq":37,"op":"checkpoint","id":"03_horizontal_kyokasho_focus_mode","title":"教科書体＋集中打稿模式 (Ctrl+D)","note":"橫排切換教科書体、顯示充電中電池狀態並開啟集中打稿模式（鎖定回頭游標與剪貼）"}
