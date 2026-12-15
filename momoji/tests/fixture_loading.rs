@@ -14,4 +14,10 @@ fn src_unit_and_integration_tests_can_share_the_fixture_loader() {
     let sandbox = momoji_test_support::TestSandbox::new("integration_check");
     let copied = sandbox.copy_fixture("input/capabilities/samples.tsv", "samples.tsv");
     assert!(copied.exists());
+
+    assert_eq!(momoji_test_support::lm3630a_native_matrix().len(), 37);
+    assert_eq!(
+        momoji_test_support::lm3630a_retained_channel("off_retained_mixed").leda,
+        177
+    );
 }

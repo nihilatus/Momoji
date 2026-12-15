@@ -239,6 +239,24 @@ pub struct WatcherRegistryStepFixture {
     pub expect_lifecycle: Option<String>,
 }
 
+/// One empirical row from `hardware/lm3630a/native_matrix.tsv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lm3630aMatrixEntry {
+    pub brightness_pct: u8,
+    pub warmth_step: u8,
+    pub leda: i32,
+    pub ledb: i32,
+}
+
+/// One power-off retained-channel sample from `hardware/lm3630a/retained_channels.tsv`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lm3630aRetainedChannelsFixture {
+    pub case: String,
+    pub led: i32,
+    pub leda: i32,
+    pub ledb: i32,
+}
+
 /// Returns a path below `tests/fixtures`, independent of the process cwd.
 ///
 /// Only normal relative path components are accepted so replay/fixture names
@@ -621,6 +639,96 @@ pub fn input_watcher_registry_sequence(case: &str) -> Vec<WatcherRegistryStepFix
     steps
 }
 
+/// Loads the empirical LM3630A matrix from `hardware/lm3630a/native_matrix.tsv`.
+pub fn lm3630a_native_matrix() -> Vec<Lm3630aMatrixEntry> {
+    const HEADER: &str = "brightness_pct\twarmth_step\tleda\tledb";
+    let input = fixture_text("hardware/lm3630a/native_matrix.tsv");
+    let mut lines = input.lines();
+    assert_eq!(
+        lines.next(),
+        Some(HEADER),
+        "unexpected LM3630A native matrix TSV header"
+    );
+
+    let mut entries = Vec::new();
+    for (index, line) in lines.enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(
+            fields.len(),
+            4,
+            "LM3630A native matrix TSV row {} must have 4 columns",
+            index + 2
+        );
+        let row_ctx = format!("LM3630A native matrix row {}", index + 2);
+        entries.push(Lm3630aMatrixEntry {
+            brightness_pct: fields[0]
+                .parse::<u8>()
+                .unwrap_or_else(|err| panic!("invalid brightness_pct in {row_ctx}: {err}")),
+            warmth_step: fields[1]
+                .parse::<u8>()
+                .unwrap_or_else(|err| panic!("invalid warmth_step in {row_ctx}: {err}")),
+            leda: fields[2]
+                .parse::<i32>()
+                .unwrap_or_else(|err| panic!("invalid leda in {row_ctx}: {err}")),
+            ledb: fields[3]
+                .parse::<i32>()
+                .unwrap_or_else(|err| panic!("invalid ledb in {row_ctx}: {err}")),
+        });
+    }
+    assert!(!entries.is_empty(), "LM3630A native matrix TSV is empty");
+    entries
+}
+
+/// Loads one named sample from `hardware/lm3630a/retained_channels.tsv`.
+pub fn lm3630a_retained_channel(case: &str) -> Lm3630aRetainedChannelsFixture {
+    const HEADER: &str = "case\tled\tleda\tledb";
+    let input = fixture_text("hardware/lm3630a/retained_channels.tsv");
+    let mut lines = input.lines();
+    assert_eq!(
+        lines.next(),
+        Some(HEADER),
+        "unexpected LM3630A retained channels TSV header"
+    );
+
+    let mut matched = None;
+    for (index, line) in lines.enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(
+            fields.len(),
+            4,
+            "LM3630A retained channels TSV row {} must have 4 columns",
+            index + 2
+        );
+        if fields[0] != case {
+            continue;
+        }
+        assert!(
+            matched.is_none(),
+            "duplicate LM3630A retained channel case {case:?}"
+        );
+        let row_ctx = format!("LM3630A retained channel row {}", index + 2);
+        matched = Some(Lm3630aRetainedChannelsFixture {
+            case: fields[0].to_string(),
+            led: fields[1]
+                .parse::<i32>()
+                .unwrap_or_else(|err| panic!("invalid led in {row_ctx}: {err}")),
+            leda: fields[2]
+                .parse::<i32>()
+                .unwrap_or_else(|err| panic!("invalid leda in {row_ctx}: {err}")),
+            ledb: fields[3]
+                .parse::<i32>()
+                .unwrap_or_else(|err| panic!("invalid ledb in {row_ctx}: {err}")),
+        });
+    }
+    matched.unwrap_or_else(|| panic!("unknown LM3630A retained channel case {case:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,5 +850,26 @@ mod tests {
             input_watcher_registry_sequence("lifecycle_transitions").len(),
             6
         );
+    }
+
+    #[test]
+    fn hardware_lm3630a_fixtures_match_ssot_matrix_and_retained_samples() {
+        let matrix = lm3630a_native_matrix();
+        assert_eq!(matrix.len(), 37);
+        assert!(matrix.contains(&Lm3630aMatrixEntry {
+            brightness_pct: 70,
+            warmth_step: 5,
+            leda: 196,
+            ledb: 198,
+        }));
+        assert!(matrix.contains(&Lm3630aMatrixEntry {
+            brightness_pct: 11,
+            warmth_step: 0,
+            leda: 134,
+            ledb: 0,
+        }));
+
+        let retained = lm3630a_retained_channel("off_retained_mixed");
+        assert_eq!((retained.led, retained.leda, retained.ledb), (0, 177, 153));
     }
 }
