@@ -71,7 +71,9 @@ mod tests {
         assert_eq!(period.row, 3);
 
         // Western word wrapping in horizontal layout
-        let hp = place_horizontal("hello world", 70.0, 20.0, |s| s.chars().count() as f32 * 10.0);
+        let hp = place_horizontal("hello world", 70.0, 20.0, |s| {
+            s.chars().count() as f32 * 10.0
+        });
         let w_char = hp
             .placed
             .iter()

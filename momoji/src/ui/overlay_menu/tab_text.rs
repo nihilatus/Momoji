@@ -99,8 +99,8 @@ pub(super) fn render(
         22.0,
     );
     draw_button(canvas, fonts, w_m, "−", false, 26.0);
-    let w_ratio = (state.font_weight - FONT_WEIGHT_MIN) as f32
-        / (FONT_WEIGHT_MAX - FONT_WEIGHT_MIN) as f32;
+    let w_ratio =
+        (state.font_weight - FONT_WEIGHT_MIN) as f32 / (FONT_WEIGHT_MAX - FONT_WEIGHT_MIN) as f32;
     draw_bar(canvas, w_bar, w_ratio);
     draw_button(canvas, fonts, w_p, "＋", false, 26.0);
 

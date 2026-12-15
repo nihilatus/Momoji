@@ -323,7 +323,7 @@ impl AppConfig {
 }
 
 fn filter_conf_line_breaks(value: &str) -> String {
-    value.replace('\r', "").replace('\n', "")
+    value.replace(['\r', '\n'], "")
 }
 
 fn parse_bool(s: &str, default: bool) -> bool {

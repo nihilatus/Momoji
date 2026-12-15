@@ -123,7 +123,12 @@ pub(super) fn draw_bar(canvas: &mut GrayCanvas, rect: RectF, ratio: f32) {
     }
 }
 
-pub(super) fn slider_row_rects(left: f32, right: f32, y: f32, h: f32) -> (RectF, RectF, RectF, RectF) {
+pub(super) fn slider_row_rects(
+    left: f32,
+    right: f32,
+    y: f32,
+    h: f32,
+) -> (RectF, RectF, RectF, RectF) {
     let reset = RectF::new(left, y, left + 96.0, y + h);
     let minus = RectF::new(reset.right + 10.0, y, reset.right + 80.0, y + h);
     let plus = RectF::new(right - 70.0, y, right, y + h);

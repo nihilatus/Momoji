@@ -393,7 +393,7 @@ impl WriterApp {
         if options.respect_backoff
             && self
                 .flush_retry_after
-                .map_or(false, |retry_after| now < retry_after)
+                .is_some_and(|retry_after| now < retry_after)
         {
             return FlushResult {
                 manuscript: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),

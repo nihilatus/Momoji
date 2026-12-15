@@ -124,9 +124,13 @@ fn main() {
         }
         _ => {
             eprintln!("Usage:");
-            eprintln!("  cargo run -p xtask -- prepare-assets [--out-dir <dir>] [--cache-dir <dir>]");
+            eprintln!(
+                "  cargo run -p xtask -- prepare-assets [--out-dir <dir>] [--cache-dir <dir>]"
+            );
             eprintln!("  cargo run -p xtask -- prepare-fonts  [--out-dir <dir>]");
-            eprintln!("  cargo run -p xtask -- compile-mozc   [--out-dir <dir>] [--cache-dir <dir>]");
+            eprintln!(
+                "  cargo run -p xtask -- compile-mozc   [--out-dir <dir>] [--cache-dir <dir>]"
+            );
             eprintln!("  cargo xtask sim [options]            (pass --help for simulator options)");
             std::process::exit(1);
         }
@@ -153,7 +157,12 @@ fn sha256_hex(path: &Path) -> std::io::Result<String> {
     Ok(out)
 }
 
-fn download_verified(url: &str, dest: &Path, expected_sha: &str, label: &str) -> std::io::Result<()> {
+fn download_verified(
+    url: &str,
+    dest: &Path,
+    expected_sha: &str,
+    label: &str,
+) -> std::io::Result<()> {
     if dest.exists() {
         if let Ok(actual) = sha256_hex(dest) {
             if actual.eq_ignore_ascii_case(expected_sha) {
@@ -173,10 +182,11 @@ fn download_verified(url: &str, dest: &Path, expected_sha: &str, label: &str) ->
         .status()?;
     if !status.success() {
         let _ = fs::remove_file(&tmp);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("curl failed for {} (exit {:?})", label, status.code()),
-        ));
+        return Err(std::io::Error::other(format!(
+            "curl failed for {} (exit {:?})",
+            label,
+            status.code()
+        )));
     }
     let actual = sha256_hex(&tmp)?;
     if !actual.eq_ignore_ascii_case(expected_sha) {
@@ -268,7 +278,10 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             .find(|&&(n, _)| n == name)
             .map(|&(_, s)| s)
             .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, format!("unknown Mozc file {}", name))
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("unknown Mozc file {}", name),
+                )
             })?;
         let url = format!(
             "https://raw.githubusercontent.com/google/mozc/{}/src/data/dictionary_oss/{}",
@@ -291,9 +304,11 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let sep = trimmed.find(|c| c == ' ' || c == '\t');
+            let sep = trimmed.find([' ', '\t']);
             let Some(sp) = sep else { continue };
-            let Ok(id) = trimmed[..sp].parse::<usize>() else { continue };
+            let Ok(id) = trimmed[..sp].parse::<usize>() else {
+                continue;
+            };
             let desc = trimmed[sp + 1..].trim();
             let expected_user_pos = match id {
                 USER_DICT_GENERAL_NOUN_POS_ID => Some((0, "名詞,一般,")),
@@ -340,7 +355,10 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
         let mut first_line = String::new();
         reader.read_line(&mut first_line)?;
         pos_count = first_line.trim().parse::<usize>().map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad pos_count: {}", e))
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("bad pos_count: {}", e),
+            )
         })?;
         if pos_count <= USER_DICT_PERSON_NAME_POS_ID {
             return Err(std::io::Error::new(
@@ -366,7 +384,10 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
                 if n == 0 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
-                        format!("unexpected EOF in connection matrix at {}/{}", idx, total_cells),
+                        format!(
+                            "unexpected EOF in connection matrix at {}/{}",
+                            idx, total_cells
+                        ),
                     ));
                 }
                 let val: i32 = line.trim().parse().map_err(|e| {
@@ -409,14 +430,22 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             let Some(lid_s) = parts.next() else { continue };
             let Some(rid_s) = parts.next() else { continue };
             let Some(cost_s) = parts.next() else { continue };
-            let Some(surface) = parts.next() else { continue };
+            let Some(surface) = parts.next() else {
+                continue;
+            };
 
             if yomi.is_empty() || surface.is_empty() {
                 continue;
             }
-            let Ok(lid) = lid_s.parse::<usize>() else { continue };
-            let Ok(rid) = rid_s.parse::<usize>() else { continue };
-            let Ok(cost_i32) = cost_s.parse::<i32>() else { continue };
+            let Ok(lid) = lid_s.parse::<usize>() else {
+                continue;
+            };
+            let Ok(rid) = rid_s.parse::<usize>() else {
+                continue;
+            };
+            let Ok(cost_i32) = cost_s.parse::<i32>() else {
+                continue;
+            };
             if lid >= pos_count || rid >= pos_count {
                 continue;
             }

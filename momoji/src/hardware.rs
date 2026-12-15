@@ -1078,8 +1078,7 @@ pub fn suspend_to_ram() -> std::io::Result<()> {
     if has_ext {
         let _ = fs::write(ext_path, "0\n");
     }
-    Err(last_err
-        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "suspend failed")))
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("suspend failed")))
 }
 
 #[cfg(test)]
