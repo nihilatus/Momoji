@@ -570,47 +570,63 @@ fn spawn_keyboard_reader_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use momoji_test_support::{
+        input_watcher_registry_sequence, input_watcher_sysfs_snapshots, WatcherRegistryOp,
+    };
+
+    fn parse_lifecycle_label(label: &str) -> KeyboardLifecycle {
+        match label {
+            "ReaderAttached" => KeyboardLifecycle::ReaderAttached,
+            "InputObserved" => KeyboardLifecycle::InputObserved,
+            "Disconnected" => KeyboardLifecycle::Disconnected,
+            other => panic!("unexpected lifecycle fixture label {other:?}"),
+        }
+    }
 
     #[test]
     fn active_keyboard_registry_handles_same_path_replacement_without_race() {
         let mut reg = ActiveKeyboardRegistry::default();
-        let path = PathBuf::from("/dev/input/event3");
+        let mut handles: HashMap<String, (u64, Arc<AtomicBool>)> = HashMap::new();
 
-        assert!(reg.prepare_attach(&path, "uhid/0001/input3/event3"));
-        let cancel1 = Arc::new(AtomicBool::new(false));
-        let (gen1, primary1) = reg.register(
-            path.clone(),
-            "Momoji JIS KB".into(),
-            "uhid/0001/input3/event3".into(),
-            Arc::clone(&cancel1),
-        );
-        assert_eq!(gen1, 1);
-        assert_eq!(primary1.as_deref(), Some("Momoji JIS KB"));
-
-        // Same sysfs_target -> already watching
-        assert!(!reg.prepare_attach(&path, "uhid/0001/input3/event3"));
-        assert!(!cancel1.load(Ordering::Relaxed));
-
-        // Same /dev/input/event3 replaced by new uhid instance -> cancels gen1 and allows gen2
-        assert!(reg.prepare_attach(&path, "uhid/0002/input4/event3"));
-        assert!(cancel1.load(Ordering::Relaxed));
-        let cancel2 = Arc::new(AtomicBool::new(false));
-        let (gen2, primary2) = reg.register(
-            path.clone(),
-            "Momoji JIS KB".into(),
-            "uhid/0002/input4/event3".into(),
-            Arc::clone(&cancel2),
-        );
-        assert_eq!(gen2, 2);
-        assert_eq!(primary2.as_deref(), Some("Momoji JIS KB"));
-
-        // Late exit of gen1 must NOT remove gen2 or emit None
-        assert_eq!(reg.unregister_if_gen(&path, gen1), None);
-        assert_eq!(reg.primary_name().as_deref(), Some("Momoji JIS KB"));
-
-        // Clean exit of gen2 removes it and emits None
-        assert_eq!(reg.unregister_if_gen(&path, gen2), Some(None));
-        assert_eq!(reg.primary_name(), None);
+        for step in input_watcher_registry_sequence("same_path_replacement") {
+            let path = PathBuf::from(&step.path);
+            match step.op {
+                WatcherRegistryOp::Attach => {
+                    let attached = reg.prepare_attach(&path, &step.sysfs_target);
+                    assert_eq!(Some(attached), step.expect_attach);
+                    for (name, (_, cancel)) in &handles {
+                        let should_cancel = step.expect_cancelled.as_deref() == Some(name.as_str());
+                        if should_cancel {
+                            assert!(cancel.load(Ordering::Relaxed));
+                        } else if step.expect_cancelled.is_none() {
+                            assert!(!cancel.load(Ordering::Relaxed));
+                        }
+                    }
+                    if attached {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let (gen_id, primary) =
+                            reg.register(path, step.name, step.sysfs_target, Arc::clone(&cancel));
+                        assert_eq!(Some(gen_id), step.expect_gen);
+                        assert_eq!(primary, step.expect_primary);
+                        let handle_name = step.handle.expect("attach step requires handle");
+                        handles.insert(handle_name, (gen_id, cancel));
+                    } else {
+                        assert_eq!(reg.primary_name(), step.expect_primary);
+                    }
+                }
+                WatcherRegistryOp::Detach => {
+                    let handle_name = step.handle.expect("detach step requires handle");
+                    let (gen_id, _) = handles[&handle_name];
+                    let removed = reg.unregister_if_gen(&path, gen_id);
+                    if step.expect_removed == Some(true) {
+                        assert_eq!(removed, Some(step.expect_primary.clone()));
+                    } else {
+                        assert_eq!(removed, None);
+                    }
+                    assert_eq!(reg.primary_name(), step.expect_primary);
+                }
+            }
+        }
     }
 
     #[test]
@@ -625,182 +641,74 @@ mod tests {
             events
         };
 
-        let event3 = PathBuf::from("/dev/input/event3");
-        let event4 = PathBuf::from("/dev/input/event4");
+        let mut handles: HashMap<String, (u64, Arc<AtomicBool>)> = HashMap::new();
+        for step in input_watcher_registry_sequence("lifecycle_transitions") {
+            let path = PathBuf::from(&step.path);
+            match step.op {
+                WatcherRegistryOp::Attach => {
+                    let attached = reg.prepare_attach(&path, &step.sysfs_target);
+                    assert_eq!(Some(attached), step.expect_attach);
+                    if let Some(ref cancelled_handle) = step.expect_cancelled {
+                        assert!(handles[cancelled_handle].1.load(Ordering::Relaxed));
+                    }
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let gen_id = reg.register_and_notify(
+                        path,
+                        step.name,
+                        step.sysfs_target,
+                        Arc::clone(&cancel),
+                        &tx,
+                    );
+                    assert_eq!(Some(gen_id), step.expect_gen);
+                    let handle_name = step.handle.expect("attach step requires handle");
+                    handles.insert(handle_name, (gen_id, cancel));
+                }
+                WatcherRegistryOp::Detach => {
+                    let handle_name = step.handle.expect("detach step requires handle");
+                    let (gen_id, _) = handles[&handle_name];
+                    reg.unregister_if_gen_and_notify(&path, gen_id, &tx);
+                }
+            }
 
-        // 1. First attach emits exactly one ReaderAttached event
-        assert!(reg.prepare_attach(&event3, "uhid/0001/input3/event3"));
-        let cancel1 = Arc::new(AtomicBool::new(false));
-        let gen1 = reg.register_and_notify(
-            event3.clone(),
-            "KB1".into(),
-            "uhid/0001/input3/event3".into(),
-            Arc::clone(&cancel1),
-            &tx,
-        );
-        assert_eq!(
-            drain_events(&rx),
-            vec![InputEvent::KeyboardLifecycleChanged {
-                active_name: Some("KB1".into()),
-                lifecycle: KeyboardLifecycle::ReaderAttached,
-            }]
-        );
-
-        // 2. Second attach emits exactly one ReaderAttached event with primary remaining KB1
-        assert!(reg.prepare_attach(&event4, "uhid/0002/input4/event4"));
-        let cancel2 = Arc::new(AtomicBool::new(false));
-        let gen2 = reg.register_and_notify(
-            event4.clone(),
-            "KB2".into(),
-            "uhid/0002/input4/event4".into(),
-            Arc::clone(&cancel2),
-            &tx,
-        );
-        assert_eq!(
-            drain_events(&rx),
-            vec![InputEvent::KeyboardLifecycleChanged {
-                active_name: Some("KB1".into()),
-                lifecycle: KeyboardLifecycle::ReaderAttached,
-            }]
-        );
-
-        // 3. Disconnecting event3 promotes KB2 and emits exactly one Disconnected event
-        reg.unregister_if_gen_and_notify(&event3, gen1, &tx);
-        assert_eq!(
-            drain_events(&rx),
-            vec![InputEvent::KeyboardLifecycleChanged {
-                active_name: Some("KB2".into()),
-                lifecycle: KeyboardLifecycle::Disconnected,
-            }]
-        );
-
-        // 4. Replacing event4 with a new sysfs_target cancels gen2 and emits one ReaderAttached
-        assert!(reg.prepare_attach(&event4, "uhid/0003/input5/event4"));
-        assert!(cancel2.load(Ordering::Relaxed));
-        let cancel3 = Arc::new(AtomicBool::new(false));
-        let gen3 = reg.register_and_notify(
-            event4.clone(),
-            "KB2".into(),
-            "uhid/0003/input5/event4".into(),
-            Arc::clone(&cancel3),
-            &tx,
-        );
-        assert_eq!(
-            drain_events(&rx),
-            vec![InputEvent::KeyboardLifecycleChanged {
-                active_name: Some("KB2".into()),
-                lifecycle: KeyboardLifecycle::ReaderAttached,
-            }]
-        );
-
-        // 5. Late exit of stale gen2 emits 0 events
-        reg.unregister_if_gen_and_notify(&event4, gen2, &tx);
-        assert!(drain_events(&rx).is_empty());
-
-        // 6. Clean exit of gen3 emits exactly one Disconnected event with None
-        reg.unregister_if_gen_and_notify(&event4, gen3, &tx);
-        assert_eq!(
-            drain_events(&rx),
-            vec![InputEvent::KeyboardLifecycleChanged {
-                active_name: None,
-                lifecycle: KeyboardLifecycle::Disconnected,
-            }]
-        );
+            let expected = match step.expect_lifecycle.as_deref() {
+                Some(label) => vec![InputEvent::KeyboardLifecycleChanged {
+                    active_name: step.expect_primary,
+                    lifecycle: parse_lifecycle_label(label),
+                }],
+                None => Vec::new(),
+            };
+            assert_eq!(drain_events(&rx), expected);
+        }
     }
 
     #[test]
     fn diff_sysfs_snapshot_detects_appear_vanish_target_change_and_steady_state() {
         let mut logged = HashMap::new();
-        let mut appeared = Vec::new();
 
-        // 1. Initial discovery of built-in nodes triggers rescan
-        let builtin = vec![
-            (0, Some("platform/ntx/event0".to_string())),
-            (1, Some("platform/touch/event1".to_string())),
-            (2, Some("platform/pwrkey/event2".to_string())),
-        ];
-        assert!(diff_sysfs_snapshot(&mut logged, &builtin, |idx, target| {
-            appeared.push((idx, target.to_string()));
-        }));
-        assert_eq!(appeared.len(), 3);
-        appeared.clear();
-
-        // 2. Steady state with no event changes returns false
-        assert!(!diff_sysfs_snapshot(
-            &mut logged,
-            &builtin,
-            |idx, target| {
+        for step in input_watcher_sysfs_snapshots() {
+            let mut appeared = Vec::new();
+            let changed = diff_sysfs_snapshot(&mut logged, &step.entries, |idx, target| {
                 appeared.push((idx, target.to_string()));
+            });
+            assert_eq!(
+                changed, step.expect_changed,
+                "step {} changed mismatch",
+                step.step
+            );
+            assert_eq!(
+                appeared, step.expect_appeared,
+                "step {} appeared mismatch",
+                step.step
+            );
+            for absent_idx in step.expect_absent {
+                assert!(
+                    !logged.contains_key(&absent_idx),
+                    "step {} expected event{} to be absent",
+                    step.step,
+                    absent_idx
+                );
             }
-        ));
-        assert!(appeared.is_empty());
-
-        // 3. New uhid keyboard appearing at event3 returns true
-        let with_kbd = vec![
-            (0, Some("platform/ntx/event0".to_string())),
-            (1, Some("platform/touch/event1".to_string())),
-            (2, Some("platform/pwrkey/event2".to_string())),
-            (3, Some("virtual/misc/uhid/0001/event3".to_string())),
-        ];
-        assert!(diff_sysfs_snapshot(
-            &mut logged,
-            &with_kbd,
-            |idx, target| {
-                appeared.push((idx, target.to_string()));
-            }
-        ));
-        assert_eq!(
-            appeared,
-            vec![(3, "virtual/misc/uhid/0001/event3".to_string())]
-        );
-        appeared.clear();
-
-        // 4. Steady state with keyboard attached returns false
-        assert!(!diff_sysfs_snapshot(
-            &mut logged,
-            &with_kbd,
-            |idx, target| {
-                appeared.push((idx, target.to_string()));
-            }
-        ));
-        assert!(appeared.is_empty());
-
-        // 5. Target replacement on event3 returns true
-        let replaced = vec![
-            (0, Some("platform/ntx/event0".to_string())),
-            (1, Some("platform/touch/event1".to_string())),
-            (2, Some("platform/pwrkey/event2".to_string())),
-            (3, Some("virtual/misc/uhid/0002/event3".to_string())),
-        ];
-        assert!(diff_sysfs_snapshot(
-            &mut logged,
-            &replaced,
-            |idx, target| {
-                appeared.push((idx, target.to_string()));
-            }
-        ));
-        assert_eq!(
-            appeared,
-            vec![(3, "virtual/misc/uhid/0002/event3".to_string())]
-        );
-        appeared.clear();
-
-        // 6. Vanished via None target returns true, and unknown None stays false
-        let vanished_none = vec![
-            (0, Some("platform/ntx/event0".to_string())),
-            (1, Some("platform/touch/event1".to_string())),
-            (2, Some("platform/pwrkey/event2".to_string())),
-            (3, None),
-            (9, None),
-        ];
-        assert!(diff_sysfs_snapshot(&mut logged, &vanished_none, |_, _| {}));
-        assert!(!logged.contains_key(&3));
-        assert!(!diff_sysfs_snapshot(&mut logged, &vanished_none, |_, _| {}));
-
-        // 7. Re-appearing and vanishing by omission from enumeration both return true
-        assert!(diff_sysfs_snapshot(&mut logged, &with_kbd, |_, _| {}));
-        assert!(diff_sysfs_snapshot(&mut logged, &builtin, |_, _| {}));
-        assert!(!logged.contains_key(&3));
+        }
     }
 
     #[test]

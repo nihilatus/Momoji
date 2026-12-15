@@ -1,0 +1,9 @@
+case	index	sysfs_target	dev_node	cap_case	name
+uhid_discovery_mixed	128	virtual/misc/uhid/keyboard/input/input1/event128	true	kbd_32bit_padded	UHID Keyboard
+uhid_discovery_mixed	129	devices/platform/physical-keyboard/input/input2/event129	true	kbd_32bit_padded	Physical Keyboard
+uhid_discovery_mixed	130	virtual/misc/uhid/mouse/input/input3/event130	true	mouse_btn_left_right	UHID Mouse
+uhid_discovery_mixed	131	virtual/misc/uhid/missing-node/input/input4/event131	false	kbd_32bit_padded	Missing Device Node
+uhid_discovery_mixed	132	virtual/misc/uhid/partial-keys/input/input5/event132	true	legacy_3key_single	Partial Keys Only
+describe_mixed_devices	2	platform/pwrkey/input/input2/event2	true	zero_ev	NoEvKey
+describe_mixed_devices	3	virtual/misc/uhid/kbd/input/input3/event3	true	kbd_32bit_padded	WriterDeck KB
+describe_mixed_devices	4	virtual/misc/uhid/partial/input/input4/event4	true	legacy_3key_single	Legacy3Key

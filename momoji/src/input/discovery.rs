@@ -241,58 +241,41 @@ fn probe_device(
 #[cfg(test)]
 mod tests {
     use super::super::sysfs::{enumerate_event_indices, sysfs_probe_keyboard_in};
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_input_class(label: &str) -> std::path::PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        std::env::temp_dir().join(format!("momoji-input-{label}-{nonce}/class/input"))
-    }
+    use momoji_test_support::{input_capability, materialize_sysfs_event_entries, TestSandbox};
 
     #[test]
     fn uhid_mouse_with_ev_key_is_not_a_keyboard() {
-        let class_input = temp_input_class("mouse");
-        let capabilities = class_input.join("event128/device/capabilities");
-        fs::create_dir_all(&capabilities).unwrap();
-        fs::write(capabilities.join("ev"), "2").unwrap();
-        fs::write(
-            capabilities.join("key"),
-            "00180000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000",
-        )
-        .unwrap();
+        let sandbox = TestSandbox::new("discovery_mouse");
+        let mouse = input_capability("uhid_mouse_discovery");
+        sandbox.write_text("class/input/event128/device/capabilities/ev", &mouse.ev);
+        sandbox.write_text("class/input/event128/device/capabilities/key", &mouse.key);
 
-        assert!(!sysfs_probe_keyboard_in(&class_input, 128));
-        let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
+        assert!(!sysfs_probe_keyboard_in(&sandbox.path("class/input"), 128));
     }
 
     #[test]
     fn sysfs_probe_requires_all_four_keys() {
-        let class_input = temp_input_class("four-keys");
-        let capabilities = class_input.join("event128/device/capabilities");
-        fs::create_dir_all(&capabilities).unwrap();
-        fs::write(capabilities.join("ev"), "2").unwrap();
-        fs::write(capabilities.join("key"), "50010000").unwrap();
+        let sandbox = TestSandbox::new("discovery_four_keys");
+        let legacy = input_capability("legacy_3key_single");
+        let four_keys = input_capability("kbd_32bit_compact");
+        sandbox.write_text("class/input/event128/device/capabilities/ev", &legacy.ev);
+        sandbox.write_text("class/input/event128/device/capabilities/key", &legacy.key);
+
+        let class_input = sandbox.path("class/input");
         assert!(!sysfs_probe_keyboard_in(&class_input, 128));
 
-        fs::write(capabilities.join("key"), "2001000 50000000").unwrap();
+        sandbox.write_text(
+            "class/input/event128/device/capabilities/key",
+            &four_keys.key,
+        );
         assert!(sysfs_probe_keyboard_in(&class_input, 128));
-        let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn discovers_high_numbered_event_nodes() {
-        let class_input = temp_input_class("high-event");
-        fs::create_dir_all(class_input.join("event128")).unwrap();
-        fs::create_dir_all(class_input.join("event3")).unwrap();
-        fs::create_dir_all(class_input.join("eventfoo")).unwrap();
+        let sandbox = TestSandbox::new("discovery_high_event");
+        materialize_sysfs_event_entries(&sandbox, "discovery_high_events");
 
-        assert_eq!(
-            enumerate_event_indices(class_input.parent().unwrap().parent().unwrap()),
-            vec![3, 128]
-        );
-        let _ = fs::remove_dir_all(class_input.parent().unwrap().parent().unwrap());
+        assert_eq!(enumerate_event_indices(sandbox.root()), vec![3, 128]);
     }
 }

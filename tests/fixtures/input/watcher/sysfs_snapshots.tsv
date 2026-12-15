@@ -1,0 +1,10 @@
+step	entries	expect_changed	expect_appeared	expect_absent
+initial_builtin	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2	true	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2	
+steady_builtin	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2	false		
+attach_uhid	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2;3=virtual/misc/uhid/0001/event3	true	3=virtual/misc/uhid/0001/event3	
+steady_with_kbd	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2;3=virtual/misc/uhid/0001/event3	false		
+replace_uhid	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2;3=virtual/misc/uhid/0002/event3	true	3=virtual/misc/uhid/0002/event3	
+vanish_via_none	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2;3=;9=	true		3
+steady_after_vanish	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2;3=;9=	false		3
+reappear_uhid	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2;3=virtual/misc/uhid/0001/event3	true	3=virtual/misc/uhid/0001/event3	
+vanish_by_omission	0=platform/ntx/event0;1=platform/touch/event1;2=platform/pwrkey/event2	true		3

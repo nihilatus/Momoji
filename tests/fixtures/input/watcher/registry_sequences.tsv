@@ -1,0 +1,12 @@
+case	op	path	name	sysfs_target	handle	expect_attach	expect_cancelled	expect_gen	expect_primary	expect_removed	expect_lifecycle
+same_path_replacement	attach	/dev/input/event3	Momoji JIS KB	uhid/0001/input3/event3	gen1	true		1	Momoji JIS KB		
+same_path_replacement	attach	/dev/input/event3		uhid/0001/input3/event3		false			Momoji JIS KB		
+same_path_replacement	attach	/dev/input/event3	Momoji JIS KB	uhid/0002/input4/event3	gen2	true	gen1	2	Momoji JIS KB		
+same_path_replacement	detach	/dev/input/event3			gen1				Momoji JIS KB	false	
+same_path_replacement	detach	/dev/input/event3			gen2					true	
+lifecycle_transitions	attach	/dev/input/event3	KB1	uhid/0001/input3/event3	gen1	true		1	KB1		ReaderAttached
+lifecycle_transitions	attach	/dev/input/event4	KB2	uhid/0002/input4/event4	gen2	true		2	KB1		ReaderAttached
+lifecycle_transitions	detach	/dev/input/event3			gen1				KB2	true	Disconnected
+lifecycle_transitions	attach	/dev/input/event4	KB2	uhid/0003/input5/event4	gen3	true	gen2	3	KB2		ReaderAttached
+lifecycle_transitions	detach	/dev/input/event4			gen2					false	
+lifecycle_transitions	detach	/dev/input/event4			gen3					true	Disconnected
