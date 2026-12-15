@@ -1,5 +1,8 @@
-use crate::sys_util::{sync_dir, write_atomic_bytes};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::sys_util::{sync_dir, write_atomic_bytes, write_atomic_with};
+use crate::writer::cjk_rules::TextMetrics;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -7,12 +10,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_TITLE_CHARS: usize = 15;
 const BACKUP_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 3600);
+const INDEX_FILE_NAME: &str = ".index.tsv";
+const INDEX_HEADER: &str = "# momoji-draft-index-v1";
 
-pub(crate) fn normalize_line_endings(s: &str) -> String {
+pub(crate) fn normalize_line_endings(s: &str) -> Cow<'_, str> {
     if !s.contains('\r') {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
+    Cow::Owned(normalize_line_endings_impl(s))
+}
 
+pub(crate) fn normalize_line_endings_owned(s: String) -> String {
+    if !s.contains('\r') {
+        return s;
+    }
+    normalize_line_endings_impl(&s)
+}
+
+fn normalize_line_endings_impl(s: &str) -> String {
     let mut normalized = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -36,6 +51,36 @@ pub struct DraftSummary {
     pub char_count: usize,
     pub genko_cells: usize,
     pub last_modified_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndexEntry {
+    file_size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    char_count: usize,
+    genko_cells: usize,
+    title_preview: String,
+}
+
+impl IndexEntry {
+    fn matches_metadata(&self, file_size: u64, mtime_secs: u64, mtime_nanos: u32) -> bool {
+        mtime_secs > 0
+            && self.file_size == file_size
+            && self.mtime_secs == mtime_secs
+            && self.mtime_nanos == mtime_nanos
+    }
+
+    fn summary(&self, file_name: &str) -> DraftSummary {
+        DraftSummary {
+            id: file_name.to_string(),
+            file_name: file_name.to_string(),
+            title_preview: self.title_preview.clone(),
+            char_count: self.char_count,
+            genko_cells: self.genko_cells,
+            last_modified_secs: self.mtime_secs,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -93,13 +138,80 @@ pub fn extract_title_preview(file_name: &str, content: &str) -> String {
     }
 }
 
+fn file_index_metadata(metadata: &fs::Metadata) -> (u64, u64, u32) {
+    let (mtime_secs, mtime_nanos) = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| (duration.as_secs(), duration.subsec_nanos()))
+        .unwrap_or((0, 0));
+    (metadata.len(), mtime_secs, mtime_nanos)
+}
+
 fn file_mtime_secs(path: &Path) -> u64 {
     fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|metadata| file_index_metadata(&metadata).1)
         .unwrap_or(0)
+}
+
+fn load_index_entries(path: &Path) -> io::Result<HashMap<String, IndexEntry>> {
+    let raw = fs::read_to_string(path)?;
+    let mut lines = raw.lines();
+    if lines.next() != Some(INDEX_HEADER) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid draft index header",
+        ));
+    }
+
+    let mut entries = HashMap::new();
+    for line in lines {
+        let mut fields = line.splitn(7, '\t');
+        let (
+            Some(file_name),
+            Some(file_size),
+            Some(mtime_secs),
+            Some(mtime_nanos),
+            Some(char_count),
+            Some(genko_cells),
+            Some(title_preview),
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            continue;
+        };
+        if file_name.is_empty() || file_name.chars().any(|ch| matches!(ch, '\t' | '\r' | '\n')) {
+            continue;
+        }
+        let (Ok(file_size), Ok(mtime_secs), Ok(mtime_nanos), Ok(char_count), Ok(genko_cells)) = (
+            file_size.parse::<u64>(),
+            mtime_secs.parse::<u64>(),
+            mtime_nanos.parse::<u32>(),
+            char_count.parse::<usize>(),
+            genko_cells.parse::<usize>(),
+        ) else {
+            continue;
+        };
+        entries.insert(
+            file_name.to_string(),
+            IndexEntry {
+                file_size,
+                mtime_secs,
+                mtime_nanos,
+                char_count,
+                genko_cells,
+                title_preview: title_preview.to_string(),
+            },
+        );
+    }
+    Ok(entries)
 }
 
 /// .bak バックアップを原子的に更新する（失敗してもメイン保存自体は止めない）
@@ -144,6 +256,8 @@ fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
 pub struct DraftRepository {
     drafts_dir: PathBuf,
     cached_summaries: Vec<DraftSummary>,
+    index_entries: HashMap<String, IndexEntry>,
+    index_dirty: bool,
     last_backup_at: BTreeMap<String, Instant>,
     deferred_temp_ids: BTreeSet<String>,
 }
@@ -155,6 +269,8 @@ impl DraftRepository {
         let mut repo = Self {
             drafts_dir: dir,
             cached_summaries: Vec::new(),
+            index_entries: HashMap::new(),
+            index_dirty: false,
             last_backup_at: BTreeMap::new(),
             deferred_temp_ids: BTreeSet::new(),
         };
@@ -173,7 +289,18 @@ impl DraftRepository {
     }
 
     pub fn refresh_index(&mut self) {
+        let index_path = self.drafts_dir.join(INDEX_FILE_NAME);
+        let loaded_index = load_index_entries(&index_path);
+        let mut index_changed = loaded_index.is_err() && index_path.exists();
+        let mut previous_entries = loaded_index.unwrap_or_default();
+        if self.index_dirty {
+            for (name, entry) in &self.index_entries {
+                previous_entries.insert(name.clone(), entry.clone());
+            }
+        }
+        let mut next_entries = HashMap::new();
         let mut list = Vec::new();
+
         if let Ok(entries) = fs::read_dir(&self.drafts_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -186,27 +313,45 @@ impl DraftRepository {
                 if !is_draft_file_name(name) {
                     continue;
                 }
+                let Ok(metadata) = entry.metadata() else {
+                    index_changed = true;
+                    continue;
+                };
+                let (file_size, mtime_secs, mtime_nanos) = file_index_metadata(&metadata);
+                if let Some(cached) = previous_entries
+                    .get(name)
+                    .filter(|cached| cached.matches_metadata(file_size, mtime_secs, mtime_nanos))
+                {
+                    list.push(cached.summary(name));
+                    next_entries.insert(name.to_string(), cached.clone());
+                    continue;
+                }
+
                 let Ok(raw_content) = fs::read_to_string(&path) else {
+                    index_changed = true;
                     continue;
                 };
                 let content = normalize_line_endings(&raw_content);
-                let mtime = entry
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
                 let metrics = crate::writer::cjk_rules::measure_text(&content);
-                list.push(DraftSummary {
-                    id: name.to_string(),
-                    file_name: name.to_string(),
-                    title_preview: extract_title_preview(name, &content),
+                let index_entry = IndexEntry {
+                    file_size,
+                    mtime_secs,
+                    mtime_nanos,
                     char_count: metrics.visible_grapheme_count,
                     genko_cells: metrics.genko_cells,
-                    last_modified_secs: mtime,
-                });
+                    title_preview: extract_title_preview(name, &content),
+                };
+                list.push(index_entry.summary(name));
+                next_entries.insert(name.to_string(), index_entry);
+                index_changed = true;
             }
+        }
+
+        if previous_entries
+            .keys()
+            .any(|name| !next_entries.contains_key(name))
+        {
+            index_changed = true;
         }
         list.sort_by(|a, b| {
             b.last_modified_secs
@@ -214,6 +359,54 @@ impl DraftRepository {
                 .then_with(|| b.file_name.cmp(&a.file_name))
         });
         self.cached_summaries = list;
+        self.index_entries = next_entries;
+        self.index_dirty |= index_changed;
+        if index_changed {
+            self.flush_index_best_effort();
+        }
+    }
+
+    pub fn flush_index_best_effort(&mut self) {
+        if !self.index_dirty {
+            return;
+        }
+
+        let mut contents = String::new();
+        let _ = writeln!(contents, "{}", INDEX_HEADER);
+        let mut file_names: Vec<&String> = self.index_entries.keys().collect();
+        file_names.sort_unstable();
+        for file_name in file_names {
+            if file_name.chars().any(|ch| matches!(ch, '\t' | '\r' | '\n')) {
+                continue;
+            }
+            let entry = &self.index_entries[file_name];
+            let title_preview: String = entry
+                .title_preview
+                .chars()
+                .filter(|ch| !matches!(ch, '\r' | '\n'))
+                .collect();
+            let _ = writeln!(
+                contents,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                file_name,
+                entry.file_size,
+                entry.mtime_secs,
+                entry.mtime_nanos,
+                entry.char_count,
+                entry.genko_cells,
+                title_preview
+            );
+        }
+
+        let path = self.drafts_dir.join(INDEX_FILE_NAME);
+        match write_atomic_with(&path, |file| file.write_all(contents.as_bytes())) {
+            Ok(()) => self.index_dirty = false,
+            Err(err) => eprintln!(
+                "[draft] Failed to update index sidecar {}: {}",
+                path.display(),
+                err
+            ),
+        }
     }
 
     pub fn load_or_create_initial(
@@ -238,7 +431,7 @@ impl DraftRepository {
         if !path.is_file() {
             return None;
         }
-        let content = normalize_line_endings(&fs::read_to_string(&path).ok()?);
+        let content = normalize_line_endings_owned(fs::read_to_string(&path).ok()?);
         let mtime = file_mtime_secs(&path);
         let metrics = crate::writer::cjk_rules::measure_text(&content);
         Some(DraftRecord {
@@ -284,7 +477,17 @@ impl DraftRepository {
     /// 4. `rename` で正式ファイルを置き換える
     /// 5. 親ディレクトリを同期し、すべて成功してからキャッシュを更新して `Ok` を返す
     pub fn save_draft(&mut self, id: &str, content: &str) -> io::Result<DraftSummary> {
-        self.write_and_replace_target(id, content, true)
+        let metrics = crate::writer::cjk_rules::measure_text(content);
+        self.save_draft_with_metrics(id, content, metrics)
+    }
+
+    pub fn save_draft_with_metrics(
+        &mut self,
+        id: &str,
+        content: &str,
+        metrics: TextMetrics,
+    ) -> io::Result<DraftSummary> {
+        self.write_and_replace_target(id, content, true, metrics)
     }
 
     pub fn reset_backup_cycle(&mut self) {
@@ -414,7 +617,7 @@ impl DraftRepository {
     /// ユーザーの承認後に復旧を適用し、キャッシュを更新する
     pub fn apply_recovery(&mut self, candidate: &RecoveryCandidate) -> io::Result<DraftRecord> {
         fs::create_dir_all(&self.drafts_dir)?;
-        let content = normalize_line_endings(&fs::read_to_string(&candidate.recovery_path)?);
+        let content = normalize_line_endings_owned(fs::read_to_string(&candidate.recovery_path)?);
         let target = self.drafts_dir.join(&candidate.draft_id);
 
         match candidate.kind {
@@ -436,13 +639,16 @@ impl DraftRepository {
                 self.deferred_temp_ids.remove(&candidate.draft_id);
                 sync_dir(&self.drafts_dir)?;
 
-                let summary = self.update_cached_summary(&candidate.draft_id, &content, &target);
+                let metrics = crate::writer::cjk_rules::measure_text(&content);
+                let summary =
+                    self.update_cached_summary(&candidate.draft_id, &content, &target, metrics);
                 Ok(DraftRecord { summary, content })
             }
             RecoveryKind::BackupForMissingMain => {
                 // 唯一の有効バックアップである .bak を壊れた正式ファイルで上書きしない
+                let metrics = crate::writer::cjk_rules::measure_text(&content);
                 let summary =
-                    self.write_and_replace_target(&candidate.draft_id, &content, false)?;
+                    self.write_and_replace_target(&candidate.draft_id, &content, false, metrics)?;
                 Ok(DraftRecord { summary, content })
             }
         }
@@ -462,13 +668,14 @@ impl DraftRepository {
         id: &str,
         content: &str,
         create_backup: bool,
+        metrics: TextMetrics,
     ) -> io::Result<DraftSummary> {
         fs::create_dir_all(&self.drafts_dir)?;
         let target = self.drafts_dir.join(id);
 
         if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
             sync_dir(&self.drafts_dir)?;
-            return Ok(self.update_cached_summary(id, content, &target));
+            return Ok(self.update_cached_summary(id, content, &target, metrics));
         }
 
         // 1. .tmp へ書き込み、2. sync_all() で内容をストレージへ同期
@@ -521,25 +728,41 @@ impl DraftRepository {
         sync_dir(&self.drafts_dir)?;
 
         // 5. 成功した場合のみキャッシュを更新
-        let summary = self.update_cached_summary(id, content, &target);
+        let summary = self.update_cached_summary(id, content, &target, metrics);
         Ok(summary)
     }
 
-    fn update_cached_summary(&mut self, id: &str, content: &str, target: &Path) -> DraftSummary {
-        let mtime = file_mtime_secs(target);
-        let metrics = crate::writer::cjk_rules::measure_text(content);
-        let summary = DraftSummary {
-            id: id.to_string(),
-            file_name: id.to_string(),
-            title_preview: extract_title_preview(id, content),
+    fn update_cached_summary(
+        &mut self,
+        id: &str,
+        content: &str,
+        target: &Path,
+        metrics: TextMetrics,
+    ) -> DraftSummary {
+        let (file_size, mtime_secs, mtime_nanos) = fs::metadata(target)
+            .map(|metadata| file_index_metadata(&metadata))
+            .unwrap_or((0, 0, 0));
+        let index_entry = IndexEntry {
+            file_size,
+            mtime_secs,
+            mtime_nanos,
             char_count: metrics.visible_grapheme_count,
             genko_cells: metrics.genko_cells,
-            last_modified_secs: mtime,
+            title_preview: extract_title_preview(id, content),
         };
+        let summary = index_entry.summary(id);
 
         self.cached_summaries.retain(|s| s.id != id);
         self.cached_summaries.insert(0, summary.clone());
+        self.index_entries.insert(id.to_string(), index_entry);
+        self.index_dirty = true;
         summary
+    }
+}
+
+impl Drop for DraftRepository {
+    fn drop(&mut self) {
+        self.flush_index_best_effort();
     }
 }
 
@@ -547,6 +770,140 @@ impl DraftRepository {
 mod tests {
     use super::*;
     use momoji_test_support::TestSandbox;
+
+    #[test]
+    fn line_ending_normalization_borrows_or_reuses_input_when_possible() {
+        let borrowed_input = String::from("甲\n乙");
+        let borrowed = normalize_line_endings(&borrowed_input);
+        assert!(matches!(borrowed, Cow::Borrowed(_)));
+        assert_eq!(borrowed.as_ptr(), borrowed_input.as_ptr());
+
+        let owned_input = String::from("甲\n乙");
+        let owned_ptr = owned_input.as_ptr();
+        let owned = normalize_line_endings_owned(owned_input);
+        assert_eq!(owned, "甲\n乙");
+        assert_eq!(owned.as_ptr(), owned_ptr);
+
+        assert_eq!(normalize_line_endings("甲\r\n乙\r丙"), "甲\n乙\n丙");
+        assert_eq!(
+            normalize_line_endings_owned(String::from("甲\r\n乙\r丙")),
+            "甲\n乙\n丙"
+        );
+    }
+
+    #[test]
+    fn index_sidecar_hits_cache_without_rereading_and_invalidates_on_change() {
+        let sandbox = TestSandbox::new("drafts_index_cache");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
+        repo.save_draft("note.txt", "原本標題\n本文").unwrap();
+        repo.flush_index_best_effort();
+
+        let index_path = dir.join(INDEX_FILE_NAME);
+        assert!(index_path.is_file());
+        fs::write(dir.join(".index.tsv.tmp"), "ignored").unwrap();
+        assert_eq!(repo.summaries().len(), 1);
+        assert!(repo.scan_recovery_candidates().is_empty());
+
+        let raw = fs::read_to_string(&index_path).unwrap();
+        let cached_line = raw.lines().nth(1).unwrap();
+        let fields: Vec<&str> = cached_line.splitn(7, '\t').collect();
+        assert_eq!(fields.len(), 7);
+        let sentinel = format!(
+            "{}\t{}\t{}\t{}\t424242\t{}\t快取哨兵標題",
+            fields[0], fields[1], fields[2], fields[3], fields[5]
+        );
+        fs::write(&index_path, format!("{}\n{}\n", INDEX_HEADER, sentinel)).unwrap();
+
+        let mut reopened = DraftRepository::open(dir);
+        assert_eq!(reopened.summaries().len(), 1);
+        assert_eq!(reopened.summaries()[0].title_preview, "快取哨兵標題");
+        assert_eq!(reopened.summaries()[0].char_count, 424242);
+        assert!(reopened.scan_recovery_candidates().is_empty());
+
+        let updated_content = "更新後真實標題\n新的本文內容";
+        fs::write(dir.join("note.txt"), updated_content).unwrap();
+        reopened.refresh_index();
+        let expected = crate::writer::cjk_rules::measure_text(updated_content);
+        assert_eq!(reopened.summaries()[0].title_preview, "更新後真實標題");
+        assert_eq!(
+            reopened.summaries()[0].char_count,
+            expected.visible_grapheme_count
+        );
+        assert_eq!(reopened.summaries()[0].genko_cells, expected.genko_cells);
+        assert!(load_index_entries(&index_path).unwrap()["note.txt"]
+            .title_preview
+            .contains("更新後"));
+    }
+
+    #[test]
+    fn corrupt_index_sidecar_falls_back_gracefully_and_rebuilds() {
+        let sandbox = TestSandbox::new("drafts_index_corrupt");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
+        repo.save_draft("note.txt", "正確標題\n正確本文").unwrap();
+        repo.flush_index_best_effort();
+
+        fs::write(
+            dir.join(INDEX_FILE_NAME),
+            "# wrong-version\nnote.txt\tbroken\n",
+        )
+        .unwrap();
+        let reopened = DraftRepository::open(dir);
+        let expected = crate::writer::cjk_rules::measure_text("正確標題\n正確本文");
+        assert_eq!(reopened.summaries()[0].title_preview, "正確標題");
+        assert_eq!(
+            reopened.summaries()[0].char_count,
+            expected.visible_grapheme_count
+        );
+        let rebuilt = fs::read_to_string(dir.join(INDEX_FILE_NAME)).unwrap();
+        assert!(rebuilt.starts_with(&format!("{}\n", INDEX_HEADER)));
+        assert!(load_index_entries(&dir.join(INDEX_FILE_NAME))
+            .unwrap()
+            .contains_key("note.txt"));
+    }
+
+    #[test]
+    fn refresh_index_prefers_unflushed_memory_entries_over_stale_sidecar() {
+        let sandbox = TestSandbox::new("drafts_index_unflushed_refresh");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
+        repo.save_draft("note.txt", "原本標題\n本文").unwrap();
+        repo.flush_index_best_effort();
+
+        // Simulate saving an equal-byte-length title update without flushing `.index.tsv`,
+        // while the on-disk `.index.tsv` still has the same (size, mtime) with a stale sentinel
+        // (matching FAT32's 2-second mtime resolution).
+        let updated_content = "更新標題\n本文";
+        repo.save_draft("note.txt", updated_content).unwrap();
+        let (file_size, mtime_secs, mtime_nanos) =
+            file_index_metadata(&fs::metadata(dir.join("note.txt")).unwrap());
+        let index_path = dir.join(INDEX_FILE_NAME);
+        let sentinel = format!(
+            "note.txt\t{}\t{}\t{}\t424242\t999\t哨兵標題",
+            file_size, mtime_secs, mtime_nanos
+        );
+        fs::write(&index_path, format!("{}\n{}\n", INDEX_HEADER, sentinel)).unwrap();
+
+        repo.refresh_index();
+
+        let expected = crate::writer::cjk_rules::measure_text(updated_content);
+        assert_eq!(repo.summaries().len(), 1);
+        assert_eq!(repo.summaries()[0].title_preview, "更新標題");
+        assert_eq!(
+            repo.summaries()[0].char_count,
+            expected.visible_grapheme_count
+        );
+        assert_eq!(repo.summaries()[0].genko_cells, expected.genko_cells);
+        assert!(repo.index_dirty);
+
+        repo.flush_index_best_effort();
+        assert!(!repo.index_dirty);
+        assert_eq!(
+            load_index_entries(&index_path).unwrap()["note.txt"].title_preview,
+            "更新標題"
+        );
+    }
 
     #[test]
     fn save_draft_persists_and_creates_one_backup_per_session() {

@@ -1,14 +1,17 @@
 use crate::config::{clamp_font_weight, font_weight_variable_axis, WriterFontFamily};
 use crate::render::canvas::{GrayCanvas, RectF};
+use crate::sys_util::ByteBacking;
 use std::collections::HashMap;
-use std::fs;
+use std::hash::Hash;
 use std::path::Path;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
 use swash::{tag_from_bytes, FontRef, TableProvider};
 use unicode_segmentation::UnicodeSegmentation;
 
-const MAX_GLYPH_CACHE_ENTRIES: usize = 4096;
+const MAX_ADVANCE_CACHE_ENTRIES: usize = 16_384;
+const MAX_BITMAP_CACHE_ENTRIES: usize = 4096;
+const MAX_BITMAP_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResolvedGlyph {
@@ -23,6 +26,165 @@ struct GlyphCacheKey {
     weight: i8,
     glyph: ResolvedGlyph,
     rotate90: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct AdvanceCacheKey {
+    family: WriterFontFamily,
+    size_px: u16,
+    glyph: ResolvedGlyph,
+}
+
+struct LruEntry<K, V> {
+    key: K,
+    value: V,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// An O(1) LRU whose indices remain stable until their entries are removed.
+/// The head is the most recently used entry and the tail is the eviction candidate.
+struct LruCache<K, V> {
+    entries: Vec<Option<LruEntry<K, V>>>,
+    indices: HashMap<K, usize>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+}
+
+impl<K: Copy + Eq + Hash, V> LruCache<K, V> {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity.min(1024)),
+            indices: HashMap::with_capacity(capacity.min(1024)),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.indices.contains_key(key)
+    }
+
+    fn get(&mut self, key: &K) -> Option<&V> {
+        let index = self.indices.get(key).copied()?;
+        self.touch(index);
+        self.entries[index].as_ref().map(|entry| &entry.value)
+    }
+
+    fn insert(&mut self, key: K, value: V) -> Option<V> {
+        if let Some(index) = self.indices.get(&key).copied() {
+            let old_value = {
+                let entry = self.entries[index]
+                    .as_mut()
+                    .expect("LRU index must reference a live entry");
+                std::mem::replace(&mut entry.value, value)
+            };
+            self.touch(index);
+            return Some(old_value);
+        }
+
+        let index = if let Some(index) = self.free.pop() {
+            index
+        } else {
+            let index = self.entries.len();
+            self.entries.push(None);
+            index
+        };
+        self.entries[index] = Some(LruEntry {
+            key,
+            value,
+            prev: None,
+            next: None,
+        });
+        let previous = self.indices.insert(key, index);
+        debug_assert!(previous.is_none());
+        self.link_front(index);
+        None
+    }
+
+    fn remove(&mut self, key: &K) -> Option<(K, V)> {
+        let index = self.indices.remove(key)?;
+        self.unlink(index);
+        let entry = self.entries[index]
+            .take()
+            .expect("LRU index must reference a live entry");
+        self.free.push(index);
+        Some((entry.key, entry.value))
+    }
+
+    fn remove_lru(&mut self) -> Option<(K, V)> {
+        let key = self.entries[self.tail?]
+            .as_ref()
+            .expect("LRU tail must reference a live entry")
+            .key;
+        self.remove(&key)
+    }
+
+    fn touch(&mut self, index: usize) {
+        if self.head == Some(index) {
+            return;
+        }
+        self.unlink(index);
+        self.link_front(index);
+    }
+
+    fn unlink(&mut self, index: usize) {
+        let (prev, next) = {
+            let entry = self.entries[index]
+                .as_mut()
+                .expect("LRU index must reference a live entry");
+            let links = (entry.prev, entry.next);
+            entry.prev = None;
+            entry.next = None;
+            links
+        };
+        if let Some(prev) = prev {
+            self.entries[prev]
+                .as_mut()
+                .expect("LRU link must reference a live entry")
+                .next = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(next) = next {
+            self.entries[next]
+                .as_mut()
+                .expect("LRU link must reference a live entry")
+                .prev = prev;
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    fn link_front(&mut self, index: usize) {
+        let old_head = self.head;
+        {
+            let entry = self.entries[index]
+                .as_mut()
+                .expect("LRU index must reference a live entry");
+            entry.prev = None;
+            entry.next = old_head;
+        }
+        if let Some(old_head) = old_head {
+            self.entries[old_head]
+                .as_mut()
+                .expect("LRU link must reference a live entry")
+                .prev = Some(index);
+        } else {
+            self.tail = Some(index);
+        }
+        self.head = Some(index);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -286,14 +448,37 @@ fn map_glyph_id(font_ref: &FontRef<'_>, glyph: ResolvedGlyph) -> u16 {
     font_ref.charmap().map(glyph.ch)
 }
 
+fn scaled_glyph_advance(font_ref: &FontRef<'_>, glyph: ResolvedGlyph, fsize: f32) -> f32 {
+    scaled_glyph_id_advance(font_ref, map_glyph_id(font_ref, glyph), glyph.ch, fsize)
+}
+
+fn scaled_glyph_id_advance(font_ref: &FontRef<'_>, glyph_id: u16, ch: char, fsize: f32) -> f32 {
+    let metrics = font_ref.metrics(&[]);
+    let scale_factor = if metrics.units_per_em > 0 {
+        fsize / metrics.units_per_em as f32
+    } else {
+        fsize / 1000.0
+    };
+    let advance = font_ref.glyph_metrics(&[]).advance_width(glyph_id) * scale_factor;
+    if advance > 0.0 {
+        advance
+    } else if ch.is_whitespace() {
+        fsize * 0.5
+    } else {
+        fsize
+    }
+}
+
 /// Pure-Rust Japanese OpenType/TrueType font engine powered by `swash`.
 /// Supports Variable Font `'wght'` axis (`NotoSerifJP-VF`, `NotoSansJP-VF`),
 /// optical dilation for static fonts (`KleeOne-Regular`), 90° rotated vertical glyphs,
 /// and an LRU-bounded raster cache for sub-millisecond E-Ink typing repaints.
 pub struct SwashFontEngine {
-    font_data: HashMap<WriterFontFamily, Vec<u8>>,
+    font_data: HashMap<WriterFontFamily, ByteBacking>,
     scale_ctx: ScaleContext,
-    glyph_cache: HashMap<GlyphCacheKey, CachedGlyph>,
+    advance_cache: LruCache<AdvanceCacheKey, f32>,
+    glyph_cache: LruCache<GlyphCacheKey, CachedGlyph>,
+    glyph_cache_bitmap_bytes: usize,
 }
 
 impl SwashFontEngine {
@@ -301,13 +486,13 @@ impl SwashFontEngine {
         let mut font_data = HashMap::new();
         for family in WriterFontFamily::ALL {
             let path = fonts_dir.join(family.asset_file());
-            if let Ok(bytes) = fs::read(&path) {
+            if let Ok(backing) = ByteBacking::mmap_file(&path) {
                 eprintln!(
                     "[font] Loaded {} ({} KB)",
                     family.asset_file(),
-                    bytes.len() / 1024
+                    backing.as_slice().len() / 1024
                 );
-                font_data.insert(family, bytes);
+                font_data.insert(family, backing);
             } else {
                 eprintln!("[font] Warning: missing font {}", path.display());
             }
@@ -315,7 +500,9 @@ impl SwashFontEngine {
         Self {
             font_data,
             scale_ctx: ScaleContext::new(),
-            glyph_cache: HashMap::with_capacity(1024),
+            advance_cache: LruCache::with_capacity(MAX_ADVANCE_CACHE_ENTRIES),
+            glyph_cache: LruCache::with_capacity(MAX_BITMAP_CACHE_ENTRIES),
+            glyph_cache_bitmap_bytes: 0,
         }
     }
 
@@ -323,13 +510,19 @@ impl SwashFontEngine {
         Self {
             font_data: HashMap::new(),
             scale_ctx: ScaleContext::new(),
-            glyph_cache: HashMap::new(),
+            advance_cache: LruCache::with_capacity(MAX_ADVANCE_CACHE_ENTRIES),
+            glyph_cache: LruCache::with_capacity(MAX_BITMAP_CACHE_ENTRIES),
+            glyph_cache_bitmap_bytes: 0,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn cached_glyphs(&self) -> Vec<ResolvedGlyph> {
-        self.glyph_cache.keys().map(|k| k.glyph).collect()
+        self.glyph_cache
+            .entries
+            .iter()
+            .filter_map(|entry| entry.as_ref().map(|entry| entry.key.glyph))
+            .collect()
     }
 
     pub fn measure_text(
@@ -337,7 +530,7 @@ impl SwashFontEngine {
         text: &str,
         family: WriterFontFamily,
         size_px: f32,
-        weight: i8,
+        _weight: i8,
     ) -> f32 {
         let mut total = 0.0f32;
         let sz = size_px.round().clamp(10.0, 220.0) as u16;
@@ -345,9 +538,7 @@ impl SwashFontEngine {
             let Some(glyph) = resolve_glyph_cluster(cluster) else {
                 continue;
             };
-            if let Some(g) = self.get_glyph(family, sz, weight, glyph, false) {
-                total += g.advance;
-            }
+            total += self.cached_advance(family, sz, glyph);
         }
         total
     }
@@ -371,7 +562,7 @@ impl SwashFontEngine {
             let Some(glyph) = resolve_glyph_cluster(cluster) else {
                 continue;
             };
-            let g = self.get_glyph(family, sz, weight, glyph, false).cloned();
+            let g = self.get_glyph(family, sz, weight, glyph, false);
             if let Some(g) = g {
                 if !g.bitmap.is_empty() {
                     let dst_x = pen_x.round() as i32 + g.left;
@@ -432,7 +623,7 @@ impl SwashFontEngine {
             return;
         };
         let sz = size_px.round().clamp(10.0, 220.0) as u16;
-        let Some(g) = self.get_glyph(family, sz, weight, glyph, rotate90).cloned() else {
+        let Some(g) = self.get_glyph(family, sz, weight, glyph, rotate90) else {
             return;
         };
         if g.bitmap.is_empty() {
@@ -448,6 +639,67 @@ impl SwashFontEngine {
             let dst_y = baseline_y.round() as i32 - g.top;
             canvas.blit_alpha_bitmap(&g.bitmap, g.width, g.height, dst_x, dst_y, fg_gray, None);
         }
+    }
+
+    fn cached_advance(
+        &mut self,
+        family: WriterFontFamily,
+        size_px: u16,
+        glyph: ResolvedGlyph,
+    ) -> f32 {
+        let key = AdvanceCacheKey {
+            family,
+            size_px,
+            glyph,
+        };
+        if let Some(&advance) = self.advance_cache.get(&key) {
+            return advance;
+        }
+
+        let advance = self.compute_advance(family, size_px, glyph);
+        if self.advance_cache.len() >= MAX_ADVANCE_CACHE_ENTRIES {
+            self.advance_cache.remove_lru();
+        }
+        self.advance_cache.insert(key, advance);
+        advance
+    }
+
+    fn compute_advance(&self, family: WriterFontFamily, size_px: u16, glyph: ResolvedGlyph) -> f32 {
+        let resolved_family = if self.font_data.contains_key(&family) {
+            family
+        } else if let Some(&fallback) = self.font_data.keys().next() {
+            fallback
+        } else {
+            return fallback_placeholder_advance(glyph.ch, size_px as f32);
+        };
+        let bytes = self.font_data[&resolved_family].as_slice();
+        let Some(font_ref) = FontRef::from_index(bytes, 0) else {
+            return fallback_placeholder_advance(glyph.ch, size_px as f32);
+        };
+        scaled_glyph_advance(&font_ref, glyph, size_px as f32)
+    }
+
+    fn cache_bitmap_glyph(&mut self, key: GlyphCacheKey, glyph: CachedGlyph) {
+        if let Some((_, old)) = self.glyph_cache.remove(&key) {
+            self.glyph_cache_bitmap_bytes -= old.bitmap.len();
+        }
+
+        let bitmap_len = glyph.bitmap.len();
+        while !self.glyph_cache.is_empty()
+            && (self.glyph_cache.len() >= MAX_BITMAP_CACHE_ENTRIES
+                || self.glyph_cache_bitmap_bytes.saturating_add(bitmap_len)
+                    > MAX_BITMAP_CACHE_BYTES)
+        {
+            let (_, evicted) = self
+                .glyph_cache
+                .remove_lru()
+                .expect("non-empty glyph cache must have an LRU entry");
+            self.glyph_cache_bitmap_bytes -= evicted.bitmap.len();
+        }
+
+        self.glyph_cache_bitmap_bytes += bitmap_len;
+        let old = self.glyph_cache.insert(key, glyph);
+        debug_assert!(old.is_none());
     }
 
     fn get_glyph(
@@ -469,11 +721,8 @@ impl SwashFontEngine {
         if self.glyph_cache.contains_key(&key) {
             return self.glyph_cache.get(&key);
         }
-        if self.glyph_cache.len() >= MAX_GLYPH_CACHE_ENTRIES {
-            self.glyph_cache.clear();
-        }
         let rasterized = self.rasterize_glyph(family, size_px, clamped_w, glyph, rotate90);
-        self.glyph_cache.insert(key, rasterized);
+        self.cache_bitmap_glyph(key, rasterized);
         self.glyph_cache.get(&key)
     }
 
@@ -493,7 +742,7 @@ impl SwashFontEngine {
             return fallback_placeholder_glyph(glyph.ch, size_px as f32);
         };
 
-        let bytes = &self.font_data[&resolved_family];
+        let bytes = self.font_data[&resolved_family].as_slice();
         let Some(font_ref) = FontRef::from_index(bytes, 0) else {
             return fallback_placeholder_glyph(glyph.ch, size_px as f32);
         };
@@ -508,13 +757,7 @@ impl SwashFontEngine {
         }
         let mut scaler = builder.build();
 
-        let metrics = font_ref.metrics(&[]);
-        let scale_factor = if metrics.units_per_em > 0 {
-            fsize / metrics.units_per_em as f32
-        } else {
-            fsize / 1000.0
-        };
-        let advance = font_ref.glyph_metrics(&[]).advance_width(glyph_id) * scale_factor;
+        let advance = scaled_glyph_id_advance(&font_ref, glyph_id, glyph.ch, fsize);
 
         let embolden = if !resolved_family.is_variable_weight() && weight > -2 {
             // Smooth optical stroke thickening for static fonts (Klee One)
@@ -542,7 +785,7 @@ impl SwashFontEngine {
                 height: 0,
                 left: 0,
                 top: 0,
-                advance: if advance > 0.0 { advance } else { fsize * 0.5 },
+                advance,
                 bitmap: Vec::new(),
             };
         };
@@ -567,7 +810,7 @@ impl SwashFontEngine {
                 height: rh,
                 left: 0,
                 top: 0,
-                advance: if advance > 0.0 { advance } else { fsize },
+                advance,
                 bitmap: rotated,
             }
         } else {
@@ -576,26 +819,35 @@ impl SwashFontEngine {
                 height: bh,
                 left: image.placement.left,
                 top: image.placement.top,
-                advance: if advance > 0.0 { advance } else { fsize },
+                advance,
                 bitmap: image.data,
             }
         }
     }
 }
 
-fn fallback_placeholder_glyph(ch: char, size_px: f32) -> CachedGlyph {
+fn fallback_placeholder_advance(ch: char, size_px: f32) -> f32 {
     if ch.is_whitespace() {
-        let adv = if ch == '\u{3000}' {
+        return if ch == '\u{3000}' {
             size_px
         } else {
             size_px * 0.35
         };
+    }
+    let w = (size_px * if ch.is_ascii() { 0.55 } else { 0.85 })
+        .round()
+        .max(4.0) as usize;
+    (w as f32) + 2.0
+}
+
+fn fallback_placeholder_glyph(ch: char, size_px: f32) -> CachedGlyph {
+    if ch.is_whitespace() {
         return CachedGlyph {
             width: 0,
             height: 0,
             left: 0,
             top: 0,
-            advance: adv,
+            advance: fallback_placeholder_advance(ch, size_px),
             bitmap: Vec::new(),
         };
     }
@@ -616,7 +868,7 @@ fn fallback_placeholder_glyph(ch: char, size_px: f32) -> CachedGlyph {
         height: h,
         left: 1,
         top: (h as i32) - 1,
-        advance: (w as f32) + 2.0,
+        advance: fallback_placeholder_advance(ch, size_px),
         bitmap: bmp,
     }
 }
@@ -624,6 +876,30 @@ fn fallback_placeholder_glyph(ch: char, size_px: f32) -> CachedGlyph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_glyph_key(ch: char) -> GlyphCacheKey {
+        GlyphCacheKey {
+            family: WriterFontFamily::Mincho,
+            size_px: 32,
+            weight: 0,
+            glyph: ResolvedGlyph {
+                ch,
+                variation_selector: None,
+            },
+            rotate90: false,
+        }
+    }
+
+    fn test_cached_glyph(bitmap_len: usize) -> CachedGlyph {
+        CachedGlyph {
+            width: 0,
+            height: 0,
+            left: 0,
+            top: 0,
+            advance: 0.0,
+            bitmap: vec![0; bitmap_len],
+        }
+    }
 
     fn push_u16(buf: &mut Vec<u8>, v: u16) {
         buf.extend_from_slice(&v.to_be_bytes());
@@ -824,6 +1100,154 @@ mod tests {
                 lookup_cmap_format14(&cmap[..truncate], 0x908A, 0xE0100),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn measure_text_populates_advance_cache_without_rasterizing_bitmaps() {
+        let mut fonts = SwashFontEngine::empty();
+        let text = "Aあ \u{3000}";
+        let expected = text.graphemes(true).fold(0.0f32, |total, cluster| {
+            total
+                + fallback_placeholder_glyph(resolve_glyph_cluster(cluster).unwrap().ch, 32.0)
+                    .advance
+        });
+
+        let measured = fonts.measure_text(text, WriterFontFamily::Mincho, 32.0, 0);
+        assert_eq!(measured.to_bits(), expected.to_bits());
+        assert_eq!(fonts.advance_cache.len(), 4);
+        assert_eq!(fonts.glyph_cache.len(), 0);
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, 0);
+
+        let measured_again = fonts.measure_text(text, WriterFontFamily::Mincho, 32.0, 3);
+        assert_eq!(measured_again.to_bits(), expected.to_bits());
+        assert_eq!(fonts.advance_cache.len(), 4);
+        assert_eq!(fonts.glyph_cache.len(), 0);
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, 0);
+
+        let mut canvas = GrayCanvas::new(128, 64);
+        let drawn = fonts.draw_text(
+            &mut canvas,
+            text,
+            0.0,
+            40.0,
+            WriterFontFamily::Mincho,
+            32.0,
+            0,
+            0,
+            None,
+        );
+        assert_eq!(drawn.to_bits(), measured.to_bits());
+        assert!(!fonts.glyph_cache.is_empty());
+    }
+
+    #[test]
+    fn advance_cache_evicts_only_the_lru_entry_at_capacity() {
+        let mut fonts = SwashFontEngine::empty();
+        for index in 0..MAX_ADVANCE_CACHE_ENTRIES {
+            let glyph = ResolvedGlyph {
+                ch: char::from_u32(index as u32).unwrap(),
+                variation_selector: None,
+            };
+            fonts.cached_advance(WriterFontFamily::Mincho, 32, glyph);
+        }
+        let retained = ResolvedGlyph {
+            ch: '\0',
+            variation_selector: None,
+        };
+        let evicted = ResolvedGlyph {
+            ch: '\u{1}',
+            variation_selector: None,
+        };
+        fonts.cached_advance(WriterFontFamily::Mincho, 32, retained);
+        let newest = ResolvedGlyph {
+            ch: char::from_u32(MAX_ADVANCE_CACHE_ENTRIES as u32).unwrap(),
+            variation_selector: None,
+        };
+        fonts.cached_advance(WriterFontFamily::Mincho, 32, newest);
+
+        let retained_key = AdvanceCacheKey {
+            family: WriterFontFamily::Mincho,
+            size_px: 32,
+            glyph: retained,
+        };
+        let evicted_key = AdvanceCacheKey {
+            glyph: evicted,
+            ..retained_key
+        };
+        let newest_key = AdvanceCacheKey {
+            glyph: newest,
+            ..retained_key
+        };
+        assert_eq!(fonts.advance_cache.len(), MAX_ADVANCE_CACHE_ENTRIES);
+        assert!(fonts.advance_cache.contains_key(&retained_key));
+        assert!(!fonts.advance_cache.contains_key(&evicted_key));
+        assert!(fonts.advance_cache.contains_key(&newest_key));
+        assert_eq!(fonts.glyph_cache.len(), 0);
+    }
+
+    #[test]
+    fn bitmap_cache_lru_evicts_oldest_entries_instead_of_clearing_all() {
+        let mut fonts = SwashFontEngine::empty();
+        let a = test_glyph_key('a');
+        let b = test_glyph_key('b');
+        let c = test_glyph_key('c');
+        let half_budget = MAX_BITMAP_CACHE_BYTES / 2;
+
+        fonts.cache_bitmap_glyph(a, test_cached_glyph(half_budget));
+        fonts.cache_bitmap_glyph(b, test_cached_glyph(half_budget));
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, MAX_BITMAP_CACHE_BYTES);
+
+        assert!(fonts.glyph_cache.get(&a).is_some());
+        fonts.cache_bitmap_glyph(c, test_cached_glyph(half_budget));
+
+        assert_eq!(fonts.glyph_cache.len(), 2);
+        assert!(fonts.glyph_cache.contains_key(&a));
+        assert!(!fonts.glyph_cache.contains_key(&b));
+        assert!(fonts.glyph_cache.contains_key(&c));
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, MAX_BITMAP_CACHE_BYTES);
+
+        let oversized = test_glyph_key('大');
+        let oversized_len = MAX_BITMAP_CACHE_BYTES + 1;
+        fonts.cache_bitmap_glyph(oversized, test_cached_glyph(oversized_len));
+        assert_eq!(fonts.glyph_cache.len(), 1);
+        assert!(fonts.glyph_cache.contains_key(&oversized));
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, oversized_len);
+
+        let small = test_glyph_key('小');
+        fonts.cache_bitmap_glyph(small, test_cached_glyph(1));
+        assert_eq!(fonts.glyph_cache.len(), 1);
+        assert!(!fonts.glyph_cache.contains_key(&oversized));
+        assert!(fonts.glyph_cache.contains_key(&small));
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, 1);
+    }
+
+    #[test]
+    fn bitmap_cache_enforces_entry_limit_without_clearing() {
+        let mut fonts = SwashFontEngine::empty();
+        for index in 0..=MAX_BITMAP_CACHE_ENTRIES {
+            let ch = char::from_u32(index as u32).unwrap();
+            fonts.cache_bitmap_glyph(test_glyph_key(ch), test_cached_glyph(0));
+        }
+
+        assert_eq!(fonts.glyph_cache.len(), MAX_BITMAP_CACHE_ENTRIES);
+        assert_eq!(fonts.glyph_cache_bitmap_bytes, 0);
+        assert!(!fonts.glyph_cache.contains_key(&test_glyph_key('\0')));
+        assert!(fonts.glyph_cache.contains_key(&test_glyph_key('\u{1}')));
+        assert!(fonts.glyph_cache.contains_key(&test_glyph_key(
+            char::from_u32(MAX_BITMAP_CACHE_ENTRIES as u32).unwrap()
+        )));
+    }
+
+    #[test]
+    fn fallback_advance_is_bitwise_identical_to_placeholder_glyph() {
+        for size_px in [10.0, 32.0, 220.0] {
+            for ch in ['A', 'あ', ' ', '\u{3000}'] {
+                assert_eq!(
+                    fallback_placeholder_advance(ch, size_px).to_bits(),
+                    fallback_placeholder_glyph(ch, size_px).advance.to_bits()
+                );
+            }
         }
     }
 

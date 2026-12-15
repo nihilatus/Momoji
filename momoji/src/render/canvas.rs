@@ -257,6 +257,7 @@ impl GrayCanvas {
         out_native: &mut [u8],
     ) {
         debug_assert_eq!(out_native.len(), native_w * native_h);
+        const TILE: usize = 32;
         match orientation {
             ScreenOrientation::Portrait0 => {
                 if self.width == native_w && self.height == native_h {
@@ -264,16 +265,28 @@ impl GrayCanvas {
                 }
             }
             ScreenOrientation::Landscape90 => {
+                if self.width != native_h || self.height != native_w {
+                    return;
+                }
                 // nx = native_w - 1 - ly, ny = lx
-                for ly in 0..self.height {
-                    let nx = native_w - 1 - ly;
-                    let src_row = ly * self.width;
-                    for lx in 0..self.width {
-                        out_native[lx * native_w + nx] = self.pixels[src_row + lx];
+                for ly_start in (0..self.height).step_by(TILE) {
+                    let ly_end = (ly_start + TILE).min(self.height);
+                    for lx_start in (0..self.width).step_by(TILE) {
+                        let lx_end = (lx_start + TILE).min(self.width);
+                        for ly in ly_start..ly_end {
+                            let nx = native_w - 1 - ly;
+                            let src_row = ly * self.width;
+                            for lx in lx_start..lx_end {
+                                out_native[lx * native_w + nx] = self.pixels[src_row + lx];
+                            }
+                        }
                     }
                 }
             }
             ScreenOrientation::Portrait180 => {
+                if self.width != native_w || self.height != native_h {
+                    return;
+                }
                 // nx = native_w - 1 - lx, ny = native_h - 1 - ly
                 for ly in 0..self.height {
                     let ny = native_h - 1 - ly;
@@ -285,13 +298,22 @@ impl GrayCanvas {
                 }
             }
             ScreenOrientation::Landscape270 => {
+                if self.width != native_h || self.height != native_w {
+                    return;
+                }
                 // nx = ly, ny = native_h - 1 - lx
-                for ly in 0..self.height {
-                    let nx = ly;
-                    let src_row = ly * self.width;
-                    for lx in 0..self.width {
-                        let ny = native_h - 1 - lx;
-                        out_native[ny * native_w + nx] = self.pixels[src_row + lx];
+                for ly_start in (0..self.height).step_by(TILE) {
+                    let ly_end = (ly_start + TILE).min(self.height);
+                    for lx_start in (0..self.width).step_by(TILE) {
+                        let lx_end = (lx_start + TILE).min(self.width);
+                        for ly in ly_start..ly_end {
+                            let nx = ly;
+                            let src_row = ly * self.width;
+                            for lx in lx_start..lx_end {
+                                let ny = native_h - 1 - lx;
+                                out_native[ny * native_w + nx] = self.pixels[src_row + lx];
+                            }
+                        }
                     }
                 }
             }
@@ -349,5 +371,111 @@ pub fn logical_to_native_touch(
             native_h.saturating_sub(1).saturating_sub(cly),
         ),
         ScreenOrientation::Landscape270 => (cly, native_h.saturating_sub(1).saturating_sub(clx)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GrayCanvas;
+    use crate::config::ScreenOrientation;
+
+    fn reference_project(
+        canvas: &GrayCanvas,
+        orientation: ScreenOrientation,
+        native_w: usize,
+        native_h: usize,
+        out_native: &mut [u8],
+    ) {
+        match orientation {
+            ScreenOrientation::Portrait0 => {
+                if canvas.width == native_w && canvas.height == native_h {
+                    out_native.copy_from_slice(&canvas.pixels);
+                }
+            }
+            ScreenOrientation::Landscape90 => {
+                if canvas.width != native_h || canvas.height != native_w {
+                    return;
+                }
+                for ly in 0..canvas.height {
+                    let nx = native_w - 1 - ly;
+                    let src_row = ly * canvas.width;
+                    for lx in 0..canvas.width {
+                        out_native[lx * native_w + nx] = canvas.pixels[src_row + lx];
+                    }
+                }
+            }
+            ScreenOrientation::Portrait180 => {
+                if canvas.width != native_w || canvas.height != native_h {
+                    return;
+                }
+                for ly in 0..canvas.height {
+                    let ny = native_h - 1 - ly;
+                    let src_row = ly * canvas.width;
+                    let dst_row = ny * native_w;
+                    for lx in 0..canvas.width {
+                        out_native[dst_row + (native_w - 1 - lx)] = canvas.pixels[src_row + lx];
+                    }
+                }
+            }
+            ScreenOrientation::Landscape270 => {
+                if canvas.width != native_h || canvas.height != native_w {
+                    return;
+                }
+                for ly in 0..canvas.height {
+                    let nx = ly;
+                    let src_row = ly * canvas.width;
+                    for lx in 0..canvas.width {
+                        let ny = native_h - 1 - lx;
+                        out_native[ny * native_w + nx] = canvas.pixels[src_row + lx];
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn project_to_native_matches_reference_for_all_orientations_and_tile_edges() {
+        for (width, height) in [(1, 1), (31, 33), (32, 32), (37, 73), (100, 140)] {
+            let canvas = GrayCanvas {
+                width,
+                height,
+                pixels: (0..width * height)
+                    .map(|index| ((index * 37 + 11) % 256) as u8)
+                    .collect(),
+            };
+            for orientation in ScreenOrientation::ALL {
+                let (native_w, native_h) = match orientation {
+                    ScreenOrientation::Portrait0 | ScreenOrientation::Portrait180 => {
+                        (width, height)
+                    }
+                    ScreenOrientation::Landscape90 | ScreenOrientation::Landscape270 => {
+                        (height, width)
+                    }
+                };
+                let mut expected = vec![0xA5; native_w * native_h];
+                let mut actual = expected.clone();
+                reference_project(&canvas, orientation, native_w, native_h, &mut expected);
+                canvas.project_to_native(orientation, native_w, native_h, &mut actual);
+                assert_eq!(
+                    actual, expected,
+                    "{orientation:?} projection differed for logical size {width}x{height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn project_to_native_rejects_mismatched_dimensions_without_writing() {
+        let canvas = GrayCanvas::new(37, 73);
+        for orientation in ScreenOrientation::ALL {
+            let native_w = 38;
+            let native_h = 73;
+            let mut output = vec![0xA5; native_w * native_h];
+            canvas.project_to_native(orientation, native_w, native_h, &mut output);
+            assert!(
+                output.iter().all(|&pixel| pixel == 0xA5),
+                "{orientation:?} wrote output despite mismatched dimensions"
+            );
+        }
     }
 }

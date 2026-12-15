@@ -458,7 +458,11 @@ impl WriterApp {
             if content == self.last_saved_content {
                 self.doc_dirty = false;
             } else {
-                match self.drafts.save_draft(&self.current_draft_id, &content) {
+                let metrics = self.doc_buffer.text_metrics();
+                match self
+                    .drafts
+                    .save_draft_with_metrics(&self.current_draft_id, &content, metrics)
+                {
                     Ok(_) => {
                         self.last_saved_content = content;
                         self.doc_dirty = false;

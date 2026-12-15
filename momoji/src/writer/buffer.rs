@@ -272,10 +272,7 @@ impl WriterDocumentBuffer {
     }
 
     pub fn insert(&mut self, s: &str) -> bool {
-        let normalized = s
-            .contains('\r')
-            .then(|| crate::writer::drafts::normalize_line_endings(s));
-        let inserted = normalized.as_deref().unwrap_or(s);
+        let inserted = crate::writer::drafts::normalize_line_endings(s);
         if inserted.is_empty() && !self.has_selection() {
             return false;
         }
@@ -285,7 +282,7 @@ impl WriterDocumentBuffer {
         } else {
             DocumentEditKind::Insert
         };
-        self.replace_range(start, end, inserted, None, None, kind)
+        self.replace_range(start, end, &inserted, None, None, kind)
     }
 
     pub fn delete_selection(&mut self) -> bool {
