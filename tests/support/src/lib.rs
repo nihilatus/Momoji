@@ -1,3 +1,4 @@
+pub mod app_replay;
 pub mod replay;
 
 use std::fs;

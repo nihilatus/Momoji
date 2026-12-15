@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
         assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -467,7 +467,7 @@ mod tests {
         assert!(!app.needs_full_refresh);
         assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
         assert_eq!(app.pending_retry_mode, RefreshMode::None);
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
         assert_eq!(app.pending_retry_mode, RefreshMode::None);
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
         assert_eq!(app.display_retry_attempts, 0);
         assert_eq!(app.tick_timers(), RefreshMode::None);
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
 
         // Part B: persistent failure stops scheduling background retries after 3 attempts,
         // but still recovers when hardware succeeds on a later user event.
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(recovery_calls[0].waveform, Waveform::Gc16);
         assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
         assert_eq!(app.display_retry_attempts, 0);
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -676,7 +676,7 @@ mod tests {
         );
         assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -692,6 +692,6 @@ mod tests {
         app.render_and_flush(&fb, RefreshMode::FastDu);
 
         assert_eq!(fb.wait_calls(), 0);
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 }

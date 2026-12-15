@@ -1,0 +1,53 @@
+{"seq":1,"op":"new_session","label":"keyboard_lifecycle_bt_refresh"}
+{"seq":2,"op":"set_menu_state","menu_open":false}
+{"seq":3,"op":"keyboard_lifecycle","active_name":"KB","lifecycle":"ReaderAttached","expect_mode":"QualityGc16"}
+{"seq":4,"op":"wait_bt_refresh_calls","min_calls":1,"timeout_ms":1000}
+{"seq":5,"op":"assert_app","check":"bt_refresh_calls","expected_int":1}
+{"seq":6,"op":"assert_app","check":"active_keyboard_name","expected_str":"KB"}
+{"seq":7,"op":"assert_app","check":"status_notice","expected_str":"キーボード接続: KB"}
+{"seq":8,"op":"keyboard_lifecycle","lifecycle":"Disconnected","expect_mode":"QualityGc16"}
+{"seq":9,"op":"sleep_ms","ms":30}
+{"seq":10,"op":"assert_app","check":"bt_refresh_calls","expected_int":1}
+{"seq":11,"op":"assert_app","check":"active_keyboard_name_none"}
+{"seq":12,"op":"assert_app","check":"status_notice","expected_str":"キーボード切断"}
+{"seq":13,"op":"set_menu_state","menu_open":true,"active_tab":"Bluetooth"}
+{"seq":14,"op":"keyboard_lifecycle","active_name":"KB","lifecycle":"ReaderAttached","expect_mode":"QualityGc16"}
+{"seq":15,"op":"wait_bt_refresh_calls","min_calls":2,"timeout_ms":1000}
+{"seq":16,"op":"sleep_ms","ms":30}
+{"seq":17,"op":"assert_app","check":"bt_refresh_calls","expected_int":2}
+{"seq":18,"op":"keyboard_lifecycle","active_name":"KB","lifecycle":"InputObserved","expect_mode":"None"}
+{"seq":19,"op":"sleep_ms","ms":30}
+{"seq":20,"op":"assert_app","check":"bt_refresh_calls","expected_int":2}
+{"seq":21,"op":"keyboard_lifecycle","lifecycle":"Disconnected","expect_mode":"QualityGc16"}
+{"seq":22,"op":"wait_bt_refresh_calls","min_calls":3,"timeout_ms":1000}
+{"seq":23,"op":"assert_app","check":"bt_refresh_calls","expected_int":3}
+{"seq":24,"op":"new_session","label":"reader_attached_live_adoption","bt_last_mac":"AA:AA:AA:AA:AA:AA","bt_last_name":"Stale KB","bt_devices":[{"mac":"AA:AA:AA:AA:AA:AA","name":"Stale KB","paired":true,"connected":true,"is_hid_candidate":true,"is_keyboard_hint":true},{"mac":"11:22:33:44:55:66","name":"Live KB","paired":true,"connected":true,"is_hid_candidate":true,"is_keyboard_hint":true}],"uhid_nodes":[{"name":"Stale KB","uniq":"AA:AA:AA:AA:AA:AA","sysfs_path":"/sys/devices/virtual/misc/uhid/input/input3/event3"},{"name":"Live KB","uniq":"11:22:33:44:55:66","sysfs_path":"/sys/devices/virtual/misc/uhid/input/input4/event4"}]}
+{"seq":25,"op":"set_menu_state","menu_open":false}
+{"seq":26,"op":"keyboard_lifecycle","active_name":"Live KB","lifecycle":"ReaderAttached","expect_mode":"QualityGc16"}
+{"seq":27,"op":"tick_until_bt_mac","mac":"11:22:33:44:55:66","timeout_ms":2000}
+{"seq":28,"op":"assert_app","check":"bt_last_mac","expected_str":"11:22:33:44:55:66"}
+{"seq":29,"op":"assert_app","check":"bt_last_name","expected_str":"Live KB"}
+{"seq":30,"op":"assert_app","check":"bt_refresh_calls_min","expected_int":1}
+{"seq":31,"op":"set_bt_mock","bt_devices":[{"mac":"22:33:44:55:66:77","name":"Live KB","paired":true,"connected":true,"is_hid_candidate":true,"is_keyboard_hint":true}],"uhid_nodes":[{"name":"Live KB","uniq":"22:33:44:55:66:77","sysfs_path":"/sys/devices/virtual/misc/uhid/input/input5/event5"}]}
+{"seq":32,"op":"keyboard_lifecycle","active_name":"Live KB","lifecycle":"ReaderAttached","expect_mode":"None"}
+{"seq":33,"op":"tick_until_bt_mac","mac":"22:33:44:55:66:77","timeout_ms":2000}
+{"seq":34,"op":"assert_app","check":"bt_last_mac","expected_str":"22:33:44:55:66:77"}
+{"seq":35,"op":"assert_app","check":"bt_last_name","expected_str":"Live KB"}
+{"seq":36,"op":"new_session","label":"pairing_modal_intercepts_above_menu"}
+{"seq":37,"op":"set_menu_state","menu_open":true,"active_tab":"Bluetooth"}
+{"seq":38,"op":"init_pairing_recorder"}
+{"seq":39,"op":"show_pairing_prompt","fixture":"android_confirm_042815","kind":"ConfirmPasskey"}
+{"seq":40,"op":"tick_timers","expect_mode":"QualityGc16"}
+{"seq":41,"op":"handle_key","key":"A","expect_mode":"None"}
+{"seq":42,"op":"assert_app","check":"menu_open","expected_bool":true}
+{"seq":43,"op":"assert_app","check":"doc_text","expected_str":""}
+{"seq":44,"op":"handle_touch_logical","lx":4,"ly":4,"expect_mode":"None"}
+{"seq":45,"op":"assert_app","check":"menu_open","expected_bool":true}
+{"seq":46,"op":"assert_app","check":"has_active_pairing_prompt","expected_bool":true}
+{"seq":47,"op":"handle_touch_logical","lx":226,"ly":483,"expect_mode":"QualityGc16"}
+{"seq":48,"op":"assert_app","check":"pairing_confirmed","expected_bool":true}
+{"seq":49,"op":"assert_app","check":"pairing_actions","expected_list":["Confirm"]}
+{"seq":50,"op":"handle_touch_logical","lx":574,"ly":483,"expect_mode":"ForceFull"}
+{"seq":51,"op":"assert_app","check":"menu_open","expected_bool":true}
+{"seq":52,"op":"assert_app","check":"has_active_pairing_prompt","expected_bool":false}
+{"seq":53,"op":"assert_app","check":"pairing_actions","expected_list":["Confirm","Cancel"]}

@@ -546,26 +546,13 @@ impl DraftRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_test_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "momoji_drafts_test_{}_{}_{}",
-            tag,
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use momoji_test_support::TestSandbox;
 
     #[test]
     fn save_draft_persists_and_creates_one_backup_per_session() {
-        let dir = temp_test_dir("save");
-        let mut repo = DraftRepository::open(&dir);
+        let sandbox = TestSandbox::new("drafts_save");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
 
         let s1 = repo.save_draft("note.txt", "第一版").unwrap();
         assert_eq!(s1.char_count, 3);
@@ -588,14 +575,13 @@ mod tests {
             "第一版"
         );
         assert!(repo.scan_recovery_candidates().is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn resetting_backup_cycle_refreshes_backup_on_next_change() {
-        let dir = temp_test_dir("backup_cycle");
-        let mut repo = DraftRepository::open(&dir);
+        let sandbox = TestSandbox::new("drafts_backup_cycle");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
         repo.save_draft("note.txt", "第一版").unwrap();
         repo.save_draft("note.txt", "第二版").unwrap();
         repo.reset_backup_cycle();
@@ -605,13 +591,13 @@ mod tests {
             fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
             "第二版"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn backup_refreshes_after_the_interval() {
-        let dir = temp_test_dir("backup_interval");
-        let mut repo = DraftRepository::open(&dir);
+        let sandbox = TestSandbox::new("drafts_backup_interval");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
         repo.save_draft("note.txt", "第一版").unwrap();
         repo.save_draft("note.txt", "第二版").unwrap();
         repo.last_backup_at.insert(
@@ -624,15 +610,15 @@ mod tests {
             fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
             "第二版"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn empty_main_does_not_replace_nonempty_backup() {
-        let dir = temp_test_dir("preserve_backup");
+        let sandbox = TestSandbox::new("drafts_preserve_backup");
+        let dir = sandbox.root();
         fs::write(dir.join("note.txt"), "").unwrap();
         fs::write(dir.join("note.txt.bak"), "有效備份").unwrap();
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
 
         repo.save_draft("note.txt", "新原稿").unwrap();
 
@@ -640,14 +626,14 @@ mod tests {
             fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
             "有效備份"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn loading_and_recovering_normalizes_crlf_and_lone_cr() {
-        let dir = temp_test_dir("line_endings");
+        let sandbox = TestSandbox::new("drafts_line_endings");
+        let dir = sandbox.root();
         fs::write(dir.join("note.txt"), "甲\r\n乙\r丙").unwrap();
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
 
         let loaded = repo.load_draft("note.txt").unwrap();
         assert_eq!(loaded.content, "甲\n乙\n丙");
@@ -663,27 +649,27 @@ mod tests {
             .unwrap();
         let recovered = repo.apply_recovery(&candidate).unwrap();
         assert_eq!(recovered.content, "丁\n戊\n己");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn summary_counts_match_text_metrics() {
-        let dir = temp_test_dir("summary_metrics");
+        let sandbox = TestSandbox::new("drafts_summary_metrics");
+        let dir = sandbox.root();
         let content = "か\u{3099}🇯🇵\n2026";
         let expected = crate::writer::cjk_rules::measure_text(content);
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
 
         let summary = repo.save_draft("note.txt", content).unwrap();
 
         assert_eq!(summary.char_count, expected.visible_grapheme_count);
         assert_eq!(summary.genko_cells, expected.genko_cells);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn saving_unchanged_content_does_not_rewrite_the_draft() {
-        let dir = temp_test_dir("unchanged");
-        let mut repo = DraftRepository::open(&dir);
+        let sandbox = TestSandbox::new("drafts_unchanged");
+        let dir = sandbox.root();
+        let mut repo = DraftRepository::open(dir);
         repo.save_draft("note.txt", "同じ内容").unwrap();
         let target = dir.join("note.txt");
         let modified = fs::metadata(&target).unwrap().modified().unwrap();
@@ -693,15 +679,15 @@ mod tests {
 
         assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
         assert!(!dir.join("note.txt.bak").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn recovery_detects_missing_main_with_backup() {
-        let dir = temp_test_dir("bak");
+        let sandbox = TestSandbox::new("drafts_bak");
+        let dir = sandbox.root();
         fs::write(dir.join("lost.txt.bak"), "失われた原稿のバックアップ").unwrap();
 
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
         let candidates = repo.scan_recovery_candidates();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].kind, RecoveryKind::BackupForMissingMain);
@@ -714,76 +700,71 @@ mod tests {
             "失われた原稿のバックアップ"
         );
         assert!(repo.scan_recovery_candidates().is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn intentional_empty_main_is_not_recovered_from_older_backup() {
-        let dir = temp_test_dir("intentional_empty");
+        let sandbox = TestSandbox::new("drafts_intentional_empty");
+        let dir = sandbox.root();
         fs::write(dir.join("empty.txt"), "").unwrap();
         fs::write(dir.join("empty.txt.bak"), "以前の長い原稿").unwrap();
 
-        let repo = DraftRepository::open(&dir);
+        let repo = DraftRepository::open(dir);
         let candidates = repo.scan_recovery_candidates();
         assert!(candidates.is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn existing_nonempty_main_with_backup_is_not_corrupted() {
-        let dir = temp_test_dir("valid_main_backup");
+        let sandbox = TestSandbox::new("drafts_valid_main_backup");
+        let dir = sandbox.root();
         fs::write(dir.join("doc.txt"), "現在の原稿").unwrap();
         fs::write(dir.join("doc.txt.bak"), "古い原稿").unwrap();
 
-        let repo = DraftRepository::open(&dir);
+        let repo = DraftRepository::open(dir);
         assert!(repo.scan_recovery_candidates().is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn staging_write_failure_preserves_existing_tmp() {
-        let dir = temp_test_dir("staging_write_failure");
+        let sandbox = TestSandbox::new("drafts_staging_write_failure");
+        let dir = sandbox.root();
         fs::write(dir.join("doc.txt"), "正式版").unwrap();
         fs::write(dir.join("doc.txt.tmp"), "復旧可能な暫定版").unwrap();
         fs::create_dir(dir.join("doc.txt.tmp.save")).unwrap();
 
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
         assert!(repo.save_draft("doc.txt", "新しい版").is_err());
         assert_eq!(
             fs::read_to_string(dir.join("doc.txt.tmp")).unwrap(),
             "復旧可能な暫定版"
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn failed_rename_preserves_recoverable_tmp() {
-        let dir = temp_test_dir("rename_failure");
+        let sandbox = TestSandbox::new("drafts_rename_failure");
+        let dir = sandbox.root();
         fs::create_dir(dir.join("doc.txt")).unwrap();
 
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
         assert!(repo.save_draft("doc.txt", "新しい版").is_err());
         assert_eq!(
             fs::read_to_string(dir.join("doc.txt.tmp")).unwrap(),
             "新しい版"
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn recovery_detects_temp_conflict_and_ignores_identical_tmp() {
-        let dir = temp_test_dir("tmp");
+        let sandbox = TestSandbox::new("drafts_tmp");
+        let dir = sandbox.root();
         fs::write(dir.join("doc.txt"), "正式版").unwrap();
         fs::write(dir.join("doc.txt.tmp"), "未完了の暫定版").unwrap();
         fs::write(dir.join("same.txt"), "同一内容").unwrap();
         fs::write(dir.join("same.txt.tmp"), "同一内容").unwrap();
 
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
         let candidates = repo.scan_recovery_candidates();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].draft_id, "doc.txt");
@@ -798,17 +779,16 @@ mod tests {
             fs::read_to_string(dir.join("doc.txt.bak")).unwrap(),
             "正式版"
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn deferred_temp_recovery_preserves_existing_tmp_across_saves() {
-        let dir = temp_test_dir("deferred_tmp_preserve");
+        let sandbox = TestSandbox::new("drafts_deferred_tmp_preserve");
+        let dir = sandbox.root();
         fs::write(dir.join("doc.txt"), "正式版").unwrap();
         fs::write(dir.join("doc.txt.tmp"), "保留すべき暫定版").unwrap();
 
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
         repo.mark_temp_recovery_deferred("doc.txt");
 
         repo.save_draft("doc.txt", "編集版1").unwrap();
@@ -821,22 +801,21 @@ mod tests {
         );
         assert!(!dir.join("doc.txt.tmp.save").exists());
 
-        let reopened = DraftRepository::open(&dir);
+        let reopened = DraftRepository::open(dir);
         let candidates = reopened.scan_recovery_candidates();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].draft_id, "doc.txt");
         assert_eq!(candidates[0].kind, RecoveryKind::TempFile);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn deferred_temp_recovery_rename_failure_preserves_existing_tmp() {
-        let dir = temp_test_dir("deferred_tmp_rename_failure");
+        let sandbox = TestSandbox::new("drafts_deferred_tmp_rename_failure");
+        let dir = sandbox.root();
         fs::create_dir(dir.join("doc.txt")).unwrap();
         fs::write(dir.join("doc.txt.tmp"), "保留すべき暫定版").unwrap();
 
-        let mut repo = DraftRepository::open(&dir);
+        let mut repo = DraftRepository::open(dir);
         repo.mark_temp_recovery_deferred("doc.txt");
 
         assert!(repo.save_draft("doc.txt", "新しい版").is_err());
@@ -845,7 +824,5 @@ mod tests {
             "保留すべき暫定版"
         );
         assert!(!dir.join("doc.txt.tmp.save").exists());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }
