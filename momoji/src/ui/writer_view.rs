@@ -61,7 +61,9 @@ impl CandidateBarLayout {
             }
         }
         if self.page_badge_rect.contains(x, y) {
-            return Some(CandidateTapAction::FocusCandidate(self.next_page_start_index));
+            return Some(CandidateTapAction::FocusCandidate(
+                self.next_page_start_index,
+            ));
         }
         None
     }
@@ -106,7 +108,12 @@ fn compute_recovery_dialog_layout(logical_w: usize, logical_h: usize) -> Recover
         inner_right,
         primary_bottom,
     );
-    let defer_btn = RectF::new(inner_left, card.bottom - 84.0, inner_right, card.bottom - 24.0);
+    let defer_btn = RectF::new(
+        inner_left,
+        card.bottom - 84.0,
+        inner_right,
+        card.bottom - 24.0,
+    );
 
     RecoveryDialogLayout {
         card,
@@ -196,7 +203,13 @@ pub fn render_recovery_dialog(
             Some(text_clip),
         );
     }
-    canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.header_div_y, 2.0, 0x00);
+    canvas.draw_hline(
+        c.left + 16.0,
+        c.right - 16.0,
+        layout.header_div_y,
+        2.0,
+        0x00,
+    );
 
     let file_line = format!(
         "原稿: {}  「{}」",
@@ -344,8 +357,22 @@ pub fn render_recovery_dialog(
     } else {
         "候補を破棄する (N)"
     };
-    draw_dialog_button(canvas, fonts, layout.accept_btn, "復旧して開く (Y)", true, 23.0);
-    draw_dialog_button(canvas, fonts, layout.discard_btn, discard_label, false, 21.0);
+    draw_dialog_button(
+        canvas,
+        fonts,
+        layout.accept_btn,
+        "復旧して開く (Y)",
+        true,
+        23.0,
+    );
+    draw_dialog_button(
+        canvas,
+        fonts,
+        layout.discard_btn,
+        discard_label,
+        false,
+        21.0,
+    );
     draw_dialog_button(
         canvas,
         fonts,
@@ -428,7 +455,9 @@ impl WriterViewport {
     }
 
     pub fn page_prev(&mut self) -> bool {
-        let cur = self.manual_start_unit.unwrap_or(self.last_cursor_start_unit);
+        let cur = self
+            .manual_start_unit
+            .unwrap_or(self.last_cursor_start_unit);
         let next = page_step_prev(cur, self.last_units_per_page);
         if next == cur && self.manual_start_unit.is_some() {
             return false;
@@ -438,7 +467,9 @@ impl WriterViewport {
     }
 
     pub fn page_next(&mut self) -> bool {
-        let cur = self.manual_start_unit.unwrap_or(self.last_cursor_start_unit);
+        let cur = self
+            .manual_start_unit
+            .unwrap_or(self.last_cursor_start_unit);
         let next = page_step_next(cur, self.last_units_per_page, self.last_total_units);
         if next == cur && self.manual_start_unit.is_some() {
             return false;
@@ -612,17 +643,23 @@ fn render_vertical_rl(
         };
 
         let glyph = map_for_vertical(item.as_str(content));
-        if let Some(ch) = glyph.text.chars().next() {
+        if !glyph.text.is_empty() {
             let (gx, gy) = if glyph.shift_upper_right {
-                (center_x + font_size_px * 0.28, center_y - font_size_px * 0.28)
+                (
+                    center_x + font_size_px * 0.28,
+                    center_y - font_size_px * 0.28,
+                )
             } else if glyph.shift_small_kana {
-                (center_x + font_size_px * 0.10, center_y - font_size_px * 0.12)
+                (
+                    center_x + font_size_px * 0.10,
+                    center_y - font_size_px * 0.12,
+                )
             } else {
                 (center_x, center_y)
             };
             fonts.draw_vertical_glyph_centered(
                 canvas,
-                ch,
+                &glyph.text,
                 gx,
                 gy,
                 family,
@@ -642,8 +679,16 @@ fn render_vertical_rl(
                 let half = cell_step_y * 0.30;
                 canvas.draw_vline(line_x, center_y - half, center_y + half, 4.0, 0x00);
             } else {
-                let top_gap = if item.start_byte == span.start_byte { 4.0 } else { 0.0 };
-                let bot_gap = if item.end_byte >= span.end_byte { 4.0 } else { 0.0 };
+                let top_gap = if item.start_byte == span.start_byte {
+                    4.0
+                } else {
+                    0.0
+                };
+                let bot_gap = if item.end_byte >= span.end_byte {
+                    4.0
+                } else {
+                    0.0
+                };
                 let thick = if span.is_focused { 7.0 } else { 3.0 };
                 canvas.draw_vline(
                     line_x,
@@ -660,7 +705,13 @@ fn render_vertical_rl(
         let vis_col = cursor_col - start_col;
         let cx = right - (vis_col as f32) * col_step_x - col_step_x * 0.5;
         let cy = top + (cursor_row as f32) * cell_step_y + 4.0;
-        canvas.draw_hline(cx - font_size_px * 0.42, cx + font_size_px * 0.42, cy, 4.0, 0x00);
+        canvas.draw_hline(
+            cx - font_size_px * 0.42,
+            cx + font_size_px * 0.42,
+            cy,
+            4.0,
+            0x00,
+        );
     }
 }
 
@@ -768,8 +819,16 @@ fn render_horizontal(
             if !converting {
                 canvas.draw_hline(gx + 3.0, gx + item.w - 3.0, line_y, 4.0, 0x00);
             } else {
-                let left_gap = if item.start_byte == span.start_byte { 3.0 } else { 0.0 };
-                let right_gap = if item.end_byte >= span.end_byte { 3.0 } else { 0.0 };
+                let left_gap = if item.start_byte == span.start_byte {
+                    3.0
+                } else {
+                    0.0
+                };
+                let right_gap = if item.end_byte >= span.end_byte {
+                    3.0
+                } else {
+                    0.0
+                };
                 let thick = if span.is_focused { 7.0 } else { 3.0 };
                 canvas.draw_hline(gx + left_gap, gx + item.w - right_gap, line_y, thick, 0x00);
             }
@@ -837,7 +896,11 @@ fn render_status_bar(
         WriterFontFamily::Gothic,
         21.0,
         bt_weight,
-        if model.bt_keyboard_connected { 0x00 } else { 0x55 },
+        if model.bt_keyboard_connected {
+            0x00
+        } else {
+            0x55
+        },
     );
 
     let baseline_y = bar_top + STATUS_BAR_HEIGHT * 0.64;
@@ -864,8 +927,16 @@ fn render_status_bar(
         viewport.last_total_units,
     );
     let dirty_mark = if model.doc_dirty { "*" } else { "" };
-    let focus_tag = if model.draft_focus_mode { " [集中]" } else { "" };
-    let browse_tag = if viewport.is_browsing() { " [閲覧]" } else { "" };
+    let focus_tag = if model.draft_focus_mode {
+        " [集中]"
+    } else {
+        ""
+    };
+    let browse_tag = if viewport.is_browsing() {
+        " [閲覧]"
+    } else {
+        ""
+    };
     let bat_str = if model.battery_pct <= 100 {
         if model.is_charging {
             format!("⚡{}%", model.battery_pct)
@@ -929,7 +1000,12 @@ pub fn compute_candidate_bar_layout(
     let pill_top = bar_top + 9.0;
     let pill_bottom = logical_h as f32 - 9.0;
     let page_badge_w = 86.0f32;
-    let page_badge_rect = RectF::new(strip_right - page_badge_w, pill_top, strip_right, pill_bottom);
+    let page_badge_rect = RectF::new(
+        strip_right - page_badge_w,
+        pill_top,
+        strip_right,
+        pill_bottom,
+    );
 
     let note_text_size = (body_font_size_px * 0.55).clamp(22.0, 30.0);
     let note_bar_h = (note_text_size + 14.0).clamp(38.0, 44.0);
@@ -943,7 +1019,8 @@ pub fn compute_candidate_bar_layout(
     let note_rect = active_note.as_ref().map(|note| {
         let bottom = bar_top - 4.0;
         let top = bottom - note_bar_h;
-        let desired_w = fonts.measure_text(note, WriterFontFamily::Gothic, note_text_size, 0) + 28.0;
+        let desired_w =
+            fonts.measure_text(note, WriterFontFamily::Gothic, note_text_size, 0) + 28.0;
         let nw = desired_w.clamp(120.0, total_avail_w);
         RectF::new(strip_left, top, strip_left + nw, bottom)
     });
@@ -1108,10 +1185,10 @@ pub fn render_sleep_screen_native(
                     } else {
                         (cx, cy)
                     };
-                    if let Some(c) = g.text.chars().next() {
+                    if !g.text.is_empty() {
                         fonts.draw_vertical_glyph_centered(
                             &mut canvas,
-                            c,
+                            &g.text,
                             gx,
                             gy,
                             family,
@@ -1154,4 +1231,96 @@ pub fn render_sleep_screen_native(
     let mut native = vec![0xFFu8; native_w * native_h];
     canvas.project_to_native(orientation, native_w, native_h, &mut native);
     native
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::font::ResolvedGlyph;
+
+    fn render_vertical_sample(fonts: &mut SwashFontEngine, text: &str) -> GrayCanvas {
+        let mut canvas = GrayCanvas::new(1448, 1072);
+        let mut viewport = WriterViewport::default();
+        let model = WriterRenderModel {
+            content: text,
+            cursor_byte: text.len(),
+            clause_spans: &[],
+            selection_start_byte: None,
+            selection_end_byte: None,
+            file_name: "draft.txt",
+            doc_dirty: false,
+            committed_char_count: 3,
+            committed_genko_cells: 3,
+            ime_mode_badge: "あ",
+            draft_focus_mode: false,
+            battery_pct: 90,
+            is_charging: false,
+            bt_keyboard_connected: true,
+            status_notice: None,
+            phantom_gap: None,
+            show_candidate_bar: false,
+            candidates: &[],
+            selected_candidate_index: 0,
+        };
+        render_writer_screen(
+            &mut canvas,
+            fonts,
+            &mut viewport,
+            WritingDirection::VerticalRl,
+            WriterFontFamily::Mincho,
+            44.0,
+            0,
+            &model,
+        );
+        canvas
+    }
+
+    #[test]
+    fn vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters() {
+        let mut fonts = SwashFontEngine::empty();
+        render_vertical_sample(&mut fonts, "か\u{3099}は\u{309A}ウ\u{3099}葛\u{E0100}");
+
+        let cached = fonts.cached_glyphs();
+        for expected in [
+            ResolvedGlyph {
+                ch: 'が',
+                variation_selector: None,
+            },
+            ResolvedGlyph {
+                ch: 'ぱ',
+                variation_selector: None,
+            },
+            ResolvedGlyph {
+                ch: 'ヴ',
+                variation_selector: None,
+            },
+            ResolvedGlyph {
+                ch: '葛',
+                variation_selector: Some('\u{E0100}'),
+            },
+        ] {
+            assert!(cached.contains(&expected), "missing {:?}", expected);
+        }
+        for unexpected_base in ['か', 'は', 'ウ'] {
+            assert!(!cached.contains(&ResolvedGlyph {
+                ch: unexpected_base,
+                variation_selector: None,
+            }));
+        }
+
+        let fonts_dir = std::path::Path::new("../target/momoji-assets/fonts");
+        if fonts_dir.join("NotoSerifJP-VF.ttf").exists() {
+            let mut real_nfd = SwashFontEngine::load_from_dir(fonts_dir);
+            let mut real_nfc = SwashFontEngine::load_from_dir(fonts_dir);
+            let mut real_stripped = SwashFontEngine::load_from_dir(fonts_dir);
+
+            let canvas_nfd =
+                render_vertical_sample(&mut real_nfd, "か\u{3099}は\u{309A}ウ\u{3099}");
+            let canvas_nfc = render_vertical_sample(&mut real_nfc, "がぱヴ");
+            let canvas_stripped = render_vertical_sample(&mut real_stripped, "かはウ");
+
+            assert_eq!(canvas_nfd.pixels, canvas_nfc.pixels);
+            assert_ne!(canvas_nfd.pixels, canvas_stripped.pixels);
+        }
+    }
 }
