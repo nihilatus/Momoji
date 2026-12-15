@@ -6,6 +6,7 @@ on:
       - ".cargo/config.toml"
       - "Cargo.toml"
       - "momoji/**"
+      - "!**/AGENTS.md"
       - "xtask/**"
       - ".github/workflows/build-kobo.yml"
   pull_request:
@@ -13,13 +14,14 @@ on:
       - ".cargo/config.toml"
       - "Cargo.toml"
       - "momoji/**"
+      - "!**/AGENTS.md"
       - "xtask/**"
       - ".github/workflows/build-kobo.yml"
   workflow_dispatch:
 
 jobs:
   test-host:
-    name: Unit Tests (Host)
+    name: Unit & Real-Asset Tests (Host)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,14 +32,30 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            target/*
+            !target/momoji-assets
+            !target/asset-cache
           key: cargo-host-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             cargo-host-${{ runner.os }}-
-      - name: Run Rust workspace unit tests
-        run: cargo test --workspace
-      - name: Run headless simulator scenarios (asset-free assertions)
-        run: cargo xtask sim --allow-empty-assets --no-png
+      - name: Cache bundled fonts and compiled Mozc assets
+        id: momoji-assets-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            target/momoji-assets
+            target/asset-cache
+          key: momoji-assets-${{ hashFiles('xtask/src/main.rs') }}
+      - name: Prepare bundled Japanese fonts & compile mmap Mozc dictionary
+        run: |
+          if [ "${{ steps.momoji-assets-cache.outputs.cache-hit }}" != "true" ]; then
+            rm -rf target/momoji-assets
+          fi
+          cargo run --release -p xtask -- prepare-assets
+      - name: Run Rust workspace unit & real-asset tests
+        run: MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
+      - name: Run headless simulator scenarios (real assets)
+        run: cargo xtask sim --no-png
 
   build-kobo-armv7:
     name: Build Standalone Release (ARMv7 Static + Fonts + Mozc Dict)
@@ -56,13 +74,37 @@ jobs:
             ~/.cargo/git
             ${{ runner.temp }}/cargo-home/registry
             ${{ runner.temp }}/cargo-home/git
-            target
+            target/*
+            !target/momoji-assets
+            !target/asset-cache
           key: cargo-armv7-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             cargo-armv7-${{ runner.os }}-
 
-      - name: Download bundled Japanese fonts & compile mmap Mozc dictionary
-        run: cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/momoji/assets
+      - name: Restore bundled fonts and compiled Mozc assets
+        id: momoji-assets-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            target/momoji-assets
+            target/asset-cache
+          key: momoji-assets-${{ hashFiles('xtask/src/main.rs') }}
+
+      - name: Stage bundled fonts and compiled Mozc assets
+        run: |
+          if [ "${{ steps.momoji-assets-cache.outputs.cache-hit }}" != "true" ] || \
+             [ ! -s target/momoji-assets/fonts/NotoSerifJP-VF.ttf ] || \
+             [ ! -s target/momoji-assets/fonts/NotoSansJP-VF.ttf ] || \
+             [ ! -s target/momoji-assets/fonts/KleeOne-Regular.ttf ] || \
+             [ ! -s target/momoji-assets/ime/momoji_mozc.bin ] || \
+             [ ! -s target/momoji-assets/ime/momoji_conn.bin ]; then
+            echo "Cached assets unavailable or incomplete; running xtask prepare-assets fallback..."
+            rm -rf target/momoji-assets
+            cargo run --release -p xtask -- prepare-assets
+          fi
+          rm -rf dist/.adds/momoji/assets
+          mkdir -p dist/.adds/momoji/assets
+          cp -a target/momoji-assets/. dist/.adds/momoji/assets/
 
       - name: Cross-compile momoji (static musl)
         run: |
