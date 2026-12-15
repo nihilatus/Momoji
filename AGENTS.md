@@ -39,24 +39,14 @@
 
 ---
 
-## 2. 模組地圖與子模組 `AGENTS.md` 索引
+## 2. 子模組規範索引
 
-| 模組路徑 | 職責邊界 | 專屬規範 / 硬體指標 |
-| :--- | :--- | :--- |
-| `xtask/` | 建置／驗證期工具（不參與 Kobo 執行期）：SHA-256 下載字型、編譯小端序 `mmap` Mozc 辭典（`momoji_mozc.bin`/`momoji_conn.bin`）與 `cargo xtask sim` | 辭典格式與 POS ID（`1851`/`1921`）契約見 [`ime/AGENTS.md`](momoji/src/ime/AGENTS.md) |
-| `momoji/scripts/` | NickelMenu `cmd_spawn` 非阻塞接管腳本（`start_momoji.sh`）：關 Wi-Fi、終止 `sickel`/`fickel`/`hindenburg`/`nickel`、log 導向 `/tmp/momoji.log`，退出時落盤尾端、`sync` 並依退出碼 `reboot`/`poweroff` | — |
-| `momoji/src/main.rs` | 生命週期入口：80ms 批次抽乾合併刷新、Suspend-to-RAM／軟休眠退避迴圈、退出碼交接 | — |
-| `momoji/src/app/` | `WriterApp` 協調狀態機：鍵盤／觸控路由、異常復原互動、延遲刪除重排計時、30 秒共用靜默持久化排程 | — |
-| `momoji/src/config.rs` | `momoji.conf` 手寫 `key=value` 解析、換行注入過濾與 FAT32 原子存檔，不直接操作硬體或 UI | — |
-| `momoji/src/sys_util.rs` | 零 `unsafe` 共用 helper：FAT32 原子寫檔與布林環境變數／設定字串解析 | 見 [`kobo-clara-bw.md` §1, §6](docs/hardware/kobo-clara-bw.md) |
-| `momoji/src/hardware.rs` | LM3630A 三節點前光混光與電流保護、電量監控、`/sys/power/state` 休眠、退出還原 Nickel 初始前光快照 | 見 [`kobo-clara-bw.md` §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
-| `momoji/src/display/` | 純 Rust `OwnedFd` + `mmap` 寫入 `/dev/fb0` 並透過 MTK `hwtcon` ioctl 局部／閃黑全刷 | [`display/AGENTS.md`](momoji/src/display/AGENTS.md) |
-| `momoji/src/input/` | `EVIOCGRAB` 背景讀取觸控／電源鍵（含 `EVIOCGKEY` 回退）、`/sys/class/input` 探測與 4 鍵基準、`mknod` 修補、generation 熱插拔 `uhid` 鍵盤 | [`input/AGENTS.md`](momoji/src/input/AGENTS.md) |
-| `momoji/src/bluetooth/` | 背景 worker 隔離 D-Bus 與有限次重連，經 `mtk/` 操作 `com.kobo.mtk.bluedroid`（含冷啟動 WMT）並以 `agent.rs` 匯出配對 Agent | [`bluetooth/AGENTS.md`](momoji/src/bluetooth/AGENTS.md) |
-| `momoji/src/ime/` | 無 UI／硬體依賴之離線日文輸入法（US/JIS、ローマ字與小說符號捷徑、`mmap` Mozc、Viterbi 連文節、同音語短註、TSV 用戶／學習辭典） | [`ime/AGENTS.md`](momoji/src/ime/AGENTS.md) |
-| `momoji/src/writer/` | Extended grapheme cluster 原稿緩衝（合併式 Undo/Redo）、直橫排禁則與 400 字原稿紙換算、`PhantomDeletionGap` 延遲重排、`.tmp`/`.bak` 原子草稿庫 | — |
-| `momoji/src/render/` | 8-bit 邏輯灰階畫布（`0x00` 黑～`0xFF` 白）、4 向旋轉正逆投影、`swash` Variable Font 快取、最多 2 個不相交矩形 Dirty-Rect | — |
-| `momoji/src/ui/` | 無狀態繪製（原稿視圖、底欄選字列、復原／配對對話框、五分頁選單、原生座標休眠畫面）與幾何對齊之純函式 Hit-Test | — |
+修改以下範圍前，必先閱讀對應子規範（單檔硬體與 FAT32 紅線見下方 §3 與 `docs/hardware/kobo-clara-bw.md`）：
+
+- `momoji/src/display/` → [`display/AGENTS.md`](momoji/src/display/AGENTS.md)（`/dev/fb0` 與 MTK `hwtcon` 顯示層）
+- `momoji/src/input/` → [`input/AGENTS.md`](momoji/src/input/AGENTS.md)（`evdev`、`uhid` 與輸入裝置探測）
+- `momoji/src/bluetooth/` → [`bluetooth/AGENTS.md`](momoji/src/bluetooth/AGENTS.md)（D-Bus、`mtk` Bluedroid 與配對 Agent）
+- `momoji/src/ime/` 與 `xtask/` 辭典建置 → [`ime/AGENTS.md`](momoji/src/ime/AGENTS.md)（含 `mmap` 辭典格式與 POS ID `1851`/`1921` 跨模組契約）
 
 ---
 
