@@ -8,10 +8,10 @@
 
 - **AI 預設驗證策略（本機 Windows／雲端環境）**：**僅執行靜態語法與排版檢查**，不需在本機下載字型／辭典資產、編譯 Mozc 辭典或執行 ARMv7 交叉編譯：
   - 語法／型別檢查：`cargo check --workspace --all-targets`
-  - Format 檢查：`rustfmt --edition 2021 --check <修改的.rs檔>`（既有程式碼尚未全域格式化且含舊警告，**僅對改動檔執行 `rustfmt`**，切勿 `cargo fmt --all`；檢查 `mod.rs` 時改用 `rustfmt --edition 2021 --check < momoji/src/.../mod.rs` 以免遞迴掃描未修改子模組）
+  - Format 檢查：`cargo fmt --all -- --check`（改動後可直接執行 `cargo fmt --all`）
   - 選用 Lint：`cargo clippy --workspace --all-targets`（確保變更區零新增警告）
-- **GitHub CI 完整實測與發行把關**（[`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：完整真資產測試與 ARMv7 靜態打包全數交由 GitHub CI 執行：
-  - `test-host` 建置或命中快取（`target/momoji-assets`、`target/asset-cache`）後，執行 `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` 與真資產 `cargo xtask sim --no-png`；`build-kobo-armv7` 還原同一組資產快取並產出 ARMv7 發行包。
+- **GitHub CI 完整實測與發行把關**（[`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：完整格式檢查、真資產測試與 ARMv7 靜態打包全數交由 GitHub CI 執行：
+  - `test-host` 先執行 `cargo fmt --all -- --check`，建置或命中快取（`target/momoji-assets`、`target/asset-cache`）後，再執行 `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` 與真資產 `cargo xtask sim --no-png`；`build-kobo-armv7` 還原同一組資產快取並產出 ARMv7 發行包。
   - 當 `MOMOJI_REQUIRE_REAL_ASSETS=1` 時，`ime::tests::real_mozc_mmap_and_swash_font_integration`、`ui::writer_view::tests::vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters` 與 `ui::tests::ui_symbols_and_rendered_screens_are_covered_by_gothic_font` 若缺少 `momoji_mozc.bin`、`momoji_conn.bin`、`NotoSerifJP-VF.ttf` 或 `NotoSansJP-VF.ttf` 任一資產將直接 `panic!` 失敗；未設定該環境變數時，本機 `cargo test --workspace` 仍維持缺資產即跳過之友善行為（詳見 [`momoji/src/ime/AGENTS.md`](momoji/src/ime/AGENTS.md)）。
   - 注意：Linux 桌機非 test 執行 `cargo run -p momoji` 會連結真實 `/dev/fb0`（詳見 [`momoji/src/display/AGENTS.md`](momoji/src/display/AGENTS.md)）。
 - **參考指令（本機手動複現／CI 內部使用）**：
