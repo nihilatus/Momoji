@@ -91,7 +91,7 @@ def tracked_files() -> list[str]:
         paths = result.stdout.decode("utf-8").split("\0")
     except UnicodeDecodeError as exc:
         raise RuntimeError("A tracked file path is not valid UTF-8.") from exc
-    return sorted(path for path in paths if path and path not in EXCLUDED_FILES)
+    return sorted(path for path in paths if path)
 
 
 def inline_code(value: str) -> str:
@@ -141,6 +141,7 @@ def bundle_header(
     parts: int,
     included_paths: list[str],
     scope_label: str,
+    omitted_lines: list[str] | None = None,
 ) -> str:
     total_text = f" ({part}/{parts})" if parts > 1 else ""
     header = (
@@ -152,6 +153,10 @@ def bundle_header(
     header += "".join(f"- {inline_code(path)}\n" for path in included_paths)
     if included_paths:
         header += "\n"
+    if omitted_lines:
+        header += "## Excluded / omitted files (path only)\n\n"
+        header += "".join(f"{line}\n" for line in omitted_lines)
+        header += "\n"
     header += "## File contents\n\n"
     return header
 
@@ -161,18 +166,28 @@ def render_bundle(
     parts: int,
     entries: list[tuple[str, str]],
     scope_label: str,
+    omitted_lines: list[str] | None = None,
 ) -> str:
-    header = bundle_header(part, parts, [path for path, _ in entries], scope_label)
+    header = bundle_header(
+        part,
+        parts,
+        [path for path, _ in entries],
+        scope_label,
+        omitted_lines=omitted_lines,
+    )
     return header + "".join(block for _, block in entries)
 
 
-def split_bundles(entries: list[tuple[str, str, int]]) -> list[list[tuple[str, str]]]:
+def split_bundles(
+    entries: list[tuple[str, str, int]],
+    header_overhead: int = 0,
+) -> list[list[tuple[str, str]]]:
     bundles: list[list[tuple[str, str]]] = []
     current: list[tuple[str, str]] = []
     current_lines = 0
 
     for relative_path, block, block_lines in entries:
-        estimated_lines = current_lines + block_lines + len(current) + 20
+        estimated_lines = current_lines + block_lines + len(current) + header_overhead + 20
         if current and (estimated_lines > TARGET_LINES or estimated_lines > MAX_LINES):
             bundles.append(current)
             current = []
@@ -186,29 +201,38 @@ def split_bundles(entries: list[tuple[str, str, int]]) -> list[list[tuple[str, s
     return bundles
 
 
-def collect_entries() -> tuple[list[SourceEntry], dict[str, int]]:
+def collect_entries() -> tuple[list[SourceEntry], dict[str, int], list[tuple[str, str]]]:
     files = tracked_files()
     entries: list[SourceEntry] = []
     skipped: dict[str, int] = {}
+    omitted_items: list[tuple[str, str]] = []
 
     for relative_path in files:
+        if relative_path in EXCLUDED_FILES:
+            omitted_items.append((relative_path, "excluded tool"))
+            continue
+
         posix_path = PurePosixPath(relative_path)
         if any(part in SKIPPED_DIRECTORIES for part in posix_path.parts[:-1]):
             skipped["generated directory"] = skipped.get("generated directory", 0) + 1
+            omitted_items.append((relative_path, "generated directory"))
             continue
 
         source_path = ROOT.joinpath(*posix_path.parts)
         if source_path.is_symlink():
             skipped["symbolic link"] = skipped.get("symbolic link", 0) + 1
+            omitted_items.append((relative_path, "symbolic link"))
             continue
         if not source_path.is_file():
             skipped["missing file"] = skipped.get("missing file", 0) + 1
+            omitted_items.append((relative_path, "missing file"))
             continue
         try:
             resolved_path = source_path.resolve(strict=True)
             resolved_path.relative_to(ROOT)
         except ValueError:
             skipped["path outside repository"] = skipped.get("path outside repository", 0) + 1
+            omitted_items.append((relative_path, "path outside repository"))
             continue
         except OSError as exc:
             raise RuntimeError(f"Could not resolve {relative_path}: {exc}") from exc
@@ -220,11 +244,13 @@ def collect_entries() -> tuple[list[SourceEntry], dict[str, int]]:
 
         if b"\0" in content:
             skipped["binary file"] = skipped.get("binary file", 0) + 1
+            omitted_items.append((relative_path, "binary file"))
             continue
         try:
             text = content.decode("utf-8")
         except UnicodeDecodeError:
             skipped["non-UTF-8 file"] = skipped.get("non-UTF-8 file", 0) + 1
+            omitted_items.append((relative_path, "non-UTF-8 file"))
             continue
 
         block, block_lines = file_block(relative_path, text)
@@ -238,7 +264,7 @@ def collect_entries() -> tuple[list[SourceEntry], dict[str, int]]:
             )
         )
 
-    return entries, skipped
+    return entries, skipped, omitted_items
 
 
 def ordered_modules(entries: list[SourceEntry]) -> list[str]:
@@ -396,11 +422,49 @@ def clean_stale_outputs(prefix: str, is_all: bool, clean_all: bool) -> None:
             stale_output.unlink()
 
 
+def build_omitted_lines(
+    entries: list[SourceEntry],
+    selected_set: set[str],
+    all_modules: list[str],
+    omitted_items: list[tuple[str, str]],
+    separate_paths: set[str],
+) -> list[str]:
+    lines: list[str] = []
+
+    for relative_path, reason in omitted_items:
+        lines.append(f"- {inline_code(relative_path)} ({reason})")
+
+    for relative_path, output_name in SEPARATE_FILES.items():
+        if relative_path in separate_paths:
+            lines.append(
+                f"- {inline_code(relative_path)} (separate bundle: {inline_code(output_name)})"
+            )
+
+    unselected_by_module: dict[str, list[str]] = {module: [] for module in all_modules}
+    for entry in entries:
+        if entry.module not in selected_set:
+            unselected_by_module[entry.module].append(entry.relative_path)
+
+    unselected_lines: list[str] = []
+    for module in all_modules:
+        paths = unselected_by_module[module]
+        if paths:
+            joined = ", ".join(inline_code(path) for path in paths)
+            unselected_lines.append(f"  - {inline_code(module)}: {joined}")
+
+    if unselected_lines:
+        lines.append("- Unselected modules:")
+        lines.extend(unselected_lines)
+
+    return lines
+
+
 def pack_selection(
     entries: list[SourceEntry],
     selected_modules: list[str],
     all_modules: list[str],
     skipped: dict[str, int],
+    omitted_items: list[tuple[str, str]],
     clean_all: bool,
 ) -> int:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -420,7 +484,15 @@ def pack_selection(
         else:
             pending_entries.append((entry.relative_path, entry.block, entry.lines))
 
-    bundles = split_bundles(pending_entries)
+    omitted_lines = build_omitted_lines(
+        entries,
+        selected_set,
+        all_modules,
+        omitted_items,
+        set(separate_entries),
+    )
+    omitted_overhead = len(omitted_lines) + (3 if omitted_lines else 0)
+    bundles = split_bundles(pending_entries, header_overhead=omitted_overhead)
     clean_stale_outputs(prefix, is_all, clean_all)
 
     written: list[Path] = []
@@ -439,7 +511,13 @@ def pack_selection(
             output_path = OUTPUT_DIR / f"{prefix}.md"
         else:
             output_path = OUTPUT_DIR / f"{prefix}-{part:03d}.md"
-        content = render_bundle(part, parts, bundle_entries, scope_label)
+        content = render_bundle(
+            part,
+            parts,
+            bundle_entries,
+            scope_label,
+            omitted_lines=omitted_lines,
+        )
         line_lines = line_count(content)
         if line_lines > MAX_LINES:
             raise RuntimeError(
@@ -494,7 +572,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    entries, skipped = collect_entries()
+    entries, skipped, omitted_items = collect_entries()
     modules = ordered_modules(entries)
     stats = module_stats(entries, modules)
     total_files = len(entries)
@@ -529,7 +607,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         selected_modules = chosen
 
-    return pack_selection(entries, selected_modules, modules, skipped, clean_all=args.clean)
+    return pack_selection(
+        entries,
+        selected_modules,
+        modules,
+        skipped,
+        omitted_items,
+        clean_all=args.clean,
+    )
 
 
 if __name__ == "__main__":
