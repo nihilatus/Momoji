@@ -694,6 +694,21 @@ impl KoboHardware {
     }
 }
 
+pub trait HardwareBackend {
+    fn set_frontlight(&mut self, brightness: Option<u8>, warmth: Option<u8>);
+    fn read_state(&mut self) -> DeviceState;
+}
+
+impl HardwareBackend for KoboHardware {
+    fn set_frontlight(&mut self, brightness: Option<u8>, warmth: Option<u8>) {
+        KoboHardware::set_frontlight(self, brightness, warmth);
+    }
+
+    fn read_state(&mut self) -> DeviceState {
+        KoboHardware::read_state(self)
+    }
+}
+
 const LM3630A_ANCHORS: [(u8, f64, f64); 6] = [
     (1, 48.0, 54.0),
     (10, 130.0, 131.0),

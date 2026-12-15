@@ -16,9 +16,8 @@ pub use discovery::{
 pub use evdev::{parse_input_event_16, parse_input_event_24, RawEvdevEvent};
 #[allow(unused_imports)]
 pub use keyboard::{linux_keycode_to_ime, KeyboardStateMachine};
-pub(crate) use sysfs::{
-    describe_sysfs_input_devices, has_uhid_keyboard, uhid_keyboard_nodes, SysfsKeyboardNode,
-};
+pub use sysfs::SysfsKeyboardNode;
+pub(crate) use sysfs::{describe_sysfs_input_devices, has_uhid_keyboard, uhid_keyboard_nodes};
 pub use touch::{TouchCalibration, TouchStateMachine};
 #[allow(unused_imports)]
 pub use watcher::{spawn_input_watchers, PowerKeyStateMachine};

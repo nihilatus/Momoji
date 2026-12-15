@@ -77,15 +77,15 @@ pub enum RecoveryDialogAction {
     Defer,
 }
 
-struct RecoveryDialogLayout {
-    card: RectF,
-    header_div_y: f32,
-    accept_btn: RectF,
-    discard_btn: RectF,
-    defer_btn: RectF,
+pub struct RecoveryDialogLayout {
+    pub card: RectF,
+    pub header_div_y: f32,
+    pub accept_btn: RectF,
+    pub discard_btn: RectF,
+    pub defer_btn: RectF,
 }
 
-fn compute_recovery_dialog_layout(logical_w: usize, logical_h: usize) -> RecoveryDialogLayout {
+pub fn compute_recovery_dialog_layout(logical_w: usize, logical_h: usize) -> RecoveryDialogLayout {
     let w = logical_w as f32;
     let h = logical_h as f32;
     let card_w = (w - 64.0).min(820.0);

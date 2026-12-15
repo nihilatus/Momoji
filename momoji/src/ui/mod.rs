@@ -3,14 +3,18 @@ pub mod pairing_dialog;
 pub mod writer_view;
 
 pub use overlay_menu::{
-    hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuTab, MenuTouchAction,
-    OverlayMenuState,
+    compute_menu_layout, hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuLayout,
+    MenuTab, MenuTouchAction, OverlayMenuState,
 };
-pub use pairing_dialog::{hit_test_pairing_dialog, render_pairing_dialog, PairingDialogAction};
+pub use pairing_dialog::{
+    compute_pairing_dialog_layout, hit_test_pairing_dialog, render_pairing_dialog,
+    PairingDialogAction, PairingDialogLayout,
+};
 pub use writer_view::{
-    bt_badge_rect, hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
-    render_sleep_screen_native, render_writer_screen, CandidateBarLayout, CandidateTapAction,
-    RecoveryDialogAction, WriterRenderModel, WriterViewport, STATUS_BAR_HEIGHT,
+    bt_badge_rect, compute_recovery_dialog_layout, hit_test_recovery_dialog, menu_trigger_rect,
+    render_recovery_dialog, render_sleep_screen_native, render_writer_screen, CandidateBarLayout,
+    CandidateTapAction, RecoveryDialogAction, RecoveryDialogLayout, WriterRenderModel,
+    WriterViewport, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]

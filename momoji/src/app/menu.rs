@@ -1,6 +1,6 @@
 use super::{RefreshMode, WriterApp};
 use crate::bluetooth::BtCommand;
-use crate::hardware::KoboHardware;
+use crate::hardware::HardwareBackend;
 use crate::ime::WritingDirection;
 use crate::render::native_touch_to_logical;
 use crate::ui::{
@@ -10,7 +10,12 @@ use crate::ui::{
 };
 
 impl WriterApp {
-    pub fn handle_touch_tap(&mut self, nx: u16, ny: u16, hw: &mut KoboHardware) -> RefreshMode {
+    pub fn handle_touch_tap<H: HardwareBackend>(
+        &mut self,
+        nx: u16,
+        ny: u16,
+        hw: &mut H,
+    ) -> RefreshMode {
         let (lw, lh) = self
             .config
             .orientation
@@ -144,10 +149,10 @@ impl WriterApp {
         RefreshMode::None
     }
 
-    pub(super) fn apply_menu_action(
+    pub(super) fn apply_menu_action<H: HardwareBackend>(
         &mut self,
         action: MenuTouchAction,
-        hw: &mut KoboHardware,
+        hw: &mut H,
     ) -> RefreshMode {
         if !matches!(
             action,
@@ -361,7 +366,7 @@ impl WriterApp {
         }
     }
 
-    pub(super) fn build_menu_state(&self) -> OverlayMenuState {
+    pub fn build_menu_state(&self) -> OverlayMenuState {
         let bt_snap = self.bt.latest();
         OverlayMenuState {
             active_tab: self.active_tab,

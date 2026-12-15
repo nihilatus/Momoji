@@ -1,11 +1,10 @@
 use super::{FlushOptions, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
 use crate::bluetooth::BtEvent;
 use crate::ui::MenuTab;
-use std::time::Instant;
 
 impl WriterApp {
     pub fn tick_timers(&mut self) -> RefreshMode {
-        let now = Instant::now();
+        let now = self.now();
         let mut refresh = self.poll_bt_events();
 
         // 2. Phantom deletion deferred reflow

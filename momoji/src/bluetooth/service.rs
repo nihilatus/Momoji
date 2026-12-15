@@ -651,8 +651,7 @@ impl BluetoothService {
         Self::spawn_inner(backend, Box::new(uhid_keyboard_nodes))
     }
 
-    #[cfg(test)]
-    pub(crate) fn spawn_with_keyboard_nodes<F>(
+    pub fn spawn_with_keyboard_nodes<F>(
         backend: Box<dyn BluetoothBackend>,
         keyboard_nodes: F,
     ) -> Self
@@ -703,8 +702,7 @@ impl BluetoothService {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn pairing_sink(&self) -> PairingSink {
+    pub fn pairing_sink(&self) -> PairingSink {
         self.pairing_sink.clone()
     }
 
