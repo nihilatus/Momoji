@@ -14,13 +14,16 @@
 - `JapaneseImeController` 對偏好設定保持無狀態，僅透過 `handle_key(..., &mut ImePrefs, ...)` 讀取與回寫切換結果。
 - 所有設定異動一律經由 `WriterApp::update_config` 維護 dirty 追蹤（選單切回英數模式時須先 flush 未確定組字），**禁止在控制器或 UI 重複快取偏好欄位**。
 
-## 3. 真字型＋Mozc `mmap` 整合測試陷阱
+## 3. 驗證分工與真資產整合測試（AI vs GitHub CI）
 
-- `ime::tests::real_mozc_mmap_and_swash_font_integration` 會檢查 `target/momoji-assets/` 是否存在；若未先建置資產，該測試**不會失敗而是靜默跳過**。
-- 修改 `ime/`、`render/font.rs` 或 `xtask/` 時，**必須先建置資產再執行測試**：
+- **AI（本機 Windows／雲端環境）預設驗證**：僅需執行靜態語法與排版檢查（`cargo check --workspace --all-targets` 與 `rustfmt --edition 2021 --check <修改的.rs檔>`），不需在本機下載字型、編譯 Mozc 辭典或跑 ARMv7 交叉編譯。
+- **測試跳過與強制保護（`MOMOJI_REQUIRE_REAL_ASSETS`）**：`ime::tests::real_mozc_mmap_and_swash_font_integration` 透過 `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")` 控制檢查行為：
+  - 未設定時：若 `target/momoji-assets/` 缺少所需檔案則維持靜默跳過（方便本機純單元測試）。
+  - 設定為 `1` 時：若缺少 `momoji_mozc.bin`、`momoji_conn.bin` 或 `NotoSerifJP-VF.ttf` 任一檔案，測試會直接 `panic!` 失敗。
+- **GitHub CI 完整把關**：完整真資產測試（`MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` 與真資產 `cargo xtask sim --no-png`）及 ARMv7 打包由 GitHub CI（`.github/workflows/build-kobo.yml`）統一執行；若需於本機手動複現真資產測試，可執行：
   ```bash
   cargo run --release -p xtask -- prepare-assets
-  cargo test --workspace
+  MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
   ```
 
 ## 4. 32-bit `mmap` 安全與手寫解析邊界

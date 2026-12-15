@@ -6,29 +6,36 @@
 
 ## 1. 建置、測試、Lint 與診斷指令
 
-- **單元測試（CI Gate）**：`cargo test --workspace`
-  - 修改 `ime/`、`render/font.rs` 或 `xtask/` 時須先建置資產，否則 `ime::tests::real_mozc_mmap_and_swash_font_integration` 會靜默跳過（詳見 [`momoji/src/ime/AGENTS.md`](momoji/src/ime/AGENTS.md)）。Linux 桌機非 test 執行 `cargo run -p momoji` 會連結真實 `/dev/fb0`（詳見 [`momoji/src/display/AGENTS.md`](momoji/src/display/AGENTS.md)）。
-- **離線建置字型與 Mozc 辭典（需網路與 `curl`；預設輸出 `target/momoji-assets`，快取 `target/asset-cache`）**：
-  ```bash
-  cargo run --release -p xtask -- prepare-assets                                  # 本機開發／真資產測試
-  cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/momoji/assets # CI 發行打包
-  cargo run -p xtask -- prepare-fonts [--out-dir <dir>]
-  cargo run -p xtask -- compile-mozc  [--out-dir <dir>] [--cache-dir <dir>]
-  ```
-- **Headless 劇本測試與 PNG 截圖驗收（預設輸出 PNG、`*.dirty.png`、離線 HTML 畫廊至 `target/sim-output`）**：
-  ```bash
-  cargo xtask sim                                 # 需已建置 target/momoji-assets
-  cargo xtask sim --list                          # 列出內建劇本
-  cargo xtask sim --scenario 02_ime               # 執行單一劇本
-  cargo xtask sim --allow-empty-assets --no-png   # CI / 無資產純斷言回歸（空字型＋迷你測試辭典）
-  ```
-- **Format 與 Lint**：`rustfmt --edition 2021 --check <修改的.rs檔>` 與 `cargo clippy --workspace --all-targets`。既有程式碼尚未全域格式化且含舊警告，**僅對改動檔執行 `rustfmt`** 並確保變更區零新增警告，切勿 `cargo fmt --all`。
-- **Kobo ARMv7 靜態交叉編譯**（`armv7-unknown-linux-musleabihf`，零外部 C 顯示庫、不需 `FBINK_DIR`；CI 使用 `ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main` 並自動偵測容器內 `*musleabihf-gcc`，詳見 [`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：
-  ```bash
-  CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
-    cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
-  ```
-- **實機診斷與輔助**：唯讀探測（不殺 Nickel、不進主迴圈）`/mnt/onboard/.adds/momoji/momoji --probe-hw`；產生外部 LLM 脈絡包 `python3 pack_for_llm.py`（輸出至 `target/llm-context-*.md`）。
+- **AI 預設驗證策略（本機 Windows／雲端環境）**：**僅執行靜態語法與排版檢查**，不需在本機下載字型／辭典資產、編譯 Mozc 辭典或執行 ARMv7 交叉編譯：
+  - 語法／型別檢查：`cargo check --workspace --all-targets`
+  - Format 檢查：`rustfmt --edition 2021 --check <修改的.rs檔>`（既有程式碼尚未全域格式化且含舊警告，**僅對改動檔執行 `rustfmt`**，切勿 `cargo fmt --all`；檢查 `mod.rs` 時改用 `rustfmt --edition 2021 --check < momoji/src/.../mod.rs` 以免遞迴掃描未修改子模組）
+  - 選用 Lint：`cargo clippy --workspace --all-targets`（確保變更區零新增警告）
+- **GitHub CI 完整實測與發行把關**（[`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：完整真資產測試與 ARMv7 靜態打包全數交由 GitHub CI 執行：
+  - `test-host` 建置或命中快取（`target/momoji-assets`、`target/asset-cache`）後，執行 `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` 與真資產 `cargo xtask sim --no-png`；`build-kobo-armv7` 還原同一組資產快取並產出 ARMv7 發行包。
+  - 當 `MOMOJI_REQUIRE_REAL_ASSETS=1` 時，`ime::tests::real_mozc_mmap_and_swash_font_integration`、`ui::writer_view::tests::vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters` 與 `ui::tests::ui_symbols_and_rendered_screens_are_covered_by_gothic_font` 若缺少 `momoji_mozc.bin`、`momoji_conn.bin`、`NotoSerifJP-VF.ttf` 或 `NotoSansJP-VF.ttf` 任一資產將直接 `panic!` 失敗；未設定該環境變數時，本機 `cargo test --workspace` 仍維持缺資產即跳過之友善行為（詳見 [`momoji/src/ime/AGENTS.md`](momoji/src/ime/AGENTS.md)）。
+  - 注意：Linux 桌機非 test 執行 `cargo run -p momoji` 會連結真實 `/dev/fb0`（詳見 [`momoji/src/display/AGENTS.md`](momoji/src/display/AGENTS.md)）。
+- **參考指令（本機手動複現／CI 內部使用）**：
+  - 建置字型與 Mozc 辭典（需網路與 `curl`；預設輸出 `target/momoji-assets`，快取 `target/asset-cache`；CI 由 `test-host` 建置快取並與 `build-kobo-armv7` 共用）：
+    ```bash
+    cargo run --release -p xtask -- prepare-assets                                  # 建置真資產（本機複現／CI test-host）
+    cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/momoji/assets # 直接輸出至發行打包目錄
+    cargo run -p xtask -- prepare-fonts [--out-dir <dir>]
+    cargo run -p xtask -- compile-mozc  [--out-dir <dir>] [--cache-dir <dir>]
+    ```
+  - 真資產單元測試與 Headless 劇本測試（預設輸出 PNG、`*.dirty.png`、離線 HTML 畫廊至 `target/sim-output`）：
+    ```bash
+    MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace # CI Gate：缺真資產即 panic!
+    cargo xtask sim                                 # 需已建置 target/momoji-assets（CI 執行 --no-png）
+    cargo xtask sim --list                          # 列出內建劇本
+    cargo xtask sim --scenario 02_ime               # 執行單一劇本
+    cargo xtask sim --allow-empty-assets --no-png   # 選用：無資產純斷言回歸（空字型＋迷你測試辭典）
+    ```
+  - Kobo ARMv7 靜態交叉編譯（由 CI `build-kobo-armv7` 執行；`armv7-unknown-linux-musleabihf`，零外部 C 顯示庫、不需 `FBINK_DIR`；CI 使用 `ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main` 並自動偵測容器內 `*musleabihf-gcc`，詳見 [`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：
+    ```bash
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
+      cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
+    ```
+  - 實機診斷與輔助：唯讀探測（不殺 Nickel、不進主迴圈）`/mnt/onboard/.adds/momoji/momoji --probe-hw`；產生外部 LLM 脈絡包 `python3 pack_for_llm.py`（輸出至 `target/llm-context-*.md`）。
 
 ---
 
