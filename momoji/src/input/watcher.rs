@@ -594,11 +594,10 @@ mod tests {
                 WatcherRegistryOp::Attach => {
                     let attached = reg.prepare_attach(&path, &step.sysfs_target);
                     assert_eq!(Some(attached), step.expect_attach);
-                    for (name, (_, cancel)) in &handles {
-                        let should_cancel = step.expect_cancelled.as_deref() == Some(name.as_str());
-                        if should_cancel {
-                            assert!(cancel.load(Ordering::Relaxed));
-                        } else if step.expect_cancelled.is_none() {
+                    if let Some(ref cancelled_handle) = step.expect_cancelled {
+                        assert!(handles[cancelled_handle].1.load(Ordering::Relaxed));
+                    } else {
+                        for (_, cancel) in handles.values() {
                             assert!(!cancel.load(Ordering::Relaxed));
                         }
                     }
