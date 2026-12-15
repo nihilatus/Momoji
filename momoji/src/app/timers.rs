@@ -37,11 +37,11 @@ impl WriterApp {
         self.sync_learning_dirty();
         let retry_ready = self
             .flush_retry_after
-            .map_or(true, |retry_after| now >= retry_after);
+            .is_none_or(|retry_after| now >= retry_after);
         if retry_ready
-            && self.dirty_since.map_or(false, |dirty_since| {
-                now.duration_since(dirty_since) >= AUTOSAVE_INTERVAL
-            })
+            && self
+                .dirty_since
+                .is_some_and(|dirty_since| now.duration_since(dirty_since) >= AUTOSAVE_INTERVAL)
         {
             let had_error = self.save_error_notice.is_some();
             if !self.flush_all_dirty(FlushOptions {

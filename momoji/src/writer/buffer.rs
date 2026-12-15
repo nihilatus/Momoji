@@ -531,14 +531,14 @@ impl WriterDocumentBuffer {
             let shift = block_start - prev_start;
             let new_cursor = self.cursor.saturating_sub(shift);
             let new_anchor = self.selection_anchor.map(|a| a.saturating_sub(shift));
-            return self.replace_range(
+            self.replace_range(
                 prev_start,
                 block_end,
                 &replacement,
                 Some(new_cursor),
                 new_anchor,
                 DocumentEditKind::Atomic,
-            );
+            )
         } else {
             if block_end >= self.text.len() {
                 return false;
@@ -554,14 +554,14 @@ impl WriterDocumentBuffer {
             let shift = next_para.len() + 1;
             let new_cursor = self.cursor + shift;
             let new_anchor = self.selection_anchor.map(|a| a + shift);
-            return self.replace_range(
+            self.replace_range(
                 block_start,
                 next_end,
                 &replacement,
                 Some(new_cursor),
                 new_anchor,
                 DocumentEditKind::Atomic,
-            );
+            )
         }
     }
 
@@ -653,21 +653,20 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
                 return Some(merged);
             }
         }
-        DocumentEditKind::DeleteForward => {
+        DocumentEditKind::DeleteForward
             if prev.inserted_text.is_empty()
                 && next.inserted_text.is_empty()
                 && next.start == prev.start
                 && !next.removed_text.contains('\n')
                 && cjk_rules::grapheme_count(&prev.removed_text)
                     + cjk_rules::grapheme_count(&next.removed_text)
-                    <= MAX_COALESCED_CHARS
-            {
-                let mut merged = prev.clone();
-                merged.removed_text.push_str(&next.removed_text);
-                merged.after_cursor = next.after_cursor;
-                merged.after_sel_anchor = next.after_sel_anchor;
-                return Some(merged);
-            }
+                    <= MAX_COALESCED_CHARS =>
+        {
+            let mut merged = prev.clone();
+            merged.removed_text.push_str(&next.removed_text);
+            merged.after_cursor = next.after_cursor;
+            merged.after_sel_anchor = next.after_sel_anchor;
+            return Some(merged);
         }
         _ => {}
     }

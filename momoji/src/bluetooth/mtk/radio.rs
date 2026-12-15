@@ -114,7 +114,10 @@ pub(super) fn stop_mtk_processes(proc_root: &Path, names: &[&str]) {
     }
     let remaining = processes_named(proc_root, names);
     if !remaining.is_empty() {
-        eprintln!("[bt-mtk] Force-killing remaining MTK processes: {:?}", remaining);
+        eprintln!(
+            "[bt-mtk] Force-killing remaining MTK processes: {:?}",
+            remaining
+        );
         send("-KILL", &remaining);
         thread::sleep(Duration::from_millis(200));
     }
@@ -126,10 +129,7 @@ mod tests {
 
     #[test]
     fn processes_named_matches_only_numeric_mtk_daemons() {
-        let root = std::env::temp_dir().join(format!(
-            "momoji-mtk-procs-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("momoji-mtk-procs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for (entry, comm) in [
             ("4101", "mtkbtd\n"),

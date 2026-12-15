@@ -213,7 +213,7 @@ fn run_sleep_cycle(
                         }
                         Err(retry_err) => {
                             suspend_failures += 1;
-                            if suspend_failures <= 3 || suspend_failures % 10 == 0 {
+                            if suspend_failures <= 3 || suspend_failures.is_multiple_of(10) {
                                 eprintln!(
                                     "[sleep] suspend-to-RAM retry {} failed ({}); remaining in soft sleep",
                                     suspend_failures, retry_err

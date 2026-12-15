@@ -176,7 +176,7 @@ fn looks_like_malformed_mac(bytes: &[u8], start: usize) -> bool {
         octets += 1;
 
         let Some(separator @ (b':' | b'-' | b'_')) = bytes.get(cursor).copied() else {
-            return octets >= 3 && octets < 6;
+            return (3..6).contains(&octets);
         };
         if octets == 6 {
             return false;

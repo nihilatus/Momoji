@@ -208,7 +208,10 @@ impl MozcMmapDictionary {
 
     #[cfg(test)]
     pub fn from_bytes(dict_bytes: Vec<u8>, conn_bytes: Vec<u8>) -> io::Result<Self> {
-        Self::from_backings(ByteBacking::Owned(dict_bytes), ByteBacking::Owned(conn_bytes))
+        Self::from_backings(
+            ByteBacking::Owned(dict_bytes),
+            ByteBacking::Owned(conn_bytes),
+        )
     }
 
     fn from_backings(dict: ByteBacking, conn: ByteBacking) -> io::Result<Self> {
@@ -314,9 +317,7 @@ impl MozcMmapDictionary {
         let mut hi = self.reading_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let Some(yomi) = self.yomi_slice(mid) else {
-                return None;
-            };
+            let yomi = self.yomi_slice(mid)?;
             match yomi.cmp(target) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
@@ -326,7 +327,13 @@ impl MozcMmapDictionary {
         None
     }
 
-    fn read_tokens_at(&self, reading_idx: usize, yomi: &str, limit: usize, out: &mut Vec<DictToken>) {
+    fn read_tokens_at(
+        &self,
+        reading_idx: usize,
+        yomi: &str,
+        limit: usize,
+        out: &mut Vec<DictToken>,
+    ) {
         if reading_idx >= self.reading_count || limit == 0 {
             return;
         }

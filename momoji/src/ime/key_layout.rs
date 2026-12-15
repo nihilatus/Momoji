@@ -197,7 +197,10 @@ impl HardwareKeyStroke {
 
 /// Resolves printable ASCII characters for both US ANSI and Japanese JIS 106/109 physical keyboards
 /// directly from Linux evdev physical key positions.
-pub fn resolve_printable_char(stroke: HardwareKeyStroke, layout: PhysicalKeyboardLayout) -> Option<char> {
+pub fn resolve_printable_char(
+    stroke: HardwareKeyStroke,
+    layout: PhysicalKeyboardLayout,
+) -> Option<char> {
     if stroke.ctrl || stroke.alt {
         return None;
     }
@@ -242,60 +245,322 @@ fn letter_char(key: KeyCode, shift: bool) -> Option<char> {
         KeyCode::Z => 'z',
         _ => return None,
     };
-    Some(if shift { base.to_ascii_uppercase() } else { base })
+    Some(if shift {
+        base.to_ascii_uppercase()
+    } else {
+        base
+    })
 }
 
 fn resolve_us_key(key: KeyCode, shift: bool) -> Option<char> {
     Some(match key {
-        KeyCode::Num1 => if shift { '!' } else { '1' },
-        KeyCode::Num2 => if shift { '@' } else { '2' },
-        KeyCode::Num3 => if shift { '#' } else { '3' },
-        KeyCode::Num4 => if shift { '$' } else { '4' },
-        KeyCode::Num5 => if shift { '%' } else { '5' },
-        KeyCode::Num6 => if shift { '^' } else { '6' },
-        KeyCode::Num7 => if shift { '&' } else { '7' },
-        KeyCode::Num8 => if shift { '*' } else { '8' },
-        KeyCode::Num9 => if shift { '(' } else { '9' },
-        KeyCode::Num0 => if shift { ')' } else { '0' },
-        KeyCode::Minus => if shift { '_' } else { '-' },
-        KeyCode::Equals => if shift { '+' } else { '=' },
-        KeyCode::LeftBracket => if shift { '{' } else { '[' },
-        KeyCode::RightBracket => if shift { '}' } else { ']' },
-        KeyCode::Backslash => if shift { '|' } else { '\\' },
-        KeyCode::Semicolon => if shift { ':' } else { ';' },
-        KeyCode::Apostrophe => if shift { '"' } else { '\'' },
-        KeyCode::Comma => if shift { '<' } else { ',' },
-        KeyCode::Period => if shift { '>' } else { '.' },
-        KeyCode::Slash => if shift { '?' } else { '/' },
-        KeyCode::Grave => if shift { '~' } else { '`' },
+        KeyCode::Num1 => {
+            if shift {
+                '!'
+            } else {
+                '1'
+            }
+        }
+        KeyCode::Num2 => {
+            if shift {
+                '@'
+            } else {
+                '2'
+            }
+        }
+        KeyCode::Num3 => {
+            if shift {
+                '#'
+            } else {
+                '3'
+            }
+        }
+        KeyCode::Num4 => {
+            if shift {
+                '$'
+            } else {
+                '4'
+            }
+        }
+        KeyCode::Num5 => {
+            if shift {
+                '%'
+            } else {
+                '5'
+            }
+        }
+        KeyCode::Num6 => {
+            if shift {
+                '^'
+            } else {
+                '6'
+            }
+        }
+        KeyCode::Num7 => {
+            if shift {
+                '&'
+            } else {
+                '7'
+            }
+        }
+        KeyCode::Num8 => {
+            if shift {
+                '*'
+            } else {
+                '8'
+            }
+        }
+        KeyCode::Num9 => {
+            if shift {
+                '('
+            } else {
+                '9'
+            }
+        }
+        KeyCode::Num0 => {
+            if shift {
+                ')'
+            } else {
+                '0'
+            }
+        }
+        KeyCode::Minus => {
+            if shift {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        KeyCode::Equals => {
+            if shift {
+                '+'
+            } else {
+                '='
+            }
+        }
+        KeyCode::LeftBracket => {
+            if shift {
+                '{'
+            } else {
+                '['
+            }
+        }
+        KeyCode::RightBracket => {
+            if shift {
+                '}'
+            } else {
+                ']'
+            }
+        }
+        KeyCode::Backslash => {
+            if shift {
+                '|'
+            } else {
+                '\\'
+            }
+        }
+        KeyCode::Semicolon => {
+            if shift {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        KeyCode::Apostrophe => {
+            if shift {
+                '"'
+            } else {
+                '\''
+            }
+        }
+        KeyCode::Comma => {
+            if shift {
+                '<'
+            } else {
+                ','
+            }
+        }
+        KeyCode::Period => {
+            if shift {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        KeyCode::Slash => {
+            if shift {
+                '?'
+            } else {
+                '/'
+            }
+        }
+        KeyCode::Grave => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
         _ => return None,
     })
 }
 
 fn resolve_jis_key(key: KeyCode, shift: bool) -> Option<char> {
     Some(match key {
-        KeyCode::Num1 => if shift { '!' } else { '1' },
-        KeyCode::Num2 => if shift { '"' } else { '2' },
-        KeyCode::Num3 => if shift { '#' } else { '3' },
-        KeyCode::Num4 => if shift { '$' } else { '4' },
-        KeyCode::Num5 => if shift { '%' } else { '5' },
-        KeyCode::Num6 => if shift { '&' } else { '6' },
-        KeyCode::Num7 => if shift { '\'' } else { '7' },
-        KeyCode::Num8 => if shift { '(' } else { '8' },
-        KeyCode::Num9 => if shift { ')' } else { '9' },
-        KeyCode::Num0 => if shift { '~' } else { '0' },
-        KeyCode::Minus => if shift { '=' } else { '-' },
-        KeyCode::Equals => if shift { '~' } else { '^' },
-        KeyCode::Yen => if shift { '|' } else { '¥' },
-        KeyCode::LeftBracket => if shift { '`' } else { '@' },
-        KeyCode::RightBracket => if shift { '{' } else { '[' },
-        KeyCode::Backslash => if shift { '}' } else { ']' },
-        KeyCode::Semicolon => if shift { '+' } else { ';' },
-        KeyCode::Apostrophe => if shift { '*' } else { ':' },
-        KeyCode::Comma => if shift { '<' } else { ',' },
-        KeyCode::Period => if shift { '>' } else { '.' },
-        KeyCode::Slash => if shift { '?' } else { '/' },
-        KeyCode::Ro => if shift { '_' } else { '\\' },
+        KeyCode::Num1 => {
+            if shift {
+                '!'
+            } else {
+                '1'
+            }
+        }
+        KeyCode::Num2 => {
+            if shift {
+                '"'
+            } else {
+                '2'
+            }
+        }
+        KeyCode::Num3 => {
+            if shift {
+                '#'
+            } else {
+                '3'
+            }
+        }
+        KeyCode::Num4 => {
+            if shift {
+                '$'
+            } else {
+                '4'
+            }
+        }
+        KeyCode::Num5 => {
+            if shift {
+                '%'
+            } else {
+                '5'
+            }
+        }
+        KeyCode::Num6 => {
+            if shift {
+                '&'
+            } else {
+                '6'
+            }
+        }
+        KeyCode::Num7 => {
+            if shift {
+                '\''
+            } else {
+                '7'
+            }
+        }
+        KeyCode::Num8 => {
+            if shift {
+                '('
+            } else {
+                '8'
+            }
+        }
+        KeyCode::Num9 => {
+            if shift {
+                ')'
+            } else {
+                '9'
+            }
+        }
+        KeyCode::Num0 => {
+            if shift {
+                '~'
+            } else {
+                '0'
+            }
+        }
+        KeyCode::Minus => {
+            if shift {
+                '='
+            } else {
+                '-'
+            }
+        }
+        KeyCode::Equals => {
+            if shift {
+                '~'
+            } else {
+                '^'
+            }
+        }
+        KeyCode::Yen => {
+            if shift {
+                '|'
+            } else {
+                '¥'
+            }
+        }
+        KeyCode::LeftBracket => {
+            if shift {
+                '`'
+            } else {
+                '@'
+            }
+        }
+        KeyCode::RightBracket => {
+            if shift {
+                '{'
+            } else {
+                '['
+            }
+        }
+        KeyCode::Backslash => {
+            if shift {
+                '}'
+            } else {
+                ']'
+            }
+        }
+        KeyCode::Semicolon => {
+            if shift {
+                '+'
+            } else {
+                ';'
+            }
+        }
+        KeyCode::Apostrophe => {
+            if shift {
+                '*'
+            } else {
+                ':'
+            }
+        }
+        KeyCode::Comma => {
+            if shift {
+                '<'
+            } else {
+                ','
+            }
+        }
+        KeyCode::Period => {
+            if shift {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        KeyCode::Slash => {
+            if shift {
+                '?'
+            } else {
+                '/'
+            }
+        }
+        KeyCode::Ro => {
+            if shift {
+                '_'
+            } else {
+                '\\'
+            }
+        }
         _ => return None,
     })
 }

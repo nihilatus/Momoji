@@ -57,7 +57,13 @@ pub(super) fn render(
     );
 
     let start = page * DRAFTS_PER_PAGE;
-    for (slot, draft) in state.drafts.iter().skip(start).take(DRAFTS_PER_PAGE).enumerate() {
+    for (slot, draft) in state
+        .drafts
+        .iter()
+        .skip(start)
+        .take(DRAFTS_PER_PAGE)
+        .enumerate()
+    {
         let rect = draft_slot_rect(left, right, top, slot);
         let is_cur = draft.id == state.current_draft_id;
         let label = format!(
@@ -97,7 +103,13 @@ pub(super) fn hit_test(
     let total_pages = state.drafts.len().div_ceil(DRAFTS_PER_PAGE).max(1);
     let page = state.draft_page.min(total_pages - 1);
     let start = page * DRAFTS_PER_PAGE;
-    for (slot, draft) in state.drafts.iter().skip(start).take(DRAFTS_PER_PAGE).enumerate() {
+    for (slot, draft) in state
+        .drafts
+        .iter()
+        .skip(start)
+        .take(DRAFTS_PER_PAGE)
+        .enumerate()
+    {
         if draft_slot_rect(left, right, top, slot).contains(x, y) {
             return MenuTouchAction::SelectDraft(draft.id.clone());
         }

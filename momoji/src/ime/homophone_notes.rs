@@ -40,7 +40,10 @@ fn db() -> &'static HomophoneDb {
             let s_chars: Vec<char> = surface.chars().collect();
             let mut yi = y_chars.len();
             let mut si = s_chars.len();
-            while yi > 0 && si > 0 && y_chars[yi - 1] == s_chars[si - 1] && is_hiragana(s_chars[si - 1])
+            while yi > 0
+                && si > 0
+                && y_chars[yi - 1] == s_chars[si - 1]
+                && is_hiragana(s_chars[si - 1])
             {
                 yi -= 1;
                 si -= 1;

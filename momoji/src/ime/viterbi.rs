@@ -1,7 +1,7 @@
 use crate::ime::homophone_notes;
-use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};
 #[cfg(test)]
 use crate::ime::mozc_dict::EmptyKkcDictionary;
+use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};
 use crate::ime::user_dict::UserDictionaryStore;
 use std::collections::{HashMap, HashSet};
 
@@ -48,24 +48,93 @@ pub fn to_full_width_ascii(input: &str) -> String {
 
 fn half_katakana_for(ch: char) -> Option<&'static str> {
     Some(match ch {
-        'あ' => "ｱ", 'い' => "ｲ", 'う' => "ｳ", 'え' => "ｴ", 'お' => "ｵ",
-        'か' => "ｶ", 'き' => "ｷ", 'く' => "ｸ", 'け' => "ｹ", 'こ' => "ｺ",
-        'さ' => "ｻ", 'し' => "ｼ", 'す' => "ｽ", 'せ' => "ｾ", 'そ' => "ｿ",
-        'た' => "ﾀ", 'ち' => "ﾁ", 'つ' => "ﾂ", 'て' => "ﾃ", 'と' => "ﾄ",
-        'な' => "ﾅ", 'に' => "ﾆ", 'ぬ' => "ﾇ", 'ね' => "ﾈ", 'の' => "ﾉ",
-        'は' => "ﾊ", 'ひ' => "ﾋ", 'ふ' => "ﾌ", 'へ' => "ﾍ", 'ほ' => "ﾎ",
-        'ま' => "ﾏ", 'み' => "ﾐ", 'む' => "ﾑ", 'め' => "ﾒ", 'も' => "ﾓ",
-        'や' => "ﾔ", 'ゆ' => "ﾕ", 'よ' => "ﾖ",
-        'ら' => "ﾗ", 'り' => "ﾘ", 'る' => "ﾙ", 'れ' => "ﾚ", 'ろ' => "ﾛ",
-        'わ' => "ﾜ", 'を' => "ｦ", 'ん' => "ﾝ",
-        'ぁ' => "ｧ", 'ぃ' => "ｨ", 'ぅ' => "ｩ", 'ぇ' => "ｪ", 'ぉ' => "ｫ",
-        'っ' => "ｯ", 'ゃ' => "ｬ", 'ゅ' => "ｭ", 'ょ' => "ｮ",
-        'が' => "ｶﾞ", 'ぎ' => "ｷﾞ", 'ぐ' => "ｸﾞ", 'げ' => "ｹﾞ", 'ご' => "ｺﾞ",
-        'ざ' => "ｻﾞ", 'じ' => "ｼﾞ", 'ず' => "ｽﾞ", 'ぜ' => "ｾﾞ", 'ぞ' => "ｿﾞ",
-        'だ' => "ﾀﾞ", 'ぢ' => "ﾁﾞ", 'づ' => "ﾂﾞ", 'で' => "ﾃﾞ", 'ど' => "ﾄﾞ",
-        'ば' => "ﾊﾞ", 'び' => "ﾋﾞ", 'ぶ' => "ﾌﾞ", 'べ' => "ﾍﾞ", 'ぼ' => "ﾎﾞ",
-        'ぱ' => "ﾊﾟ", 'ぴ' => "ﾋﾟ", 'ぷ' => "ﾌﾟ", 'ぺ' => "ﾍﾟ", 'ぽ' => "ﾎﾟ",
-        'ゔ' => "ｳﾞ", 'ー' => "ｰ", '。' => "｡", '、' => "､", '「' => "｢", '」' => "｣", '・' => "･",
+        'あ' => "ｱ",
+        'い' => "ｲ",
+        'う' => "ｳ",
+        'え' => "ｴ",
+        'お' => "ｵ",
+        'か' => "ｶ",
+        'き' => "ｷ",
+        'く' => "ｸ",
+        'け' => "ｹ",
+        'こ' => "ｺ",
+        'さ' => "ｻ",
+        'し' => "ｼ",
+        'す' => "ｽ",
+        'せ' => "ｾ",
+        'そ' => "ｿ",
+        'た' => "ﾀ",
+        'ち' => "ﾁ",
+        'つ' => "ﾂ",
+        'て' => "ﾃ",
+        'と' => "ﾄ",
+        'な' => "ﾅ",
+        'に' => "ﾆ",
+        'ぬ' => "ﾇ",
+        'ね' => "ﾈ",
+        'の' => "ﾉ",
+        'は' => "ﾊ",
+        'ひ' => "ﾋ",
+        'ふ' => "ﾌ",
+        'へ' => "ﾍ",
+        'ほ' => "ﾎ",
+        'ま' => "ﾏ",
+        'み' => "ﾐ",
+        'む' => "ﾑ",
+        'め' => "ﾒ",
+        'も' => "ﾓ",
+        'や' => "ﾔ",
+        'ゆ' => "ﾕ",
+        'よ' => "ﾖ",
+        'ら' => "ﾗ",
+        'り' => "ﾘ",
+        'る' => "ﾙ",
+        'れ' => "ﾚ",
+        'ろ' => "ﾛ",
+        'わ' => "ﾜ",
+        'を' => "ｦ",
+        'ん' => "ﾝ",
+        'ぁ' => "ｧ",
+        'ぃ' => "ｨ",
+        'ぅ' => "ｩ",
+        'ぇ' => "ｪ",
+        'ぉ' => "ｫ",
+        'っ' => "ｯ",
+        'ゃ' => "ｬ",
+        'ゅ' => "ｭ",
+        'ょ' => "ｮ",
+        'が' => "ｶﾞ",
+        'ぎ' => "ｷﾞ",
+        'ぐ' => "ｸﾞ",
+        'げ' => "ｹﾞ",
+        'ご' => "ｺﾞ",
+        'ざ' => "ｻﾞ",
+        'じ' => "ｼﾞ",
+        'ず' => "ｽﾞ",
+        'ぜ' => "ｾﾞ",
+        'ぞ' => "ｿﾞ",
+        'だ' => "ﾀﾞ",
+        'ぢ' => "ﾁﾞ",
+        'づ' => "ﾂﾞ",
+        'で' => "ﾃﾞ",
+        'ど' => "ﾄﾞ",
+        'ば' => "ﾊﾞ",
+        'び' => "ﾋﾞ",
+        'ぶ' => "ﾌﾞ",
+        'べ' => "ﾍﾞ",
+        'ぼ' => "ﾎﾞ",
+        'ぱ' => "ﾊﾟ",
+        'ぴ' => "ﾋﾟ",
+        'ぷ' => "ﾌﾟ",
+        'ぺ' => "ﾍﾟ",
+        'ぽ' => "ﾎﾟ",
+        'ゔ' => "ｳﾞ",
+        'ー' => "ｰ",
+        '。' => "｡",
+        '、' => "､",
+        '「' => "｢",
+        '」' => "｣",
+        '・' => "･",
         _ => return None,
     })
 }
@@ -158,11 +227,8 @@ impl ViterbiKkcEngine {
         for span in grouped {
             let clause_yomi = &full_yomi[span.start_byte..span.end_byte];
             let primary_surface: String = span.tokens.iter().map(|t| t.surface.as_str()).collect();
-            let candidates = self.build_clause_candidates(
-                clause_yomi,
-                prev_rid,
-                Some(primary_surface.as_str()),
-            );
+            let candidates =
+                self.build_clause_candidates(clause_yomi, prev_rid, Some(primary_surface.as_str()));
             result.push(BunsetsuClause {
                 yomi: clause_yomi.to_string(),
                 candidates,
@@ -258,10 +324,11 @@ impl ViterbiKkcEngine {
             let sys_tokens = self.dictionary.lookup_common_prefixes(text, i, 16, 20);
             let usr_tokens = self.user_store.lookup_user_prefixes(text, i, 16);
 
-            let mut starts_here: Vec<usize> = Vec::with_capacity(sys_tokens.len() + usr_tokens.len() + 1);
+            let mut starts_here: Vec<usize> =
+                Vec::with_capacity(sys_tokens.len() + usr_tokens.len() + 1);
             let mut has_single_char = false;
 
-            for t in usr_tokens.into_iter().chain(sys_tokens.into_iter()) {
+            for t in usr_tokens.into_iter().chain(sys_tokens) {
                 let end = i + t.yomi.len();
                 if end <= len {
                     if end == single_end {
@@ -322,7 +389,9 @@ impl ViterbiKkcEngine {
                     let conn = if prev_idx == 0 && tok_lid == 0 && tok_rid == 0 {
                         0i64
                     } else {
-                        self.dictionary.transition_cost(prev_node.token.rid, tok_lid) as i64
+                        self.dictionary
+                            .transition_cost(prev_node.token.rid, tok_lid)
+                            as i64
                     };
                     let total = prev_node.best_total_cost + conn + word_cost;
                     if total < best_cost {
@@ -446,7 +515,9 @@ impl ViterbiKkcEngine {
 
                 let tail_nodes = self.viterbi_best_morphemes(tail_yomi, BOS_EOS_ID);
                 if tail_nodes.is_empty()
-                    || !tail_nodes.iter().all(|n| n.token.role == PosRole::Functional)
+                    || !tail_nodes
+                        .iter()
+                        .all(|n| n.token.role == PosRole::Functional)
                 {
                     continue;
                 }
@@ -467,9 +538,13 @@ impl ViterbiKkcEngine {
                     }
                     let conn_in = self.dictionary.transition_cost(prev_rid, stem.lid);
                     let conn_mid = self.dictionary.transition_cost(stem.rid, first_tail_lid);
-                    let stem_boost = self.user_store.learning_cost_delta(stem_yomi, &stem.surface) / 2;
+                    let stem_boost = self
+                        .user_store
+                        .learning_cost_delta(stem_yomi, &stem.surface)
+                        / 2;
                     let compound = format!("{}{}", stem.surface, tail_surface);
-                    let total_score = conn_in + stem.cost + stem_boost + conn_mid + tail_internal_cost;
+                    let total_score =
+                        conn_in + stem.cost + stem_boost + conn_mid + tail_internal_cost;
                     offer_into(
                         &mut best_by_surface,
                         &self.user_store,
@@ -515,9 +590,10 @@ impl ViterbiKkcEngine {
 
         for item in sorted {
             if seen.insert(item.surface.clone()) {
-                let comment = item
-                    .custom_comment
-                    .or_else(|| self.user_store.custom_comment_for(clause_yomi, &item.surface));
+                let comment = item.custom_comment.or_else(|| {
+                    self.user_store
+                        .custom_comment_for(clause_yomi, &item.surface)
+                });
                 let note = homophone_notes::lookup(clause_yomi, &item.surface, comment.as_deref());
                 let is_learned = self.user_store.is_learned(clause_yomi, &item.surface);
                 result.push(KkcCandidate {

@@ -102,12 +102,10 @@ impl TouchStateMachine {
                         self.touching = true;
                     }
                 }
-                ABS_MT_POSITION_Y | ABS_Y => {
-                    if self.active_slot == 0 {
-                        self.raw_y = ev.value;
-                        self.has_coords = true;
-                        self.touching = true;
-                    }
+                ABS_MT_POSITION_Y | ABS_Y if self.active_slot == 0 => {
+                    self.raw_y = ev.value;
+                    self.has_coords = true;
+                    self.touching = true;
                 }
                 _ => {}
             },
@@ -119,17 +117,15 @@ impl TouchStateMachine {
                     self.saw_release_in_frame = true;
                 }
             }
-            EV_SYN if ev.code == SYN_REPORT => {
-                if self.saw_release_in_frame && self.has_coords {
-                    self.saw_release_in_frame = false;
-                    let debounced = self
-                        .last_tap_at
-                        .map(|t| now.duration_since(t) < TAP_DEBOUNCE)
-                        .unwrap_or(false);
-                    if !debounced {
-                        self.last_tap_at = Some(now);
-                        return Some(self.cal.map_to_screen(self.raw_x, self.raw_y));
-                    }
+            EV_SYN if ev.code == SYN_REPORT && self.saw_release_in_frame && self.has_coords => {
+                self.saw_release_in_frame = false;
+                let debounced = self
+                    .last_tap_at
+                    .map(|t| now.duration_since(t) < TAP_DEBOUNCE)
+                    .unwrap_or(false);
+                if !debounced {
+                    self.last_tap_at = Some(now);
+                    return Some(self.cal.map_to_screen(self.raw_x, self.raw_y));
                 }
             }
             _ => {}
