@@ -281,6 +281,43 @@ fn spawn_builtin_watchers(
     }
 }
 
+const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(400);
+const HOTPLUG_FALLBACK_SCAN_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
+struct HotplugScanPolicy {
+    fallback_interval: Duration,
+    initial_scan_done: bool,
+    retry_open_pending: bool,
+    last_scan_at: Option<Instant>,
+}
+
+impl HotplugScanPolicy {
+    fn new(fallback_interval: Duration) -> Self {
+        Self {
+            fallback_interval,
+            initial_scan_done: false,
+            retry_open_pending: false,
+            last_scan_at: None,
+        }
+    }
+
+    fn should_scan(&self, topology_changed: bool, reader_exited: bool, now: Instant) -> bool {
+        if !self.initial_scan_done || topology_changed || self.retry_open_pending || reader_exited {
+            return true;
+        }
+        self.last_scan_at
+            .map(|last| now.saturating_duration_since(last) >= self.fallback_interval)
+            .unwrap_or(true)
+    }
+
+    fn record_scan(&mut self, scanned_at: Instant, open_failed: bool) {
+        self.initial_scan_done = true;
+        self.retry_open_pending = open_failed;
+        self.last_scan_at = Some(scanned_at);
+    }
+}
+
 fn spawn_keyboard_hotplug_watcher(
     tx_hotplug: mpsc::Sender<InputEvent>,
     running_hotplug: Arc<AtomicBool>,
@@ -289,101 +326,110 @@ fn spawn_keyboard_hotplug_watcher(
 ) {
     let registry: Arc<Mutex<ActiveKeyboardRegistry>> =
         Arc::new(Mutex::new(ActiveKeyboardRegistry::default()));
+    let rescan_requested = Arc::new(AtomicBool::new(false));
 
     thread::spawn(move || {
         let mut logged_sysfs: HashMap<usize, String> = HashMap::new();
+        let mut scan_policy = HotplugScanPolicy::new(HOTPLUG_FALLBACK_SCAN_INTERVAL);
         while running_hotplug.load(Ordering::Relaxed) {
-            log_sysfs_changes(&mut logged_sysfs);
+            let topology_changed = log_sysfs_changes(&mut logged_sysfs);
+            let reader_exited = rescan_requested.swap(false, Ordering::AcqRel);
+            let now = Instant::now();
 
-            let found = discover_input_devices(screen_w, screen_h);
-            for dev in found {
-                if !dev.has_keyboard {
-                    continue;
-                }
-                let should_attach = registry
-                    .lock()
-                    .map(|mut reg| reg.prepare_attach(&dev.path, &dev.sysfs_target))
-                    .unwrap_or(false);
-                if !should_attach {
-                    continue;
-                }
-
-                let file = match File::open(&dev.path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!(
-                            "[input] Failed opening keyboard {} ({}): {}",
-                            dev.path.display(),
-                            dev.name,
-                            e
-                        );
+            if scan_policy.should_scan(topology_changed, reader_exited, now) {
+                let found = discover_input_devices(screen_w, screen_h);
+                let mut open_failed = false;
+                for dev in found {
+                    if !dev.has_keyboard {
                         continue;
                     }
-                };
-                let grabbed = grab_evdev_device(&file, &dev.path, &dev.name);
-                let cancel_flag = Arc::new(AtomicBool::new(false));
-                let generation = if let Ok(mut reg) = registry.lock() {
-                    reg.register_and_notify(
-                        dev.path.clone(),
-                        dev.name.clone(),
-                        dev.sysfs_target.clone(),
-                        Arc::clone(&cancel_flag),
-                        &tx_hotplug,
-                    )
-                } else {
-                    ungrab_evdev_device(&file);
-                    continue;
-                };
-                eprintln!(
-                    "[input] Attached keyboard {} ({}, uhid={}, grabbed={}, gen={})",
-                    dev.path.display(),
-                    dev.name,
-                    dev.is_uhid,
-                    grabbed,
-                    generation
-                );
+                    let should_attach = registry
+                        .lock()
+                        .map(|mut reg| reg.prepare_attach(&dev.path, &dev.sysfs_target))
+                        .unwrap_or(false);
+                    if !should_attach {
+                        continue;
+                    }
 
-                spawn_keyboard_reader_thread(
-                    dev,
-                    file,
-                    generation,
-                    cancel_flag,
-                    tx_hotplug.clone(),
-                    Arc::clone(&running_hotplug),
-                    Arc::clone(&registry),
-                );
+                    let file = match File::open(&dev.path) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            eprintln!(
+                                "[input] Failed opening keyboard {} ({}): {}",
+                                dev.path.display(),
+                                dev.name,
+                                e
+                            );
+                            open_failed = true;
+                            continue;
+                        }
+                    };
+                    let grabbed = grab_evdev_device(&file, &dev.path, &dev.name);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    let generation = if let Ok(mut reg) = registry.lock() {
+                        reg.register_and_notify(
+                            dev.path.clone(),
+                            dev.name.clone(),
+                            dev.sysfs_target.clone(),
+                            Arc::clone(&cancel_flag),
+                            &tx_hotplug,
+                        )
+                    } else {
+                        ungrab_evdev_device(&file);
+                        continue;
+                    };
+                    eprintln!(
+                        "[input] Attached keyboard {} ({}, uhid={}, grabbed={}, gen={})",
+                        dev.path.display(),
+                        dev.name,
+                        dev.is_uhid,
+                        grabbed,
+                        generation
+                    );
+
+                    spawn_keyboard_reader_thread(
+                        dev,
+                        file,
+                        generation,
+                        cancel_flag,
+                        tx_hotplug.clone(),
+                        Arc::clone(&running_hotplug),
+                        Arc::clone(&registry),
+                        Arc::clone(&rescan_requested),
+                    );
+                }
+                scan_policy.record_scan(now, open_failed);
             }
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(HOTPLUG_POLL_INTERVAL);
         }
     });
 }
 
-fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
-    let event_indices = enumerate_event_indices(Path::new("/sys"));
-    for idx in event_indices.iter().copied() {
-        match read_sysfs_target(idx) {
+fn diff_sysfs_snapshot<F>(
+    logged_sysfs: &mut HashMap<usize, String>,
+    current_events: &[(usize, Option<String>)],
+    mut on_appeared: F,
+) -> bool
+where
+    F: FnMut(usize, &str),
+{
+    let mut topology_changed = false;
+    for &(idx, ref maybe_target) in current_events {
+        match maybe_target {
             Some(target) => {
                 let changed = logged_sysfs
                     .get(&idx)
-                    .map(|prev| prev != &target)
+                    .map(|prev| prev != target)
                     .unwrap_or(true);
                 if changed {
-                    let name = read_sysfs_attribute(Path::new(&format!(
-                        "/sys/class/input/event{}/device/name",
-                        idx
-                    )))
-                    .unwrap_or_else(|| "?".to_string());
-                    let is_uhid = target.contains("uhid");
-                    let dev_exists = Path::new(&format!("/dev/input/event{}", idx)).exists();
-                    eprintln!(
-                        "[input] Sysfs event{} appeared: name=\"{}\" uhid={} dev_exists={} target={}",
-                        idx, name, is_uhid as u8, dev_exists as u8, target
-                    );
-                    logged_sysfs.insert(idx, target);
+                    topology_changed = true;
+                    on_appeared(idx, target);
+                    logged_sysfs.insert(idx, target.clone());
                 }
             }
             None => {
                 if let Some(prev_target) = logged_sysfs.remove(&idx) {
+                    topology_changed = true;
                     eprintln!("[input] Sysfs event{} vanished (was {})", idx, prev_target);
                 }
             }
@@ -392,15 +438,38 @@ fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) {
     let vanished = logged_sysfs
         .keys()
         .copied()
-        .filter(|idx| !event_indices.contains(idx))
+        .filter(|idx| !current_events.iter().any(|(cur_idx, _)| cur_idx == idx))
         .collect::<Vec<_>>();
     for idx in vanished {
         if let Some(prev_target) = logged_sysfs.remove(&idx) {
+            topology_changed = true;
             eprintln!("[input] Sysfs event{} vanished (was {})", idx, prev_target);
         }
     }
+    topology_changed
 }
 
+fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) -> bool {
+    let current_events = enumerate_event_indices(Path::new("/sys"))
+        .into_iter()
+        .map(|idx| (idx, read_sysfs_target(idx)))
+        .collect::<Vec<_>>();
+    diff_sysfs_snapshot(logged_sysfs, &current_events, |idx, target| {
+        let name = read_sysfs_attribute(Path::new(&format!(
+            "/sys/class/input/event{}/device/name",
+            idx
+        )))
+        .unwrap_or_else(|| "?".to_string());
+        let is_uhid = target.contains("uhid");
+        let dev_exists = Path::new(&format!("/dev/input/event{}", idx)).exists();
+        eprintln!(
+            "[input] Sysfs event{} appeared: name=\"{}\" uhid={} dev_exists={} target={}",
+            idx, name, is_uhid as u8, dev_exists as u8, target
+        );
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_keyboard_reader_thread(
     dev: DiscoveredInput,
     mut file: File,
@@ -409,6 +478,7 @@ fn spawn_keyboard_reader_thread(
     tx_k: mpsc::Sender<InputEvent>,
     run_k: Arc<AtomicBool>,
     reg_c: Arc<Mutex<ActiveKeyboardRegistry>>,
+    rescan_requested: Arc<AtomicBool>,
 ) {
     let idx_c = dev.idx;
     let path_c = dev.path;
@@ -490,6 +560,9 @@ fn spawn_keyboard_reader_thread(
         );
         if let Ok(mut reg) = reg_c.lock() {
             reg.unregister_if_gen_and_notify(&path_c, generation, &tx_k);
+        }
+        if run_k.load(Ordering::Relaxed) && !cancel_flag.load(Ordering::Relaxed) {
+            rescan_requested.store(true, Ordering::Release);
         }
     });
 }
@@ -633,5 +706,135 @@ mod tests {
                 lifecycle: KeyboardLifecycle::Disconnected,
             }]
         );
+    }
+
+    #[test]
+    fn diff_sysfs_snapshot_detects_appear_vanish_target_change_and_steady_state() {
+        let mut logged = HashMap::new();
+        let mut appeared = Vec::new();
+
+        // 1. Initial discovery of built-in nodes triggers rescan
+        let builtin = vec![
+            (0, Some("platform/ntx/event0".to_string())),
+            (1, Some("platform/touch/event1".to_string())),
+            (2, Some("platform/pwrkey/event2".to_string())),
+        ];
+        assert!(diff_sysfs_snapshot(&mut logged, &builtin, |idx, target| {
+            appeared.push((idx, target.to_string()));
+        }));
+        assert_eq!(appeared.len(), 3);
+        appeared.clear();
+
+        // 2. Steady state with no event changes returns false
+        assert!(!diff_sysfs_snapshot(
+            &mut logged,
+            &builtin,
+            |idx, target| {
+                appeared.push((idx, target.to_string()));
+            }
+        ));
+        assert!(appeared.is_empty());
+
+        // 3. New uhid keyboard appearing at event3 returns true
+        let with_kbd = vec![
+            (0, Some("platform/ntx/event0".to_string())),
+            (1, Some("platform/touch/event1".to_string())),
+            (2, Some("platform/pwrkey/event2".to_string())),
+            (3, Some("virtual/misc/uhid/0001/event3".to_string())),
+        ];
+        assert!(diff_sysfs_snapshot(
+            &mut logged,
+            &with_kbd,
+            |idx, target| {
+                appeared.push((idx, target.to_string()));
+            }
+        ));
+        assert_eq!(
+            appeared,
+            vec![(3, "virtual/misc/uhid/0001/event3".to_string())]
+        );
+        appeared.clear();
+
+        // 4. Steady state with keyboard attached returns false
+        assert!(!diff_sysfs_snapshot(
+            &mut logged,
+            &with_kbd,
+            |idx, target| {
+                appeared.push((idx, target.to_string()));
+            }
+        ));
+        assert!(appeared.is_empty());
+
+        // 5. Target replacement on event3 returns true
+        let replaced = vec![
+            (0, Some("platform/ntx/event0".to_string())),
+            (1, Some("platform/touch/event1".to_string())),
+            (2, Some("platform/pwrkey/event2".to_string())),
+            (3, Some("virtual/misc/uhid/0002/event3".to_string())),
+        ];
+        assert!(diff_sysfs_snapshot(
+            &mut logged,
+            &replaced,
+            |idx, target| {
+                appeared.push((idx, target.to_string()));
+            }
+        ));
+        assert_eq!(
+            appeared,
+            vec![(3, "virtual/misc/uhid/0002/event3".to_string())]
+        );
+        appeared.clear();
+
+        // 6. Vanished via None target returns true, and unknown None stays false
+        let vanished_none = vec![
+            (0, Some("platform/ntx/event0".to_string())),
+            (1, Some("platform/touch/event1".to_string())),
+            (2, Some("platform/pwrkey/event2".to_string())),
+            (3, None),
+            (9, None),
+        ];
+        assert!(diff_sysfs_snapshot(&mut logged, &vanished_none, |_, _| {}));
+        assert!(!logged.contains_key(&3));
+        assert!(!diff_sysfs_snapshot(&mut logged, &vanished_none, |_, _| {}));
+
+        // 7. Re-appearing and vanishing by omission from enumeration both return true
+        assert!(diff_sysfs_snapshot(&mut logged, &with_kbd, |_, _| {}));
+        assert!(diff_sysfs_snapshot(&mut logged, &builtin, |_, _| {}));
+        assert!(!logged.contains_key(&3));
+    }
+
+    #[test]
+    fn hotplug_scan_policy_rescans_only_on_startup_topology_retry_reader_exit_or_fallback() {
+        let mut policy = HotplugScanPolicy::new(Duration::from_secs(10));
+        let t0 = Instant::now();
+
+        // 1. Initial startup scan always triggers even without topology delta
+        assert!(policy.should_scan(false, false, t0));
+        policy.record_scan(t0, false);
+
+        // Idle ticks before fallback interval do not trigger scan
+        assert!(!policy.should_scan(false, false, t0 + Duration::from_millis(400)));
+        assert!(!policy.should_scan(false, false, t0 + Duration::from_secs(9)));
+
+        // 2. Topology change immediately triggers rescan
+        let t1 = t0 + Duration::from_millis(800);
+        assert!(policy.should_scan(true, false, t1));
+        // Simulate File::open failure requiring retry on next tick
+        policy.record_scan(t1, true);
+
+        // 3a. Pending open retry triggers rescan even without topology change
+        let t2 = t1 + Duration::from_millis(400);
+        assert!(policy.should_scan(false, false, t2));
+        policy.record_scan(t2, false);
+        assert!(!policy.should_scan(false, false, t2 + Duration::from_millis(400)));
+
+        // 3b. Abnormal reader thread exit flag triggers rescan even without topology change
+        let t3 = t2 + Duration::from_millis(800);
+        assert!(policy.should_scan(false, true, t3));
+        policy.record_scan(t3, false);
+
+        // 4. 10-second fallback patrol triggers rescan after interval elapses
+        assert!(!policy.should_scan(false, false, t3 + Duration::from_millis(9999)));
+        assert!(policy.should_scan(false, false, t3 + Duration::from_secs(10)));
     }
 }
