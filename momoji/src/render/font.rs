@@ -319,7 +319,6 @@ impl SwashFontEngine {
         }
     }
 
-    #[cfg(test)]
     pub fn empty() -> Self {
         Self {
             font_data: HashMap::new(),

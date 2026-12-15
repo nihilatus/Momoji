@@ -176,7 +176,6 @@ pub struct HardwareKeyStroke {
 }
 
 impl HardwareKeyStroke {
-    #[cfg(test)]
     pub const fn simple(key: KeyCode) -> Self {
         Self {
             key,

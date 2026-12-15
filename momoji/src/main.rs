@@ -1,27 +1,19 @@
-mod app;
-mod bluetooth;
-mod config;
-mod display;
-mod hardware;
-mod ime;
-mod input;
-mod render;
-mod sys_util;
-mod ui;
-mod writer;
-
-use app::{ExitReason, RefreshMode, WriterApp};
-use bluetooth::mtk::MtkBluedroidBackend;
-use bluetooth::{BluetoothService, BtCommand, SuspendAck};
-use config::AppConfig;
-use display::{EinkDisplay, Waveform};
-use hardware::KoboHardware;
-use ime::{
+use momoji::app::{ExitReason, RefreshMode, WriterApp};
+use momoji::bluetooth::mtk::MtkBluedroidBackend;
+use momoji::bluetooth::{BluetoothService, BtCommand, SuspendAck};
+use momoji::config::AppConfig;
+use momoji::display::{EinkDisplay, Waveform};
+use momoji::hardware::{self, KoboHardware};
+use momoji::ime::{
     EmptyKkcDictionary, JapaneseImeController, KkcDictionary, MozcMmapDictionary,
     UserDictionaryStore, ViterbiKkcEngine,
 };
-use input::{find_existing_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent};
-use render::SwashFontEngine;
+use momoji::input::{
+    find_existing_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent,
+};
+use momoji::render::SwashFontEngine;
+use momoji::sys_util;
+use momoji::writer::DraftRepository;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
-use writer::DraftRepository;
 
 const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -615,8 +606,8 @@ mod tests {
 
     #[test]
     fn soft_sleep_tracks_keyboard_lifecycle_and_wakes_only_on_power_key() {
-        use crate::ime::{HardwareKeyStroke, KeyCode};
-        use crate::input::KeyboardLifecycle;
+        use momoji::ime::{HardwareKeyStroke, KeyCode};
+        use momoji::input::KeyboardLifecycle;
 
         let mut active_keyboard_name = None;
 
@@ -670,16 +661,16 @@ mod tests {
         refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
         reconnect_calls: Arc<std::sync::atomic::AtomicUsize>,
         reconnect_target: ReconnectTargetSlot,
-        devices: Vec<crate::ui::BtDeviceRow>,
+        devices: Vec<momoji::ui::BtDeviceRow>,
     }
 
-    impl crate::bluetooth::BluetoothBackend for StartupTestBackend {
-        fn refresh_status(&mut self) -> crate::bluetooth::BtStatusSnapshot {
+    impl momoji::bluetooth::BluetoothBackend for StartupTestBackend {
+        fn refresh_status(&mut self) -> momoji::bluetooth::BtStatusSnapshot {
             self.refresh_calls.fetch_add(1, Ordering::SeqCst);
-            crate::bluetooth::BtStatusSnapshot {
+            momoji::bluetooth::BtStatusSnapshot {
                 powered: true,
                 devices: self.devices.clone(),
-                ..crate::bluetooth::BtStatusSnapshot::default()
+                ..momoji::bluetooth::BtStatusSnapshot::default()
             }
         }
 
@@ -694,8 +685,8 @@ mod tests {
         fn connect_device(
             &mut self,
             mac: &str,
-        ) -> Result<crate::bluetooth::ConnectOutcome, String> {
-            Ok(crate::bluetooth::ConnectOutcome {
+        ) -> Result<momoji::bluetooth::ConnectOutcome, String> {
+            Ok(momoji::bluetooth::ConnectOutcome {
                 mac: mac.to_string(),
                 name: None,
                 paired: true,
@@ -706,11 +697,11 @@ mod tests {
             &mut self,
             mac: &str,
             fallback_name: Option<&str>,
-        ) -> crate::bluetooth::AutoReconnectOutcome {
+        ) -> momoji::bluetooth::AutoReconnectOutcome {
             self.reconnect_calls.fetch_add(1, Ordering::SeqCst);
             *self.reconnect_target.lock().unwrap() =
                 Some((mac.to_string(), fallback_name.map(str::to_string)));
-            crate::bluetooth::AutoReconnectOutcome::AlreadyActive
+            momoji::bluetooth::AutoReconnectOutcome::AlreadyActive
         }
 
         fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
@@ -720,9 +711,9 @@ mod tests {
 
     #[test]
     fn startup_bluetooth_adopts_existing_uhid_keyboard_without_auto_reconnect() {
-        use crate::bluetooth::BtEvent;
-        use crate::input::SysfsKeyboardNode;
-        use crate::ui::BtDeviceRow;
+        use momoji::bluetooth::BtEvent;
+        use momoji::input::SysfsKeyboardNode;
+        use momoji::ui::BtDeviceRow;
         use std::sync::atomic::AtomicUsize;
         use std::sync::Mutex;
 

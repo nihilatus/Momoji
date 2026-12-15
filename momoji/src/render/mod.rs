@@ -2,7 +2,7 @@ pub mod canvas;
 pub mod dirty_rect;
 pub mod font;
 
-pub use canvas::{native_touch_to_logical, GrayCanvas, RectF};
+pub use canvas::{logical_to_native_touch, native_touch_to_logical, GrayCanvas, RectF};
 pub use dirty_rect::plan_dirty_rects;
 pub use font::SwashFontEngine;
 
@@ -36,6 +36,38 @@ mod tests {
             let (nx, ny) = found.expect("pixel must appear in native buffer");
             let (inv_x, inv_y) = native_touch_to_logical(orient, nw as u16, nh as u16, nx, ny);
             assert_eq!((inv_x as usize, inv_y as usize), (tx, ty));
+            assert_eq!(
+                logical_to_native_touch(orient, nw as u16, nh as u16, inv_x, inv_y),
+                (nx, ny)
+            );
+        }
+    }
+
+    #[test]
+    fn logical_to_native_touch_clamps_bounds_and_handles_nan() {
+        let nw = 1072u16;
+        let nh = 1448u16;
+        for orient in ScreenOrientation::ALL {
+            let (lw, lh) = orient.logical_size(nw as usize, nh as usize);
+            for &(lx, ly) in &[
+                (0.0, 0.0),
+                ((lw - 1) as f32, (lh - 1) as f32),
+                (317.4, 512.6),
+            ] {
+                let (nx, ny) = logical_to_native_touch(orient, nw, nh, lx, ly);
+                let (rt_x, rt_y) = native_touch_to_logical(orient, nw, nh, nx, ny);
+                assert_eq!(rt_x, lx.round());
+                assert_eq!(rt_y, ly.round());
+            }
+
+            let (nx_oob, ny_oob) = logical_to_native_touch(orient, nw, nh, 9999.0, 9999.0);
+            let (rt_x, rt_y) = native_touch_to_logical(orient, nw, nh, nx_oob, ny_oob);
+            assert_eq!(rt_x as usize, lw - 1);
+            assert_eq!(rt_y as usize, lh - 1);
+
+            let (nx_neg, ny_neg) = logical_to_native_touch(orient, nw, nh, -50.0, f32::NAN);
+            let (rt_x, rt_y) = native_touch_to_logical(orient, nw, nh, nx_neg, ny_neg);
+            assert_eq!((rt_x, rt_y), (0.0, 0.0));
         }
     }
 

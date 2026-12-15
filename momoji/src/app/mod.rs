@@ -143,6 +143,7 @@ pub struct WriterApp {
     pub(super) pending_retry_mode: RefreshMode,
     pub(super) display_retry_at: Option<Instant>,
     pub(super) display_retry_attempts: usize,
+    pub(super) sim_time_offset: Duration,
 }
 
 impl WriterApp {
@@ -236,6 +237,7 @@ impl WriterApp {
             pending_retry_mode: RefreshMode::None,
             display_retry_at: None,
             display_retry_attempts: 0,
+            sim_time_offset: Duration::ZERO,
         }
     }
 
@@ -284,17 +286,48 @@ impl WriterApp {
         }
     }
 
+    pub(super) fn now(&self) -> Instant {
+        Instant::now() + self.sim_time_offset
+    }
+
+    pub fn advance_virtual_time(&mut self, delta: Duration) {
+        self.sync_learning_dirty();
+        self.sim_time_offset += delta;
+    }
+
+    pub fn has_phantom_gap(&self) -> bool {
+        self.phantom_gap.is_some()
+    }
+
+    pub fn last_candidate_bar(&self) -> Option<&CandidateBarLayout> {
+        self.last_candidate_bar.as_ref()
+    }
+
+    pub fn status_notice(&self) -> Option<&str> {
+        self.status_notice.as_ref().map(|(s, _)| s.as_str())
+    }
+
+    pub fn save_error_notice(&self) -> Option<&str> {
+        self.save_error_notice.as_deref()
+    }
+
+    pub fn native_size(&self) -> (usize, usize) {
+        (self.native_w, self.native_h)
+    }
+
     fn ensure_dirty_since(&mut self) {
         if self.dirty_since.is_none() {
-            self.dirty_since = Some(Instant::now());
+            self.dirty_since = Some(self.now());
         }
     }
 
     fn sync_learning_dirty(&mut self) {
         if let Some(learning_since) = self.ime.kkc_engine.user_store.learning_dirty_since() {
-            self.dirty_since = Some(self.dirty_since.map_or(learning_since, |dirty_since| {
-                dirty_since.min(learning_since)
-            }));
+            let adjusted = learning_since + self.sim_time_offset;
+            self.dirty_since = Some(
+                self.dirty_since
+                    .map_or(adjusted, |dirty_since| dirty_since.min(adjusted)),
+            );
         }
     }
 
@@ -356,7 +389,7 @@ impl WriterApp {
     }
 
     fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
-        let now = Instant::now();
+        let now = self.now();
         if options.respect_backoff
             && self
                 .flush_retry_after
@@ -435,7 +468,7 @@ impl WriterApp {
                 self.set_notice(format!("保存しました: {}", self.current_draft_id));
             }
         } else {
-            self.flush_retry_after = Some(Instant::now() + FLUSH_RETRY_BACKOFF);
+            self.flush_retry_after = Some(self.now() + FLUSH_RETRY_BACKOFF);
             if options.show_notice && result.manuscript_saved() {
                 if let Some(aux_label) = result.auxiliary_failure_label() {
                     self.set_notice(format!(
@@ -573,7 +606,7 @@ impl WriterApp {
     }
 
     pub fn set_notice(&mut self, msg: impl Into<String>) {
-        self.status_notice = Some((msg.into(), Instant::now() + NOTICE_DURATION));
+        self.status_notice = Some((msg.into(), self.now() + NOTICE_DURATION));
     }
 
     pub fn handle_keyboard_lifecycle_changed(
@@ -657,7 +690,7 @@ impl WriterApp {
                 });
             }
         }
-        self.phantom_deadline = Some(Instant::now() + DELETE_REFLOW_DELAY);
+        self.phantom_deadline = Some(self.now() + DELETE_REFLOW_DELAY);
     }
 
     pub(super) fn clear_phantom_gap(&mut self) {
@@ -865,6 +898,31 @@ mod tests {
         assert!(!app.config_dirty);
         assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
         assert!(app.dirty_since.is_none());
+        stop_test_app(app, &root);
+    }
+
+    #[test]
+    fn advance_virtual_time_shifts_learning_dirty_since_without_premature_autosave() {
+        let (mut app, root) = test_app("virtual_time_learning");
+        app.advance_virtual_time(Duration::from_secs(100));
+
+        app.ime
+            .kkc_engine
+            .user_store
+            .record_selection("かな", "仮名");
+        assert_eq!(app.tick_timers(), RefreshMode::None);
+        assert!(
+            app.ime.kkc_engine.user_store.is_learning_dirty(),
+            "learning made after advancing 100s must not flush prematurely"
+        );
+        assert!(!root.join("dict/learned_freq.tsv").exists());
+
+        app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
+        app.tick_timers();
+        assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+        assert!(fs::read_to_string(root.join("dict/learned_freq.tsv"))
+            .unwrap()
+            .contains("かな\t仮名"));
         stop_test_app(app, &root);
     }
 

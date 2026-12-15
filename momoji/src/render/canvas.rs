@@ -236,3 +236,36 @@ pub fn native_touch_to_logical(
     };
     (lx as f32, ly as f32)
 }
+
+/// Projects a logical canvas coordinate `(lx, ly)` into native Kobo touch coordinates `(nx, ny)`,
+/// clamping to valid logical canvas bounds first to stay strictly inverse to `native_touch_to_logical`.
+pub fn logical_to_native_touch(
+    orientation: ScreenOrientation,
+    native_w: u16,
+    native_h: u16,
+    lx: f32,
+    ly: f32,
+) -> (u16, u16) {
+    let (lw, lh) = orientation.logical_size(native_w as usize, native_h as usize);
+    let max_lx = lw.saturating_sub(1) as f32;
+    let max_ly = lh.saturating_sub(1) as f32;
+    let clx = if lx.is_nan() {
+        0
+    } else {
+        lx.clamp(0.0, max_lx).round() as u16
+    };
+    let cly = if ly.is_nan() {
+        0
+    } else {
+        ly.clamp(0.0, max_ly).round() as u16
+    };
+    match orientation {
+        ScreenOrientation::Portrait0 => (clx, cly),
+        ScreenOrientation::Landscape90 => (native_w.saturating_sub(1).saturating_sub(cly), clx),
+        ScreenOrientation::Portrait180 => (
+            native_w.saturating_sub(1).saturating_sub(clx),
+            native_h.saturating_sub(1).saturating_sub(cly),
+        ),
+        ScreenOrientation::Landscape270 => (cly, native_h.saturating_sub(1).saturating_sub(clx)),
+    }
+}

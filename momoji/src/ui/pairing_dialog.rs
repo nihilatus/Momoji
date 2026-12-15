@@ -9,15 +9,15 @@ pub enum PairingDialogAction {
     Cancel,
 }
 
-struct PairingDialogLayout {
-    card: RectF,
-    header_div_y: f32,
-    code_box: RectF,
-    confirm_btn: Option<RectF>,
-    cancel_btn: RectF,
+pub struct PairingDialogLayout {
+    pub card: RectF,
+    pub header_div_y: f32,
+    pub code_box: RectF,
+    pub confirm_btn: Option<RectF>,
+    pub cancel_btn: RectF,
 }
 
-fn compute_pairing_dialog_layout(
+pub fn compute_pairing_dialog_layout(
     logical_w: usize,
     logical_h: usize,
     prompt: &PairingPrompt,

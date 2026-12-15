@@ -5,7 +5,7 @@ use crate::ui::{
     render_overlay_menu, render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
     render_writer_screen, WriterRenderModel,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 impl WriterApp {
     pub fn render_and_flush<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
@@ -181,7 +181,7 @@ impl WriterApp {
             self.pending_retry_mode = self.pending_retry_mode.merge(failed_mode);
             if let Some(&delay_ms) = DISPLAY_RETRY_BACKOFFS_MS.get(self.display_retry_attempts) {
                 self.display_retry_attempts += 1;
-                self.display_retry_at = Some(Instant::now() + Duration::from_millis(delay_ms));
+                self.display_retry_at = Some(self.now() + Duration::from_millis(delay_ms));
             } else {
                 self.display_retry_at = None;
             }
@@ -279,6 +279,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct DrawCall {

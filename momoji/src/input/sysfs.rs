@@ -2,11 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
-pub(crate) struct SysfsKeyboardNode {
-    pub(crate) name: String,
-    pub(crate) uniq: Option<String>,
-    pub(crate) phys: Option<String>,
-    pub(crate) sysfs_path: PathBuf,
+pub struct SysfsKeyboardNode {
+    pub name: String,
+    pub uniq: Option<String>,
+    pub phys: Option<String>,
+    pub sysfs_path: PathBuf,
 }
 
 pub(super) fn parse_event_index(name: &str) -> Option<usize> {
