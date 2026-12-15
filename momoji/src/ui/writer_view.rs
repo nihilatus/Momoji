@@ -1326,11 +1326,15 @@ mod tests {
             }));
         }
 
-        let fonts_dir = std::path::Path::new("../target/momoji-assets/fonts");
-        if fonts_dir.join("NotoSerifJP-VF.ttf").exists() {
-            let mut real_nfd = SwashFontEngine::load_from_dir(fonts_dir);
-            let mut real_nfc = SwashFontEngine::load_from_dir(fonts_dir);
-            let mut real_stripped = SwashFontEngine::load_from_dir(fonts_dir);
+        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let fonts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/momoji-assets")
+            .join("fonts");
+        let serif_path = fonts_dir.join("NotoSerifJP-VF.ttf");
+        if serif_path.is_file() {
+            let mut real_nfd = SwashFontEngine::load_from_dir(&fonts_dir);
+            let mut real_nfc = SwashFontEngine::load_from_dir(&fonts_dir);
+            let mut real_stripped = SwashFontEngine::load_from_dir(&fonts_dir);
 
             let canvas_nfd =
                 render_vertical_sample(&mut real_nfd, "か\u{3099}は\u{309A}ウ\u{3099}");
@@ -1339,6 +1343,11 @@ mod tests {
 
             assert_eq!(canvas_nfd.pixels, canvas_nfc.pixels);
             assert_ne!(canvas_nfd.pixels, canvas_stripped.pixels);
+        } else if require_real_assets {
+            panic!(
+                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                serif_path.display()
+            );
         }
     }
 }

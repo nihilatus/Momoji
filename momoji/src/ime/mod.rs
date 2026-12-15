@@ -639,10 +639,12 @@ mod tests {
 
     #[test]
     fn real_mozc_mmap_and_swash_font_integration() {
-        let assets_root = std::path::Path::new("../target/momoji-assets");
+        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
         let dict_path = assets_root.join("ime/momoji_mozc.bin");
         let conn_path = assets_root.join("ime/momoji_conn.bin");
-        if dict_path.exists() && conn_path.exists() {
+        if dict_path.is_file() && conn_path.is_file() {
             let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
             let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
             let clauses = engine.convert_sentence("きょうはいいてんきですね");
@@ -652,10 +654,17 @@ mod tests {
                 "unexpected Mozc conversion: {}",
                 converted
             );
+        } else if require_real_assets {
+            panic!(
+                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {} and {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                dict_path.display(),
+                conn_path.display()
+            );
         }
 
         let fonts_dir = assets_root.join("fonts");
-        if fonts_dir.join("NotoSerifJP-VF.ttf").exists() {
+        let serif_path = fonts_dir.join("NotoSerifJP-VF.ttf");
+        if serif_path.is_file() {
             let mut fonts = crate::render::SwashFontEngine::load_from_dir(&fonts_dir);
             let mut c_thin = crate::render::GrayCanvas::new(128, 128);
             let mut c_bold = crate::render::GrayCanvas::new(128, 128);
@@ -689,6 +698,11 @@ mod tests {
                 "variable font weight +4 ({}) must be darker than -2 ({})",
                 ink_bold,
                 ink_thin
+            );
+        } else if require_real_assets {
+            panic!(
+                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                serif_path.display()
             );
         }
     }

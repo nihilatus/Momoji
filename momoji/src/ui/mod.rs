@@ -232,18 +232,22 @@ mod tests {
         use std::fs;
         use std::path::Path;
 
-        let fonts_dir = [
-            Path::new("../target/momoji-assets/fonts"),
-            Path::new("target/momoji-assets/fonts"),
-        ]
-        .into_iter()
-        .find(|dir| dir.join("NotoSansJP-VF.ttf").is_file());
-        let Some(fonts_dir) = fonts_dir else {
+        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let fonts_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/momoji-assets")
+            .join("fonts");
+        let gothic_path = fonts_dir.join("NotoSansJP-VF.ttf");
+        if !gothic_path.is_file() {
+            if require_real_assets {
+                panic!(
+                    "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                    gothic_path.display()
+                );
+            }
             return;
-        };
+        }
 
-        let gothic_bytes =
-            fs::read(fonts_dir.join("NotoSansJP-VF.ttf")).expect("read NotoSansJP-VF.ttf");
+        let gothic_bytes = fs::read(&gothic_path).expect("read NotoSansJP-VF.ttf");
         let font_ref =
             swash::FontRef::from_index(&gothic_bytes, 0).expect("valid NotoSansJP-VF.ttf");
         let charmap = font_ref.charmap();
@@ -261,7 +265,7 @@ mod tests {
             );
         }
 
-        let mut fonts = SwashFontEngine::load_from_dir(fonts_dir);
+        let mut fonts = SwashFontEngine::load_from_dir(&fonts_dir);
         let mut canvas = GrayCanvas::new(1448, 1072);
         let mut viewport = WriterViewport::default();
         let cands = vec![
