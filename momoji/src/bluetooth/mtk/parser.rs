@@ -396,48 +396,10 @@ mod tests {
 
     #[test]
     fn mtm_alias_falls_back_to_name_and_paired_peripheral_is_hid() {
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_5A_4A_5D_5D_A6_D8"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Alias"
-                     variant string ""
-                  )
-                  dict entry(
-                     string "Name"
-                     variant string "WriterDeck KB"
-                  )
-                  dict entry(
-                     string "Address"
-                     variant string "5A:4A:5D:5D:A6:D8"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant boolean true
-                  )
-                  dict entry(
-                     string "Connected"
-                     variant boolean true
-                  )
-                  dict entry(
-                     string "Class"
-                     variant uint32 1280
-                  )
-                  dict entry(
-                     string "UUIDs"
-                     variant array [
-                     ]
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devs = parse_managed_objects(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/writerdeck_connected__empty_alias_uuid.dbus.txt",
+        );
+        let devs = parse_managed_objects(&sample);
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].name, "WriterDeck KB");
         assert!(devs[0].paired);
@@ -448,27 +410,10 @@ mod tests {
 
     #[test]
     fn gaming_icon_is_candidate_not_keyboard_hint() {
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant string "11:22:33:44:55:66"
-                  )
-                  dict entry(
-                     string "Icon"
-                     variant string "input-gaming"
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devs = parse_managed_objects(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/gaming_icon__candidate_not_keyboard.dbus.txt",
+        );
+        let devs = parse_managed_objects(&sample);
         assert_eq!(devs.len(), 1);
         assert!(devs[0].is_hid_candidate);
         assert!(!devs[0].is_keyboard_hint);
@@ -476,27 +421,10 @@ mod tests {
 
     #[test]
     fn keyboard_icon_is_candidate_and_keyboard_hint() {
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant string "11:22:33:44:55:66"
-                  )
-                  dict entry(
-                     string "Icon"
-                     variant string "input-keyboard"
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devs = parse_managed_objects(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/keyboard_icon__candidate_and_hint.dbus.txt",
+        );
+        let devs = parse_managed_objects(&sample);
         assert_eq!(devs.len(), 1);
         assert!(devs[0].is_hid_candidate);
         assert!(devs[0].is_keyboard_hint);
@@ -550,57 +478,10 @@ mod tests {
 
     #[test]
     fn parses_mtk_bluedroid_managed_objects() {
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_E4_17_D8_EC_04_1E"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "E4:17:D8:EC:04:1E"
-                  )
-                  dict entry(
-                     string "Name"
-                     variant                         string "HHKB-Hybrid_1"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean true
-                  )
-                  dict entry(
-                     string "Connected"
-                     variant                         boolean true
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Alias"
-                     variant                         string "Keychron K3"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean false
-                  )
-                  dict entry(
-                     string "Connected"
-                     variant                         boolean false
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devs = parse_managed_objects(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/hhkb_keychron__paired_and_unpaired.dbus.txt",
+        );
+        let devs = parse_managed_objects(&sample);
         assert_eq!(devs.len(), 2);
         assert_eq!(devs[0].name, "HHKB-Hybrid_1");
         assert_eq!(devs[0].mac, "E4:17:D8:EC:04:1E");
@@ -612,81 +493,10 @@ mod tests {
 
     #[test]
     fn ignores_adapter_and_gatt_children_and_prioritizes_named_devices() {
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "11:22:33:44:55:66"
-                  )
-                  dict entry(
-                     string "Alias"
-                     variant                         string "11-22-33-44-55-66"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean false
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0/dev_11_22_33_44_55_66/service0001"
-         array [
-            dict entry(
-               string "org.bluez.GattService1"
-               array [
-                  dict entry(
-                     string "UUID"
-                     variant                         string "00001812-0000-1000-8000-00805f9b34fb"
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Name"
-                     variant                         string "MyAndroidKeyboard"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean false
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0"
-         array [
-            dict entry(
-               string "org.bluez.Adapter1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "00:00:00:00:00:01"
-                  )
-                  dict entry(
-                     string "Name"
-                     variant                         string "KoboClaraBW"
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devs = parse_managed_objects(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/mixed_devices__adapter_and_gatt_filtered.dbus.txt",
+        );
+        let devs = parse_managed_objects(&sample);
         assert_eq!(devs.len(), 2);
         // Named Android keyboard must sort before unnamed MAC-only device and not be overwritten by hci0
         assert_eq!(devs[0].name, "MyAndroidKeyboard");
@@ -696,55 +506,10 @@ mod tests {
 
     #[test]
     fn prioritizes_unnamed_ble_hid_devices_and_preserves_duplicate_names() {
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "5A:11:22:33:44:55"
-                  )
-                  dict entry(
-                     string "Alias"
-                     variant                         string "5A-11-22-33-44-55"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean false
-                  )
-                  dict entry(
-                     string "UUIDs"
-                     variant                         array [
-                        string "00001812-0000-1000-8000-00805f9b34fb"
-                     ]
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0/dev_BB_CC_DD_EE_FF_01"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Name"
-                     variant                         string "RandomSpeaker"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean false
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devs = parse_managed_objects(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/unnamed_ble_hogp__sorted_before_speaker.dbus.txt",
+        );
+        let devs = parse_managed_objects(&sample);
         assert_eq!(devs.len(), 2);
         // Unnamed BLE HOGP (0x1812) must be detected as HID and sort before non-HID named speaker
         assert_eq!(devs[0].mac, "5A:11:22:33:44:55");
@@ -752,53 +517,10 @@ mod tests {
         assert_eq!(devs[1].name, "RandomSpeaker");
         assert!(!devs[1].is_hid_candidate);
 
-        let dup_sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "5A:11:22:33:44:55"
-                  )
-                  dict entry(
-                     string "Name"
-                     variant                         string "Momoji JIS KB"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean true
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0/dev_6B_11_22_33_AA_BB"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "6B:11:22:33:AA:BB"
-                  )
-                  dict entry(
-                     string "Name"
-                     variant                         string "Momoji JIS KB"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean false
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let dup = parse_managed_objects(dup_sample);
+        let dup_sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/duplicate_momoji_jis__parser.dbus.txt",
+        );
+        let dup = parse_managed_objects(&dup_sample);
         assert_eq!(dup.len(), 2);
         assert_eq!(dup[0].mac, "5A:11:22:33:44:55");
         assert_eq!(dup[0].name, "Momoji JIS KB");

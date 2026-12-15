@@ -523,10 +523,15 @@ name = "momoji"
 version = "0.3.1"
 dependencies = [
  "libc",
+ "momoji-test-support",
  "swash",
  "unicode-segmentation",
  "zbus",
 ]
+
+[[package]]
+name = "momoji-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "once_cell"
@@ -979,6 +984,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "momoji",
+ "momoji-test-support",
  "png",
  "sha2",
 ]

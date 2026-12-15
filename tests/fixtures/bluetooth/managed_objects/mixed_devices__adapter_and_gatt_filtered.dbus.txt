@@ -1,0 +1,73 @@
+
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "11:22:33:44:55:66"
+                  )
+                  dict entry(
+                     string "Alias"
+                     variant                         string "11-22-33-44-55-66"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66/service0001"
+         array [
+            dict entry(
+               string "org.bluez.GattService1"
+               array [
+                  dict entry(
+                     string "UUID"
+                     variant                         string "00001812-0000-1000-8000-00805f9b34fb"
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Name"
+                     variant                         string "MyAndroidKeyboard"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0"
+         array [
+            dict entry(
+               string "org.bluez.Adapter1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "00:00:00:00:00:01"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant                         string "KoboClaraBW"
+                  )
+               ]
+            )
+         ]
+      )

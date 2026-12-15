@@ -14,3 +14,6 @@ unicode-segmentation = "1"
 # Pure-Rust D-Bus (no libdbus needed → still a static musl binary).
 # Used to export the org.bluez.Agent1 pairing agent that the MTK bluedroid stack calls back.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+momoji-test-support = { path = "../tests/support" }

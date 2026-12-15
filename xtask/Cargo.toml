@@ -8,3 +8,4 @@ description = "Offline asset builder for Momoji (bundled Japanese fonts & Mozc b
 momoji = { path = "../momoji" }
 png = "0.17"
 sha2 = "0.10"
+momoji-test-support = { path = "../tests/support" }

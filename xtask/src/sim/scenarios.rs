@@ -755,14 +755,15 @@ fn run_05(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions)
         }));
 
         let p1 = sink.next_prompt_id();
+        let fixture = momoji_test_support::pairing_prompt("writerdeck_confirm_839201");
         sink.show(PairingPrompt {
             id: p1,
             kind: PairingPromptKind::ConfirmPasskey,
-            device_mac: "5A:4A:5D:5D:A6:D8".into(),
-            device_name: "WriterDeck KB".into(),
-            code: Some("839201".into()),
-            entered: None,
-            summary: String::new(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: false,
         });
         s.tick_and_render();
@@ -815,14 +816,15 @@ fn run_05(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions)
         )?;
 
         let p2 = sink.next_prompt_id();
+        let fixture = momoji_test_support::pairing_prompt("hhkb_enter_420719");
         sink.show(PairingPrompt {
             id: p2,
             kind: PairingPromptKind::EnterOnKeyboard,
-            device_mac: "E4:17:D8:EC:04:1E".into(),
-            device_name: "HHKB-Hybrid_1".into(),
-            code: Some("420719".into()),
-            entered: Some(3),
-            summary: String::new(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: false,
         });
         s.tick_and_render();

@@ -1,0 +1,19 @@
+
+      dict entry(
+         object path "/org/bluez/hci0/dev_11_22_33_44_55_66"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant string "11:22:33:44:55:66"
+                  )
+                  dict entry(
+                     string "Icon"
+                     variant string "input-keyboard"
+                  )
+               ]
+            )
+         ]
+      )

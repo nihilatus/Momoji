@@ -1,0 +1,10 @@
+case	device_mac	device_name	code	entered	summary
+writerdeck_confirm_042815	5A:4A:5D:5D:A6:D8	WriterDeck KB	042815		
+writerdeck_confirm_839201	5A:4A:5D:5D:A6:D8	WriterDeck KB	839201		
+writerdeck_ui_839201	5A:4A:5D:5D:A6:D8	WriterDeck KB	839201	2	
+hhkb_enter_839201	E4:17:D8:EC:04:1E	HHKB-Hybrid_1	839201		キーボードで 839201 を入力して Enter
+hhkb_enter_420719	E4:17:D8:EC:04:1E	HHKB-Hybrid_1	420719	3	
+android_confirm_042815	5A:4A:5D:5D:A6:D8	Android KB	042815		
+writerdeck_service_confirm_042815	5A:4A:5D:5D:A6:D8	5A:4A:5D:5D:A6:D8	042815		confirm
+writerdeck_enter_112233	5A:4A:5D:5D:A6:D8	WriterDeck KB	112233		enter
+kb_suspend_enter_123456	5A:4A:5D:5D:A6:D8	KB	123456		pin
