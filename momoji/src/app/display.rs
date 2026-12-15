@@ -641,14 +641,15 @@ mod tests {
         }));
 
         let prompt_id = sink.next_prompt_id();
+        let fixture = momoji_test_support::pairing_prompt("hhkb_enter_839201");
         sink.show(PairingPrompt {
             id: prompt_id,
             kind: PairingPromptKind::EnterOnKeyboard,
-            device_mac: "E4:17:D8:EC:04:1E".to_string(),
-            device_name: "HHKB-Hybrid_1".to_string(),
-            code: Some("839201".to_string()),
-            entered: None,
-            summary: "キーボードで 839201 を入力して Enter".to_string(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: false,
         });
 

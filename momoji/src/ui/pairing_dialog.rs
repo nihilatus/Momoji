@@ -267,14 +267,15 @@ mod tests {
     use super::*;
 
     fn sample_prompt(kind: PairingPromptKind, confirmed: bool) -> PairingPrompt {
+        let fixture = momoji_test_support::pairing_prompt("writerdeck_confirm_042815");
         PairingPrompt {
             id: 7,
             kind,
-            device_mac: "5A:4A:5D:5D:A6:D8".to_string(),
-            device_name: "WriterDeck KB".to_string(),
-            code: Some("042815".to_string()),
-            entered: None,
-            summary: String::new(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: confirmed,
         }
     }

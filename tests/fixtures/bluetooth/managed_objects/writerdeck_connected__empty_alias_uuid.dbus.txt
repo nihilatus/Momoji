@@ -1,0 +1,40 @@
+
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_4A_5D_5D_A6_D8"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Alias"
+                     variant string ""
+                  )
+                  dict entry(
+                     string "Name"
+                     variant string "WriterDeck KB"
+                  )
+                  dict entry(
+                     string "Address"
+                     variant string "5A:4A:5D:5D:A6:D8"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant boolean true
+                  )
+                  dict entry(
+                     string "Class"
+                     variant uint32 1280
+                  )
+                  dict entry(
+                     string "UUIDs"
+                     variant array [
+                     ]
+                  )
+               ]
+            )
+         ]
+      )

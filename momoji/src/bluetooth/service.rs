@@ -1275,14 +1275,15 @@ mod tests {
         }));
 
         let prompt_id = sink.next_prompt_id();
+        let fixture = momoji_test_support::pairing_prompt("writerdeck_service_confirm_042815");
         sink.show(PairingPrompt {
             id: prompt_id,
             kind: PairingPromptKind::ConfirmPasskey,
-            device_mac: "5A:4A:5D:5D:A6:D8".into(),
-            device_name: "5A:4A:5D:5D:A6:D8".into(),
-            code: Some("042815".into()),
-            entered: None,
-            summary: "confirm".into(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: false,
         });
 
@@ -1314,14 +1315,15 @@ mod tests {
 
         // DeviceConnected clears an active prompt and emits PairingPromptChanged(None).
         let prompt_id_2 = sink.next_prompt_id();
+        let fixture = momoji_test_support::pairing_prompt("writerdeck_enter_112233");
         sink.show(PairingPrompt {
             id: prompt_id_2,
             kind: PairingPromptKind::EnterOnKeyboard,
-            device_mac: "5A:4A:5D:5D:A6:D8".into(),
-            device_name: "WriterDeck KB".into(),
-            code: Some("112233".into()),
-            entered: None,
-            summary: "enter".into(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: false,
         });
         let _ = svc.poll_events();
@@ -1593,14 +1595,15 @@ mod tests {
         });
 
         let prompt_id = sink.next_prompt_id();
+        let fixture = momoji_test_support::pairing_prompt("kb_suspend_enter_123456");
         sink.show(PairingPrompt {
             id: prompt_id,
             kind: PairingPromptKind::EnterOnKeyboard,
-            device_mac: "5A:4A:5D:5D:A6:D8".into(),
-            device_name: "KB".into(),
-            code: Some("123456".into()),
-            entered: None,
-            summary: "pin".into(),
+            device_mac: fixture.device_mac,
+            device_name: fixture.device_name,
+            code: fixture.code,
+            entered: fixture.entered,
+            summary: fixture.summary,
             confirmed_by_user: false,
         });
         let _ = svc.poll_events();

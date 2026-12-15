@@ -425,14 +425,15 @@ mod tests {
             PairingPromptKind::EnterOnKeyboard,
             PairingPromptKind::Authorizing,
         ] {
+            let fixture = momoji_test_support::pairing_prompt("writerdeck_ui_839201");
             let prompt = PairingPrompt {
                 id: 1,
                 kind,
-                device_mac: "5A:4A:5D:5D:A6:D8".into(),
-                device_name: "WriterDeck KB".into(),
-                code: Some("839201".into()),
-                entered: Some(2),
-                summary: String::new(),
+                device_mac: fixture.device_mac,
+                device_name: fixture.device_name,
+                code: fixture.code,
+                entered: fixture.entered,
+                summary: fixture.summary,
                 confirmed_by_user: false,
             };
             render_pairing_dialog(&mut canvas, &mut fonts, &prompt);

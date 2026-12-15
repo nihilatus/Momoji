@@ -361,61 +361,10 @@ mod tests {
     #[test]
     fn duplicate_name_devices_keep_raw_name_across_query_connect_outcome_rpa_and_adoption() {
         let mut backend = MtkBluedroidBackend::new();
-        let sample = r#"
-      dict entry(
-         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "5A:11:22:33:44:55"
-                  )
-                  dict entry(
-                     string "Name"
-                     variant                         string "Momoji JIS KB"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean true
-                  )
-                  dict entry(
-                     string "Connected"
-                     variant                         boolean true
-                  )
-               ]
-            )
-         ]
-      )
-      dict entry(
-         object path "/org/bluez/hci0/dev_6B_11_22_33_AA_BB"
-         array [
-            dict entry(
-               string "org.bluez.Device1"
-               array [
-                  dict entry(
-                     string "Address"
-                     variant                         string "6B:11:22:33:AA:BB"
-                  )
-                  dict entry(
-                     string "Name"
-                     variant                         string "Momoji JIS KB"
-                  )
-                  dict entry(
-                     string "Paired"
-                     variant                         boolean true
-                  )
-                  dict entry(
-                     string "Connected"
-                     variant                         boolean false
-                  )
-               ]
-            )
-         ]
-      )
-"#;
-        let devices = backend.resolve_managed_devices(sample);
+        let sample = momoji_test_support::fixture_text(
+            "bluetooth/managed_objects/duplicate_momoji_jis__paired.dbus.txt",
+        );
+        let devices = backend.resolve_managed_devices(&sample);
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].name, "Momoji JIS KB");
         assert_eq!(devices[1].name, "Momoji JIS KB");

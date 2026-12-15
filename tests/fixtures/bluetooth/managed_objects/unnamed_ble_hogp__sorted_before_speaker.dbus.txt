@@ -1,0 +1,47 @@
+
+      dict entry(
+         object path "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant                         string "5A:11:22:33:44:55"
+                  )
+                  dict entry(
+                     string "Alias"
+                     variant                         string "5A-11-22-33-44-55"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+                  dict entry(
+                     string "UUIDs"
+                     variant                         array [
+                        string "00001812-0000-1000-8000-00805f9b34fb"
+                     ]
+                  )
+               ]
+            )
+         ]
+      )
+      dict entry(
+         object path "/org/bluez/hci0/dev_BB_CC_DD_EE_FF_01"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Name"
+                     variant                         string "RandomSpeaker"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant                         boolean false
+                  )
+               ]
+            )
+         ]
+      )
