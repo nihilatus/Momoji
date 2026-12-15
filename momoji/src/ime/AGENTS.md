@@ -25,5 +25,5 @@
 
 ## 4. 32-bit `mmap` 安全與手寫解析邊界
 
-- `mozc_dict.rs` 的 `mmap` 與二進位偏移計算必須使用 `OwnedFd` / `NonNull`、`usize::try_from`（含 `isize::MAX` 邊界檢查）、`checked_add` / `checked_mul`，且每處 `unsafe` 必須附 `// SAFETY:` 註解。
+- `mozc_dict.rs` 的 `mmap` 與二進位偏移計算必須使用 `AsFd` / `NonNull`、`usize::try_from`（含 `isize::MAX` 邊界檢查）、`checked_add` / `checked_mul`，且每處 `unsafe` 必須附 `// SAFETY:` 註解。
 - 用戶辭典與學習詞頻維持手寫 TSV 解析，不可引入 `serde`、`rusqlite` 等外部框架；持久化寫入統一經由 `sys_util.rs` 進行 FAT32 原子寫盤。
