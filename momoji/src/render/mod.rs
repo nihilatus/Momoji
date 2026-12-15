@@ -92,4 +92,27 @@ mod tests {
         let rects = plan_dirty_rects(&prev, &curr, w, h);
         assert_eq!(rects.len(), 2);
     }
+
+    #[test]
+    fn draw_line_and_draw_cross_render_symmetrical_pixels_within_bounds() {
+        let mut canvas = GrayCanvas::new(32, 32);
+        canvas.draw_cross(16.0, 16.0, 14.0, 2.5, 0x00);
+
+        for &(x, y) in &[(16usize, 16usize), (11, 11), (20, 20), (11, 20), (20, 11)] {
+            assert!(
+                canvas.pixels[y * 32 + x] < 0x80,
+                "expected dark pixel on cross at ({}, {}), got {}",
+                x,
+                y,
+                canvas.pixels[y * 32 + x]
+            );
+        }
+        assert_eq!(canvas.pixels[0], 0xFF);
+        assert_eq!(canvas.pixels[31 * 32 + 31], 0xFF);
+
+        // Edge cases: out-of-bounds, zero-length, and non-finite coordinates must not panic.
+        canvas.draw_line(-10.0, -5.0, 40.0, 35.0, 2.0, 0x00);
+        canvas.draw_line(5.0, 5.0, 5.0, 5.0, 2.0, 0x00);
+        canvas.draw_line(f32::NAN, 0.0, 10.0, f32::INFINITY, 2.0, 0x00);
+    }
 }

@@ -176,6 +176,7 @@ mod tests {
         .expect("candidate bar layout should be produced");
         assert_eq!(bar.slots.len(), 2);
         assert!(bar.note_rect.is_some());
+        assert_eq!(bar.note_text.as_deref(), Some("▶ 長さ・高さ・深さ・面積"));
     }
 
     #[test]
@@ -223,5 +224,224 @@ mod tests {
             hit_test_recovery_dialog(1448, 1072, 10.0, 10.0),
             RecoveryDialogAction::None
         );
+    }
+
+    #[test]
+    fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
+        use crate::bluetooth::{PairingPrompt, PairingPromptKind};
+        use std::fs;
+        use std::path::Path;
+
+        let fonts_dir = [
+            Path::new("../target/momoji-assets/fonts"),
+            Path::new("target/momoji-assets/fonts"),
+        ]
+        .into_iter()
+        .find(|dir| dir.join("NotoSansJP-VF.ttf").is_file());
+        let Some(fonts_dir) = fonts_dir else {
+            return;
+        };
+
+        let gothic_bytes =
+            fs::read(fonts_dir.join("NotoSansJP-VF.ttf")).expect("read NotoSansJP-VF.ttf");
+        let font_ref =
+            swash::FontRef::from_index(&gothic_bytes, 0).expect("valid NotoSansJP-VF.ttf");
+        let charmap = font_ref.charmap();
+
+        for ch in [
+            '▶', '◀', '−', '＋', '°', '・', '、', '。', '「', '」', '！', '（', '）', '／', '：',
+            '？', '\u{3000}',
+        ] {
+            assert_ne!(
+                charmap.map(ch),
+                0,
+                "UI symbol {:?} (U+{:04X}) must exist in NotoSansJP-VF.ttf",
+                ch,
+                ch as u32
+            );
+        }
+
+        let mut fonts = SwashFontEngine::load_from_dir(fonts_dir);
+        let mut canvas = GrayCanvas::new(1448, 1072);
+        let mut viewport = WriterViewport::default();
+        let cands = vec![
+            KkcCandidate {
+                surface: "測る".into(),
+                yomi: "はかる".into(),
+                note: Some("長さ・高さ・深さ・面積".into()),
+                is_learned: false,
+            },
+            KkcCandidate {
+                surface: "計る".into(),
+                yomi: "はかる".into(),
+                note: Some("時間・数・計算".into()),
+                is_learned: false,
+            },
+        ];
+
+        let model_cand = WriterRenderModel {
+            content: "吾輩は猫である。",
+            cursor_byte: "吾輩は猫である。".len(),
+            clause_spans: &[],
+            selection_start_byte: None,
+            selection_end_byte: None,
+            file_name: "draft_1.txt",
+            doc_dirty: true,
+            committed_char_count: 8,
+            committed_genko_cells: 8,
+            ime_mode_badge: "あ",
+            draft_focus_mode: true,
+            battery_pct: 90,
+            is_charging: true,
+            bt_keyboard_connected: true,
+            status_notice: None,
+            phantom_gap: None,
+            show_candidate_bar: true,
+            candidates: &cands,
+            selected_candidate_index: 0,
+        };
+        render_writer_screen(
+            &mut canvas,
+            &mut fonts,
+            &mut viewport,
+            WritingDirection::Horizontal,
+            WriterFontFamily::Gothic,
+            44.0,
+            0,
+            &model_cand,
+        );
+
+        let model_status = WriterRenderModel {
+            show_candidate_bar: false,
+            is_charging: false,
+            bt_keyboard_connected: false,
+            status_notice: Some("保存しました: draft_1.txt"),
+            ..model_cand
+        };
+        render_writer_screen(
+            &mut canvas,
+            &mut fonts,
+            &mut viewport,
+            WritingDirection::Horizontal,
+            WriterFontFamily::Gothic,
+            44.0,
+            0,
+            &model_status,
+        );
+
+        let model_bat = WriterRenderModel {
+            status_notice: None,
+            is_charging: true,
+            ..model_cand
+        };
+        render_writer_screen(
+            &mut canvas,
+            &mut fonts,
+            &mut viewport,
+            WritingDirection::VerticalRl,
+            WriterFontFamily::Gothic,
+            44.0,
+            0,
+            &model_bat,
+        );
+
+        let drafts: Vec<DraftSummary> = (1..=6)
+            .map(|i| DraftSummary {
+                id: format!("draft_{}.txt", i),
+                file_name: format!("draft_{}.txt", i),
+                title_preview: format!("第{}章", i),
+                char_count: i * 100,
+                genko_cells: i * 100,
+                last_modified_secs: 2000,
+            })
+            .collect();
+        let bt_devices: Vec<BtDeviceRow> = (1..=5)
+            .map(|i| BtDeviceRow {
+                mac: format!("AA:BB:CC:DD:EE:0{}", i),
+                name: format!("WriterDeck KB {}", i),
+                paired: i % 2 == 1,
+                connected: i == 1,
+                is_hid_candidate: true,
+                is_keyboard_hint: true,
+            })
+            .collect();
+
+        let mut menu_state = OverlayMenuState {
+            active_tab: MenuTab::Basic,
+            exit_confirm_armed: false,
+            brightness: 40,
+            warmth: 20,
+            has_brightness: true,
+            has_warmth: true,
+            battery_pct: 85,
+            is_charging: true,
+            direction: WritingDirection::VerticalRl,
+            orientation: ScreenOrientation::Landscape90,
+            font_size_px: 44,
+            font_weight: 0,
+            font_family: WriterFontFamily::Mincho,
+            ime: ImePrefs::default(),
+            draft_focus_mode: false,
+            drafts,
+            current_draft_id: "draft_1.txt".into(),
+            draft_page: 0,
+            user_dict_word_count: 1,
+            bt_powered: true,
+            bt_scanning: false,
+            bt_status_text: "待機中".into(),
+            bt_connecting_mac: None,
+            bt_active_keyboard_name: Some("WriterDeck KB 1".into()),
+            bt_devices,
+            bt_page: 0,
+        };
+        for tab in MenuTab::ALL {
+            menu_state.active_tab = tab;
+            menu_state.exit_confirm_armed = tab == MenuTab::Bluetooth;
+            render_overlay_menu(&mut canvas, &mut fonts, &menu_state);
+        }
+
+        let recovery_tmp = RecoveryCandidate {
+            draft_id: "draft_1.txt".into(),
+            kind: RecoveryKind::TempFile,
+            recovery_path: PathBuf::from("draft_1.txt.tmp"),
+            recovery_summary: DraftSummary {
+                id: "draft_1.txt".into(),
+                file_name: "draft_1.txt".into(),
+                title_preview: "第一章".into(),
+                char_count: 420,
+                genko_cells: 420,
+                last_modified_secs: 2000,
+            },
+            main_summary: None,
+        };
+        render_recovery_dialog(&mut canvas, &mut fonts, &recovery_tmp, 2);
+
+        for kind in [
+            PairingPromptKind::ConfirmPasskey,
+            PairingPromptKind::EnterOnKeyboard,
+            PairingPromptKind::Authorizing,
+        ] {
+            let prompt = PairingPrompt {
+                id: 1,
+                kind,
+                device_mac: "5A:4A:5D:5D:A6:D8".into(),
+                device_name: "WriterDeck KB".into(),
+                code: Some("839201".into()),
+                entered: Some(2),
+                summary: String::new(),
+                confirmed_by_user: false,
+            };
+            render_pairing_dialog(&mut canvas, &mut fonts, &prompt);
+        }
+
+        for glyph in fonts.cached_glyphs() {
+            assert_ne!(
+                charmap.map(glyph.ch),
+                0,
+                "missing glyph for {:?} (U+{:04X}) in NotoSansJP-VF.ttf",
+                glyph.ch,
+                glyph.ch as u32
+            );
+        }
     }
 }
