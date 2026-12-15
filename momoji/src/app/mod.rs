@@ -248,9 +248,48 @@ impl WriterApp {
         self.display_retry_attempts = 0;
     }
 
-    #[cfg(test)]
     pub fn has_active_pairing_prompt(&self) -> bool {
         self.bt.active_pairing_prompt().is_some()
+    }
+
+    pub fn needs_full_refresh(&self) -> bool {
+        self.needs_full_refresh
+    }
+
+    pub fn pending_retry_mode(&self) -> RefreshMode {
+        self.pending_retry_mode
+    }
+
+    pub fn has_display_retry_scheduled(&self) -> bool {
+        self.display_retry_at.is_some()
+    }
+
+    pub fn display_retry_attempts(&self) -> usize {
+        self.display_retry_attempts
+    }
+
+    pub fn submitted_native_gray(&self) -> &[u8] {
+        &self.submitted_native_gray
+    }
+
+    pub fn rendered_native_gray(&self) -> &[u8] {
+        &self.rendered_native_gray
+    }
+
+    pub fn last_rendered_pairing_prompt_id(&self) -> Option<u64> {
+        self.last_rendered_pairing_prompt_id
+    }
+
+    pub fn config_dirty(&self) -> bool {
+        self.config_dirty
+    }
+
+    pub fn has_dirty_since(&self) -> bool {
+        self.dirty_since.is_some()
+    }
+
+    pub fn exit_save_failure_confirmed(&self) -> bool {
+        self.exit_save_failure_confirmed
     }
 
     pub fn reset_pairing_modal_state(&mut self) {
@@ -705,6 +744,7 @@ mod tests {
     use crate::bluetooth::{BluetoothBackend, BtStatusSnapshot, ConnectOutcome};
     use crate::ime::{EmptyKkcDictionary, UserDictionaryStore, ViterbiKkcEngine};
     use crate::render::SwashFontEngine;
+    use momoji_test_support::TestSandbox;
     use std::fs;
 
     struct TestBluetoothBackend;
@@ -735,27 +775,13 @@ mod tests {
         }
     }
 
-    fn test_dir(tag: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "momoji_app_{}_{}_{}",
-            tag,
-            std::process::id(),
-            unique
-        ));
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    pub(super) fn test_app(tag: &str) -> (WriterApp, PathBuf) {
+    pub(super) fn test_app(tag: &str) -> (WriterApp, TestSandbox) {
         test_app_with_config(tag, AppConfig::default())
     }
 
-    pub(super) fn test_app_with_config(tag: &str, config: AppConfig) -> (WriterApp, PathBuf) {
-        let root = test_dir(tag);
+    pub(super) fn test_app_with_config(tag: &str, config: AppConfig) -> (WriterApp, TestSandbox) {
+        let sandbox = TestSandbox::new(&format!("app_{tag}"));
+        let root = sandbox.root();
         let user_store = UserDictionaryStore::open(&root.join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
             Box::new(EmptyKkcDictionary),
@@ -779,13 +805,13 @@ mod tests {
             600,
             800,
         );
-        (app, root)
+        (app, sandbox)
     }
 
-    pub(super) fn stop_test_app(app: WriterApp, root: &std::path::Path) {
-        app.bt.send(BtCommand::Shutdown);
+    pub(super) fn stop_test_app(mut app: WriterApp, sandbox: TestSandbox) {
+        app.bt.shutdown(Duration::from_secs(2));
         drop(app);
-        fs::remove_dir_all(root).unwrap();
+        drop(sandbox);
     }
 
     #[test]
@@ -801,7 +827,7 @@ mod tests {
             assert_eq!(app.render_status_screen(message).len(), expected_len);
         }
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -828,13 +854,13 @@ mod tests {
         app.update_config(|config| config.font_size_px = saved_font_size);
         assert!(!app.config_dirty);
         assert!(!app.config_path.exists());
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
     fn first_edit_after_idle_waits_for_a_full_autosave_period() {
         let (mut app, root) = test_app("autosave_period");
-        let draft_path = root.join("drafts").join(&app.current_draft_id);
+        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
         app.dirty_since = None;
         app.doc_buffer.insert("first");
         app.mark_doc_dirty();
@@ -847,13 +873,13 @@ mod tests {
         app.tick_timers();
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "first");
         assert!(!app.doc_dirty);
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
     fn flushing_an_edit_undone_to_the_saved_content_skips_disk_write() {
         let (mut app, root) = test_app("undo_to_saved");
-        let draft_path = root.join("drafts").join(&app.current_draft_id);
+        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
         let modified = fs::metadata(&draft_path).unwrap().modified().unwrap();
         app.doc_buffer.insert("temporary");
         app.mark_doc_dirty();
@@ -867,7 +893,7 @@ mod tests {
             modified
         );
         assert!(!draft_path.with_extension("txt.bak").exists());
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -883,11 +909,11 @@ mod tests {
 
         assert!(app.flush_all_dirty(FlushOptions::forced(false)));
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&app.current_draft_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&app.current_draft_id)).unwrap(),
             "manuscript"
         );
         assert!(
-            fs::read_to_string(root.join("dict").join("learned_freq.tsv"))
+            fs::read_to_string(root.root().join("dict").join("learned_freq.tsv"))
                 .unwrap()
                 .contains("かな\t仮名")
         );
@@ -898,7 +924,7 @@ mod tests {
         assert!(!app.config_dirty);
         assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
         assert!(app.dirty_since.is_none());
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -915,15 +941,17 @@ mod tests {
             app.ime.kkc_engine.user_store.is_learning_dirty(),
             "learning made after advancing 100s must not flush prematurely"
         );
-        assert!(!root.join("dict/learned_freq.tsv").exists());
+        assert!(!root.root().join("dict/learned_freq.tsv").exists());
 
         app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
         app.tick_timers();
         assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
-        assert!(fs::read_to_string(root.join("dict/learned_freq.tsv"))
-            .unwrap()
-            .contains("かな\t仮名"));
-        stop_test_app(app, &root);
+        assert!(
+            fs::read_to_string(root.root().join("dict/learned_freq.tsv"))
+                .unwrap()
+                .contains("かな\t仮名")
+        );
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -939,16 +967,16 @@ mod tests {
         assert!(app.config_dirty);
         assert!(app.dirty_since.is_some());
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&app.current_draft_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&app.current_draft_id)).unwrap(),
             "saved despite config error"
         );
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
     fn unified_flush_keeps_learning_dirty_when_learning_file_cannot_be_replaced() {
         let (mut app, root) = test_app("learning_failure");
-        let learning_path = root.join("dict").join("learned_freq.tsv");
+        let learning_path = root.root().join("dict").join("learned_freq.tsv");
         fs::create_dir(&learning_path).unwrap();
         app.ime
             .kkc_engine
@@ -961,7 +989,7 @@ mod tests {
 
         fs::remove_dir(&learning_path).unwrap();
         assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -970,13 +998,13 @@ mod tests {
         manual_app.request_exit(ExitReason::ReturnToKobo);
         assert!(manual_app.exit_requested);
         assert_eq!(manual_app.exit_reason, Some(ExitReason::ReturnToKobo));
-        stop_test_app(manual_app, &manual_root);
+        stop_test_app(manual_app, manual_root);
 
         let (mut low_battery_app, low_battery_root) = test_app("low_battery_exit_reason");
         low_battery_app.request_exit(ExitReason::LowBattery);
         assert!(low_battery_app.exit_requested);
         assert_eq!(low_battery_app.exit_reason, Some(ExitReason::LowBattery));
-        stop_test_app(low_battery_app, &low_battery_root);
+        stop_test_app(low_battery_app, low_battery_root);
     }
 
     fn logical_to_native_tap(
@@ -1054,7 +1082,7 @@ mod tests {
             ]
         );
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1161,7 +1189,7 @@ mod tests {
             ]
         );
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1189,7 +1217,7 @@ mod tests {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
         assert_eq!(app.doc_buffer.text(), "@ ");
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1222,7 +1250,7 @@ mod tests {
         assert!(!app.config_dirty);
         assert!(app.dirty_since.is_none());
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1292,7 +1320,7 @@ mod tests {
             VerticalImeArrowMode::VisualDirection
         );
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1357,7 +1385,7 @@ mod tests {
             RefreshMode::None
         );
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1397,17 +1425,17 @@ mod tests {
         }
 
         let refresh_calls = Arc::new(AtomicUsize::new(0));
-        let root = test_dir("keyboard_lifecycle_bt_refresh");
-        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let root = TestSandbox::new("keyboard_lifecycle_bt_refresh");
+        let user_store = UserDictionaryStore::open(&root.root().join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
             Box::new(EmptyKkcDictionary),
             user_store,
         ));
         let mut app = WriterApp::new(
             AppConfig::default(),
-            root.join("momoji.conf"),
+            root.root().join("momoji.conf"),
             ime,
-            DraftRepository::open(root.join("drafts")),
+            DraftRepository::open(root.root().join("drafts")),
             SwashFontEngine::empty(),
             BluetoothService::spawn(Box::new(CountingBluetoothBackend {
                 refresh_calls: Arc::clone(&refresh_calls),
@@ -1482,7 +1510,7 @@ mod tests {
         assert_eq!(refresh_calls.load(Ordering::SeqCst), 3);
 
         app.bt.shutdown(Duration::from_secs(2));
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1563,8 +1591,8 @@ mod tests {
         ]));
         let nodes_provider = Arc::clone(&nodes);
 
-        let root = test_dir("reader_attached_live_adoption");
-        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let root = TestSandbox::new("reader_attached_live_adoption");
+        let user_store = UserDictionaryStore::open(&root.root().join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
             Box::new(EmptyKkcDictionary),
             user_store,
@@ -1576,9 +1604,9 @@ mod tests {
         };
         let mut app = WriterApp::new(
             config,
-            root.join("momoji.conf"),
+            root.root().join("momoji.conf"),
             ime,
-            DraftRepository::open(root.join("drafts")),
+            DraftRepository::open(root.root().join("drafts")),
             SwashFontEngine::empty(),
             BluetoothService::spawn_with_keyboard_nodes(
                 Box::new(LiveAdoptionBackend {
@@ -1653,7 +1681,7 @@ mod tests {
         assert_eq!(app.config.bt_last_name.as_deref(), Some("Live KB"));
 
         app.bt.shutdown(Duration::from_secs(2));
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -1682,7 +1710,7 @@ mod tests {
         assert!(!app.doc_dirty);
         assert!(app.save_error_notice.is_none());
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&original_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&original_id)).unwrap(),
             "第一原稿の本文"
         );
         let select_notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
@@ -1698,7 +1726,7 @@ mod tests {
         assert!(!app.doc_dirty);
         assert!(app.save_error_notice.is_none());
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join("other.txt")).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join("other.txt")).unwrap(),
             "別原稿追記"
         );
         let save_notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
@@ -1718,7 +1746,7 @@ mod tests {
         assert!(!app.doc_dirty);
         assert!(app.save_error_notice.is_none());
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&prev_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&prev_id)).unwrap(),
             "別原稿追記さらに追記"
         );
         let new_notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
@@ -1736,17 +1764,17 @@ mod tests {
         assert!(!app.exit_save_failure_confirmed);
         assert!(app.save_error_notice.is_none());
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&new_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&new_id)).unwrap(),
             "終了前保存"
         );
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
 
         // 2. learned_freq.tsv 書き込み不能時: 同様に原稿切替・新規作成・終了を阻まない
         let (mut app, root) = test_app("aux_failure_learning");
         let mut hw = KoboHardware::detect();
         let first_id = app.current_draft_id.clone();
         app.drafts.save_draft("other.txt", "別原稿").unwrap();
-        fs::create_dir(root.join("dict").join("learned_freq.tsv")).unwrap();
+        fs::create_dir(root.root().join("dict").join("learned_freq.tsv")).unwrap();
 
         app.ime
             .kkc_engine
@@ -1763,7 +1791,7 @@ mod tests {
         assert_eq!(app.current_draft_id, "other.txt");
         assert!(app.save_error_notice.is_none());
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&first_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&first_id)).unwrap(),
             "学習失敗時保存"
         );
         let notice = app.status_notice.as_ref().map(|(s, _)| s.as_str()).unwrap();
@@ -1779,7 +1807,7 @@ mod tests {
         );
         assert_ne!(app.current_draft_id, "other.txt");
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join("other.txt")).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join("other.txt")).unwrap(),
             "別原稿追記"
         );
 
@@ -1794,20 +1822,20 @@ mod tests {
         assert!(app.exit_requested);
         assert!(!app.exit_save_failure_confirmed);
         assert_eq!(
-            fs::read_to_string(root.join("drafts").join(&third_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(&third_id)).unwrap(),
             "終了"
         );
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
 
         // 3. momoji.conf 書き込み不能時でも accept_current_recovery は適用できる
-        let rec_root = test_dir("aux_failure_recovery");
-        let drafts_dir = rec_root.join("drafts");
+        let rec_root = TestSandbox::new("aux_failure_recovery");
+        let drafts_dir = rec_root.root().join("drafts");
         fs::create_dir_all(&drafts_dir).unwrap();
         fs::write(drafts_dir.join("current.txt"), "現原稿").unwrap();
         fs::write(drafts_dir.join("note.txt"), "旧正式").unwrap();
         fs::write(drafts_dir.join("note.txt.tmp"), "復旧版").unwrap();
-        fs::create_dir(rec_root.join("momoji.conf")).unwrap();
-        let user_store = UserDictionaryStore::open(&rec_root.join("dict"));
+        fs::create_dir(rec_root.root().join("momoji.conf")).unwrap();
+        let user_store = UserDictionaryStore::open(&rec_root.root().join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
             Box::new(EmptyKkcDictionary),
             user_store,
@@ -1817,7 +1845,7 @@ mod tests {
                 last_draft_id: Some("current.txt".to_string()),
                 ..AppConfig::default()
             },
-            rec_root.join("momoji.conf"),
+            rec_root.root().join("momoji.conf"),
             ime,
             DraftRepository::open(&drafts_dir),
             SwashFontEngine::empty(),
@@ -1853,7 +1881,7 @@ mod tests {
             .unwrap();
         assert!(rec_notice.starts_with("復旧しました:"));
         assert!(rec_notice.contains("設定の保存失敗"));
-        stop_test_app(rec_app, &rec_root);
+        stop_test_app(rec_app, rec_root);
     }
 
     #[test]
@@ -1869,7 +1897,8 @@ mod tests {
         app.doc_buffer.insert("unsaved work");
         app.mark_doc_dirty();
         fs::create_dir(
-            root.join("drafts")
+            root.root()
+                .join("drafts")
                 .join(format!("{}.tmp.save", original_id)),
         )
         .unwrap();
@@ -1921,16 +1950,16 @@ mod tests {
         assert_eq!(refresh, RefreshMode::None);
         assert!(app.exit_requested);
         assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
 
         // accept_current_recovery も現在原稿の保存に失敗した場合はブロックする
-        let rec_root = test_dir("manuscript_failure_recovery");
-        let drafts_dir = rec_root.join("drafts");
+        let rec_root = TestSandbox::new("manuscript_failure_recovery");
+        let drafts_dir = rec_root.root().join("drafts");
         fs::create_dir_all(&drafts_dir).unwrap();
         fs::write(drafts_dir.join("current.txt"), "元原稿").unwrap();
         fs::write(drafts_dir.join("other.txt"), "別原稿").unwrap();
         fs::write(drafts_dir.join("other.txt.tmp"), "復旧候補").unwrap();
-        let user_store = UserDictionaryStore::open(&rec_root.join("dict"));
+        let user_store = UserDictionaryStore::open(&rec_root.root().join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
             Box::new(EmptyKkcDictionary),
             user_store,
@@ -1940,7 +1969,7 @@ mod tests {
                 last_draft_id: Some("current.txt".to_string()),
                 ..AppConfig::default()
             },
-            rec_root.join("momoji.conf"),
+            rec_root.root().join("momoji.conf"),
             ime,
             DraftRepository::open(&drafts_dir),
             SwashFontEngine::empty(),
@@ -1970,18 +1999,18 @@ mod tests {
             .status_notice
             .as_ref()
             .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
-        stop_test_app(rec_app, &rec_root);
+        stop_test_app(rec_app, rec_root);
     }
 
     #[test]
     fn defer_current_recovery_protects_deferred_tmp_when_editing_and_saving_same_draft() {
-        let root = test_dir("defer_recovery_protects_tmp");
-        let drafts_dir = root.join("drafts");
+        let root = TestSandbox::new("defer_recovery_protects_tmp");
+        let drafts_dir = root.root().join("drafts");
         fs::create_dir_all(&drafts_dir).unwrap();
         fs::write(drafts_dir.join("note.txt"), "正式版").unwrap();
         fs::write(drafts_dir.join("note.txt.tmp"), "保留された暫定版").unwrap();
 
-        let user_store = UserDictionaryStore::open(&root.join("dict"));
+        let user_store = UserDictionaryStore::open(&root.root().join("dict"));
         let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
             Box::new(EmptyKkcDictionary),
             user_store,
@@ -1991,7 +2020,7 @@ mod tests {
                 last_draft_id: Some("note.txt".to_string()),
                 ..AppConfig::default()
             },
-            root.join("momoji.conf"),
+            root.root().join("momoji.conf"),
             ime,
             DraftRepository::open(&drafts_dir),
             SwashFontEngine::empty(),
@@ -2046,6 +2075,6 @@ mod tests {
         assert_eq!(candidates[0].draft_id, "note.txt");
         assert_eq!(candidates[0].kind, RecoveryKind::TempFile);
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 }

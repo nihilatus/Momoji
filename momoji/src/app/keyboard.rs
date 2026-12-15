@@ -565,6 +565,6 @@ mod tests {
         assert_eq!(app.doc_buffer.text(), "あう");
         assert!(app.phantom_gap.is_none());
 
-        stop_test_app(app, &root);
+        stop_test_app(app, root);
     }
 }

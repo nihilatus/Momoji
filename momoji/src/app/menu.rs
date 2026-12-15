@@ -149,7 +149,7 @@ impl WriterApp {
         RefreshMode::None
     }
 
-    pub(super) fn apply_menu_action<H: HardwareBackend>(
+    pub fn apply_menu_action<H: HardwareBackend>(
         &mut self,
         action: MenuTouchAction,
         hw: &mut H,
