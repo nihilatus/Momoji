@@ -569,7 +569,7 @@ fn render_vertical_rl(
     family: WriterFontFamily,
     font_size_px: f32,
     weight_level: i8,
-    layout_view: &PhantomLayoutView,
+    layout_view: &PhantomLayoutView<'_>,
     clause_spans: &[AbsoluteClauseSpan],
     sel_start: Option<usize>,
     sel_end: Option<usize>,
@@ -580,7 +580,7 @@ fn render_vertical_rl(
     let cols_per_page = ((right - left) / col_step_x).floor().max(1.0) as usize;
     viewport.last_rows_per_col = rows_per_col;
 
-    let content = &layout_view.layout_content;
+    let content = layout_view.layout_content.as_ref();
     let placement = place_vertical(content, rows_per_col);
     let safe_cursor = layout_view.layout_cursor_byte.min(content.len());
     let cursor_col = placement.stop_cols[safe_cursor];
@@ -727,7 +727,7 @@ fn render_horizontal(
     family: WriterFontFamily,
     font_size_px: f32,
     weight_level: i8,
-    layout_view: &PhantomLayoutView,
+    layout_view: &PhantomLayoutView<'_>,
     clause_spans: &[AbsoluteClauseSpan],
     sel_start: Option<usize>,
     sel_end: Option<usize>,
@@ -737,7 +737,7 @@ fn render_horizontal(
     let lines_per_page = ((bottom - top) / line_step_y).floor().max(1.0) as usize;
     viewport.last_horizontal_max_width = max_width;
 
-    let content = &layout_view.layout_content;
+    let content = layout_view.layout_content.as_ref();
     let placement = place_horizontal(content, max_width, font_size_px, |cluster| {
         fonts.measure_text(cluster, family, font_size_px, weight_level)
     });

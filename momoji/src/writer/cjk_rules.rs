@@ -177,9 +177,117 @@ fn is_cluster_western_word(text: &str, start: usize, end: usize) -> bool {
         .unwrap_or(false)
 }
 
+/// Collects all UTF-8 byte boundaries of Unicode Extended Grapheme Clusters in a single pass,
+/// always starting with `0` and ending with `text.len()`.
+pub fn grapheme_boundaries(text: &str) -> Vec<usize> {
+    let mut boundaries = Vec::with_capacity(text.len() / 3 + 1);
+    for (start, _) in UnicodeSegmentation::grapheme_indices(text, true) {
+        boundaries.push(start);
+    }
+    boundaries.push(text.len());
+    boundaries
+}
+
+/// Returns the exclusive cluster index (into `boundaries`) of the indivisible layout unit
+/// starting at cluster `start_idx`. Equivalent to [`next_word_unit_end`] without per-cluster
+/// [`GraphemeCursor`] scans.
+pub fn next_word_unit_cluster_end(text: &str, boundaries: &[usize], start_idx: usize) -> usize {
+    let cluster_count = boundaries.len().saturating_sub(1);
+    if start_idx >= cluster_count {
+        return cluster_count;
+    }
+    let first_idx = start_idx + 1;
+    let start = boundaries[start_idx];
+    let first_end = boundaries[first_idx];
+    if is_newline_cluster(&text[start..first_end]) {
+        return first_idx;
+    }
+    if let Some(ch) = single_char_of(text, start, first_end) {
+        if matches!(ch, ' ' | '\t') {
+            return first_idx;
+        }
+    }
+
+    let mut idx = start_idx;
+    if !is_cluster_western_word(text, boundaries[idx], boundaries[idx + 1]) {
+        let Some(ch) = single_char_of(text, boundaries[idx], boundaries[idx + 1]) else {
+            return first_idx;
+        };
+        if !is_leading_word_punct(ch) {
+            return first_idx;
+        }
+        let mut peek = first_idx;
+        let mut found_core = false;
+        while peek < cluster_count {
+            let ps = boundaries[peek];
+            let pe = boundaries[peek + 1];
+            if is_cluster_western_word(text, ps, pe) {
+                found_core = true;
+                break;
+            }
+            if single_char_of(text, ps, pe)
+                .map(is_leading_word_punct)
+                .unwrap_or(false)
+            {
+                peek += 1;
+            } else {
+                break;
+            }
+        }
+        if !found_core {
+            return first_idx;
+        }
+        idx = peek;
+    }
+
+    let mut ended_at_break_after = false;
+    while idx < cluster_count {
+        let cs = boundaries[idx];
+        let ce = boundaries[idx + 1];
+        if is_cluster_western_word(text, cs, ce) {
+            idx += 1;
+            continue;
+        }
+        if let Some(ch) = single_char_of(text, cs, ce) {
+            if is_break_after_char(ch)
+                && idx + 1 < cluster_count
+                && is_cluster_western_word(text, boundaries[idx + 1], boundaries[idx + 2])
+            {
+                idx += 1;
+                ended_at_break_after = true;
+                break;
+            }
+            if (is_word_internal_apostrophe(ch) || is_word_internal_bridge(ch))
+                && idx + 1 < cluster_count
+                && is_cluster_western_word(text, boundaries[idx + 1], boundaries[idx + 2])
+            {
+                idx += 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    if !ended_at_break_after {
+        while idx < cluster_count {
+            if single_char_of(text, boundaries[idx], boundaries[idx + 1])
+                .map(is_trailing_word_punct)
+                .unwrap_or(false)
+            {
+                idx += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    idx.max(first_idx)
+}
+
 /// Returns the exclusive UTF-8 byte end of the indivisible layout unit starting at `start`.
 /// Groups Western words with attached punctuation while keeping CJK characters atomic.
-pub fn next_word_unit_end(text: &str, start: usize) -> usize {
+#[cfg(test)]
+pub(crate) fn next_word_unit_end(text: &str, start: usize) -> usize {
     let len = text.len();
     if start >= len {
         return len;
@@ -296,10 +404,50 @@ pub fn is_line_start_prohibited(cluster: &str) -> bool {
     }
     matches!(
         ch,
-        '。' | '、' | '，' | '．' | '」' | '』' | '）' | ')' | '】' | '》' | '〉' | '〕' | '｝'
-            | 'ー' | '―' | '—' | '…' | '⋯' | '‥' | '！' | '？' | '!' | '?'
-            | 'っ' | 'ッ' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ'
-            | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+        '。' | '、'
+            | '，'
+            | '．'
+            | '」'
+            | '』'
+            | '）'
+            | ')'
+            | '】'
+            | '》'
+            | '〉'
+            | '〕'
+            | '｝'
+            | 'ー'
+            | '―'
+            | '—'
+            | '…'
+            | '⋯'
+            | '‥'
+            | '！'
+            | '？'
+            | '!'
+            | '?'
+            | 'っ'
+            | 'ッ'
+            | 'ぁ'
+            | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ゎ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ヮ'
+            | 'ヵ'
+            | 'ヶ'
     )
 }
 
@@ -352,15 +500,52 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph<'_> {
 
     let rotate = matches!(
         ch,
-        'ー' | '―' | '—' | '─' | '…' | '⋯' | '‥' | '～' | '〜' | '~' | '-' | '＝' | '='
-            | '：' | ':' | '；' | ';' | '←' | '→' | '↑' | '↓'
+        'ー' | '―'
+            | '—'
+            | '─'
+            | '…'
+            | '⋯'
+            | '‥'
+            | '～'
+            | '〜'
+            | '~'
+            | '-'
+            | '＝'
+            | '='
+            | '：'
+            | ':'
+            | '；'
+            | ';'
+            | '←'
+            | '→'
+            | '↑'
+            | '↓'
     ) || (0x21..=0x7E).contains(&(ch as u32));
 
     let shift_upper_right = matches!(ch, '、' | '。' | '，' | '．' | '｡' | '､');
     let shift_small_kana = matches!(
         ch,
-        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ'
-            | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+        'ぁ' | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'っ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ゎ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ッ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ヮ'
+            | 'ヵ'
+            | 'ヶ'
     );
 
     VerticalGlyph {
