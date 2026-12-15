@@ -11,7 +11,7 @@ PID_FILE="/tmp/momoji.pid"
 trap '' HUP
 
 if [ "${MOMOJI_DETACHED:-0}" != "1" ]; then
-    exec setsid env MOMOJI_DETACHED=1 "$0" "$@" </dev/null >>"$LOG_FILE" 2>&1
+    exec setsid env MOMOJI_DETACHED=1 /bin/sh "$0" "$@" </dev/null >>"$LOG_FILE" 2>&1
 fi
 
 disable_wifi() {
