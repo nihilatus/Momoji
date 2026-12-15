@@ -119,7 +119,7 @@ impl WriterApp {
                         .copy_from_slice(&self.rendered_native_gray);
                 }
                 Err(error) => {
-                    eprintln!("[display] Full-screen update failed (rc={})", error);
+                    eprintln!("[display] Full-screen update failed: {}", error);
                     self.needs_full_refresh = true;
                     all_submitted = false;
                 }
@@ -147,7 +147,7 @@ impl WriterApp {
                     }
                     Err(error) => {
                         eprintln!(
-                            "[display] Partial update at ({},{}) {}x{} failed (rc={})",
+                            "[display] Partial update at ({},{}) {}x{} failed: {}",
                             r.x, r.y, r.w, r.h, error
                         );
                         all_submitted = false;
@@ -165,7 +165,7 @@ impl WriterApp {
             if let Some(prompt_id) = newly_rendered_prompt_id {
                 if let Err(error) = fb.wait_for_complete() {
                     eprintln!(
-                        "[display] Pairing modal wait_for_complete failed (rc={})",
+                        "[display] Pairing modal wait_for_complete failed: {}",
                         error
                     );
                 }
@@ -273,6 +273,7 @@ mod tests {
     use super::*;
     use crate::app::tests::{stop_test_app, test_app};
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+    use crate::display::DisplayError;
     use crate::ime::{HardwareKeyStroke, KeyCode};
     use crate::render::dirty_rect::NativeDirtyRect;
     use std::cell::{Cell, RefCell};
@@ -293,7 +294,7 @@ mod tests {
         width: usize,
         height: usize,
         panel_pixels: RefCell<Vec<u8>>,
-        scripted_results: RefCell<VecDeque<Result<(), i32>>>,
+        scripted_results: RefCell<VecDeque<Result<(), DisplayError>>>,
         calls: RefCell<Vec<DrawCall>>,
         wait_for_complete_calls: Cell<usize>,
     }
@@ -310,7 +311,7 @@ mod tests {
             }
         }
 
-        fn push_results(&self, results: impl IntoIterator<Item = Result<(), i32>>) {
+        fn push_results(&self, results: impl IntoIterator<Item = Result<(), DisplayError>>) {
             self.scripted_results.borrow_mut().extend(results);
         }
 
@@ -341,7 +342,7 @@ mod tests {
             y: u16,
             waveform: Waveform,
             is_flashing: bool,
-        ) -> Result<(), i32> {
+        ) -> Result<(), DisplayError> {
             let call = DrawCall {
                 x,
                 y,
@@ -374,7 +375,7 @@ mod tests {
             Ok(())
         }
 
-        fn wait_for_complete(&self) -> Result<(), i32> {
+        fn wait_for_complete(&self) -> Result<(), DisplayError> {
             self.wait_for_complete_calls
                 .set(self.wait_for_complete_calls.get() + 1);
             Ok(())
@@ -392,7 +393,7 @@ mod tests {
         let (mut app, root) = test_app("initial_full_failure");
         let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
 
-        fb.push_results([Err(libc::EBUSY)]);
+        fb.push_results([Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
 
         let failed_calls = fb.take_calls();
@@ -439,7 +440,7 @@ mod tests {
         app.invalidate_display_state();
         assert!(app.needs_full_refresh);
 
-        fb.push_results([Err(libc::EAGAIN)]);
+        fb.push_results([Err(DisplayError::Os(libc::EAGAIN))]);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         let failed_calls = fb.take_calls();
         assert_eq!(failed_calls.len(), 1);
@@ -477,7 +478,7 @@ mod tests {
         fb.take_calls();
 
         trigger_two_disjoint_dirty_regions(&mut app);
-        fb.push_results([Ok(()), Err(libc::EBUSY)]);
+        fb.push_results([Ok(()), Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, RefreshMode::QualityGc16);
 
         let first_calls = fb.take_calls();
@@ -538,7 +539,7 @@ mod tests {
         fb.take_calls();
 
         trigger_two_disjoint_dirty_regions(&mut app);
-        fb.push_results([Err(libc::EBUSY)]);
+        fb.push_results([Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, RefreshMode::FastDu);
 
         let failed_calls = fb.take_calls();
@@ -564,7 +565,7 @@ mod tests {
         let (mut app, root) = test_app("auto_retry_transient");
         let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
 
-        fb.push_results([Err(libc::EBUSY)]);
+        fb.push_results([Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         assert_eq!(app.display_retry_attempts, 1);
         assert!(app.display_retry_at.is_some());
@@ -585,7 +586,7 @@ mod tests {
         // but still recovers when hardware succeeds on a later user event.
         let (mut app, root) = test_app("auto_retry_bounded");
         let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
-        fb.push_results(vec![Err(libc::EIO); 4]);
+        fb.push_results(vec![Err(DisplayError::Os(libc::EIO)); 4]);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         assert_eq!(app.display_retry_attempts, 1);
@@ -653,7 +654,7 @@ mod tests {
         let refresh = app.tick_timers();
         assert_eq!(refresh, RefreshMode::QualityGc16);
 
-        fb.push_results([Err(libc::EBUSY)]);
+        fb.push_results([Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, refresh);
 
         assert_eq!(fb.wait_calls(), 0);

@@ -4,6 +4,7 @@ use super::hwtcon::{
     HwtconUpdateMarkerData, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, HWTCON_SEND_UPDATE,
     HWTCON_WAIT_FOR_UPDATE_COMPLETE,
 };
+use super::{DisplayError, Waveform};
 #[cfg(all(target_os = "linux", not(test)))]
 use std::cell::Cell;
 #[cfg(all(target_os = "linux", not(test)))]
@@ -132,13 +133,16 @@ fn clip_rect(
     })
 }
 
-fn channel_value(gray: u8, channel: Channel, opaque: bool) -> Result<u32, i32> {
+fn channel_value(gray: u8, channel: Channel, opaque: bool) -> Result<u32, DisplayError> {
     if channel.length == 0 {
         return Ok(0);
     }
-    let end = channel.offset.checked_add(channel.length).ok_or(-1)?;
+    let end = channel
+        .offset
+        .checked_add(channel.length)
+        .ok_or(DisplayError::InvalidLayout)?;
     if end > 32 {
-        return Err(-1);
+        return Err(DisplayError::InvalidLayout);
     }
     let mask = if channel.length == 32 {
         u32::MAX
@@ -156,7 +160,7 @@ fn channel_value(gray: u8, channel: Channel, opaque: bool) -> Result<u32, i32> {
     Ok((value & mask) << channel.offset)
 }
 
-fn pack_gray_pixel(gray: u8, info: BlitInfo) -> Result<[u8; 4], i32> {
+fn pack_gray_pixel(gray: u8, info: BlitInfo) -> Result<[u8; 4], DisplayError> {
     let pixel = channel_value(gray, info.red, false)?
         | channel_value(gray, info.green, false)?
         | channel_value(gray, info.blue, false)?
@@ -172,10 +176,12 @@ fn blit_gray(
     height: usize,
     x: usize,
     y: usize,
-) -> Result<Option<ClippedRect>, i32> {
-    let input_len = width.checked_mul(height).ok_or(-1)?;
+) -> Result<Option<ClippedRect>, DisplayError> {
+    let input_len = width
+        .checked_mul(height)
+        .ok_or(DisplayError::InvalidBuffer)?;
     if data.len() < input_len {
-        return Err(-1);
+        return Err(DisplayError::InvalidBuffer);
     }
     let Some(rect) = clip_rect(x, y, width, height, info.xres, info.yres) else {
         return Ok(None);
@@ -188,23 +194,32 @@ fn blit_gray(
                     .y
                     .checked_add(row)
                     .and_then(|v| v.checked_add(info.yoffset))
-                    .ok_or(-1)?;
-                let fb_x = rect.x.checked_add(info.xoffset).ok_or(-1)?;
+                    .ok_or(DisplayError::InvalidLayout)?;
+                let fb_x = rect
+                    .x
+                    .checked_add(info.xoffset)
+                    .ok_or(DisplayError::InvalidLayout)?;
                 let dest_start = fb_y
                     .checked_mul(info.line_length)
                     .and_then(|v| v.checked_add(fb_x))
-                    .ok_or(-1)?;
+                    .ok_or(DisplayError::InvalidLayout)?;
                 let source_start = row
                     .checked_add(rect.y - y)
                     .and_then(|v| v.checked_mul(width))
                     .and_then(|v| v.checked_add(rect.x - x))
-                    .ok_or(-1)?;
-                let source_end = source_start.checked_add(rect.width).ok_or(-1)?;
-                let dest_end = dest_start.checked_add(rect.width).ok_or(-1)?;
-                let source = data.get(source_start..source_end).ok_or(-1)?;
+                    .ok_or(DisplayError::InvalidBuffer)?;
+                let source_end = source_start
+                    .checked_add(rect.width)
+                    .ok_or(DisplayError::InvalidBuffer)?;
+                let dest_end = dest_start
+                    .checked_add(rect.width)
+                    .ok_or(DisplayError::InvalidLayout)?;
+                let source = data
+                    .get(source_start..source_end)
+                    .ok_or(DisplayError::InvalidBuffer)?;
                 framebuffer
                     .get_mut(dest_start..dest_end)
-                    .ok_or(-1)?
+                    .ok_or(DisplayError::InvalidLayout)?
                     .copy_from_slice(source);
             }
         }
@@ -238,23 +253,36 @@ fn blit_gray(
                     .y
                     .checked_add(row)
                     .and_then(|v| v.checked_add(info.yoffset))
-                    .ok_or(-1)?;
-                let fb_x = rect.x.checked_add(info.xoffset).ok_or(-1)?;
+                    .ok_or(DisplayError::InvalidLayout)?;
+                let fb_x = rect
+                    .x
+                    .checked_add(info.xoffset)
+                    .ok_or(DisplayError::InvalidLayout)?;
                 let dest_start = fb_y
                     .checked_mul(info.line_length)
                     .and_then(|v| v.checked_add(fb_x.checked_mul(4)?))
-                    .ok_or(-1)?;
+                    .ok_or(DisplayError::InvalidLayout)?;
                 let source_start = row
                     .checked_add(rect.y - y)
                     .and_then(|v| v.checked_mul(width))
                     .and_then(|v| v.checked_add(rect.x - x))
-                    .ok_or(-1)?;
-                let source_end = source_start.checked_add(rect.width).ok_or(-1)?;
+                    .ok_or(DisplayError::InvalidBuffer)?;
+                let source_end = source_start
+                    .checked_add(rect.width)
+                    .ok_or(DisplayError::InvalidBuffer)?;
                 let dest_end = dest_start
-                    .checked_add(rect.width.checked_mul(4).ok_or(-1)?)
-                    .ok_or(-1)?;
-                let src_row = data.get(source_start..source_end).ok_or(-1)?;
-                let dst_row = framebuffer.get_mut(dest_start..dest_end).ok_or(-1)?;
+                    .checked_add(
+                        rect.width
+                            .checked_mul(4)
+                            .ok_or(DisplayError::InvalidLayout)?,
+                    )
+                    .ok_or(DisplayError::InvalidLayout)?;
+                let src_row = data
+                    .get(source_start..source_end)
+                    .ok_or(DisplayError::InvalidBuffer)?;
+                let dst_row = framebuffer
+                    .get_mut(dest_start..dest_end)
+                    .ok_or(DisplayError::InvalidLayout)?;
                 if standard_rgba {
                     for (dst_pixel, &gray) in dst_row.chunks_exact_mut(4).zip(src_row) {
                         dst_pixel.copy_from_slice(&[gray, gray, gray, 0xff]);
@@ -266,7 +294,7 @@ fn blit_gray(
                 }
             }
         }
-        _ => return Err(-1),
+        _ => return Err(DisplayError::InvalidLayout),
     }
     Ok(Some(rect))
 }
@@ -305,32 +333,33 @@ pub struct FbDev {
 
 #[cfg(all(target_os = "linux", not(test)))]
 impl FbDev {
-    pub fn open() -> Result<Self, i32> {
+    pub fn open() -> Result<Self, DisplayError> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/fb0")
-            .map_err(|err| err.raw_os_error().unwrap_or(libc::EIO))?;
+            .map_err(|err| DisplayError::Os(err.raw_os_error().unwrap_or(libc::EIO)))?;
         let fd = OwnedFd::from(file);
 
         let mut finfo = FbFixScreenInfo::default();
         let mut vinfo = FbVarScreenInfo::default();
         // SAFETY: `fd` is a live `/dev/fb0` descriptor and `finfo` matches `FBIOGET_FSCREENINFO`.
         if unsafe { ioctl_ptr(fd.as_fd(), FBIOGET_FSCREENINFO, &mut finfo) } < 0 {
-            return Err(last_errno());
+            return Err(DisplayError::Os(last_errno()));
         }
         // SAFETY: `fd` is a live `/dev/fb0` descriptor and `vinfo` matches `FBIOGET_VSCREENINFO`.
         if unsafe { ioctl_ptr(fd.as_fd(), FBIOGET_VSCREENINFO, &mut vinfo) } < 0 {
-            return Err(last_errno());
+            return Err(DisplayError::Os(last_errno()));
         }
 
-        let mapping_len = usize::try_from(finfo.smem_len).map_err(|_| -1)?;
+        let mapping_len =
+            usize::try_from(finfo.smem_len).map_err(|_| DisplayError::InvalidLayout)?;
         if mapping_len == 0
             || mapping_len > isize::MAX as usize
             || vinfo.xres == 0
             || vinfo.yres == 0
         {
-            return Err(-1);
+            return Err(DisplayError::InvalidLayout);
         }
         // SAFETY: `fd` refers to `/dev/fb0`, `mapping_len` is non-zero and fits in `isize`, and
         // `MAP_SHARED` maps the framebuffer memory with offset 0.
@@ -345,14 +374,14 @@ impl FbDev {
             )
         };
         if mapping_ptr == libc::MAP_FAILED {
-            return Err(last_errno());
+            return Err(DisplayError::Os(last_errno()));
         }
         let mapping = match std::ptr::NonNull::new(mapping_ptr.cast::<u8>()) {
             Some(ptr) => ptr,
             None => {
                 // SAFETY: `mapping_ptr` came from the preceding successful `libc::mmap` call with `mapping_len` bytes.
                 unsafe { libc::munmap(mapping_ptr, mapping_len) };
-                return Err(-1);
+                return Err(DisplayError::Os(libc::EIO));
             }
         };
         Ok(Self {
@@ -374,6 +403,7 @@ impl FbDev {
         self.vinfo.yres.min(u32::from(u16::MAX)) as u16
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_gray(
         &self,
         data: &[u8],
@@ -381,9 +411,9 @@ impl FbDev {
         height: u16,
         x: u16,
         y: u16,
-        waveform: i32,
+        waveform: Waveform,
         is_flashing: bool,
-    ) -> Result<(), i32> {
+    ) -> Result<(), DisplayError> {
         // SAFETY: The mapping remains valid for the lifetime of FbDev and has mapping_len bytes.
         // FbDev contains Cell and is !Sync, and this call has no reentrancy or aliasing.
         let frame =
@@ -404,10 +434,10 @@ impl FbDev {
         let marker = next_update_marker(self.update_marker.get());
         let mut update = HwtconUpdateData {
             update_region: HwtconRect {
-                top: u32::try_from(rect.y).map_err(|_| -1)?,
-                left: u32::try_from(rect.x).map_err(|_| -1)?,
-                width: u32::try_from(rect.width).map_err(|_| -1)?,
-                height: u32::try_from(rect.height).map_err(|_| -1)?,
+                top: u32::try_from(rect.y).map_err(|_| DisplayError::InvalidLayout)?,
+                left: u32::try_from(rect.x).map_err(|_| DisplayError::InvalidLayout)?,
+                width: u32::try_from(rect.width).map_err(|_| DisplayError::InvalidLayout)?,
+                height: u32::try_from(rect.height).map_err(|_| DisplayError::InvalidLayout)?,
             },
             waveform_mode: waveform_mode(waveform),
             update_mode: update_mode(is_flashing),
@@ -417,14 +447,14 @@ impl FbDev {
         };
         // SAFETY: `self.fd` is the live `/dev/fb0` descriptor and `update` is a valid `HwtconUpdateData`.
         if unsafe { ioctl_ptr(self.fd.as_fd(), HWTCON_SEND_UPDATE, &mut update) } < 0 {
-            return Err(last_errno());
+            return Err(DisplayError::Os(last_errno()));
         }
         self.update_marker.set(marker);
         self.last_marker.set(marker);
         Ok(())
     }
 
-    pub fn wait_for_complete(&self) -> Result<(), i32> {
+    pub fn wait_for_complete(&self) -> Result<(), DisplayError> {
         let marker = self.last_marker.get();
         if marker == 0 {
             return Ok(());
@@ -449,7 +479,7 @@ impl FbDev {
             if error == libc::EINTR {
                 continue;
             }
-            return Err(error);
+            return Err(DisplayError::Os(error));
         }
     }
 
@@ -532,7 +562,7 @@ pub struct FbDev {
 
 #[cfg(any(not(target_os = "linux"), test))]
 impl FbDev {
-    pub fn open() -> Result<Self, i32> {
+    pub fn open() -> Result<Self, DisplayError> {
         Ok(Self {
             width: 1072,
             height: 1448,
@@ -547,6 +577,7 @@ impl FbDev {
         self.height
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_gray(
         &self,
         data: &[u8],
@@ -554,9 +585,9 @@ impl FbDev {
         height: u16,
         x: u16,
         y: u16,
-        _waveform: i32,
+        _waveform: Waveform,
         _is_flashing: bool,
-    ) -> Result<(), i32> {
+    ) -> Result<(), DisplayError> {
         let mut memory = vec![0; usize::from(self.width) * usize::from(self.height) * 4];
         let info = BlitInfo {
             xres: usize::from(self.width),
@@ -597,7 +628,7 @@ impl FbDev {
         Ok(())
     }
 
-    pub fn wait_for_complete(&self) -> Result<(), i32> {
+    pub fn wait_for_complete(&self) -> Result<(), DisplayError> {
         Ok(())
     }
 
@@ -821,9 +852,42 @@ mod tests {
         let mut framebuffer = [0; 4];
         assert_eq!(
             blit_gray(&mut framebuffer, info, &[1, 2, 3], 2, 2, 0, 0),
-            Err(-1)
+            Err(DisplayError::InvalidBuffer)
         );
-        assert_eq!(blit_gray(&mut [], info, &[1], 1, 1, 0, 0), Err(-1));
+        assert_eq!(
+            blit_gray(&mut [], info, &[1], 1, 1, 0, 0),
+            Err(DisplayError::InvalidLayout)
+        );
+
+        let bad_bpp = BlitInfo {
+            bits_per_pixel: 16,
+            ..info
+        };
+        assert_eq!(
+            blit_gray(&mut framebuffer, bad_bpp, &[1], 1, 1, 0, 0),
+            Err(DisplayError::InvalidLayout)
+        );
+
+        let bad_channel = info32(
+            1,
+            1,
+            0,
+            0,
+            4,
+            Channel {
+                offset: 30,
+                length: 8,
+                msb_right: 0,
+            },
+            Channel::default(),
+            Channel::default(),
+            Channel::default(),
+        );
+        assert_eq!(
+            blit_gray(&mut framebuffer, bad_channel, &[1], 1, 1, 0, 0),
+            Err(DisplayError::InvalidLayout)
+        );
+
         assert_eq!(
             blit_gray(&mut framebuffer, info, &[1], 1, 1, 0, 0),
             Ok(Some(ClippedRect {

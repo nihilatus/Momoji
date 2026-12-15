@@ -13,16 +13,24 @@ pub enum Waveform {
     Auto,
 }
 
-impl Waveform {
-    fn code(self) -> i32 {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayError {
+    InvalidBuffer,
+    InvalidLayout,
+    Os(i32),
+}
+
+impl std::fmt::Display for DisplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Du => 0,
-            Self::A2 => 1,
-            Self::Gc16 => 2,
-            Self::Auto => 3,
+            Self::InvalidBuffer => write!(f, "invalid pixel buffer length or dimensions"),
+            Self::InvalidLayout => write!(f, "invalid framebuffer layout or pixel format"),
+            Self::Os(errno) => write!(f, "{}", std::io::Error::from_raw_os_error(*errno)),
         }
     }
 }
+
+impl std::error::Error for DisplayError {}
 
 pub trait DisplayBackend {
     #[allow(clippy::too_many_arguments)]
@@ -35,9 +43,9 @@ pub trait DisplayBackend {
         y: u16,
         waveform: Waveform,
         is_flashing: bool,
-    ) -> Result<(), i32>;
+    ) -> Result<(), DisplayError>;
 
-    fn wait_for_complete(&self) -> Result<(), i32>;
+    fn wait_for_complete(&self) -> Result<(), DisplayError>;
 }
 
 pub struct EinkDisplay {
@@ -47,7 +55,7 @@ pub struct EinkDisplay {
 }
 
 impl EinkDisplay {
-    pub fn open() -> Result<Self, i32> {
+    pub fn open() -> Result<Self, DisplayError> {
         let fb = FbDev::open()?;
         Ok(Self {
             width: fb.width(),
@@ -66,19 +74,19 @@ impl EinkDisplay {
         y: u16,
         waveform: Waveform,
         is_flashing: bool,
-    ) -> Result<(), i32> {
+    ) -> Result<(), DisplayError> {
         let required_len = usize::from(width)
             .checked_mul(usize::from(height))
-            .ok_or(-1)?;
+            .ok_or(DisplayError::InvalidBuffer)?;
         if data.len() < required_len {
-            return Err(-1);
+            return Err(DisplayError::InvalidBuffer);
         }
 
         self.fb
-            .draw_gray(data, width, height, x, y, waveform.code(), is_flashing)
+            .draw_gray(data, width, height, x, y, waveform, is_flashing)
     }
 
-    pub fn wait_for_complete(&self) -> Result<(), i32> {
+    pub fn wait_for_complete(&self) -> Result<(), DisplayError> {
         self.fb.wait_for_complete()
     }
 
@@ -97,25 +105,42 @@ impl DisplayBackend for EinkDisplay {
         y: u16,
         waveform: Waveform,
         is_flashing: bool,
-    ) -> Result<(), i32> {
+    ) -> Result<(), DisplayError> {
         EinkDisplay::draw_gray(self, data, width, height, x, y, waveform, is_flashing)
     }
 
-    fn wait_for_complete(&self) -> Result<(), i32> {
+    fn wait_for_complete(&self) -> Result<(), DisplayError> {
         EinkDisplay::wait_for_complete(self)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EinkDisplay, Waveform};
+    use super::{DisplayError, EinkDisplay, Waveform};
 
     #[test]
     fn draw_gray_rejects_a_buffer_shorter_than_its_dimensions() {
         let display = EinkDisplay::open().unwrap();
         assert_eq!(
             display.draw_gray(&[0; 3], 2, 2, 0, 0, Waveform::Gc16, false),
-            Err(-1)
+            Err(DisplayError::InvalidBuffer)
         );
+    }
+
+    #[test]
+    fn display_error_variants_and_formatting() {
+        assert_ne!(DisplayError::InvalidBuffer, DisplayError::InvalidLayout);
+        assert_ne!(DisplayError::InvalidBuffer, DisplayError::Os(libc::EBUSY));
+        assert_eq!(DisplayError::Os(libc::EBUSY), DisplayError::Os(libc::EBUSY));
+        assert_ne!(
+            DisplayError::Os(libc::EBUSY),
+            DisplayError::Os(libc::EAGAIN)
+        );
+
+        assert!(!DisplayError::InvalidBuffer.to_string().is_empty());
+        assert!(!DisplayError::InvalidLayout.to_string().is_empty());
+        let os_msg = DisplayError::Os(libc::EBUSY).to_string();
+        assert!(!os_msg.is_empty());
+        assert!(os_msg.contains(&libc::EBUSY.to_string()));
     }
 }
