@@ -1,10 +1,11 @@
 use crate::ime::KeyCode;
 use crate::writer::cjk_rules::{
-    is_breaking_space, is_line_start_prohibited, next_cluster_end, next_word_unit_end,
-    snap_to_cluster_boundary,
+    grapheme_boundaries, is_breaking_space, is_line_start_prohibited, next_cluster_end,
+    next_word_unit_cluster_end, prev_cluster_start, snap_to_cluster_boundary,
 };
+use std::borrow::Cow;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedVerticalChar {
     pub col: usize,
     pub row: usize,
@@ -18,7 +19,7 @@ impl PlacedVerticalChar {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerticalPlacement {
     pub placed: Vec<PlacedVerticalChar>,
     pub stop_cols: Vec<usize>,
@@ -26,7 +27,7 @@ pub struct VerticalPlacement {
     pub total_cols: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlacedHorizontalChar {
     pub line: usize,
     pub x: f32,
@@ -41,7 +42,7 @@ impl PlacedHorizontalChar {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HorizontalPlacement {
     pub placed: Vec<PlacedHorizontalChar>,
     pub stop_lines: Vec<usize>,
@@ -60,19 +61,19 @@ pub struct PhantomDeletionGap {
 }
 
 #[derive(Debug, Clone)]
-pub struct PhantomLayoutView {
-    pub layout_content: String,
+pub struct PhantomLayoutView<'a> {
+    pub layout_content: Cow<'a, str>,
     pub layout_cursor_byte: usize,
     pub hidden_start_byte: usize,
     pub hidden_end_byte: usize,
 }
 
-impl PhantomLayoutView {
-    pub fn build(content: &str, cursor_byte: usize, gap: Option<&PhantomDeletionGap>) -> Self {
+impl<'a> PhantomLayoutView<'a> {
+    pub fn build(content: &'a str, cursor_byte: usize, gap: Option<&PhantomDeletionGap>) -> Self {
         let safe_cursor = snap_to_cluster_boundary(content, cursor_byte.min(content.len()));
         let Some(gap) = gap.filter(|g| !g.hidden_text.is_empty()) else {
             return Self {
-                layout_content: content.to_string(),
+                layout_content: Cow::Borrowed(content),
                 layout_cursor_byte: safe_cursor,
                 hidden_start_byte: usize::MAX,
                 hidden_end_byte: usize::MAX,
@@ -80,19 +81,20 @@ impl PhantomLayoutView {
         };
         let anchor = snap_to_cluster_boundary(content, gap.anchor_byte.min(content.len()));
         let hidden_len = gap.hidden_text.len();
-        let mut layout_content = String::with_capacity(content.len() + hidden_len);
+        let mut layout_content = String::with_capacity(content.len().saturating_add(hidden_len));
         layout_content.push_str(&content[..anchor]);
         layout_content.push_str(&gap.hidden_text);
         layout_content.push_str(&content[anchor..]);
 
-        let layout_cursor = if safe_cursor > anchor || (safe_cursor == anchor && gap.cursor_at_gap_end) {
-            safe_cursor + hidden_len
-        } else {
-            safe_cursor
-        };
+        let layout_cursor =
+            if safe_cursor > anchor || (safe_cursor == anchor && gap.cursor_at_gap_end) {
+                safe_cursor + hidden_len
+            } else {
+                safe_cursor
+            };
 
         Self {
-            layout_content,
+            layout_content: Cow::Owned(layout_content),
             layout_cursor_byte: layout_cursor,
             hidden_start_byte: anchor,
             hidden_end_byte: anchor + hidden_len,
@@ -100,7 +102,8 @@ impl PhantomLayoutView {
     }
 
     pub fn has_gap(&self) -> bool {
-        self.hidden_start_byte < self.hidden_end_byte && self.hidden_end_byte <= self.layout_content.len()
+        self.hidden_start_byte < self.hidden_end_byte
+            && self.hidden_end_byte <= self.layout_content.len()
     }
 
     pub fn is_hidden(&self, byte_idx: usize) -> bool {
@@ -109,18 +112,31 @@ impl PhantomLayoutView {
 }
 
 pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
+    let boundaries = grapheme_boundaries(content);
+    place_vertical_with_boundaries(content, rows_per_col, &boundaries)
+}
+
+fn place_vertical_with_boundaries(
+    content: &str,
+    rows_per_col: usize,
+    boundaries: &[usize],
+) -> VerticalPlacement {
     let safe_rows = rows_per_col.max(1);
     let len = content.len();
-    let mut placed = Vec::with_capacity(content.chars().count());
+    let cluster_count = boundaries.len().saturating_sub(1);
+    let mut placed = Vec::with_capacity(cluster_count);
     let mut stop_cols = vec![0usize; len + 1];
     let mut stop_rows = vec![0usize; len + 1];
 
     let mut col = 0usize;
     let mut row = 0usize;
-    let mut i = 0usize;
+    let mut idx = 0usize;
 
-    while i < len {
-        let unit_end = next_word_unit_end(content, i);
+    while idx < cluster_count {
+        let unit_end_idx = next_word_unit_cluster_end(content, boundaries, idx);
+        let i = boundaries[idx];
+        let unit_end = boundaries[unit_end_idx];
+
         if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
             for k in i..unit_end {
                 stop_cols[k] = col;
@@ -128,7 +144,7 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
             }
             col += 1;
             row = 0;
-            i = unit_end;
+            idx = unit_end_idx;
             continue;
         }
 
@@ -153,15 +169,14 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                 });
                 row += 1;
             }
-            i = unit_end;
+            idx = unit_end_idx;
             continue;
         }
 
-        let first_end = next_cluster_end(content, i);
-        if unit_end == first_end {
-            let cluster = &content[i..first_end];
+        if unit_end_idx == idx + 1 {
+            let cluster = &content[i..unit_end];
             if row == safe_rows && is_line_start_prohibited(cluster) {
-                for k in i..first_end {
+                for k in i..unit_end {
                     stop_cols[k] = col;
                     stop_rows[k] = row;
                 }
@@ -169,7 +184,7 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                     col,
                     row,
                     start_byte: i,
-                    end_byte: first_end,
+                    end_byte: unit_end,
                 });
                 col += 1;
                 row = 0;
@@ -178,7 +193,7 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                     col += 1;
                     row = 0;
                 }
-                for k in i..first_end {
+                for k in i..unit_end {
                     stop_cols[k] = col;
                     stop_rows[k] = row;
                 }
@@ -186,29 +201,24 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
                     col,
                     row,
                     start_byte: i,
-                    end_byte: first_end,
+                    end_byte: unit_end,
                 });
                 row += 1;
             }
-            i = first_end;
+            idx = unit_end_idx;
             continue;
         }
 
         // Multi-cluster Western word unit
-        let mut word_clusters = Vec::new();
-        let mut cpos = i;
-        while cpos < unit_end {
-            let cend = next_cluster_end(content, cpos);
-            word_clusters.push((cpos, cend));
-            cpos = cend;
-        }
-
-        if row > 0 && row + word_clusters.len() > safe_rows && word_clusters.len() <= safe_rows {
+        let word_len = unit_end_idx - idx;
+        if row > 0 && row + word_len > safe_rows && word_len <= safe_rows {
             col += 1;
             row = 0;
         }
 
-        for (cs, ce) in word_clusters {
+        for cidx in idx..unit_end_idx {
+            let cs = boundaries[cidx];
+            let ce = boundaries[cidx + 1];
             if row >= safe_rows {
                 col += 1;
                 row = 0;
@@ -225,7 +235,7 @@ pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
             });
             row += 1;
         }
-        i = unit_end;
+        idx = unit_end_idx;
     }
 
     stop_cols[len] = col;
@@ -243,6 +253,26 @@ pub fn place_horizontal<F>(
     content: &str,
     max_width: f32,
     font_size_px: f32,
+    measure_cluster: F,
+) -> HorizontalPlacement
+where
+    F: FnMut(&str) -> f32,
+{
+    let boundaries = grapheme_boundaries(content);
+    place_horizontal_with_boundaries(
+        content,
+        max_width,
+        font_size_px,
+        &boundaries,
+        measure_cluster,
+    )
+}
+
+fn place_horizontal_with_boundaries<F>(
+    content: &str,
+    max_width: f32,
+    font_size_px: f32,
+    boundaries: &[usize],
     mut measure_cluster: F,
 ) -> HorizontalPlacement
 where
@@ -250,16 +280,21 @@ where
 {
     let safe_max_w = max_width.max(font_size_px.max(16.0));
     let len = content.len();
-    let mut placed = Vec::with_capacity(content.chars().count());
+    let cluster_count = boundaries.len().saturating_sub(1);
+    let mut placed = Vec::with_capacity(cluster_count);
     let mut stop_lines = vec![0usize; len + 1];
     let mut stop_x = vec![0.0f32; len + 1];
+    let mut word_widths: Vec<f32> = Vec::new();
 
     let mut line = 0usize;
     let mut x = 0.0f32;
-    let mut i = 0usize;
+    let mut idx = 0usize;
 
-    while i < len {
-        let unit_end = next_word_unit_end(content, i);
+    while idx < cluster_count {
+        let unit_end_idx = next_word_unit_cluster_end(content, boundaries, idx);
+        let i = boundaries[idx];
+        let unit_end = boundaries[unit_end_idx];
+
         if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
             for k in i..unit_end {
                 stop_lines[k] = line;
@@ -267,7 +302,7 @@ where
             }
             line += 1;
             x = 0.0;
-            i = unit_end;
+            idx = unit_end_idx;
             continue;
         }
 
@@ -284,19 +319,18 @@ where
                 end_byte: unit_end,
             });
             x += w;
-            i = unit_end;
+            idx = unit_end_idx;
             continue;
         }
 
-        let first_end = next_cluster_end(content, i);
-        if unit_end == first_end {
-            let cluster = &content[i..first_end];
+        if unit_end_idx == idx + 1 {
+            let cluster = &content[i..unit_end];
             let w = measure_cluster(cluster).max(font_size_px * 0.25);
             if x > 0.0 && x + w > safe_max_w && !is_line_start_prohibited(cluster) {
                 line += 1;
                 x = 0.0;
             }
-            for k in i..first_end {
+            for k in i..unit_end {
                 stop_lines[k] = line;
                 stop_x[k] = x;
             }
@@ -305,23 +339,22 @@ where
                 x,
                 w,
                 start_byte: i,
-                end_byte: first_end,
+                end_byte: unit_end,
             });
             x += w;
-            i = first_end;
+            idx = unit_end_idx;
             continue;
         }
 
         // Multi-cluster Western word unit
-        let mut word_clusters = Vec::new();
+        word_widths.clear();
         let mut word_w = 0.0f32;
-        let mut cpos = i;
-        while cpos < unit_end {
-            let cend = next_cluster_end(content, cpos);
-            let cw = measure_cluster(&content[cpos..cend]).max(font_size_px * 0.22);
-            word_clusters.push((cpos, cend, cw));
+        for cidx in idx..unit_end_idx {
+            let cs = boundaries[cidx];
+            let ce = boundaries[cidx + 1];
+            let cw = measure_cluster(&content[cs..ce]).max(font_size_px * 0.22);
+            word_widths.push(cw);
             word_w += cw;
-            cpos = cend;
         }
 
         if x > 0.0 && x + word_w > safe_max_w && word_w <= safe_max_w {
@@ -329,7 +362,9 @@ where
             x = 0.0;
         }
 
-        for (cs, ce, cw) in word_clusters {
+        for (offset, &cw) in word_widths.iter().enumerate() {
+            let cs = boundaries[idx + offset];
+            let ce = boundaries[idx + offset + 1];
             if x > 0.0 && x + cw > safe_max_w {
                 line += 1;
                 x = 0.0;
@@ -347,7 +382,7 @@ where
             });
             x += cw;
         }
-        i = unit_end;
+        idx = unit_end_idx;
     }
 
     stop_lines[len] = line;
@@ -362,15 +397,7 @@ where
 }
 
 fn valid_cursor_stops(content: &str) -> Vec<usize> {
-    let mut stops = Vec::with_capacity(content.chars().count() + 1);
-    let mut pos = 0usize;
-    stops.push(0);
-    while pos < content.len() {
-        let next = next_cluster_end(content, pos);
-        stops.push(next);
-        pos = next;
-    }
-    stops
+    grapheme_boundaries(content)
 }
 
 pub fn move_cursor_vertical_rl(
@@ -379,27 +406,31 @@ pub fn move_cursor_vertical_rl(
     rows_per_col: usize,
     key: KeyCode,
 ) -> usize {
-    let safe_cursor = snap_to_cluster_boundary(content, cursor_byte.min(content.len()));
-    let stops = valid_cursor_stops(content);
-    let pos_idx = stops.binary_search(&safe_cursor).unwrap_or(0);
-
+    let clamped = cursor_byte.min(content.len());
     match key {
         KeyCode::Up => {
-            if pos_idx > 0 {
-                stops[pos_idx - 1]
+            let safe_cursor = snap_to_cluster_boundary(content, clamped);
+            if safe_cursor > 0 {
+                prev_cluster_start(content, safe_cursor)
             } else {
                 0
             }
         }
         KeyCode::Down => {
-            if pos_idx + 1 < stops.len() {
-                stops[pos_idx + 1]
+            let safe_cursor = snap_to_cluster_boundary(content, clamped);
+            if safe_cursor < content.len() {
+                next_cluster_end(content, safe_cursor)
             } else {
                 content.len()
             }
         }
         KeyCode::Right | KeyCode::Left => {
-            let placement = place_vertical(content, rows_per_col);
+            let stops = valid_cursor_stops(content);
+            let safe_cursor = match stops.binary_search(&clamped) {
+                Ok(idx) => stops[idx],
+                Err(ins) => stops[ins.saturating_sub(1)],
+            };
+            let placement = place_vertical_with_boundaries(content, rows_per_col, &stops);
             let cur_col = placement.stop_cols[safe_cursor];
             let cur_row = placement.stop_rows[safe_cursor];
             // Vertical RL: Right moves to previous column (col - 1), Left moves to next column (col + 1)
@@ -428,7 +459,7 @@ pub fn move_cursor_vertical_rl(
             }
             best_stop
         }
-        _ => safe_cursor,
+        _ => snap_to_cluster_boundary(content, clamped),
     }
 }
 
@@ -443,27 +474,37 @@ pub fn move_cursor_horizontal<F>(
 where
     F: FnMut(&str) -> f32,
 {
-    let safe_cursor = snap_to_cluster_boundary(content, cursor_byte.min(content.len()));
-    let stops = valid_cursor_stops(content);
-    let pos_idx = stops.binary_search(&safe_cursor).unwrap_or(0);
-
+    let clamped = cursor_byte.min(content.len());
     match key {
         KeyCode::Left => {
-            if pos_idx > 0 {
-                stops[pos_idx - 1]
+            let safe_cursor = snap_to_cluster_boundary(content, clamped);
+            if safe_cursor > 0 {
+                prev_cluster_start(content, safe_cursor)
             } else {
                 0
             }
         }
         KeyCode::Right => {
-            if pos_idx + 1 < stops.len() {
-                stops[pos_idx + 1]
+            let safe_cursor = snap_to_cluster_boundary(content, clamped);
+            if safe_cursor < content.len() {
+                next_cluster_end(content, safe_cursor)
             } else {
                 content.len()
             }
         }
         KeyCode::Up | KeyCode::Down => {
-            let placement = place_horizontal(content, max_width, font_size_px, measure_cluster);
+            let stops = valid_cursor_stops(content);
+            let safe_cursor = match stops.binary_search(&clamped) {
+                Ok(idx) => stops[idx],
+                Err(ins) => stops[ins.saturating_sub(1)],
+            };
+            let placement = place_horizontal_with_boundaries(
+                content,
+                max_width,
+                font_size_px,
+                &stops,
+                measure_cluster,
+            );
             let cur_line = placement.stop_lines[safe_cursor];
             let cur_x = placement.stop_x[safe_cursor];
             let target_line = if key == KeyCode::Up {
@@ -491,6 +532,419 @@ where
             }
             best_stop
         }
-        _ => safe_cursor,
+        _ => snap_to_cluster_boundary(content, clamped),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::writer::cjk_rules::next_word_unit_end;
+
+    fn reference_valid_cursor_stops(content: &str) -> Vec<usize> {
+        let mut stops = Vec::with_capacity(content.chars().count() + 1);
+        let mut pos = 0usize;
+        stops.push(0);
+        while pos < content.len() {
+            let next = next_cluster_end(content, pos);
+            stops.push(next);
+            pos = next;
+        }
+        stops
+    }
+
+    fn reference_place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
+        let safe_rows = rows_per_col.max(1);
+        let len = content.len();
+        let mut placed = Vec::with_capacity(content.chars().count());
+        let mut stop_cols = vec![0usize; len + 1];
+        let mut stop_rows = vec![0usize; len + 1];
+
+        let mut col = 0usize;
+        let mut row = 0usize;
+        let mut i = 0usize;
+
+        while i < len {
+            let unit_end = next_word_unit_end(content, i);
+            if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
+                for k in i..unit_end {
+                    stop_cols[k] = col;
+                    stop_rows[k] = row.min(safe_rows);
+                }
+                col += 1;
+                row = 0;
+                i = unit_end;
+                continue;
+            }
+
+            if is_breaking_space(content, i, unit_end) {
+                if row >= safe_rows {
+                    stop_cols[i] = col;
+                    stop_rows[i] = safe_rows;
+                    placed.push(PlacedVerticalChar {
+                        col,
+                        row,
+                        start_byte: i,
+                        end_byte: unit_end,
+                    });
+                } else {
+                    stop_cols[i] = col;
+                    stop_rows[i] = row;
+                    placed.push(PlacedVerticalChar {
+                        col,
+                        row,
+                        start_byte: i,
+                        end_byte: unit_end,
+                    });
+                    row += 1;
+                }
+                i = unit_end;
+                continue;
+            }
+
+            let first_end = next_cluster_end(content, i);
+            if unit_end == first_end {
+                let cluster = &content[i..first_end];
+                if row == safe_rows && is_line_start_prohibited(cluster) {
+                    for k in i..first_end {
+                        stop_cols[k] = col;
+                        stop_rows[k] = row;
+                    }
+                    placed.push(PlacedVerticalChar {
+                        col,
+                        row,
+                        start_byte: i,
+                        end_byte: first_end,
+                    });
+                    col += 1;
+                    row = 0;
+                } else {
+                    if row >= safe_rows {
+                        col += 1;
+                        row = 0;
+                    }
+                    for k in i..first_end {
+                        stop_cols[k] = col;
+                        stop_rows[k] = row;
+                    }
+                    placed.push(PlacedVerticalChar {
+                        col,
+                        row,
+                        start_byte: i,
+                        end_byte: first_end,
+                    });
+                    row += 1;
+                }
+                i = first_end;
+                continue;
+            }
+
+            let mut word_clusters = Vec::new();
+            let mut cpos = i;
+            while cpos < unit_end {
+                let cend = next_cluster_end(content, cpos);
+                word_clusters.push((cpos, cend));
+                cpos = cend;
+            }
+
+            if row > 0 && row + word_clusters.len() > safe_rows && word_clusters.len() <= safe_rows
+            {
+                col += 1;
+                row = 0;
+            }
+
+            for (cs, ce) in word_clusters {
+                if row >= safe_rows {
+                    col += 1;
+                    row = 0;
+                }
+                for k in cs..ce {
+                    stop_cols[k] = col;
+                    stop_rows[k] = row;
+                }
+                placed.push(PlacedVerticalChar {
+                    col,
+                    row,
+                    start_byte: cs,
+                    end_byte: ce,
+                });
+                row += 1;
+            }
+            i = unit_end;
+        }
+
+        stop_cols[len] = col;
+        stop_rows[len] = row.min(safe_rows);
+
+        VerticalPlacement {
+            placed,
+            stop_cols,
+            stop_rows,
+            total_cols: col + 1,
+        }
+    }
+
+    fn reference_place_horizontal<F>(
+        content: &str,
+        max_width: f32,
+        font_size_px: f32,
+        mut measure_cluster: F,
+    ) -> HorizontalPlacement
+    where
+        F: FnMut(&str) -> f32,
+    {
+        let safe_max_w = max_width.max(font_size_px.max(16.0));
+        let len = content.len();
+        let mut placed = Vec::with_capacity(content.chars().count());
+        let mut stop_lines = vec![0usize; len + 1];
+        let mut stop_x = vec![0.0f32; len + 1];
+
+        let mut line = 0usize;
+        let mut x = 0.0f32;
+        let mut i = 0usize;
+
+        while i < len {
+            let unit_end = next_word_unit_end(content, i);
+            if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
+                for k in i..unit_end {
+                    stop_lines[k] = line;
+                    stop_x[k] = x;
+                }
+                line += 1;
+                x = 0.0;
+                i = unit_end;
+                continue;
+            }
+
+            if is_breaking_space(content, i, unit_end) {
+                let cluster = &content[i..unit_end];
+                let w = measure_cluster(cluster).max(font_size_px * 0.28);
+                stop_lines[i] = line;
+                stop_x[i] = x;
+                placed.push(PlacedHorizontalChar {
+                    line,
+                    x,
+                    w,
+                    start_byte: i,
+                    end_byte: unit_end,
+                });
+                x += w;
+                i = unit_end;
+                continue;
+            }
+
+            let first_end = next_cluster_end(content, i);
+            if unit_end == first_end {
+                let cluster = &content[i..first_end];
+                let w = measure_cluster(cluster).max(font_size_px * 0.25);
+                if x > 0.0 && x + w > safe_max_w && !is_line_start_prohibited(cluster) {
+                    line += 1;
+                    x = 0.0;
+                }
+                for k in i..first_end {
+                    stop_lines[k] = line;
+                    stop_x[k] = x;
+                }
+                placed.push(PlacedHorizontalChar {
+                    line,
+                    x,
+                    w,
+                    start_byte: i,
+                    end_byte: first_end,
+                });
+                x += w;
+                i = first_end;
+                continue;
+            }
+
+            let mut word_clusters = Vec::new();
+            let mut word_w = 0.0f32;
+            let mut cpos = i;
+            while cpos < unit_end {
+                let cend = next_cluster_end(content, cpos);
+                let cw = measure_cluster(&content[cpos..cend]).max(font_size_px * 0.22);
+                word_clusters.push((cpos, cend, cw));
+                word_w += cw;
+                cpos = cend;
+            }
+
+            if x > 0.0 && x + word_w > safe_max_w && word_w <= safe_max_w {
+                line += 1;
+                x = 0.0;
+            }
+
+            for (cs, ce, cw) in word_clusters {
+                if x > 0.0 && x + cw > safe_max_w {
+                    line += 1;
+                    x = 0.0;
+                }
+                for k in cs..ce {
+                    stop_lines[k] = line;
+                    stop_x[k] = x;
+                }
+                placed.push(PlacedHorizontalChar {
+                    line,
+                    x,
+                    w: cw,
+                    start_byte: cs,
+                    end_byte: ce,
+                });
+                x += cw;
+            }
+            i = unit_end;
+        }
+
+        stop_lines[len] = line;
+        stop_x[len] = x;
+
+        HorizontalPlacement {
+            placed,
+            stop_lines,
+            stop_x,
+            total_lines: line + 1,
+        }
+    }
+
+    #[test]
+    fn phantom_layout_view_borrows_without_gap_and_owns_with_gap() {
+        let content = "あか\u{3099}う";
+        let view_none = PhantomLayoutView::build(content, "あか".len(), None);
+        assert!(matches!(view_none.layout_content, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(
+            view_none.layout_content.as_ptr(),
+            content.as_ptr()
+        ));
+        assert!(!view_none.has_gap());
+        assert_eq!(view_none.layout_cursor_byte, "あ".len());
+
+        let empty_gap = PhantomDeletionGap {
+            anchor_byte: "あ".len(),
+            hidden_text: String::new(),
+            cursor_at_gap_end: true,
+        };
+        let view_empty_gap = PhantomLayoutView::build(content, "あ".len(), Some(&empty_gap));
+        assert!(matches!(view_empty_gap.layout_content, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(
+            view_empty_gap.layout_content.as_ptr(),
+            content.as_ptr()
+        ));
+        assert!(!view_empty_gap.has_gap());
+
+        let gap_start = PhantomDeletionGap {
+            anchor_byte: "あ".len(),
+            hidden_text: "い".to_string(),
+            cursor_at_gap_end: false,
+        };
+        let view_start = PhantomLayoutView::build("あう", "あ".len(), Some(&gap_start));
+        assert!(matches!(view_start.layout_content, Cow::Owned(_)));
+        assert_eq!(view_start.layout_content.as_ref(), "あいう");
+        assert_eq!(view_start.layout_cursor_byte, "あ".len());
+        assert!(view_start.is_hidden("あ".len()));
+
+        let gap_end = PhantomDeletionGap {
+            anchor_byte: "あ".len(),
+            hidden_text: "い".to_string(),
+            cursor_at_gap_end: true,
+        };
+        let view_end = PhantomLayoutView::build("あう", "あ".len(), Some(&gap_end));
+        assert!(matches!(view_end.layout_content, Cow::Owned(_)));
+        assert_eq!(view_end.layout_content.as_ref(), "あいう");
+        assert_eq!(view_end.layout_cursor_byte, "あい".len());
+    }
+
+    #[test]
+    fn single_pass_layout_and_cursor_stops_match_reference_on_complex_and_long_text() {
+        let base_sample = concat!(
+            "「吾輩は猫て\u{3099}ある。」(don't panic!) ",
+            "v1.2:3,4 well-known path/to/file supercalifragilisticexpialidocious\t",
+            "葛\u{E0100}飾 あ\u{FE00} 👍\u{1F3FD} 👨\u{200D}👩\u{200D}👧\u{200D}👦 🇯🇵🇹🇼 ",
+            "ca\u{0066}e\u{0301} \"hello,\"\r\n甲\r乙\n",
+            "あいう。えおかっ、！？\n",
+        );
+        let long_sample = base_sample.repeat(30);
+        assert!(grapheme_boundaries(&long_sample).len() > 2000);
+
+        let measure = |cluster: &str| {
+            if cluster.is_ascii() {
+                11.0
+            } else {
+                22.0
+            }
+        };
+
+        for sample in ["", "   ", "\r\n\r\n", base_sample, &long_sample] {
+            assert_eq!(
+                valid_cursor_stops(sample),
+                reference_valid_cursor_stops(sample)
+            );
+            for rows in [1, 3, 5, 20] {
+                assert_eq!(
+                    place_vertical(sample, rows),
+                    reference_place_vertical(sample, rows)
+                );
+            }
+            for max_w in [60.0, 140.0, 320.0] {
+                assert_eq!(
+                    place_horizontal(sample, max_w, 22.0, measure),
+                    reference_place_horizontal(sample, max_w, 22.0, measure)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cursor_movement_snaps_and_navigates_complex_graphemes_across_lines() {
+        let content = "か\u{3099}葛\u{E0100}🇯🇵\r\n👨\u{200D}👩\u{200D}👧\u{200D}👦あ";
+        let stops = valid_cursor_stops(content);
+        let mut cur = 0;
+        let mut walked = vec![0];
+        while cur < content.len() {
+            cur = move_cursor_vertical_rl(content, cur, 4, KeyCode::Down);
+            walked.push(cur);
+        }
+        assert_eq!(walked, stops);
+
+        let mut walked_back = vec![cur];
+        while cur > 0 {
+            cur = move_cursor_vertical_rl(content, cur, 4, KeyCode::Up);
+            walked_back.push(cur);
+        }
+        walked_back.reverse();
+        assert_eq!(walked_back, stops);
+
+        // Mid-cluster byte offsets snap backward before stepping
+        assert_eq!(
+            move_cursor_horizontal(content, "か".len(), 400.0, 22.0, KeyCode::Right, |_| 22.0),
+            "か\u{3099}".len()
+        );
+        assert_eq!(
+            move_cursor_horizontal(
+                content,
+                "か\u{3099}葛".len(),
+                400.0,
+                22.0,
+                KeyCode::Left,
+                |_| 22.0
+            ),
+            0
+        );
+
+        let line2_start = "か\u{3099}葛\u{E0100}🇯🇵\r\n".len();
+        assert_eq!(
+            move_cursor_vertical_rl(content, 0, 20, KeyCode::Left),
+            line2_start
+        );
+        assert_eq!(
+            move_cursor_vertical_rl(content, line2_start, 20, KeyCode::Right),
+            0
+        );
+        assert_eq!(
+            move_cursor_horizontal(content, 0, 400.0, 22.0, KeyCode::Down, |_| 22.0),
+            line2_start
+        );
+        assert_eq!(
+            move_cursor_horizontal(content, line2_start, 400.0, 22.0, KeyCode::Up, |_| 22.0),
+            0
+        );
     }
 }
