@@ -143,3 +143,25 @@ fn scenario_02_seed_file_preserves_exact_tab_and_newline_bytes() {
     });
     assert_eq!(seed, Some("あおい\t葵\t人名\t主人公・姉\n"));
 }
+
+#[test]
+fn app_replay_streams_have_strictly_increasing_seq_and_valid_schema() {
+    for file_name in [
+        "app_display_retry_and_recovery.jsonl",
+        "app_bt_lifecycle_adoption.jsonl",
+        "app_persistence_and_recovery.jsonl",
+    ] {
+        let steps = momoji_test_support::app_replay::load_app_replay_steps(file_name);
+        let mut prev_seq = None;
+        for step in &steps {
+            if let Some(prev) = prev_seq {
+                assert!(
+                    step.seq > prev,
+                    "seq in {file_name} must be strictly increasing ({} <= {prev})",
+                    step.seq
+                );
+            }
+            prev_seq = Some(step.seq);
+        }
+    }
+}
