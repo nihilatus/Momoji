@@ -162,7 +162,15 @@ pub fn render_overlay_menu(
             None,
         );
     }
-    draw_button(canvas, fonts, layout.close_btn, "✕", false, 26.0);
+    canvas.fill_rect(layout.close_btn, 0xFF);
+    canvas.stroke_rect(layout.close_btn, 2.0, 0x00);
+    canvas.draw_cross(
+        layout.close_btn.center_x(),
+        layout.close_btn.center_y(),
+        20.0,
+        3.0,
+        0x00,
+    );
     canvas.draw_hline(
         c.left + 16.0,
         c.right - 16.0,

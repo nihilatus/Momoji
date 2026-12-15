@@ -865,16 +865,34 @@ fn render_status_bar(
     canvas.fill_rect(RectF::new(0.0, bar_top, w, h), 0xFF);
     canvas.draw_hline(0.0, w, bar_top, 2.0, 0x00);
 
-    // Right-most [ ☰ ] menu trigger
+    // Right-most menu trigger (geometric 3-bar hamburger icon + "設定")
     canvas.draw_vline(trig.left, bar_top + 10.0, h - 10.0, 2.0, 0x00);
-    fonts.draw_text_centered(
+    let trig_font_size = 24.0;
+    let label = "設定";
+    let text_w = fonts.measure_text(label, WriterFontFamily::Gothic, trig_font_size, 2);
+    let icon_w = 22.0f32;
+    let bar_h = 3.0f32;
+    let bar_gap = 5.0f32;
+    let icon_h = 3.0 * bar_h + 2.0 * bar_gap;
+    let icon_text_gap = 10.0f32;
+    let total_w = icon_w + icon_text_gap + text_w;
+    let start_x = trig.center_x() - total_w * 0.5;
+    let icon_top = trig.center_y() - icon_h * 0.5;
+    for i in 0..3 {
+        let y = icon_top + (i as f32) * (bar_h + bar_gap);
+        canvas.fill_rect(RectF::new(start_x, y, start_x + icon_w, y + bar_h), 0x00);
+    }
+    let text_baseline_y = trig.center_y() + trig_font_size * 0.34;
+    fonts.draw_text(
         canvas,
-        "☰ 設定",
-        trig,
+        label,
+        start_x + icon_w + icon_text_gap,
+        text_baseline_y,
         WriterFontFamily::Gothic,
-        24.0,
+        trig_font_size,
         2,
         0x00,
+        Some(trig),
     );
 
     if model.show_candidate_bar {
@@ -939,7 +957,7 @@ fn render_status_bar(
     };
     let bat_str = if model.battery_pct <= 100 {
         if model.is_charging {
-            format!("⚡{}%", model.battery_pct)
+            format!("充電{}%", model.battery_pct)
         } else {
             format!("{}%", model.battery_pct)
         }
@@ -1014,7 +1032,7 @@ pub fn compute_candidate_bar_layout(
         .as_deref()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(|s| format!("▸ {}", s));
+        .map(|s| format!("▶ {}", s));
 
     let note_rect = active_note.as_ref().map(|note| {
         let bottom = bar_top - 4.0;

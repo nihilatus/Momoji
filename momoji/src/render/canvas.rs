@@ -107,10 +107,22 @@ impl GrayCanvas {
 
     pub fn stroke_rect(&mut self, rect: RectF, thickness: f32, gray: u8) {
         let t = thickness.max(1.0);
-        self.fill_rect(RectF::new(rect.left, rect.top, rect.right, rect.top + t), gray);
-        self.fill_rect(RectF::new(rect.left, rect.bottom - t, rect.right, rect.bottom), gray);
-        self.fill_rect(RectF::new(rect.left, rect.top, rect.left + t, rect.bottom), gray);
-        self.fill_rect(RectF::new(rect.right - t, rect.top, rect.right, rect.bottom), gray);
+        self.fill_rect(
+            RectF::new(rect.left, rect.top, rect.right, rect.top + t),
+            gray,
+        );
+        self.fill_rect(
+            RectF::new(rect.left, rect.bottom - t, rect.right, rect.bottom),
+            gray,
+        );
+        self.fill_rect(
+            RectF::new(rect.left, rect.top, rect.left + t, rect.bottom),
+            gray,
+        );
+        self.fill_rect(
+            RectF::new(rect.right - t, rect.top, rect.right, rect.bottom),
+            gray,
+        );
     }
 
     pub fn draw_hline(&mut self, x0: f32, x1: f32, y: f32, thickness: f32, gray: u8) {
@@ -121,6 +133,76 @@ impl GrayCanvas {
     pub fn draw_vline(&mut self, x: f32, y0: f32, y1: f32, thickness: f32, gray: u8) {
         let half = thickness.max(1.0) * 0.5;
         self.fill_rect(RectF::new(x - half, y0.min(y1), x + half, y0.max(y1)), gray);
+    }
+
+    /// Draws an anti-aliased line segment from `(x0, y0)` to `(x1, y1)` using pixel-center
+    /// distance coverage and `blend_pixel`, suitable for crisp 300 PPI E-Ink icons.
+    pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, gray: u8) {
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return;
+        }
+        let half = thickness.max(1.0) * 0.5;
+        let pad = half + 1.0;
+        let min_x = (x0.min(x1) - pad).floor().max(0.0) as usize;
+        let min_y = (y0.min(y1) - pad).floor().max(0.0) as usize;
+        let max_x = ((x0.max(x1) + pad).ceil() as usize).min(self.width);
+        let max_y = ((y0.max(y1) + pad).ceil() as usize).min(self.height);
+        if min_x >= max_x || min_y >= max_y {
+            return;
+        }
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len_sq = dx * dx + dy * dy;
+
+        for py in min_y..max_y {
+            let fy = py as f32 + 0.5;
+            for px in min_x..max_x {
+                let fx = px as f32 + 0.5;
+                let t = if len_sq <= 1e-6 {
+                    0.0
+                } else {
+                    (((fx - x0) * dx + (fy - y0) * dy) / len_sq).clamp(0.0, 1.0)
+                };
+                let cx = x0 + t * dx;
+                let cy = y0 + t * dy;
+                let dist = (fx - cx).hypot(fy - cy);
+                let coverage = (half + 0.5 - dist).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    let alpha = (coverage * 255.0).round() as u8;
+                    if alpha > 0 {
+                        self.blend_pixel(px as i32, py as i32, gray, alpha);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws a symmetrical geometric "×" icon centered at `(center_x, center_y)`.
+    pub fn draw_cross(
+        &mut self,
+        center_x: f32,
+        center_y: f32,
+        size: f32,
+        thickness: f32,
+        gray: u8,
+    ) {
+        let half = size.max(2.0) * 0.5;
+        self.draw_line(
+            center_x - half,
+            center_y - half,
+            center_x + half,
+            center_y + half,
+            thickness,
+            gray,
+        );
+        self.draw_line(
+            center_x + half,
+            center_y - half,
+            center_x - half,
+            center_y + half,
+            thickness,
+            gray,
+        );
     }
 
     /// Blits an 8-bit alpha glyph bitmap onto the canvas at `(dst_x, dst_y)` with optional clipping.
