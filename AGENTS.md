@@ -26,6 +26,19 @@
   cargo run -p xtask -- compile-mozc  [--out-dir <dir>] [--cache-dir <dir>]
   ```
 
+- **Headless 劇本測試與 PNG 截圖驗收工具（`cargo xtask sim`）**
+  ```bash
+  # 需先建置字型與 Mozc 資產（target/momoji-assets）；預設輸出 PNG、*.dirty.png 與離線 HTML 畫廊至 target/sim-output
+  cargo xtask sim
+
+  # 列出內建劇本／僅執行單一或特定劇本
+  cargo xtask sim --list
+  cargo xtask sim --scenario 02_ime
+
+  # CI / 無資產環境純斷言回歸驗證（使用空字型與內建迷你測試辭典）
+  cargo xtask sim --allow-empty-assets --no-png
+  ```
+
 - **Format 與 Lint**
   ```bash
   rustfmt --edition 2021 --check <修改的.rs檔>
@@ -49,7 +62,7 @@
 
 ## 2. 核心模組邊界與職責分工
 
-- `xtask/`：純建置期工具，依固定 commit 與 SHA-256 下載日文字型並將 Mozc 語料離線編譯為小端序 `mmap` 二進位檔（`momoji_mozc.bin` / `momoji_conn.bin`），不參與執行期連結。
+- `xtask/`：純建置與驗證期工具（不參與 Kobo 執行期連結）；負責依固定 commit 與 SHA-256 下載日文字型、離線編譯小端序 `mmap` Mozc 辭典（`momoji_mozc.bin` / `momoji_conn.bin`），以及透過 `cargo xtask sim` 驅動 `momoji` 函式庫執行 Headless 劇本斷言與輸出 PNG／Dirty-Rect 疊圖／離線 HTML 驗收畫廊。
 - `momoji/scripts/`：由 NickelMenu 以 `cmd_spawn` 非阻塞啟動的系統接管腳本（`start_momoji.sh`），負責關閉 Wi-Fi、終止 `sickel`/`fickel`/`hindenburg`/`nickel`、將執行期 log 導向 `/tmp/momoji.log`，並在退出後截取尾端落盤、`sync` 與依退出碼執行 `reboot`（`0`）或 `poweroff`（`42`）。
 - `momoji/src/main.rs`：程序生命週期入口，負責 80ms 視窗批次抽乾 `InputEvent` 合併為單次電子紙刷新、協調 Suspend-to-RAM／軟休眠退避迴圈與退出碼交接。
 - `momoji/src/app/`：`WriterApp` 協調狀態機，串接鍵盤／觸控路由、啟動異常復原互動、延遲刪除重排計時，以及草稿／設定／學習詞頻共用的 30 秒靜默持久化排程。

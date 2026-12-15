@@ -143,6 +143,7 @@ The display backend accesses `/dev/fb0` and MTK `hwtcon` through the Rust implem
 
 ### Build utility (`xtask`)
 
+- **png** — MIT or Apache-2.0; pure-Rust PNG encoding for headless simulator screenshot export in `xtask`. Not included in the Kobo runtime bundle.
 - **sha2** — MIT or Apache-2.0; SHA-256 asset verification during the build-utility workflow. `xtask` is not included in the Kobo runtime bundle.
 
 The build may also include transitive dependencies recorded in `Cargo.lock`; their licenses remain governed by their respective upstream packages.

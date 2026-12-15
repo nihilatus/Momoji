@@ -3,12 +3,14 @@ name: Build Momoji Standalone (ARMv7 Static + Mozc Assets)
 on:
   push:
     paths:
+      - ".cargo/config.toml"
       - "Cargo.toml"
       - "momoji/**"
       - "xtask/**"
       - ".github/workflows/build-kobo.yml"
   pull_request:
     paths:
+      - ".cargo/config.toml"
       - "Cargo.toml"
       - "momoji/**"
       - "xtask/**"
@@ -34,6 +36,8 @@ jobs:
             cargo-host-${{ runner.os }}-
       - name: Run Rust workspace unit tests
         run: cargo test --workspace
+      - name: Run headless simulator scenarios (asset-free assertions)
+        run: cargo xtask sim --allow-empty-assets --no-png
 
   build-kobo-armv7:
     name: Build Standalone Release (ARMv7 Static + Fonts + Mozc Dict)
