@@ -75,7 +75,6 @@ impl KkcDictionary for EmptyKkcDictionary {
     }
 }
 
-#[cfg(any(unix, test))]
 fn validate_mmap_len(file_len: u64) -> io::Result<usize> {
     let len = usize::try_from(file_len).map_err(|_| {
         io::Error::new(
@@ -143,7 +142,12 @@ impl ByteBacking {
 
     #[cfg(not(unix))]
     pub fn mmap_file(path: &Path) -> io::Result<Self> {
-        Ok(ByteBacking::Owned(std::fs::read(path)?))
+        let mut file = std::fs::File::open(path)?;
+        let len = validate_mmap_len(file.metadata()?.len())?;
+        let mut bytes = Vec::with_capacity(len);
+        io::Read::read_to_end(&mut file, &mut bytes)?;
+        validate_mmap_len(bytes.len() as u64)?;
+        Ok(ByteBacking::Owned(bytes))
     }
 
     pub fn as_slice(&self) -> &[u8] {
