@@ -53,3 +53,14 @@ extra trailing newlines.
 | `input/sysfs/device_nodes.tsv` | `uhid_discovery_mixed`, `describe_mixed_devices` | synthetic | Synthetic sysfs topologies; `describe_mixed_devices` retains the `"WriterDeck KB"` label from `docs/hardware/kobo-clara-bw.md` §3 |
 | `input/watcher/sysfs_snapshots.tsv` | All steps | synthetic | Attach / steady / replace / vanish snapshot sequence for `diff_sysfs_snapshot` |
 | `input/watcher/registry_sequences.tsv` | `same_path_replacement`, `lifecycle_transitions` | synthetic | Attach / replace / generation-guarded detach sequences for `ActiveKeyboardRegistry`, retaining `"Momoji JIS KB"`, `"KB1"`, and `"KB2"` test names |
+
+## Hardware LM3630A frontlight
+
+All hardware fixtures are plain-text LF TSV files derived from
+[`docs/hardware/kobo-clara-bw.md`](../../docs/hardware/kobo-clara-bw.md) §4
+(Kobo Clara BW physical device verification, 2026-12-13).
+
+| Fixture | Case / Scope | Provenance | Note |
+| --- | --- | --- | --- |
+| `hardware/lm3630a/native_matrix.tsv` | 36-point `lm3630a_led` × warmth matrix (`1%`/`10%`/`30%`/`50%`/`70%`/`100%` × steps `0,1,3,5,7,10`) + `(11%, step 0) = (134, 0)` | derived_from_on_device_snapshot | Transcribed from `docs/hardware/kobo-clara-bw.md` §4 (including the documented `70%` step-5 `leda` correction `796 -> 196` and `fl_probe.log` `11%` master-write result `134`); existing anchor test asserts only the original verified subset |
+| `hardware/lm3630a/retained_channels.tsv` | `off_retained_mixed` (`0, 177, 153`), `off_retained_amber_only` (`0, 0, 131`) | derived_from_on_device_snapshot | Power-off register retention values recorded in `docs/hardware/kobo-clara-bw.md` §4; `retained_channels_are_inferred_but_never_restored_when_starting_off` uses `off_retained_mixed` |

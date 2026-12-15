@@ -1084,15 +1084,7 @@ pub fn suspend_to_ram() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn temp_sysfs() -> PathBuf {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!("momoji_hw_test_{}_{}", std::process::id(), id));
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
+    use momoji_test_support::{lm3630a_native_matrix, lm3630a_retained_channel, TestSandbox};
 
     fn write_attribute(root: &Path, relative_path: &str, value: &str) -> PathBuf {
         let path = root.join(relative_path);
@@ -1204,29 +1196,45 @@ mod tests {
 
     #[test]
     fn lm3630a_native_anchors_log_interpolation_and_half_warmth_match_reference() {
-        for (brightness, white_a, warm_b, mixed_a, mixed_b) in [
-            (1, 48, 54, None, None),
-            (10, 130, 131, Some(106), Some(108)),
-            (30, 178, 180, Some(159), Some(160)),
-            (50, 202, 205, Some(177), Some(179)),
-            (70, 221, 224, Some(196), Some(198)),
-            (100, 251, 254, Some(226), Some(228)),
+        let matrix = lm3630a_native_matrix();
+        let find_entry = |brightness: u8, warmth_step: u8| {
+            matrix
+                .iter()
+                .find(|row| row.brightness_pct == brightness && row.warmth_step == warmth_step)
+                .unwrap_or_else(|| {
+                    panic!("missing LM3630A matrix row ({brightness}%, step {warmth_step})")
+                })
+        };
+
+        for (brightness, check_half_warmth) in [
+            (1, false),
+            (10, true),
+            (30, true),
+            (50, true),
+            (70, true),
+            (100, true),
         ] {
-            assert_eq!(lm3630a_mix(brightness, 0, 255, 255).0, white_a);
-            assert_eq!(lm3630a_mix(brightness, 100, 255, 255).1, warm_b);
-            if let (Some(native_a), Some(native_b)) = (mixed_a, mixed_b) {
+            let white = find_entry(brightness, 0);
+            let warm = find_entry(brightness, 10);
+            assert_eq!(lm3630a_mix(brightness, 0, 255, 255).0, white.leda);
+            assert_eq!(lm3630a_mix(brightness, 100, 255, 255).1, warm.ledb);
+            if check_half_warmth {
+                let half = find_entry(brightness, 5);
                 let (a, b) = lm3630a_mix(brightness, 50, 255, 255);
                 assert!(
-                    (a - native_a).abs() <= 6,
-                    "{brightness}%: {a} vs {native_a}"
+                    (a - half.leda).abs() <= 6,
+                    "{brightness}%: {a} vs {}",
+                    half.leda
                 );
                 assert!(
-                    (b - native_b).abs() <= 6,
-                    "{brightness}%: {b} vs {native_b}"
+                    (b - half.ledb).abs() <= 6,
+                    "{brightness}%: {b} vs {}",
+                    half.ledb
                 );
             }
         }
-        assert_eq!(lm3630a_mix(11, 0, 255, 255).0, 134);
+        let eleven_white = find_entry(11, 0);
+        assert_eq!(lm3630a_mix(11, 0, 255, 255).0, eleven_white.leda);
     }
 
     #[test]
@@ -1293,8 +1301,8 @@ mod tests {
 
     #[test]
     fn changing_warmth_while_off_does_not_light_until_brightness_is_set() {
-        let root = temp_sysfs();
-        let mut hw = lm_hardware(&root, 0, 0, 0);
+        let sandbox = TestSandbox::new("hw_warmth_off");
+        let mut hw = lm_hardware(sandbox.root(), 0, 0, 0);
 
         hw.set_frontlight(None, Some(60));
         assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
@@ -1307,29 +1315,31 @@ mod tests {
         assert_eq!(hw.read_state().brightness, 50);
         assert_eq!(hw.read_state().warmth, 60);
         assert!(hw.read_lm3630a_raw().unwrap().0 > 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn retained_channels_are_inferred_but_never_restored_when_starting_off() {
-        let root = temp_sysfs();
-        let mut hw = lm_hardware(&root, 0, 177, 153);
+        let sandbox = TestSandbox::new("hw_retained");
+        let sample = lm3630a_retained_channel("off_retained_mixed");
+        let mut hw = lm_hardware(sandbox.root(), sample.led, sample.leda, sample.ledb);
         assert_eq!((hw.cached_brightness, hw.cached_warmth), (0, 32));
 
         hw.set_frontlight(None, Some(60));
-        assert_eq!(hw.read_lm3630a_raw(), Some((0, 177, 153)));
+        assert_eq!(
+            hw.read_lm3630a_raw(),
+            Some((sample.led, sample.leda, sample.ledb))
+        );
         assert_eq!(hw.read_state().warmth, 60);
 
         hw.set_frontlight(Some(50), Some(60));
         hw.restore_initial_frontlight();
         assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn suspend_resume_restores_all_channels_and_cached_values_do_not_drift() {
-        let root = temp_sysfs();
-        let mut hw = lm_hardware(&root, 0, 0, 0);
+        let sandbox = TestSandbox::new("hw_suspend_resume");
+        let mut hw = lm_hardware(sandbox.root(), 0, 0, 0);
         hw.set_frontlight(Some(43), Some(67));
         let before = hw.read_state();
         for _ in 0..5 {
@@ -1353,65 +1363,57 @@ mod tests {
             assert_eq!(hw.read_state().brightness, 43);
             assert_eq!(hw.read_state().warmth, 67);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn lm3630a_auto_detection_requires_all_three_readable_valid_nodes() {
-        let root = temp_sysfs();
-        mock_lm3630a(&root, 0, 0, 0);
-        let backend = detect_lm3630a_backend_at(&root).unwrap();
+        let sandbox = TestSandbox::new("hw_auto_detect");
+        let root = sandbox.root();
+        mock_lm3630a(root, 0, 0, 0);
+        let backend = detect_lm3630a_backend_at(root).unwrap();
         let mut hw = KoboHardware::from_backend(backend, None, None);
         let state = hw.read_state();
         assert!(state.has_brightness);
         assert!(state.has_warmth);
         fs::remove_file(root.join("class/backlight/lm3630a_ledb/max_brightness")).unwrap();
-        assert!(detect_lm3630a_backend_at(&root).is_none());
-        fs::remove_dir_all(root).unwrap();
+        assert!(detect_lm3630a_backend_at(root).is_none());
     }
 
     #[test]
     fn brightness_prefers_clara_bw_master_and_never_uses_inactive_or_channel_nodes() {
-        let root = temp_sysfs();
-        write_attribute(&root, "class/backlight/mxc_msp430.0/brightness", "47\n");
-        write_attribute(
-            &root,
-            "class/backlight/mxc_msp430.0/max_brightness",
-            "100\n",
-        );
-        write_attribute(&root, "class/backlight/lm3630a_led/brightness", "0\n");
-        write_attribute(&root, "class/backlight/lm3630a_led/max_brightness", "100\n");
-        write_attribute(&root, "class/leds/aw99703-bl_FL1/brightness", "20\n");
-        write_attribute(&root, "class/backlight/lm3630a_leda/brightness", "80\n");
-        write_attribute(&root, "class/backlight/lm3630a_ledb/brightness", "90\n");
+        let sandbox = TestSandbox::new("hw_prefer_master");
+        let root = sandbox.root();
+        write_attribute(root, "class/backlight/mxc_msp430.0/brightness", "47\n");
+        write_attribute(root, "class/backlight/mxc_msp430.0/max_brightness", "100\n");
+        write_attribute(root, "class/backlight/lm3630a_led/brightness", "0\n");
+        write_attribute(root, "class/backlight/lm3630a_led/max_brightness", "100\n");
+        write_attribute(root, "class/leds/aw99703-bl_FL1/brightness", "20\n");
+        write_attribute(root, "class/backlight/lm3630a_leda/brightness", "80\n");
+        write_attribute(root, "class/backlight/lm3630a_ledb/brightness", "90\n");
 
-        let axis = detect_brightness_axis_at(&root, &AxisOverrides::default()).unwrap();
+        let axis = detect_brightness_axis_at(root, &AxisOverrides::default()).unwrap();
         assert_eq!(
             axis.path,
             root.join("class/backlight/lm3630a_led/brightness")
         );
         assert_eq!(axis.max_val, 100);
         assert_eq!(read_sysfs_int(&axis.path), Some(0));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn brightness_rejects_mxc_even_when_it_is_the_only_candidate() {
-        let root = temp_sysfs();
-        write_attribute(&root, "class/backlight/mxc_msp430.0/brightness", "40\n");
-        write_attribute(
-            &root,
-            "class/backlight/mxc_msp430.0/max_brightness",
-            "100\n",
-        );
+        let sandbox = TestSandbox::new("hw_reject_mxc");
+        let root = sandbox.root();
+        write_attribute(root, "class/backlight/mxc_msp430.0/brightness", "40\n");
+        write_attribute(root, "class/backlight/mxc_msp430.0/max_brightness", "100\n");
 
-        assert!(detect_brightness_axis_at(&root, &AxisOverrides::default()).is_none());
-        fs::remove_dir_all(root).unwrap();
+        assert!(detect_brightness_axis_at(root, &AxisOverrides::default()).is_none());
     }
 
     #[test]
     fn brightness_rejects_invalid_attributes_and_ranges() {
-        let root = temp_sysfs();
+        let sandbox = TestSandbox::new("hw_invalid_attrs");
+        let root = sandbox.root();
         let cases = [
             ("bad_max", "10\n", "0\n"),
             ("negative_max", "10\n", "-1\n"),
@@ -1421,44 +1423,44 @@ mod tests {
         ];
         for (device, current, max) in cases {
             write_attribute(
-                &root,
+                root,
                 &format!("class/backlight/{device}/brightness"),
                 current,
             );
             write_attribute(
-                &root,
+                root,
                 &format!("class/backlight/{device}/max_brightness"),
                 max,
             );
         }
-        assert!(detect_brightness_axis_at(&root, &AxisOverrides::default()).is_none());
-        fs::remove_dir_all(root).unwrap();
+        assert!(detect_brightness_axis_at(root, &AxisOverrides::default()).is_none());
     }
 
     #[test]
     fn generic_brightness_fallback_is_sorted_and_skips_led_channels() {
-        let root = temp_sysfs();
-        write_attribute(&root, "class/backlight/zeta/brightness", "5\n");
-        write_attribute(&root, "class/backlight/alpha/brightness", "6\n");
-        write_attribute(&root, "class/backlight/lm3630a_leda/brightness", "7\n");
-        write_attribute(&root, "class/backlight/lm3630a_ledb/brightness", "8\n");
+        let sandbox = TestSandbox::new("hw_generic_fallback");
+        let root = sandbox.root();
+        write_attribute(root, "class/backlight/zeta/brightness", "5\n");
+        write_attribute(root, "class/backlight/alpha/brightness", "6\n");
+        write_attribute(root, "class/backlight/lm3630a_leda/brightness", "7\n");
+        write_attribute(root, "class/backlight/lm3630a_ledb/brightness", "8\n");
 
-        let axis = detect_brightness_axis_at(&root, &AxisOverrides::default()).unwrap();
+        let axis = detect_brightness_axis_at(root, &AxisOverrides::default()).unwrap();
         assert_eq!(axis.path, root.join("class/backlight/alpha/brightness"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn explicit_brightness_override_wins_and_invalid_configuration_fails_safely() {
-        let root = temp_sysfs();
-        let master = write_attribute(&root, "class/backlight/lm3630a_led/brightness", "50\n");
-        let custom = write_attribute(&root, "custom/brightness", "12\n");
+        let sandbox = TestSandbox::new("hw_brightness_override");
+        let root = sandbox.root();
+        let master = write_attribute(root, "class/backlight/lm3630a_led/brightness", "50\n");
+        let custom = write_attribute(root, "custom/brightness", "12\n");
         let overrides = AxisOverrides {
             path: Some(custom.clone()),
             max: Some("24".to_owned()),
             inverted: Some(true),
         };
-        let axis = detect_brightness_axis_at(&root, &overrides).unwrap();
+        let axis = detect_brightness_axis_at(root, &overrides).unwrap();
         assert_eq!(axis.path, custom);
         assert_eq!(axis.max_val, 24);
         assert!(axis.inverted);
@@ -1468,71 +1470,69 @@ mod tests {
             max: Some("0".to_owned()),
             inverted: None,
         };
-        assert!(detect_brightness_axis_at(&root, &invalid).is_none());
+        assert!(detect_brightness_axis_at(root, &invalid).is_none());
         let invalid_current = AxisOverrides {
             path: Some(master),
             max: Some("invalid".to_owned()),
             inverted: None,
         };
-        assert!(detect_brightness_axis_at(&root, &invalid_current).is_none());
-        fs::remove_dir_all(root).unwrap();
+        assert!(detect_brightness_axis_at(root, &invalid_current).is_none());
     }
 
     #[test]
     fn warmth_detection_does_not_infer_arbitrary_or_mxc_color_attributes() {
-        let root = temp_sysfs();
-        write_attribute(&root, "class/backlight/mxc_msp430.0/color", "5\n");
-        write_attribute(&root, "class/leds/unrelated-led/color", "5\n");
-        write_attribute(&root, "class/backlight/lm3630a_led/color", "5\n");
+        let sandbox = TestSandbox::new("hw_warmth_ignore");
+        let root = sandbox.root();
+        write_attribute(root, "class/backlight/mxc_msp430.0/color", "5\n");
+        write_attribute(root, "class/leds/unrelated-led/color", "5\n");
+        write_attribute(root, "class/backlight/lm3630a_led/color", "5\n");
 
-        assert!(detect_warmth_axis_at(&root, &AxisOverrides::default()).is_none());
-        fs::remove_dir_all(root).unwrap();
+        assert!(detect_warmth_axis_at(root, &AxisOverrides::default()).is_none());
     }
 
     #[test]
     fn explicit_warmth_override_is_validated_and_keeps_configured_range_and_inversion() {
-        let root = temp_sysfs();
-        let path = write_attribute(&root, "custom/color", "4\n");
+        let sandbox = TestSandbox::new("hw_warmth_override");
+        let root = sandbox.root();
+        let path = write_attribute(root, "custom/color", "4\n");
         let overrides = AxisOverrides {
             path: Some(path.clone()),
             max: Some("12".to_owned()),
             inverted: Some(false),
         };
-        let axis = detect_warmth_axis_at(&root, &overrides).unwrap();
+        let axis = detect_warmth_axis_at(root, &overrides).unwrap();
         assert_eq!(axis.path, path);
         assert_eq!(axis.max_val, 12);
         assert!(!axis.inverted);
 
         fs::write(&axis.path, "not-a-number\n").unwrap();
-        assert!(detect_warmth_axis_at(&root, &overrides).is_none());
+        assert!(detect_warmth_axis_at(root, &overrides).is_none());
         fs::write(&axis.path, "13\n").unwrap();
-        assert!(detect_warmth_axis_at(&root, &overrides).is_none());
+        assert!(detect_warmth_axis_at(root, &overrides).is_none());
         let invalid_max = AxisOverrides {
             path: Some(axis.path),
             max: Some("-1".to_owned()),
             inverted: Some(true),
         };
-        assert!(detect_warmth_axis_at(&root, &invalid_max).is_none());
+        assert!(detect_warmth_axis_at(root, &invalid_max).is_none());
 
-        let path = write_attribute(&root, "custom/default-range", "10\n");
-        write_attribute(&root, "custom/max_brightness", "20\n");
+        let path = write_attribute(root, "custom/default-range", "10\n");
+        write_attribute(root, "custom/max_brightness", "20\n");
         let default_range = AxisOverrides {
             path: Some(path),
             max: None,
             inverted: None,
         };
         assert_eq!(
-            detect_warmth_axis_at(&root, &default_range)
-                .unwrap()
-                .max_val,
+            detect_warmth_axis_at(root, &default_range).unwrap().max_val,
             10
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn restore_initial_frontlight_restores_modified_axes_only() {
-        let dir = temp_sysfs();
+        let sandbox = TestSandbox::new("hw_restore_axes");
+        let dir = sandbox.root();
         let b_path = dir.join("brightness");
         let w_path = dir.join("color");
 
@@ -1585,15 +1585,14 @@ mod tests {
         assert_eq!(read_sysfs_int(&w_path), Some(8));
         assert_eq!(hw.cached_brightness, 15);
         assert_eq!(hw.cached_warmth, 20);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn unreadable_warmth_is_not_written_during_suspend_or_resume() {
-        let dir = temp_sysfs();
-        let b_path = write_attribute(&dir, "brightness", "40\n");
-        let w_path = write_attribute(&dir, "color", "6\n");
+        let sandbox = TestSandbox::new("hw_unreadable_warmth");
+        let dir = sandbox.root();
+        let b_path = write_attribute(dir, "brightness", "40\n");
+        let w_path = write_attribute(dir, "color", "6\n");
         let mut hw = KoboHardware::from_axes(
             Some(SysfsAxis {
                 path: b_path.clone(),
@@ -1616,6 +1615,5 @@ mod tests {
         assert_eq!(snapshot.warmth_raw, None);
         hw.resume_frontlight(snapshot);
         assert!(!w_path.exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 }
