@@ -35,3 +35,21 @@ The codes are test constants, not known persistent bond/link keys.
 Real or realistic device identifiers are retained only for this behavior-
 preserving extraction phase. A later sanitization change must use deterministic,
 asymmetric test addresses and update every corresponding assertion explicitly.
+
+## Input capabilities, sysfs trees, and watcher sequences
+
+All input fixtures are plain-text LF TSV files with no symlinks and no
+Windows-forbidden filename characters (such as `:`). Tests that require sysfs
+symlinks or mutable directories materialize them dynamically inside a per-test
+`TestSandbox` at runtime (keeping symlinks gated under `#[cfg(unix)]`), while
+preserving capability and sysfs attribute strings byte-for-byte without adding
+extra trailing newlines.
+
+| Fixture | Case / Entry | Provenance | Note |
+| --- | --- | --- | --- |
+| `input/capabilities/samples.tsv` | `full_keyboard_120013` | unknown_provenance | Realistic full Linux keyboard capability bitmap (`ev="120013"`, `key="10000 7 ff9f207a c14057ff febeffdf ffefffff ffffffff fffffffe"`) with no documented physical capture origin |
+| `input/capabilities/samples.tsv` | All other rows (`kbd_*`, `legacy_3key_*`, `uhid_mouse_discovery`, `mouse_btn_left_right`, `controller_buttons`, `power_keys`, `zero_*`, `empty_*`, `malformed_*`, `shifted_*`) | synthetic | Deliberately constructed 32/64-bit bitmasks for 4-key detection, legacy 3-key rejection, non-keyboard rejection, word-width padding, and malformed input tests |
+| `input/sysfs/event_entries.tsv` | `sysfs_full_enum`, `discovery_high_events` | synthetic | Event directory enumeration name lists (`event0`..`event128`, non-event names) |
+| `input/sysfs/device_nodes.tsv` | `uhid_discovery_mixed`, `describe_mixed_devices` | synthetic | Synthetic sysfs topologies; `describe_mixed_devices` retains the `"WriterDeck KB"` label from `docs/hardware/kobo-clara-bw.md` §3 |
+| `input/watcher/sysfs_snapshots.tsv` | All steps | synthetic | Attach / steady / replace / vanish snapshot sequence for `diff_sysfs_snapshot` |
+| `input/watcher/registry_sequences.tsv` | `same_path_replacement`, `lifecycle_transitions` | synthetic | Attach / replace / generation-guarded detach sequences for `ActiveKeyboardRegistry`, retaining `"Momoji JIS KB"`, `"KB1"`, and `"KB2"` test names |

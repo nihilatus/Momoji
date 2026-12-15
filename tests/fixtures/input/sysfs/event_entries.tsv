@@ -1,0 +1,16 @@
+case	entry_name
+sysfs_full_enum	event128
+sysfs_full_enum	event24
+sysfs_full_enum	event3
+sysfs_full_enum	event23
+sysfs_full_enum	event31
+sysfs_full_enum	event0
+sysfs_full_enum	event
+sysfs_full_enum	eventfoo
+sysfs_full_enum	event2x
+sysfs_full_enum	mouse0
+sysfs_full_enum	mice
+sysfs_full_enum	input0
+discovery_high_events	event128
+discovery_high_events	event3
+discovery_high_events	eventfoo

@@ -206,12 +206,9 @@ mod tests {
         sysfs_key_cap_has_keyboard,
     };
     use crate::input::{KEY_A, KEY_ENTER, KEY_SPACE, KEY_Z, REQUIRED_KEYBOARD_KEYS};
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[cfg(unix)]
-    const KEY_Q: usize = 16;
+    use momoji_test_support::{
+        input_capabilities, input_capability, materialize_sysfs_event_entries, TestSandbox,
+    };
 
     fn sysfs_bitmap_32_with_bits(bits: &[usize]) -> String {
         let last_word = bits.iter().copied().max().unwrap_or(0) / 32;
@@ -241,40 +238,6 @@ mod tests {
             .join(" ")
     }
 
-    fn temp_root(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        std::env::temp_dir().join(format!("momoji-sysfs-{label}-{nonce}"))
-    }
-
-    #[cfg(unix)]
-    fn add_event_fixture(
-        root: &Path,
-        index: usize,
-        target: &str,
-        device_node_exists: bool,
-        ev_cap: &str,
-        key_cap: &str,
-        name: &str,
-    ) {
-        let class_input = root.join("sys/class/input");
-        let target_path = root.join("sys/devices").join(target);
-        fs::create_dir_all(target_path.join("device/capabilities")).unwrap();
-        fs::create_dir_all(&class_input).unwrap();
-        std::os::unix::fs::symlink(&target_path, class_input.join(format!("event{index}")))
-            .unwrap();
-        fs::write(target_path.join("device/capabilities/ev"), ev_cap).unwrap();
-        fs::write(target_path.join("device/capabilities/key"), key_cap).unwrap();
-        fs::write(target_path.join("device/name"), name).unwrap();
-        if device_node_exists {
-            let device_input = root.join("dev/input");
-            fs::create_dir_all(&device_input).unwrap();
-            fs::write(device_input.join(format!("event{index}")), []).unwrap();
-        }
-    }
-
     #[test]
     fn parses_only_exact_event_names() {
         for (name, expected) in [
@@ -294,101 +257,47 @@ mod tests {
 
     #[test]
     fn enumerates_all_valid_events_numerically_without_a_fixed_maximum() {
-        let root = temp_root("enum");
-        let input = root.join("class/input");
-        fs::create_dir_all(&input).unwrap();
-        for name in [
-            "event128", "event24", "event3", "event23", "event31", "event0", "event", "eventfoo",
-            "event2x", "mouse0", "mice", "input0",
-        ] {
-            fs::create_dir(input.join(name)).unwrap();
-        }
+        let sandbox = TestSandbox::new("sysfs_enum");
+        materialize_sysfs_event_entries(&sandbox, "sysfs_full_enum");
         assert_eq!(
-            enumerate_event_indices(Path::new(&root)),
+            enumerate_event_indices(sandbox.root()),
             vec![0, 3, 23, 24, 31, 128]
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
     #[test]
     fn discovers_only_present_uhid_keyboard_nodes_including_high_indices() {
-        let root = temp_root("evdev");
-        let mouse_keys = sysfs_bitmap_32_with_bits(&[0x110, 0x111]);
-        let kbd_keys = sysfs_bitmap_32_with_bits(&REQUIRED_KEYBOARD_KEYS);
-        let legacy_3key = sysfs_bitmap_32_with_bits(&[KEY_Q, KEY_ENTER, KEY_A]);
-        add_event_fixture(
-            &root,
-            128,
-            "virtual/misc/uhid/keyboard/input/input1/event128",
-            true,
-            "2",
-            &kbd_keys,
-            "UHID Keyboard",
-        );
-        add_event_fixture(
-            &root,
-            129,
-            "devices/platform/physical-keyboard/input/input2/event129",
-            true,
-            "2",
-            &kbd_keys,
-            "Physical Keyboard",
-        );
-        add_event_fixture(
-            &root,
-            130,
-            "virtual/misc/uhid/mouse/input/input3/event130",
-            true,
-            "2",
-            &mouse_keys,
-            "UHID Mouse",
-        );
-        add_event_fixture(
-            &root,
-            131,
-            "virtual/misc/uhid/missing-node/input/input4/event131",
-            false,
-            "2",
-            &kbd_keys,
-            "Missing Device Node",
-        );
-        add_event_fixture(
-            &root,
-            132,
-            "virtual/misc/uhid/partial-keys/input/input5/event132",
-            true,
-            "2",
-            &legacy_3key,
-            "Partial Keys Only",
-        );
+        let sandbox = TestSandbox::new("sysfs_uhid_evdev");
+        momoji_test_support::materialize_sysfs_device_tree(&sandbox, "uhid_discovery_mixed");
 
-        let nodes = uhid_keyboard_nodes_from_roots(&root.join("sys"), &root.join("dev/input"));
+        let nodes =
+            uhid_keyboard_nodes_from_roots(&sandbox.path("sys"), &sandbox.path("dev/input"));
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "UHID Keyboard");
         assert!(nodes[0].sysfs_path.to_string_lossy().contains("uhid"));
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn detects_keyboard_across_32_and_64_bit_sysfs_bitmaps() {
-        // 32-bit ARMv7 (Kobo Clara BW): KEY_Z (44) & KEY_SPACE (57) in word 1, KEY_ENTER (28) & KEY_A (30) in word 0
-        assert!(input_caps_have_keyboard("2", "02001000 50000000"));
-        assert!(input_caps_have_keyboard("2", "2001000 50000000"));
-        assert!(input_caps_have_keyboard("2", "00000000 02001000 50000000"));
-        assert!(input_caps_have_keyboard(
-            "120013",
-            "10000 7 ff9f207a c14057ff febeffdf ffefffff ffffffff fffffffe"
-        ));
-
-        // 64-bit Linux: all 4 keys fall in word 0 (0x0200100050000000)
-        assert!(input_caps_have_keyboard("2", "200100050000000"));
-        assert!(input_caps_have_keyboard("2", "0200100050000000"));
-        assert!(input_caps_have_keyboard(
-            "2",
-            "0000000000000000 0200100050000000"
-        ));
-        assert!(input_caps_have_keyboard("2", "1 200100050000000"));
+        for case in [
+            // 32-bit ARMv7 (Kobo Clara BW): KEY_Z (44) & KEY_SPACE (57) in word 1, KEY_ENTER (28) & KEY_A (30) in word 0
+            "kbd_32bit_padded",
+            "kbd_32bit_compact",
+            "kbd_32bit_leading_zero",
+            "full_keyboard_120013",
+            // 64-bit Linux: all 4 keys fall in word 0 (0x0200100050000000)
+            "kbd_64bit_compact",
+            "kbd_64bit_padded",
+            "kbd_64bit_leading_zero",
+            "kbd_64bit_high_word",
+        ] {
+            let cap = input_capability(case);
+            assert!(
+                input_caps_have_keyboard(&cap.ev, &cap.key),
+                "capability case {case} should detect keyboard"
+            );
+        }
     }
 
     #[test]
@@ -396,6 +305,8 @@ mod tests {
         assert_eq!(REQUIRED_KEYBOARD_KEYS, [KEY_A, KEY_Z, KEY_SPACE, KEY_ENTER]);
         let full_32 = sysfs_bitmap_32_with_bits(&REQUIRED_KEYBOARD_KEYS);
         let full_64 = sysfs_bitmap_64_with_bits(&REQUIRED_KEYBOARD_KEYS);
+        assert_eq!(full_32, input_capability("kbd_32bit_padded").key);
+        assert_eq!(full_64, input_capability("kbd_64bit_padded").key);
         assert!(input_caps_have_keyboard("2", &full_32));
         assert!(input_caps_have_keyboard("2", &full_64));
 
@@ -421,78 +332,69 @@ mod tests {
     #[test]
     fn rejects_legacy_three_key_mask_without_z_and_space() {
         // Legacy KEY_Q (16) + KEY_ENTER (28) + KEY_A (30) = 0x50010000
-        assert!(!sysfs_key_cap_has_keyboard("50010000"));
-        assert!(!sysfs_key_cap_has_keyboard("00000000 50010000"));
-        assert!(!sysfs_key_cap_has_keyboard(
-            "0000000000000000 0000000050010000"
-        ));
-        assert!(!input_caps_have_keyboard("2", "50010000"));
+        for case in [
+            "legacy_3key_single",
+            "legacy_3key_32bit_2words",
+            "legacy_3key_64bit_2words",
+        ] {
+            let cap = input_capability(case);
+            assert!(
+                !sysfs_key_cap_has_keyboard(&cap.key),
+                "legacy case {case} should be rejected"
+            );
+            assert!(!input_caps_have_keyboard(&cap.ev, &cap.key));
+        }
     }
 
     #[test]
     fn rejects_non_keyboard_and_shifted_or_malformed_capabilities() {
-        let mouse_keys = sysfs_bitmap_32_with_bits(&[0x110, 0x111]);
-        let controller_keys = sysfs_bitmap_32_with_bits(&[0x130, 0x131]);
-        let power_keys = sysfs_bitmap_32_with_bits(&[116, 142]);
-        assert!(!input_caps_have_keyboard("2", &mouse_keys));
-        assert!(!input_caps_have_keyboard("2", &controller_keys));
-        assert!(!input_caps_have_keyboard("2", &power_keys));
-
-        assert!(!input_caps_have_keyboard("2", "0"));
-        assert!(!input_caps_have_keyboard("0", "02001000 50000000"));
-        assert!(!input_caps_have_keyboard("", "02001000 50000000"));
-        assert!(!input_caps_have_keyboard("2", ""));
-        assert!(!input_caps_have_keyboard("2", "02001000 5000000g"));
-        assert!(!input_caps_have_keyboard(
-            "2 malformed",
-            "02001000 50000000"
-        ));
+        for case in [
+            "mouse_btn_left_right",
+            "controller_buttons",
+            "power_keys",
+            "zero_key",
+            "zero_ev",
+            "empty_ev",
+            "empty_key",
+            "malformed_nonhex_key",
+            "malformed_multiword_ev",
+        ] {
+            let cap = input_capability(case);
+            assert!(
+                !input_caps_have_keyboard(&cap.ev, &cap.key),
+                "capability case {case} should be rejected"
+            );
+        }
 
         // Shifted words (bits moved into higher words) must not match
-        assert!(!sysfs_key_cap_has_keyboard("02001000 50000000 00000000"));
-        assert!(!sysfs_key_cap_has_keyboard(
-            "0200100050000000 0000000000000000"
-        ));
+        for case in ["shifted_32bit", "shifted_64bit"] {
+            let cap = input_capability(case);
+            assert!(
+                !sysfs_key_cap_has_keyboard(&cap.key),
+                "shifted capability case {case} should be rejected"
+            );
+        }
+
+        for cap in input_capabilities() {
+            assert_eq!(
+                input_caps_have_keyboard(&cap.ev, &cap.key),
+                cap.expect_keyboard,
+                "capability fixture {} expectation mismatch",
+                cap.case
+            );
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn describe_sysfs_input_devices_checks_ev_key_and_four_keys() {
-        let root = temp_root("describe");
-        let kbd_keys = sysfs_bitmap_32_with_bits(&REQUIRED_KEYBOARD_KEYS);
-        add_event_fixture(
-            &root,
-            2,
-            "platform/pwrkey/input/input2/event2",
-            true,
-            "0",
-            &kbd_keys,
-            "NoEvKey",
-        );
-        add_event_fixture(
-            &root,
-            3,
-            "virtual/misc/uhid/kbd/input/input3/event3",
-            true,
-            "2",
-            &kbd_keys,
-            "WriterDeck KB",
-        );
-        add_event_fixture(
-            &root,
-            4,
-            "virtual/misc/uhid/partial/input/input4/event4",
-            true,
-            "2",
-            "50010000",
-            "Legacy3Key",
-        );
+        let sandbox = TestSandbox::new("sysfs_describe");
+        momoji_test_support::materialize_sysfs_device_tree(&sandbox, "describe_mixed_devices");
 
-        let desc = describe_sysfs_input_devices_from_sysfs(&root.join("sys"));
+        let desc = describe_sysfs_input_devices_from_sysfs(&sandbox.path("sys"));
         assert_eq!(
             desc,
             "event2(NoEvKey,uhid=0,kbd=0), event3(WriterDeck KB,uhid=1,kbd=1), event4(Legacy3Key,uhid=1,kbd=0)"
         );
-        let _ = fs::remove_dir_all(root);
     }
 }
