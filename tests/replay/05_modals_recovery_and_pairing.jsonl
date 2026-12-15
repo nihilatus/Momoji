@@ -1,0 +1,23 @@
+{"seq":1,"op":"seed_file","rel_path":"drafts/draft_1.txt","content":"古い原稿"}
+{"seq":2,"op":"seed_file","rel_path":"drafts/draft_1.txt.tmp","content":"クラッシュ直前の最新原稿"}
+{"seq":3,"op":"seed_file","rel_path":"momoji.conf","content":"last_draft_id=draft_1.txt\n"}
+{"seq":4,"op":"assert_state","check":"pending_recovery","expected_str":"true"}
+{"seq":5,"op":"render_initial"}
+{"seq":6,"op":"checkpoint","id":"05_recovery_dialog","title":"啟動異常復原確認對話框","note":"偵測殘留 .tmp 暫存原稿並比較字數與修改時間供使用者觸控選擇"}
+{"seq":7,"op":"tap_recovery_accept"}
+{"seq":8,"op":"assert_state","check":"pending_recovery","expected_str":"false"}
+{"seq":9,"op":"checkpoint","id":"05_after_recovery_accepted","title":"復原套用完成後正文","note":"點擊復旧按鈕後立即將暫存內容覆寫正式檔並關閉對話框"}
+{"seq":10,"op":"init_pairing_recorder"}
+{"seq":11,"op":"show_pairing_prompt","fixture":"writerdeck_confirm_839201","kind":"ConfirmPasskey"}
+{"seq":12,"op":"tick_and_render"}
+{"seq":13,"op":"assert_state","check":"pairing_action_recorded","expected_str":"Rendered"}
+{"seq":14,"op":"checkpoint","id":"05_pairing_confirm_passkey","title":"藍牙配對數字比對彈窗 (ConfirmPasskey)","note":"顯示 6 位確認碼並在 wait_for_complete 完成後回送 Rendered 通知"}
+{"seq":15,"op":"tap_pairing_confirm"}
+{"seq":16,"op":"assert_state","check":"pairing_action_recorded","expected_str":"Confirm"}
+{"seq":17,"op":"checkpoint","id":"05_pairing_confirmed_waiting","title":"使用者確認後等待對方完成配對","note":"隱藏確認鈕並提示使用者於鍵盤／裝置端完成操作"}
+{"seq":18,"op":"show_pairing_prompt","fixture":"hhkb_enter_420719","kind":"EnterOnKeyboard"}
+{"seq":19,"op":"tick_and_render"}
+{"seq":20,"op":"checkpoint","id":"05_pairing_enter_pin","title":"藍牙鍵盤 PIN 輸入彈窗 (EnterOnKeyboard)","note":"提示於實體藍牙鍵盤輸入顯示數字並按 Enter"}
+{"seq":21,"op":"press_key","key":"Escape"}
+{"seq":22,"op":"assert_state","check":"pairing_action_recorded","expected_str":"Cancel"}
+{"seq":23,"op":"assert_state","check":"pairing_prompt_none"}

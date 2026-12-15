@@ -1,0 +1,34 @@
+{"seq":1,"op":"render_initial"}
+{"seq":2,"op":"checkpoint","id":"01_initial_blank","title":"初始空白原稿頁","note":"Landscape90 / VerticalRl 首次啟動全屏閃黑 GC16 刷新"}
+{"seq":3,"op":"type_ascii","text":"[kaze--no...oto]"}
+{"seq":4,"op":"press_key","key":"Enter"}
+{"seq":5,"op":"press_key","key":"Enter"}
+{"seq":6,"op":"type_ascii","text":"z["}
+{"seq":7,"op":"type_ascii","text":"sakura|kumo<<yume>>no,yoru."}
+{"seq":8,"op":"type_ascii","text":"z]"}
+{"seq":9,"op":"press_key","key":"Enter"}
+{"seq":10,"op":"press_key","key":"Enter"}
+{"seq":11,"op":"type_ascii","text":"madonosotoniwashiroiyukigashizukanifutteita."}
+{"seq":12,"op":"press_key","key":"Enter"}
+{"seq":13,"op":"checkpoint","id":"01_novel_vertical_prose","title":"縦書き小說正文與符號捷徑","note":"驗證 --→――、...→……、[]→「」、z[/z]→『』、｜《》 與直排欄末禁則換行"}
+{"seq":14,"op":"press_key","key":"Up"}
+{"seq":15,"op":"press_key","key":"Up"}
+{"seq":16,"op":"press_key","key":"Up"}
+{"seq":17,"op":"press_key","key":"Up"}
+{"seq":18,"op":"press_key","key":"Up"}
+{"seq":19,"op":"press_key","key":"Up"}
+{"seq":20,"op":"press_key","key":"Up"}
+{"seq":21,"op":"press_key","key":"Up"}
+{"seq":22,"op":"press_key","key":"Backspace"}
+{"seq":23,"op":"press_key","key":"Backspace"}
+{"seq":24,"op":"checkpoint","id":"01_phantom_deletion_gap","title":"刪除殘影延遲重排 (Phantom Deletion Gap)","note":"文中連續 Backspace 後暫時保留後方文字位置，僅以局部 GC16 清除被刪字元"}
+{"seq":25,"op":"advance_time","ms":450}
+{"seq":26,"op":"checkpoint","id":"01_after_phantom_reflow","title":"450ms 後延遲重排完成","note":"虛擬時間推進 450ms 後自動清除 Phantom Gap 並完成正確排版重排"}
+{"seq":27,"op":"snapshot_text","name":"before_undo"}
+{"seq":28,"op":"press_key","key":"Z","ctrl":true}
+{"seq":29,"op":"assert_state","check":"text_ne_snapshot","expected_str":"before_undo"}
+{"seq":30,"op":"press_key","key":"Y","ctrl":true}
+{"seq":31,"op":"assert_state","check":"text_eq_snapshot","expected_str":"before_undo"}
+{"seq":32,"op":"press_key","key":"S","ctrl":true}
+{"seq":33,"op":"assert_state","check":"doc_clean"}
+{"seq":34,"op":"assert_state","check":"saved_draft_matches_buffer"}

@@ -16,19 +16,16 @@ use momoji::input::SysfsKeyboardNode;
 use momoji::render::{logical_to_native_touch, RectF, SwashFontEngine};
 use momoji::ui::{compute_menu_layout, hit_test_overlay_menu, BtDeviceRow, MenuTouchAction};
 use momoji::writer::{format_genko_sheets, DraftRepository};
+use momoji_test_support::TestSandbox;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const NATIVE_W: usize = 1072;
 pub const NATIVE_H: usize = 1448;
-
-static SANDBOX_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub enum SimAssets {
@@ -330,7 +327,7 @@ pub struct SimSession {
     pub display: VirtualEinkDisplay,
     pub hw: VirtualHardware,
     pub bt_state: Arc<Mutex<MockBtState>>,
-    pub sandbox_dir: PathBuf,
+    sandbox: TestSandbox,
     out_dir: Option<PathBuf>,
     options: SimRenderOptions,
     pub frames: Vec<FrameRecord>,
@@ -338,15 +335,6 @@ pub struct SimSession {
 }
 
 impl SimSession {
-    pub fn new(
-        scenario_id: &str,
-        assets: &SimAssets,
-        out_dir: Option<&Path>,
-        options: SimRenderOptions,
-    ) -> Self {
-        Self::new_with_seed(scenario_id, assets, out_dir, options, |_| {})
-    }
-
     pub fn new_with_seed<F>(
         scenario_id: &str,
         assets: &SimAssets,
@@ -357,19 +345,8 @@ impl SimSession {
     where
         F: FnOnce(&Path),
     {
-        let seq = SANDBOX_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let sandbox_dir = std::env::temp_dir().join(format!(
-            "momoji_sim_{}_{}_{}_{}",
-            scenario_id,
-            std::process::id(),
-            nanos,
-            seq
-        ));
-        fs::create_dir_all(&sandbox_dir).expect("create sim sandbox dir");
+        let sandbox = TestSandbox::new(&format!("sim_{scenario_id}"));
+        let sandbox_dir = sandbox.root().to_path_buf();
         seed_fn(&sandbox_dir);
 
         let config_path = sandbox_dir.join("momoji.conf");
@@ -417,12 +394,16 @@ impl SimSession {
             display: VirtualEinkDisplay::new(NATIVE_W, NATIVE_H),
             hw,
             bt_state,
-            sandbox_dir,
+            sandbox,
             out_dir: out_dir.map(Path::to_path_buf),
             options,
             frames: Vec::new(),
             frame_counter: 0,
         }
+    }
+
+    pub fn sandbox_dir(&self) -> &Path {
+        self.sandbox.root()
     }
 
     pub fn logical_size(&self) -> (usize, usize) {
@@ -444,10 +425,6 @@ impl SimSession {
 
     pub fn press_key(&mut self, key: KeyCode) -> RefreshMode {
         self.press(HardwareKeyStroke::simple(key))
-    }
-
-    pub fn press_ctrl(&mut self, key: KeyCode) -> RefreshMode {
-        self.press(HardwareKeyStroke::with_mods(key, false, true, false))
     }
 
     pub fn type_ascii(&mut self, text: &str) -> Result<(), String> {
@@ -768,7 +745,6 @@ impl SimSession {
 impl Drop for SimSession {
     fn drop(&mut self) {
         self.app.bt.shutdown(Duration::from_secs(2));
-        let _ = fs::remove_dir_all(&self.sandbox_dir);
     }
 }
 

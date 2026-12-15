@@ -1,0 +1,29 @@
+{"seq":1,"op":"seed_file","rel_path":"dict/user_dict.tsv","content":"あおい\t葵\t人名\t主人公・姉\n"}
+{"seq":2,"op":"render_initial"}
+{"seq":3,"op":"type_ascii","text":"kyouhaiitenkidesune"}
+{"seq":4,"op":"checkpoint","id":"02_preedit_kana","title":"組字階段 (PreEdit)","note":"輸入假名時不彈出候選視窗，僅行內標記細虛線維持畫面安靜"}
+{"seq":5,"op":"press_key","key":"Space"}
+{"seq":6,"op":"checkpoint","id":"02_inline_convert","title":"第 1 段：行內連文節轉換","note":"第 1 次 Space 透過 Lattice + Viterbi 行內轉換「今日はいい天気ですね」，底欄保持安靜"}
+{"seq":7,"op":"press_key","key":"Enter"}
+{"seq":8,"op":"assert_state","check":"ime_phase","expected_str":"Idle"}
+{"seq":9,"op":"assert_state","check":"text_contains","expected_str":"今日"}
+{"seq":10,"op":"assert_state","check":"text_contains","expected_str":"天気"}
+{"seq":11,"op":"press_key","key":"Enter"}
+{"seq":12,"op":"type_ascii","text":"hakaru"}
+{"seq":13,"op":"assert_state","check":"ime_phase","expected_str":"PreEdit"}
+{"seq":14,"op":"drain_draw_calls"}
+{"seq":15,"op":"press_key","key":"Down"}
+{"seq":16,"op":"checkpoint","id":"02_candidate_bar_homophone_note","title":"第 2 段：底欄選字列＋同音語短註 (雙區塊 Dirty-Rect)","note":"正文注目文節與底部 76px 選字列／同音用法短註拆分為 2 個不相交局部刷新矩形"}
+{"seq":17,"op":"tap_candidate_slot","index":1}
+{"seq":18,"op":"assert_state","check":"ime_phase","expected_str":"Idle"}
+{"seq":19,"op":"assert_state","check":"text_contains_last_tapped_candidate"}
+{"seq":20,"op":"assert_state","check":"learning_dirty","expected_str":"true"}
+{"seq":21,"op":"advance_time","ms":31000}
+{"seq":22,"op":"assert_state","check":"learning_dirty","expected_str":"false"}
+{"seq":23,"op":"assert_state","check":"doc_clean"}
+{"seq":24,"op":"assert_state","check":"learned_freq_contains_last_tapped_candidate"}
+{"seq":25,"op":"press_key","key":"Enter"}
+{"seq":26,"op":"type_ascii","text":"aoi"}
+{"seq":27,"op":"press_key","key":"Down"}
+{"seq":28,"op":"cycle_candidate_until","surface":"葵","max_steps":32}
+{"seq":29,"op":"checkpoint","id":"02_user_dict_note","title":"自訂用戶辭典人名短註","note":"切換至自訂 user_dict.tsv 詞條「葵」並顯示用法短註「主人公・姉」"}
