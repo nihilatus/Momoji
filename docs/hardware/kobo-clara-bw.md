@@ -7,13 +7,13 @@
 
 ## 1. Platform, OS & Filesystem
 
-- **Kernel:** `Linux 4.9.77 #1 SMP PREEMPT armv7l`
+- **Kernel / Firmware:** `Linux 4.9.77 #1 SMP PREEMPT armv7l` (Kobo Firmware `4.46`)
 - **SoC / CPU:** MediaTek MT8110 (`mt8113t` board family), ARMv7 (`v7l`, Cortex-A53 32-bit, NEON, VFPv4)
 - **Memory:** `MemTotal` ~438 MiB (`448,932 kB`), `MemAvailable` ~304 MiB idle, **no swap**
 - **Mounts & Constraints:**
   - `/` (`/dev/root`): `ext4`, ~976 MB (`rw,noatime,nodiratime`)
-  - `/mnt/onboard` (`/dev/mmcblk0p12`): `vfat` (FAT32), ~12.5 GB — **no POSIX execute permissions** (launch shell scripts via `/bin/sh <path>`, strictly Unix `LF` line endings)
-  - `/tmp`: `tmpfs`, ~219 MB (safe for temporary files / staging before copy+`sync`)
+  - `/mnt/onboard` (`/dev/mmcblk0p12`): `vfat` (FAT32), ~12.5 GB — **no POSIX execute permissions** (launch shell scripts via `/bin/sh <path>`, strictly Unix `LF` line endings); **does not support directory `fsync()`** (`sync_all()` on a directory fd returns `EINVAL` / `EOPNOTSUPP`, i.e., Rust `ErrorKind::InvalidInput` / `Unsupported`)
+  - `/tmp`: `tmpfs`, ~219 MB (safe for temporary files / runtime logs / staging before copy+`sync`)
   - `/var/lib`: `tmpfs`, **16 KB** — DO NOT write state here
   - `/var/log`: `tmpfs`, **16 KB** — DO NOT write logs here
   - `/var/run`: `tmpfs`, 128 KB
@@ -33,7 +33,9 @@
   - `/usr/bin/wmt_launcher -p /lib/firmware`
   - `/usr/local/Kobo/mtkbtd-launcher.sh` -> runs `LD_LIBRARY_PATH=/usr/local/Kobo /usr/local/Kobo/mtkbtd -skipFontLoad -platform kobo:noscreen --debug`
   - `/usr/bin/btservice`
-- **Config directory:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`, `main.conf`).
+- **Config & state directories:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`, `main.conf`); persistent Bluedroid state lives in `/data/misc/bluedroid` (created on first Bluetooth enable in native Kobo settings).
+- **Cold-boot WMT initialization:** If neither Wi-Fi nor Bluetooth has been enabled since boot, `/dev/stpbt` does not exist. Bringing up WMT follows Nickel's `MTK.cpp` sequence: `insmod` `/drivers/*/mt66xx/wmt_drv.ko`, run `/usr/bin/wmt_loader` and `/usr/bin/wmt_launcher -p /lib/firmware`, perform the `/proc/driver/wmt_dbg` handshake and briefly write `1` to `/dev/wmtWifi` to wake connsys, then write `0` back to `/dev/wmtWifi` so Wi-Fi stays off.
+- **Stale daemon quirk (`mtkbtd` / `btservice`):** If `mtkbtd` crashes while `btservice` remains running, `BluedroidManager1.On()` and `Adapter1.Powered = true` can both return success while `Adapter1.Powered` stays `false`. Stopping both `mtkbtd` and `btservice` lets D-Bus activation launch a clean instance.
 
 ### System D-Bus API
 - **Bus:** System Bus (`DBUS_BUS_SYSTEM`)
@@ -44,9 +46,9 @@
 | `/` | `com.kobo.bluetooth.BluedroidManager1` | Methods: `On()`, `Off()`; Prop: `LimitedInquiry` (`b`, rw) |
 | `/` | `org.freedesktop.DBus.ObjectManager` | Method: `GetManagedObjects()`; Signals: `InterfacesAdded`, `InterfacesRemoved` |
 | `/org/bluez` | `org.bluez.AgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`, `RequestDefaultAgent(o)` |
-| `/org/bluez` | `com.kobo.bluetooth.BroadcastAgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`; Signals: `DisplayPinCode(o, s)`, `RequestConfirmation(o, u)` |
+| `/org/bluez` | `com.kobo.bluetooth.BroadcastAgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`; Signals: `DisplayPinCode(o, s)`, `DisplayPasskey(o, u, q)`, `RequestConfirmation(o, u)`, `Cancel()` |
 | `/org/bluez/hci0` | `org.bluez.Adapter1` | Methods: `StartDiscovery()`, `StopDiscovery()`, `SetDiscoveryFilter(a{sv})`, `GetDiscoveryFilters()`, `RemoveDevice(o)`; Props: `Address`, `Name`, `Alias` (rw), `Powered` (rw), `Discoverable` (rw), `Pairable` (rw), `Discovering` |
-| `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX` | `org.bluez.Device1` | Methods: `Connect()`, `Disconnect()`, `ConnectProfile(s)`, `DisconnectProfile(s)`, `Pair()`, `CancelPairing()`; Props: `Address`, `Name`, `Alias` (rw), `Class`, `Appearance`, `Paired`, `Trusted` (rw), `Blocked` (rw), `Connected`, `UUIDs`, `ServicesResolved`, `RSSI`, `Adapter` |
+| `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX` | `org.bluez.Device1` | Methods: `Connect()`, `Disconnect()`, `ConnectProfile(s)` *(unsupported)*, `DisconnectProfile(s)`, `Pair()`, `CancelPairing()`; Props: `Address`, `Name`, `Alias` (rw), `Class`, `Appearance`, `Paired`, `Trusted` (rw), `Blocked` (rw), `Connected`, `UUIDs`, `ServicesResolved`, `RSSI`, `Adapter` |
 
 ### Verified Connected Keyboard Snapshot (Empirical Reference)
 Measured via `GetManagedObjects()` while BLE HID keyboard (`WriterDeck KB`) was connected and actively typing into Kobo:
@@ -67,22 +69,25 @@ RSSI:             -50
 ```
 
 ### Critical D-Bus Pitfalls (Mandatory Mitigations)
-1. **Adapter mislabeled in `GetManagedObjects`:**  
-   `GetManagedObjects()` returns `/org/bluez/hci0` with interface key `"org.bluez.Device1"` (even though introspecting `/org/bluez/hci0` directly exposes `org.bluez.Adapter1`).  
-   **Fix:** Always filter remote devices strictly by object path prefix `/org/bluez/hci0/dev_`. Never treat `/org/bluez/hci0` as a connectable device.
-2. **`UUIDs` is empty (`[]`) even on active HID keyboards:**  
-   MTK Bluedroid does NOT populate `00001812` (HOGP/BLE HID) or `00001124` (Classic HID) into `Device1.UUIDs`.  
-   **Fix:** Never filter keyboards by `UUIDs` or rely on `ConnectProfile(uuid)`. Identify candidates using `Paired == true` (and optionally `Class` Major Peripheral bit `(class & 0x1F00) == 0x0500`, without hard-rejecting `Class == 0` for BLE-only devices) and connect via `Device1.Connect()`.
+1. **Adapter mislabeled in `GetManagedObjects` & GATT child paths:**  
+   `GetManagedObjects()` returns `/org/bluez/hci0` with interface key `"org.bluez.Device1"` (even though introspecting `/org/bluez/hci0` directly exposes `org.bluez.Adapter1`), and remote devices may also carry nested GATT object paths (e.g., `.../service0001`).  
+   **Fix:** Always filter remote devices strictly by object path prefix `/org/bluez/hci0/dev_` **with no subsequent `/`**. Never treat `/org/bluez/hci0` or GATT subpaths as connectable devices.
+2. **`UUIDs` is empty (`[]`) & `ConnectProfile` is unsupported:**  
+   MTK Bluedroid does NOT populate `00001812` (HOGP/BLE HID) or `00001124` (Classic HID) into `Device1.UUIDs`, and `Device1.ConnectProfile(uuid)` is unsupported.  
+   **Fix:** Never filter keyboards by `UUIDs` or call `ConnectProfile(uuid)`. Identify candidates using `Paired == true` (and optionally `Class` Major Peripheral bit `(class & 0x1F00) == 0x0500`, without hard-rejecting `Class == 0` for BLE-only devices) and connect via `Device1.Connect()`.
 3. **`ServicesResolved` stays `false` during working HID sessions:**  
    **Fix:** Never block reconnection state machines or `evdev` scanning on `ServicesResolved == true`. Treat `Connected == true` plus the presence of a live `uhid`/`evdev` keyboard node (`/dev/input/event3+`) as the true operational readiness signal.
-4. **`Alias` is empty (`""`) on remote devices:**  
-   Unlike standard BlueZ (where `Alias` falls back to `Name`), MTK Bluedroid leaves `Alias` empty.  
-   **Fix:** Resolve display label in order: non-empty `Alias` -> non-empty `Name` -> `Address`.
-5. **Pairing Agent ownership (`nickel` deadlock risk):**  
-   `com.kobo.bluetooth.Agent` is owned by `nickel`.
+4. **`Alias` is empty (`""`), `Pair()` can clear `Name`, and BLE RPA address switching:**  
+   Unlike standard BlueZ (where `Alias` falls back to `Name`), MTK Bluedroid leaves `Alias` empty. Immediately after `Pair()`, Bluedroid may also clear `Name` to `""` and resolve a BLE Resolvable Private Address (RPA) to a different Identity Address (new MAC).  
+   **Fix:** Resolve display labels in order: non-empty `Alias` -> non-empty `Name` -> cached known `Name` -> `Address`, and reconcile post-pair MAC changes against newly paired devices.
+5. **`Trusted = true` required before `Pair()` / `Connect()`:**  
+   MTK Bluedroid requires `Device1.Trusted` to be set to `true` **before** invoking `Device1.Pair()` or `Device1.Connect()`.
+6. **Pairing Agent ownership, path & capability hard limits:**  
+   `com.kobo.bluetooth.Agent` is owned by `nickel` during normal operation.
    - Never call it synchronously from a NickelMenu `cmd_output` script (blocks `nickel` main thread -> D-Bus deadlock).
-   - When `nickel` is killed, `momoji` must register its own agent via `/org/bluez` (`org.bluez.AgentManager1` / `com.kobo.bluetooth.BroadcastAgentManager1`) for in-app pairing and PIN display.
-   - 实机验证：Agent 名称 `com.kobo.bluetooth.Agent` 的物件路徑為 `/com/kobo/bluetooth/Agent`（大寫 `A`），同時匯出 `org.bluez.Agent1` 與 `com.kobo.bluetooth.BroadcastAgent1`。後者提供 `RequestConfirmed(o device, b accepted)`、`DisplayedPinCode(o device, b accepted)` signals。配對期間，MTK 的 `BroadcastAgentManager1` 發出 `RequestConfirmation(o, u)` 或 `DisplayPinCode(o, s)` 後會等待相應的 `BroadcastAgent1` signal；Agent 顯示確認碼／PIN 後回送 `(device, true)`，喚醒 Bluedroid 並完成配對。
+   - When `nickel` is terminated, the foreground app must claim `com.kobo.bluetooth.Agent`, export object path **`/com/kobo/bluetooth/Agent`** (capital `A`) implementing both `org.bluez.Agent1` and `com.kobo.bluetooth.BroadcastAgent1`, and register via `/org/bluez` (`org.bluez.AgentManager1` and `com.kobo.bluetooth.BroadcastAgentManager1`).
+   - **`RegisterAgent` capability hard limit:** MTK Bluedroid **only accepts `"DisplayYesNo"`** (passing `"KeyboardDisplay"` fails registration).
+   - **Broadcast Agent handshake:** During pairing, `BroadcastAgentManager1` emits `RequestConfirmation(o, u)`, `DisplayPinCode(o, s)`, `DisplayPasskey(o, u, q)`, or `Cancel()` and waits for the corresponding `com.kobo.bluetooth.BroadcastAgent1` reply signal — `RequestConfirmed(o device, b accepted)` or `DisplayedPinCode(o device, b accepted)` — to wake Bluedroid and complete pairing.
 
 ---
 
@@ -100,6 +105,7 @@ RSSI:             -50
     - `hid-generic 0005:1D6B:0101.0001: input,hidraw0: BLUETOOTH HID v1.11 Keyboard [WriterDeck KB]`
   - Appears at `/dev/input/event3+` (and dynamically spawns `/dev/hidraw0`).
   - Detect dynamically by `EV_KEY` keyboard capabilities (not hardcoded event numbers or `by-id`), and handle node teardown/recreation across disconnects and sleep/wake cycles.
+  - **Missing or stale `/dev/input/eventN` nodes:** After hotplug or sleep/wake, `/dev/input/eventN` may be missing from `/dev/input/` or retain a stale char-device `st_rdev` (major:minor) that no longer matches `/sys/class/input/eventN/dev`. Verify `st_rdev` against sysfs and recreate the node via `mknod` when missing or mismatched.
 - **Virtual input devices:** `/dev/uhid` and `/dev/uinput` are present (`0660 root:root`). `/dev/hidraw*` only appears while a HID device is attached.
 
 ---
@@ -153,6 +159,7 @@ RSSI:             -50
     1. Writing a nonzero `lm3630a_led/brightness` overwrites `leda` with the corresponding pure-white value and sets `ledb=0` (`led=10 -> a=130,b=0`; writing `led=11` after setting `a=106,b=108` produces `a=134,b=0`).
     2. Writing nonzero `leda` or `ledb` alone lights the display even while `led=0` (observed `led=0,a=0,b=131` produced visible warm light).
     3. Writing `led=0` switches the light off but does not clear channel registers. Therefore, for a changed nonzero master level, write `led` first and immediately restore the intended `leda` then `ledb`; when changing warmth without changing brightness, write only the channels to avoid a white flash. At 0% brightness, warmth changes update software state only and must not write nonzero channel values.
+  - **Post-Suspend I2C PM Resume Delay:** After waking from `/sys/power/state`, the MTK I2C LED driver needs ~150 ms to finish PM resume. Writing frontlight registers too early can read back mismatched values; wait ~150 ms before restoring and verify/retry once on readback mismatch.
 - **Battery & AC Supply:**
   - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`)
   - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`)
@@ -175,4 +182,4 @@ RSSI:             -50
 ## 6. Runtime & Integration Guardrails
 
 - **NickelMenu `cmd_output` timeout:** Value is in **milliseconds** (max ~9500 ms) and blocks `nickel`'s UI thread while running. Use `cmd_spawn` for long-running launchers like `momoji`.
-- **FAT32 write hygiene:** Write temporary outputs to `/tmp` or a temp file, `fsync`/rename, and `sync` before exiting or allowing USB mass storage mode to prevent host/device cache desync.
+- **Tmpfs & FAT32 write hygiene:** Never write logs or state to `/var/log` or `/var/lib` (both are 16 KB `tmpfs`; see §1). Keep runtime temporary files and active logs under `/tmp` (~219 MB `tmpfs`). For persistent writes on `/mnt/onboard` (`vfat`), write to a `.tmp` file, call `fsync()` on the file, `rename()` over the target, tolerate `EINVAL` / `EOPNOTSUPP` if syncing the parent directory (FAT32 does not support directory `fsync()`), and run `sync` before exiting or entering USB mass storage mode to prevent host/device cache desync.
