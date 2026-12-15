@@ -6,17 +6,17 @@ on:
       - ".cargo/config.toml"
       - "Cargo.toml"
       - "momoji/**"
-      - "!**/AGENTS.md"
       - "xtask/**"
       - ".github/workflows/build-kobo.yml"
+      - "!**/AGENTS.md"
   pull_request:
     paths:
       - ".cargo/config.toml"
       - "Cargo.toml"
       - "momoji/**"
-      - "!**/AGENTS.md"
       - "xtask/**"
       - ".github/workflows/build-kobo.yml"
+      - "!**/AGENTS.md"
   workflow_dispatch:
 
 jobs:
