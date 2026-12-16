@@ -9,6 +9,29 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_UNDO_STEPS: usize = 500;
 const MAX_COALESCED_CHARS: usize = 32;
+const MAX_RECENT_EDITS: usize = 64;
+
+/// A replacement in old-document coordinates, paired with its new-document end.
+///
+/// The unchanged prefix is `..start_byte`; the unchanged suffix starts at
+/// `old_end_byte` in the old document and `new_end_byte` in the new document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferEdit {
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    pub new_end_byte: usize,
+}
+
+impl BufferEdit {
+    /// Composes two consecutive edits into one old-to-new replacement range.
+    pub fn merge(self, next: Self) -> Self {
+        Self {
+            start_byte: self.start_byte.min(next.start_byte),
+            old_end_byte: self.old_end_byte + next.old_end_byte.saturating_sub(self.new_end_byte),
+            new_end_byte: next.new_end_byte + self.new_end_byte.saturating_sub(next.old_end_byte),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbsoluteClauseSpan {
@@ -73,6 +96,9 @@ pub struct WriterDocumentBuffer {
     selection_anchor: Option<usize>,
     undo_stack: VecDeque<EditRecord>,
     redo_stack: VecDeque<EditRecord>,
+    doc_generation: u64,
+    edit_version: u64,
+    recent_edits: VecDeque<(u64, BufferEdit)>,
 }
 
 impl WriterDocumentBuffer {
@@ -86,11 +112,71 @@ impl WriterDocumentBuffer {
             selection_anchor: None,
             undo_stack: VecDeque::with_capacity(64),
             redo_stack: VecDeque::with_capacity(32),
+            doc_generation: 1,
+            edit_version: 0,
+            recent_edits: VecDeque::with_capacity(MAX_RECENT_EDITS),
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn doc_generation(&self) -> u64 {
+        self.doc_generation
+    }
+
+    pub fn edit_version(&self) -> u64 {
+        self.edit_version
+    }
+
+    /// Returns the exact merged edit since `since_version`, or `Err(())` when
+    /// the requested history has fallen outside the bounded edit window.
+    #[allow(clippy::result_unit_err)]
+    pub fn merged_edit_since(&self, since_version: u64) -> Result<Option<BufferEdit>, ()> {
+        if since_version == self.edit_version {
+            return Ok(None);
+        }
+        if since_version > self.edit_version {
+            return Err(());
+        }
+        let first_version = since_version
+            .checked_add(1)
+            .expect("a version less than edit_version cannot overflow");
+        let Some(&(front_version, _)) = self.recent_edits.front() else {
+            return Err(());
+        };
+        if front_version > first_version {
+            return Err(());
+        }
+        let mut merged: Option<BufferEdit> = None;
+        let mut expected_version = first_version;
+        for &(version, edit) in &self.recent_edits {
+            if version < first_version {
+                continue;
+            }
+            if version != expected_version {
+                return Err(());
+            }
+            merged = Some(match merged {
+                Some(previous) => previous.merge(edit),
+                None => edit,
+            });
+            expected_version += 1;
+        }
+        if expected_version == self.edit_version + 1 {
+            Ok(merged)
+        } else {
+            Err(())
+        }
+    }
+
+    fn record_text_edit(&mut self, edit: BufferEdit) {
+        self.edit_version += 1;
+        self.recent_edits.push_back((self.edit_version, edit));
+        if self.recent_edits.len() > MAX_RECENT_EDITS {
+            self.recent_edits.pop_front();
+        }
     }
 
     /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one pass.
@@ -156,6 +242,9 @@ impl WriterDocumentBuffer {
             self.selection_anchor = None;
             self.undo_stack.clear();
             self.redo_stack.clear();
+            self.doc_generation += 1;
+            self.edit_version = 0;
+            self.recent_edits.clear();
             return;
         }
         let end = self.text.len();
@@ -204,6 +293,11 @@ impl WriterDocumentBuffer {
 
         self.text.replace_range(safe_start..safe_end, replacement);
         self.cached_metrics.set(None);
+        self.record_text_edit(BufferEdit {
+            start_byte: safe_start,
+            old_end_byte: safe_end,
+            new_end_byte: safe_start + replacement.len(),
+        });
 
         let after_cursor = snap_to_cluster_boundary(
             &self.text,
@@ -248,6 +342,11 @@ impl WriterDocumentBuffer {
         let end = (rec.start + rec.inserted_text.len()).min(self.text.len());
         self.text.replace_range(rec.start..end, &rec.removed_text);
         self.cached_metrics.set(None);
+        self.record_text_edit(BufferEdit {
+            start_byte: rec.start,
+            old_end_byte: end,
+            new_end_byte: rec.start + rec.removed_text.len(),
+        });
         self.cursor = snap_to_cluster_boundary(&self.text, rec.before_cursor);
         self.selection_anchor = rec
             .before_sel_anchor
@@ -263,6 +362,11 @@ impl WriterDocumentBuffer {
         let end = (rec.start + rec.removed_text.len()).min(self.text.len());
         self.text.replace_range(rec.start..end, &rec.inserted_text);
         self.cached_metrics.set(None);
+        self.record_text_edit(BufferEdit {
+            start_byte: rec.start,
+            old_end_byte: end,
+            new_end_byte: rec.start + rec.inserted_text.len(),
+        });
         self.cursor = snap_to_cluster_boundary(&self.text, rec.after_cursor);
         self.selection_anchor = rec
             .after_sel_anchor
@@ -723,6 +827,73 @@ mod tests {
 
         buf.set_text("か\nき", None, true);
         assert_metrics_match_text(&buf);
+    }
+
+    fn assert_edit_sequence(original: &str, replacements: &[(&str, &str)]) {
+        let mut old = original.to_string();
+        let mut merged: Option<BufferEdit> = None;
+        for (removed, inserted) in replacements {
+            let start = old.find(removed).unwrap_or(0);
+            let end = start + removed.len();
+            let edit = BufferEdit {
+                start_byte: start,
+                old_end_byte: end,
+                new_end_byte: start + inserted.len(),
+            };
+            old.replace_range(start..end, inserted);
+            merged = Some(match merged {
+                Some(previous) => previous.merge(edit),
+                None => edit,
+            });
+        }
+        let merged = merged.unwrap();
+        assert_eq!(&original[..merged.start_byte], &old[..merged.start_byte]);
+        assert_eq!(
+            &original[merged.old_end_byte..],
+            &old[merged.new_end_byte..]
+        );
+        let mut reapplied = original.to_string();
+        reapplied.replace_range(
+            merged.start_byte..merged.old_end_byte,
+            &old[merged.start_byte..merged.new_end_byte],
+        );
+        assert_eq!(reapplied, old);
+    }
+
+    #[test]
+    fn buffer_edit_merge_covers_adjacent_nested_disjoint_and_undo_redo_sequences() {
+        assert_edit_sequence("abcdef", &[("cd", "X"), ("e", "YZ")]);
+        assert_edit_sequence("abcdef", &[("bc", "WXYZ"), ("WXYZ", "Q")]);
+        assert_edit_sequence("abcdef", &[("ab", "X"), ("ef", "Y")]);
+        assert_edit_sequence("abcdef", &[("bcd", ""), ("a", "AA"), ("f", "FF")]);
+        assert_edit_sequence("abcdef", &[("c", "C"), ("C", ""), ("", "Z")]);
+
+        let mut buf = WriterDocumentBuffer::new("abc");
+        assert_eq!(buf.merged_edit_since(0), Ok(None));
+        buf.insert("D");
+        buf.backspace();
+        buf.undo();
+        buf.redo();
+        let merged = buf.merged_edit_since(0).unwrap().unwrap();
+        let original = "abc";
+        assert_eq!(
+            &original[..merged.start_byte],
+            &buf.text()[..merged.start_byte]
+        );
+        assert_eq!(
+            &original[merged.old_end_byte..],
+            &buf.text()[merged.new_end_byte..]
+        );
+        for _ in 0..super::MAX_RECENT_EDITS + 2 {
+            buf.insert("x");
+        }
+        assert_eq!(buf.merged_edit_since(0), Err(()));
+        assert_eq!(buf.merged_edit_since(buf.edit_version() + 1), Err(()));
+        let generation = buf.doc_generation();
+        buf.set_text("reset", None, true);
+        assert_eq!(buf.doc_generation(), generation + 1);
+        assert_eq!(buf.edit_version(), 0);
+        assert_eq!(buf.merged_edit_since(0), Ok(None));
     }
 
     #[test]

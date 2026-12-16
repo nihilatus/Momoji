@@ -12,9 +12,9 @@ pub use pairing_dialog::{
 };
 pub use writer_view::{
     bt_badge_rect, compute_recovery_dialog_layout, hit_test_recovery_dialog, menu_trigger_rect,
-    render_recovery_dialog, render_sleep_screen_native, render_writer_screen, CandidateBarLayout,
-    CandidateTapAction, RecoveryDialogAction, RecoveryDialogLayout, WriterRenderModel,
-    WriterViewport, STATUS_BAR_HEIGHT,
+    render_recovery_dialog, render_sleep_screen_native, render_writer_screen,
+    render_writer_screen_cached, CandidateBarLayout, CandidateTapAction, RecoveryDialogAction,
+    RecoveryDialogLayout, WriterRenderModel, WriterViewport, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]

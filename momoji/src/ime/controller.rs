@@ -9,7 +9,7 @@ use crate::ime::viterbi::{
 };
 use std::ops::RangeInclusive;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WritingDirection {
     Horizontal,
     VerticalRl,

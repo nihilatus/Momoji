@@ -1,7 +1,6 @@
 use super::{RefreshMode, WriterApp};
 use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
 use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start};
-use crate::writer::{move_cursor_horizontal, move_cursor_vertical_rl};
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
@@ -412,26 +411,20 @@ impl WriterApp {
                     }
                 } else {
                     let target = match self.config.direction {
-                        WritingDirection::VerticalRl => move_cursor_vertical_rl(
-                            self.doc_buffer.text(),
-                            self.doc_buffer.cursor(),
+                        WritingDirection::VerticalRl => self.layout_cache.move_cursor_vertical_rl(
+                            &self.doc_buffer,
                             self.viewport.last_rows_per_col,
                             stroke.key,
                         ),
-                        WritingDirection::Horizontal => {
-                            let fam = self.config.font_family;
-                            let sz = self.config.font_size_px as f32;
-                            let wt = self.config.font_weight;
-                            let fonts = &mut self.fonts;
-                            move_cursor_horizontal(
-                                self.doc_buffer.text(),
-                                self.doc_buffer.cursor(),
-                                self.viewport.last_horizontal_max_width,
-                                sz,
-                                stroke.key,
-                                |cl| fonts.measure_text(cl, fam, sz, wt),
-                            )
-                        }
+                        WritingDirection::Horizontal => self.layout_cache.move_cursor_horizontal(
+                            &self.doc_buffer,
+                            self.viewport.last_horizontal_max_width,
+                            self.config.font_family,
+                            self.config.font_size_px as f32,
+                            self.config.font_weight,
+                            &mut self.fonts,
+                            stroke.key,
+                        ),
                     };
                     self.doc_buffer.move_cursor(target, stroke.shift)
                 };

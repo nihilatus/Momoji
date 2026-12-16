@@ -2,8 +2,9 @@ pub mod buffer;
 pub mod cjk_rules;
 pub mod drafts;
 pub mod layout;
+pub mod layout_cache;
 
-pub use buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
+pub use buffer::{AbsoluteClauseSpan, BufferEdit, WriterDocumentBuffer};
 #[allow(unused_imports)]
 pub use cjk_rules::{
     compute_genko_grid, compute_page_numbers, format_genko_sheets, map_for_vertical, measure_text,
@@ -14,8 +15,14 @@ pub use cjk_rules::{
 pub use drafts::{DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind};
 
 pub use layout::{
-    move_cursor_horizontal, move_cursor_vertical_rl, place_horizontal, place_vertical,
-    PhantomDeletionGap, PhantomLayoutView,
+    measure_horizontal_paragraph_units, measure_vertical_paragraph_units, move_cursor_horizontal,
+    move_cursor_vertical_rl, place_horizontal, place_horizontal_paragraph, place_vertical,
+    place_vertical_paragraph, HorizontalClusterStop, ParagraphLayout, ParagraphPlaced,
+    PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem, PlacedVerticalItem,
+    VerticalClusterStop,
+};
+pub use layout_cache::{
+    LayoutKey, PaneLayoutCache, ParagraphInfo, UnitParaLocation, ViewportAnchor,
 };
 
 #[cfg(test)]

@@ -11,7 +11,8 @@ use crate::input::KeyboardLifecycle;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
 use crate::writer::{
-    DraftRepository, PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
+    DraftRepository, PaneLayoutCache, PhantomDeletionGap, RecoveryCandidate, RecoveryKind,
+    WriterDocumentBuffer,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -112,6 +113,7 @@ pub struct WriterApp {
     last_saved_content: String,
     last_saved_config: AppConfig,
     pub viewport: WriterViewport,
+    pub(super) layout_cache: PaneLayoutCache,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
@@ -206,6 +208,7 @@ impl WriterApp {
             last_saved_content,
             last_saved_config,
             viewport: WriterViewport::default(),
+            layout_cache: PaneLayoutCache::new(),
             fonts,
             bt,
             clipboard: String::new(),

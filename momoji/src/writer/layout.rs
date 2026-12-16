@@ -396,6 +396,415 @@ where
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerticalClusterStop {
+    pub rel_byte: u32,
+    pub local_col: u32,
+    pub row: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizontalClusterStop {
+    pub rel_byte: u32,
+    pub local_line: u32,
+    pub x: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedVerticalItem {
+    pub local_col: u32,
+    pub row: u32,
+    pub rel_start_byte: u32,
+    pub rel_end_byte: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedHorizontalItem {
+    pub local_line: u32,
+    pub x: f32,
+    pub w: f32,
+    pub rel_start_byte: u32,
+    pub rel_end_byte: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParagraphPlaced {
+    Vertical {
+        placed: Vec<PlacedVerticalItem>,
+        /// `placed[unit_starts[u]..unit_starts[u + 1]]` belongs to column `u`.
+        unit_starts: Vec<u32>,
+        stops: Vec<VerticalClusterStop>,
+    },
+    Horizontal {
+        placed: Vec<PlacedHorizontalItem>,
+        /// `placed[unit_starts[u]..unit_starts[u + 1]]` belongs to line `u`.
+        unit_starts: Vec<u32>,
+        stops: Vec<HorizontalClusterStop>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParagraphLayout {
+    pub visual_units: u32,
+    pub data: ParagraphPlaced,
+}
+
+fn paragraph_u32(value: usize) -> u32 {
+    u32::try_from(value).expect("a paragraph layout exceeds the 32-bit document limit")
+}
+
+fn vertical_unit_starts(placed: &[PlacedVerticalItem], visual_units: u32) -> Vec<u32> {
+    let mut starts = vec![0u32; visual_units as usize + 1];
+    for item in placed {
+        starts[item.local_col as usize + 1] += 1;
+    }
+    for idx in 1..starts.len() {
+        starts[idx] += starts[idx - 1];
+    }
+    starts
+}
+
+fn horizontal_unit_starts(placed: &[PlacedHorizontalItem], visual_units: u32) -> Vec<u32> {
+    let mut starts = vec![0u32; visual_units as usize + 1];
+    for item in placed {
+        starts[item.local_line as usize + 1] += 1;
+    }
+    for idx in 1..starts.len() {
+        starts[idx] += starts[idx - 1];
+    }
+    starts
+}
+
+fn layout_vertical_paragraph(
+    para_body: &str,
+    rows_per_col: usize,
+    collect: bool,
+) -> ParagraphLayout {
+    let safe_rows = rows_per_col.max(1);
+    let boundaries = grapheme_boundaries(para_body);
+    let cluster_count = boundaries.len().saturating_sub(1);
+    let mut placed = Vec::with_capacity(if collect { cluster_count } else { 0 });
+    let mut stops = Vec::with_capacity(if collect { cluster_count + 1 } else { 0 });
+
+    let mut col = 0usize;
+    let mut row = 0usize;
+    let mut idx = 0usize;
+    while idx < cluster_count {
+        let unit_end_idx = next_word_unit_cluster_end(para_body, &boundaries, idx);
+        let start = boundaries[idx];
+        let unit_end = boundaries[unit_end_idx];
+
+        if matches!(&para_body[start..unit_end], "\n" | "\r\n" | "\r") {
+            if collect {
+                stops.push(VerticalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_col: paragraph_u32(col),
+                    row: paragraph_u32(row.min(safe_rows)),
+                });
+            }
+            col += 1;
+            row = 0;
+            idx = unit_end_idx;
+            continue;
+        }
+
+        if is_breaking_space(para_body, start, unit_end) {
+            if collect {
+                stops.push(VerticalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_col: paragraph_u32(col),
+                    row: paragraph_u32(if row >= safe_rows { safe_rows } else { row }),
+                });
+                placed.push(PlacedVerticalItem {
+                    local_col: paragraph_u32(col),
+                    row: paragraph_u32(row),
+                    rel_start_byte: paragraph_u32(start),
+                    rel_end_byte: paragraph_u32(unit_end),
+                });
+            }
+            if row < safe_rows {
+                row += 1;
+            }
+            idx = unit_end_idx;
+            continue;
+        }
+
+        if unit_end_idx == idx + 1 {
+            let cluster = &para_body[start..unit_end];
+            if row == safe_rows && is_line_start_prohibited(cluster) {
+                if collect {
+                    stops.push(VerticalClusterStop {
+                        rel_byte: paragraph_u32(start),
+                        local_col: paragraph_u32(col),
+                        row: paragraph_u32(row),
+                    });
+                    placed.push(PlacedVerticalItem {
+                        local_col: paragraph_u32(col),
+                        row: paragraph_u32(row),
+                        rel_start_byte: paragraph_u32(start),
+                        rel_end_byte: paragraph_u32(unit_end),
+                    });
+                }
+                col += 1;
+                row = 0;
+            } else {
+                if row >= safe_rows {
+                    col += 1;
+                    row = 0;
+                }
+                if collect {
+                    stops.push(VerticalClusterStop {
+                        rel_byte: paragraph_u32(start),
+                        local_col: paragraph_u32(col),
+                        row: paragraph_u32(row),
+                    });
+                    placed.push(PlacedVerticalItem {
+                        local_col: paragraph_u32(col),
+                        row: paragraph_u32(row),
+                        rel_start_byte: paragraph_u32(start),
+                        rel_end_byte: paragraph_u32(unit_end),
+                    });
+                }
+                row += 1;
+            }
+            idx = unit_end_idx;
+            continue;
+        }
+
+        let word_len = unit_end_idx - idx;
+        if row > 0 && row + word_len > safe_rows && word_len <= safe_rows {
+            col += 1;
+            row = 0;
+        }
+        for cluster_idx in idx..unit_end_idx {
+            let cluster_start = boundaries[cluster_idx];
+            let cluster_end = boundaries[cluster_idx + 1];
+            if row >= safe_rows {
+                col += 1;
+                row = 0;
+            }
+            if collect {
+                stops.push(VerticalClusterStop {
+                    rel_byte: paragraph_u32(cluster_start),
+                    local_col: paragraph_u32(col),
+                    row: paragraph_u32(row),
+                });
+                placed.push(PlacedVerticalItem {
+                    local_col: paragraph_u32(col),
+                    row: paragraph_u32(row),
+                    rel_start_byte: paragraph_u32(cluster_start),
+                    rel_end_byte: paragraph_u32(cluster_end),
+                });
+            }
+            row += 1;
+        }
+        idx = unit_end_idx;
+    }
+
+    if collect {
+        stops.push(VerticalClusterStop {
+            rel_byte: paragraph_u32(para_body.len()),
+            local_col: paragraph_u32(col),
+            row: paragraph_u32(row.min(safe_rows)),
+        });
+    }
+    let visual_units = paragraph_u32(col + 1);
+    let unit_starts = if collect {
+        vertical_unit_starts(&placed, visual_units)
+    } else {
+        Vec::new()
+    };
+    ParagraphLayout {
+        visual_units,
+        data: ParagraphPlaced::Vertical {
+            placed,
+            unit_starts,
+            stops,
+        },
+    }
+}
+
+/// Lays out one paragraph body without incorporating its trailing line ending.
+pub fn place_vertical_paragraph(para_body: &str, rows_per_col: usize) -> ParagraphLayout {
+    layout_vertical_paragraph(para_body, rows_per_col, true)
+}
+
+/// Computes only the exact column count, without allocating placed items or cursor stops.
+pub fn measure_vertical_paragraph_units(para_body: &str, rows_per_col: usize) -> u32 {
+    layout_vertical_paragraph(para_body, rows_per_col, false).visual_units
+}
+
+fn layout_horizontal_paragraph<F>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    collect: bool,
+    mut measure_cluster: F,
+) -> ParagraphLayout
+where
+    F: FnMut(&str) -> f32,
+{
+    let safe_max_w = max_width.max(font_size_px.max(16.0));
+    let boundaries = grapheme_boundaries(para_body);
+    let cluster_count = boundaries.len().saturating_sub(1);
+    let mut placed = Vec::with_capacity(if collect { cluster_count } else { 0 });
+    let mut stops = Vec::with_capacity(if collect { cluster_count + 1 } else { 0 });
+    let mut word_widths = Vec::new();
+
+    let mut line = 0usize;
+    let mut x = 0.0f32;
+    let mut idx = 0usize;
+    while idx < cluster_count {
+        let unit_end_idx = next_word_unit_cluster_end(para_body, &boundaries, idx);
+        let start = boundaries[idx];
+        let unit_end = boundaries[unit_end_idx];
+
+        if matches!(&para_body[start..unit_end], "\n" | "\r\n" | "\r") {
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+            }
+            line += 1;
+            x = 0.0;
+            idx = unit_end_idx;
+            continue;
+        }
+
+        if is_breaking_space(para_body, start, unit_end) {
+            let cluster = &para_body[start..unit_end];
+            let width = measure_cluster(cluster).max(font_size_px * 0.28);
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+                placed.push(PlacedHorizontalItem {
+                    local_line: paragraph_u32(line),
+                    x,
+                    w: width,
+                    rel_start_byte: paragraph_u32(start),
+                    rel_end_byte: paragraph_u32(unit_end),
+                });
+            }
+            x += width;
+            idx = unit_end_idx;
+            continue;
+        }
+
+        if unit_end_idx == idx + 1 {
+            let cluster = &para_body[start..unit_end];
+            let width = measure_cluster(cluster).max(font_size_px * 0.25);
+            if x > 0.0 && x + width > safe_max_w && !is_line_start_prohibited(cluster) {
+                line += 1;
+                x = 0.0;
+            }
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+                placed.push(PlacedHorizontalItem {
+                    local_line: paragraph_u32(line),
+                    x,
+                    w: width,
+                    rel_start_byte: paragraph_u32(start),
+                    rel_end_byte: paragraph_u32(unit_end),
+                });
+            }
+            x += width;
+            idx = unit_end_idx;
+            continue;
+        }
+
+        word_widths.clear();
+        let mut word_width = 0.0f32;
+        for cluster_idx in idx..unit_end_idx {
+            let cluster_start = boundaries[cluster_idx];
+            let cluster_end = boundaries[cluster_idx + 1];
+            let width =
+                measure_cluster(&para_body[cluster_start..cluster_end]).max(font_size_px * 0.22);
+            word_widths.push(width);
+            word_width += width;
+        }
+        if x > 0.0 && x + word_width > safe_max_w && word_width <= safe_max_w {
+            line += 1;
+            x = 0.0;
+        }
+        for (offset, &width) in word_widths.iter().enumerate() {
+            let cluster_start = boundaries[idx + offset];
+            let cluster_end = boundaries[idx + offset + 1];
+            if x > 0.0 && x + width > safe_max_w {
+                line += 1;
+                x = 0.0;
+            }
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(cluster_start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+                placed.push(PlacedHorizontalItem {
+                    local_line: paragraph_u32(line),
+                    x,
+                    w: width,
+                    rel_start_byte: paragraph_u32(cluster_start),
+                    rel_end_byte: paragraph_u32(cluster_end),
+                });
+            }
+            x += width;
+        }
+        idx = unit_end_idx;
+    }
+
+    if collect {
+        stops.push(HorizontalClusterStop {
+            rel_byte: paragraph_u32(para_body.len()),
+            local_line: paragraph_u32(line),
+            x,
+        });
+    }
+    let visual_units = paragraph_u32(line + 1);
+    let unit_starts = if collect {
+        horizontal_unit_starts(&placed, visual_units)
+    } else {
+        Vec::new()
+    };
+    ParagraphLayout {
+        visual_units,
+        data: ParagraphPlaced::Horizontal {
+            placed,
+            unit_starts,
+            stops,
+        },
+    }
+}
+
+/// Lays out one paragraph body without incorporating its trailing line ending.
+pub fn place_horizontal_paragraph<F: FnMut(&str) -> f32>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+) -> ParagraphLayout {
+    layout_horizontal_paragraph(para_body, max_width, font_size_px, true, measure_cluster)
+}
+
+/// Computes only the exact line count, without allocating placed items or cursor stops.
+pub fn measure_horizontal_paragraph_units<F: FnMut(&str) -> f32>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+) -> u32 {
+    layout_horizontal_paragraph(para_body, max_width, font_size_px, false, measure_cluster)
+        .visual_units
+}
+
 fn valid_cursor_stops(content: &str) -> Vec<usize> {
     grapheme_boundaries(content)
 }

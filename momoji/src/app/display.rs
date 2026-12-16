@@ -3,7 +3,7 @@ use crate::display::{DisplayBackend, Waveform};
 use crate::render::plan_dirty_rects;
 use crate::ui::{
     render_overlay_menu, render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
-    render_writer_screen, WriterRenderModel,
+    render_writer_screen_cached, WriterRenderModel,
 };
 use std::time::Duration;
 
@@ -19,7 +19,6 @@ impl WriterApp {
         self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
 
         let ime_state = self.ime.render_state();
-        let snap = self.doc_buffer.build_display_snapshot(&ime_state);
         let metrics = self.doc_buffer.text_metrics();
         let notice_str = self
             .status_notice
@@ -28,12 +27,16 @@ impl WriterApp {
             .or(self.save_error_notice.as_deref());
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
 
+        let (selection_start, selection_end) = self
+            .doc_buffer
+            .selection_range()
+            .map_or((None, None), |(start, end)| (Some(start), Some(end)));
         let model = WriterRenderModel {
-            content: &snap.display_text,
-            cursor_byte: snap.display_cursor_byte,
-            clause_spans: &snap.clause_spans,
-            selection_start_byte: snap.selection_start_byte,
-            selection_end_byte: snap.selection_end_byte,
+            content: self.doc_buffer.text(),
+            cursor_byte: self.doc_buffer.cursor(),
+            clause_spans: &[],
+            selection_start_byte: selection_start,
+            selection_end_byte: selection_end,
             file_name: &self.current_draft_id,
             doc_dirty: self.doc_dirty,
             committed_char_count: metrics.visible_grapheme_count,
@@ -53,7 +56,7 @@ impl WriterApp {
             selected_candidate_index: ime_state.selected_candidate_index,
         };
 
-        self.last_candidate_bar = render_writer_screen(
+        self.last_candidate_bar = render_writer_screen_cached(
             &mut self.logical_canvas,
             &mut self.fonts,
             &mut self.viewport,
@@ -62,6 +65,10 @@ impl WriterApp {
             self.config.font_size_px as f32,
             self.config.font_weight,
             &model,
+            &self.doc_buffer,
+            &ime_state,
+            self.phantom_gap.as_ref(),
+            &mut self.layout_cache,
         );
 
         if self.menu_open {

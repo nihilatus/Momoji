@@ -1,6 +1,8 @@
 use super::{FlushOptions, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
 use crate::bluetooth::BtEvent;
 use crate::ui::MenuTab;
+use crate::writer::compute_page_numbers;
+use std::time::Duration;
 
 impl WriterApp {
     pub fn tick_timers(&mut self) -> RefreshMode {
@@ -30,6 +32,39 @@ impl WriterApp {
             if now >= retry_at {
                 self.display_retry_at = None;
                 refresh = refresh.merge(self.pending_retry_mode);
+            }
+        }
+
+        // Refine estimated paragraph units in small idle batches. Intermediate
+        // batches never repaint; only the final converged page-number change
+        // requests one non-flashing GC16 update.
+        if self.layout_cache.has_unmeasured() && self.phantom_deadline.is_none() {
+            let old_pages = compute_page_numbers(
+                self.viewport.last_displayed_start_unit,
+                self.viewport.last_units_per_page,
+                self.viewport.last_total_units,
+            );
+            self.layout_cache.refine_batch(
+                self.doc_buffer.text(),
+                &mut self.fonts,
+                256,
+                Duration::from_millis(3),
+            );
+            if !self.layout_cache.has_unmeasured() {
+                self.viewport
+                    .refresh_after_layout_refinement(&self.layout_cache);
+                let new_pages = compute_page_numbers(
+                    self.viewport.last_displayed_start_unit,
+                    self.viewport.last_units_per_page,
+                    self.viewport.last_total_units,
+                );
+                if new_pages != old_pages
+                    && !self.menu_open
+                    && !self.has_active_pairing_prompt()
+                    && !self.has_pending_recovery()
+                {
+                    refresh = refresh.merge(RefreshMode::QualityGc16);
+                }
             }
         }
 
@@ -105,5 +140,37 @@ impl WriterApp {
             }
         }
         refresh
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::{stop_test_app, test_app};
+    use crate::display::EinkDisplay;
+
+    #[test]
+    fn intermediate_layout_refinement_never_requests_a_repaint() {
+        let (mut app, root) = test_app("layout_refinement_refresh_gate");
+        let text = (0..520)
+            .map(|idx| format!("{idx}:あいうえお\n"))
+            .collect::<String>();
+        app.doc_buffer.set_text(text, None, true);
+        let display = EinkDisplay::open().unwrap();
+        app.render_and_flush(&display, RefreshMode::ForceFull);
+        assert!(app.layout_cache.has_unmeasured());
+
+        let first = app.tick_timers();
+        assert_eq!(first, RefreshMode::None);
+        assert!(app.layout_cache.has_unmeasured());
+        while app.layout_cache.has_unmeasured() {
+            let mode = app.tick_timers();
+            if app.layout_cache.has_unmeasured() {
+                assert_eq!(mode, RefreshMode::None);
+            } else {
+                assert!(matches!(mode, RefreshMode::None | RefreshMode::QualityGc16));
+            }
+        }
+        stop_test_app(app, root);
     }
 }
