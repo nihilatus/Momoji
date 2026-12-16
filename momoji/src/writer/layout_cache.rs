@@ -1003,7 +1003,7 @@ impl PaneLayoutCache {
             .paragraph_info(para_idx)
             .expect("visible paragraph index must exist");
         let body = &full_text[info.para_start_byte..info.para_body_end_byte];
-        self.ensure_from_body(body, para_idx, fonts)
+        self.ensure_from_body(body, para_idx, Some(fonts))
     }
 
     pub fn ensure_paragraph_layout_buf(
@@ -1016,14 +1016,29 @@ impl PaneLayoutCache {
             .paragraph_info(para_idx)
             .expect("visible paragraph index must exist");
         let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
-        self.ensure_from_body(&body, para_idx, fonts)
+        self.ensure_from_body(&body, para_idx, Some(fonts))
+    }
+
+    /// Vertical-only variant that never touches a font engine: vertical
+    /// placement measures no glyphs, so callers (cursor movement) pass
+    /// `None` instead of constructing a throwaway `SwashFontEngine`.
+    fn ensure_vertical_paragraph_layout_buf(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        para_idx: usize,
+    ) -> &ParagraphLayout {
+        let info = self
+            .paragraph_info(para_idx)
+            .expect("visible paragraph index must exist");
+        let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
+        self.ensure_from_body(&body, para_idx, None)
     }
 
     fn ensure_from_body(
         &mut self,
         body: &str,
         para_idx: usize,
-        fonts: &mut SwashFontEngine,
+        fonts: Option<&mut SwashFontEngine>,
     ) -> &ParagraphLayout {
         let info = self
             .paragraph_info(para_idx)
@@ -1042,6 +1057,7 @@ impl PaneLayoutCache {
         let layout = match key.direction {
             WritingDirection::VerticalRl => place_vertical_paragraph(body, key.rows_per_col()),
             WritingDirection::Horizontal => {
+                let fonts = fonts.expect("horizontal layout requires a font engine");
                 place_horizontal_paragraph(body, key.max_width(), key.font_size(), |cluster| {
                     fonts.measure_text(cluster, key.font_family, key.font_size(), key.font_weight)
                 })
@@ -1278,8 +1294,7 @@ impl PaneLayoutCache {
                 let (para_idx, para_start) = self.byte_to_para(cursor);
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
-                    let mut unused_fonts = SwashFontEngine::empty();
-                    let layout = self.ensure_paragraph_layout_buf(buf, para_idx, &mut unused_fonts);
+                    let layout = self.ensure_vertical_paragraph_layout_buf(buf, para_idx);
                     let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                         unreachable!("vertical key produces vertical layout")
                     };
@@ -1297,8 +1312,7 @@ impl PaneLayoutCache {
                     return cursor;
                 };
                 let target_start = self.paragraph_info(target_para).unwrap().para_start_byte;
-                let mut unused_fonts = SwashFontEngine::empty();
-                let layout = self.ensure_paragraph_layout_buf(buf, target_para, &mut unused_fonts);
+                let layout = self.ensure_vertical_paragraph_layout_buf(buf, target_para);
                 let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                     unreachable!("vertical key produces vertical layout")
                 };
@@ -1922,6 +1936,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn vertical_left_right_crosses_columns_and_paragraphs_without_fonts() {
+        // Fresh caches (no font engine ever supplied) must resolve both
+        // the within-paragraph column moves and the cross-paragraph moves
+        // exactly like the full-text reference.
+        let text = "abcdef\nxy\nz";
+        for cursor in grapheme_boundaries(text) {
+            for key in [KeyCode::Left, KeyCode::Right] {
+                let buf = {
+                    let mut buf = WriterDocumentBuffer::new(text);
+                    buf.move_cursor(cursor, false);
+                    buf
+                };
+                let mut cache = PaneLayoutCache::new();
+                let actual = cache.move_cursor_vertical_rl(&buf, 2, key);
+                let expected = reference_move_vertical(text, cursor, 2, key);
+                assert_eq!(actual, expected, "cursor={cursor} key={key:?}");
+            }
+        }
+        // Explicit cross-paragraph spot check: in vertical RL, Right from
+        // the first column of paragraph 2 moves backward to the last
+        // column of paragraph 1.
+        let mut buf = WriterDocumentBuffer::new(text);
+        buf.move_cursor("abcdef\n".len(), false);
+        let mut cache = PaneLayoutCache::new();
+        let crossed_back = cache.move_cursor_vertical_rl(&buf, 3, KeyCode::Right);
+        assert_eq!(
+            crossed_back,
+            reference_move_vertical(text, buf.cursor(), 3, KeyCode::Right)
+        );
+        assert_ne!(crossed_back, 0, "the final column must not be skipped");
     }
 
     #[test]

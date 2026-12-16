@@ -233,7 +233,7 @@ fn make_meta(raw_para: &str, nl_len: u8) -> ParaMeta {
 /// Splits `text` at `\n` boundaries only. When `document_end` is true a
 /// trailing empty final paragraph is synthesized if the text ends with `\n`
 /// (or the span is empty), mirroring whole-document paragraph counting.
-fn split_span(text: &str, document_end: bool) -> Vec<(String, ParaMeta)> {
+fn split_span(text: &str, document_end: bool) -> Vec<(&str, ParaMeta)> {
     let bytes = text.as_bytes();
     let mut paras = Vec::new();
     let mut start = 0usize;
@@ -247,7 +247,7 @@ fn split_span(text: &str, document_end: bool) -> Vec<(String, ParaMeta)> {
             };
             let end = idx + 1;
             let raw = &text[start..end];
-            paras.push((raw.to_string(), make_meta(raw, nl_len)));
+            paras.push((raw, make_meta(raw, nl_len)));
             idx = end;
             start = end;
         } else {
@@ -259,7 +259,7 @@ fn split_span(text: &str, document_end: bool) -> Vec<(String, ParaMeta)> {
         || (document_end && matches!(bytes.last(), Some(b'\n')))
     {
         let raw = &text[start..];
-        paras.push((raw.to_string(), make_meta(raw, 0)));
+        paras.push((raw, make_meta(raw, 0)));
     }
     paras
 }
@@ -272,11 +272,12 @@ struct LeafNode {
 }
 
 impl LeafNode {
-    fn from_paras(paras: Vec<(String, ParaMeta)>) -> Self {
-        let mut text = String::new();
+    fn from_paras(paras: &[(&str, ParaMeta)]) -> Self {
+        let total_bytes: usize = paras.iter().map(|(raw, _)| raw.len()).sum();
+        let mut text = String::with_capacity(total_bytes);
         let mut metas = Vec::with_capacity(paras.len());
-        for (raw, meta) in paras {
-            text.push_str(&raw);
+        for &(raw, meta) in paras {
+            text.push_str(raw);
             metas.push(meta);
         }
         let summary = TreeSummary::from_metas(&metas);
@@ -315,7 +316,7 @@ impl TreeNode {
         }
     }
 
-    fn leaf(text_paras: Vec<(String, ParaMeta)>) -> Arc<TreeNode> {
+    fn leaf(text_paras: &[(&str, ParaMeta)]) -> Arc<TreeNode> {
         Arc::new(TreeNode::Leaf(LeafNode::from_paras(text_paras)))
     }
 
@@ -325,23 +326,23 @@ impl TreeNode {
     }
 }
 
-fn pack_paras(paras: Vec<(String, ParaMeta)>) -> Vec<Arc<TreeNode>> {
+fn pack_paras(paras: &[(&str, ParaMeta)]) -> Vec<Arc<TreeNode>> {
     let mut leaves: Vec<Arc<TreeNode>> = Vec::new();
-    let mut cur: Vec<(String, ParaMeta)> = Vec::new();
+    let mut cur_start = 0usize;
     let mut cur_bytes = 0usize;
-    for para in paras {
-        let para_bytes = para.0.len();
-        if !cur.is_empty()
-            && (cur.len() >= LEAF_MAX_PARAS || cur_bytes + para_bytes > LEAF_MAX_BYTES)
+    for (idx, (raw, _)) in paras.iter().enumerate() {
+        let para_bytes = raw.len();
+        if idx > cur_start
+            && (idx - cur_start >= LEAF_MAX_PARAS || cur_bytes + para_bytes > LEAF_MAX_BYTES)
         {
-            leaves.push(TreeNode::leaf(std::mem::take(&mut cur)));
+            leaves.push(TreeNode::leaf(&paras[cur_start..idx]));
+            cur_start = idx;
             cur_bytes = 0;
         }
         cur_bytes += para_bytes;
-        cur.push(para);
     }
-    if !cur.is_empty() {
-        leaves.push(TreeNode::leaf(cur));
+    if cur_start < paras.len() {
+        leaves.push(TreeNode::leaf(&paras[cur_start..]));
     }
     leaves
 }
@@ -367,7 +368,7 @@ fn wrap_children(nodes: Vec<Arc<TreeNode>>) -> Vec<Arc<TreeNode>> {
 
 fn build_root(mut nodes: Vec<Arc<TreeNode>>) -> Arc<TreeNode> {
     if nodes.is_empty() {
-        return TreeNode::leaf(vec![(String::new(), make_meta("", 0))]);
+        return TreeNode::leaf(&[("", make_meta("", 0))]);
     }
     while nodes.len() > 1 {
         nodes = wrap_children(nodes);
@@ -391,32 +392,37 @@ fn replace_in_node(
     base: usize,
     first: usize,
     last: usize,
-    new_paras: Vec<(String, ParaMeta)>,
+    new_paras: &[(&str, ParaMeta)],
 ) -> Vec<Arc<TreeNode>> {
     match &**node {
         TreeNode::Leaf(leaf) => {
             let local_first = first - base;
             let local_last = last - base;
-            let mut seq: Vec<(String, ParaMeta)> = Vec::new();
+            // Collect borrowed slices (kept leaf paragraphs + the new
+            // paragraphs) with an accumulating offset rather than copying
+            // every untouched paragraph into its own `String` first;
+            // `pack_paras` then copies each slice exactly once.
+            let removed = local_last.saturating_sub(local_first) + 1;
+            let mut seq: Vec<(&str, ParaMeta)> =
+                Vec::with_capacity(leaf.metas.len().saturating_sub(removed) + new_paras.len());
+            if local_first == 0 {
+                seq.extend_from_slice(new_paras);
+            }
+            let mut offset = 0usize;
             for (i, meta) in leaf.metas.iter().enumerate() {
-                let start = leaf.para_start(i);
-                let raw = &leaf.text[start..start + meta.byte_len as usize];
+                let start = offset;
+                offset += meta.byte_len as usize;
                 if i < local_first || i > local_last {
-                    seq.push((raw.to_string(), *meta));
+                    seq.push((&leaf.text[start..offset], *meta));
                 }
                 if i + 1 == local_first {
-                    seq.extend(new_paras.iter().cloned());
+                    seq.extend_from_slice(new_paras);
                 }
-            }
-            if local_first == 0 {
-                let mut with_new: Vec<(String, ParaMeta)> = new_paras.clone();
-                with_new.extend(seq);
-                seq = with_new;
             }
             if seq.is_empty() {
                 return Vec::new();
             }
-            pack_paras(seq)
+            pack_paras(&seq)
         }
         TreeNode::Internal(internal) => {
             // Child paragraph bases.
@@ -450,13 +456,14 @@ fn replace_in_node(
                     continue;
                 }
                 let child_last_para = cbase + child.summary().para_count - 1;
-                let (cfirst, clast, cnew) = if i == first_child && i == last_child {
-                    (first, last, new_paras.clone())
-                } else if i == first_child {
-                    (first, child_last_para, new_paras.clone())
-                } else {
-                    (cbase, last, Vec::new())
-                };
+                let (cfirst, clast, cnew): (usize, usize, &[(&str, ParaMeta)]) =
+                    if i == first_child && i == last_child {
+                        (first, last, new_paras)
+                    } else if i == first_child {
+                        (first, child_last_para, new_paras)
+                    } else {
+                        (cbase, last, &[])
+                    };
                 assembled.extend(replace_in_node(child, cbase, cfirst, clast, cnew));
             }
             if assembled.is_empty() {
@@ -487,7 +494,10 @@ fn normalize_children(children: Vec<Arc<TreeNode>>) -> Vec<Arc<TreeNode>> {
     }
     let mut out: Vec<Arc<TreeNode>> = Vec::with_capacity(flat.len());
     for node in flat {
-        let merged_paras = match (out.last(), &*node) {
+        // Merge by concatenating the two packed leaf strings directly
+        // (single `with_capacity` allocation) instead of splitting both
+        // leaves back into per-paragraph `String`s first.
+        let merged_leaf = match (out.last(), &*node) {
             (Some(prev_arc), TreeNode::Leaf(next)) => match &**prev_arc {
                 TreeNode::Leaf(prev) => {
                     let prev_count = prev.metas.len();
@@ -497,22 +507,19 @@ fn normalize_children(children: Vec<Arc<TreeNode>>) -> Vec<Arc<TreeNode>> {
                         && combined_paras <= LEAF_MAX_PARAS
                         && combined_bytes <= LEAF_MAX_BYTES
                     {
-                        let mut paras: Vec<(String, ParaMeta)> = Vec::with_capacity(combined_paras);
-                        for (i, meta) in prev.metas.iter().enumerate() {
-                            let s = prev.para_start(i);
-                            paras.push((
-                                prev.text[s..s + meta.byte_len as usize].to_string(),
-                                *meta,
-                            ));
-                        }
-                        for (i, meta) in next.metas.iter().enumerate() {
-                            let s = next.para_start(i);
-                            paras.push((
-                                next.text[s..s + meta.byte_len as usize].to_string(),
-                                *meta,
-                            ));
-                        }
-                        Some(paras)
+                        let mut text = String::with_capacity(prev.text.len() + next.text.len());
+                        text.push_str(&prev.text);
+                        text.push_str(&next.text);
+                        let mut metas = Vec::with_capacity(combined_paras);
+                        metas.extend_from_slice(&prev.metas);
+                        metas.extend_from_slice(&next.metas);
+                        let mut summary = prev.summary;
+                        summary.add_summary(&next.summary);
+                        Some(LeafNode {
+                            text,
+                            metas,
+                            summary,
+                        })
                     } else {
                         None
                     }
@@ -521,9 +528,9 @@ fn normalize_children(children: Vec<Arc<TreeNode>>) -> Vec<Arc<TreeNode>> {
             },
             _ => None,
         };
-        if let Some(paras) = merged_paras {
+        if let Some(leaf) = merged_leaf {
             if let Some(last) = out.last_mut() {
-                *last = TreeNode::leaf(paras);
+                *last = Arc::new(TreeNode::Leaf(leaf));
             }
             continue;
         }
@@ -637,7 +644,7 @@ impl ParagraphTree {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         let paras = split_span(s, true);
-        let leaves = pack_paras(paras);
+        let leaves = pack_paras(&paras);
         Self {
             root: build_root(leaves),
         }
@@ -907,7 +914,7 @@ impl ParagraphTree {
         new_span.push_str(&self.slice_cow(end..old_span_end));
 
         let new_paras = split_span(&new_span, document_end);
-        let nodes = replace_in_node(&self.root, 0, first_para, last_para, new_paras);
+        let nodes = replace_in_node(&self.root, 0, first_para, last_para, &new_paras);
         self.root = build_root(nodes);
     }
 
@@ -1201,6 +1208,67 @@ mod tests {
             tree.replace_byte_range(start, end, replacement);
             assert_tree_matches(&tree, &reference);
         }
+    }
+
+    #[test]
+    fn leaf_start_middle_end_and_cross_leaf_edits_match_reference() {
+        fn apply(
+            tree: &mut ParagraphTree,
+            reference: &mut String,
+            first_para: usize,
+            last_para: usize,
+            replacement: &str,
+        ) {
+            let (start, _) = tree.paragraph_meta(first_para);
+            let (last_start, last_meta) = tree.paragraph_meta(last_para);
+            let end = last_start + last_meta.byte_len as usize;
+            reference.replace_range(start..end, replacement);
+            tree.replace_byte_range(start, end, replacement);
+            assert_tree_matches(tree, reference);
+        }
+
+        // 200 lines + the terminal empty paragraph: spans multiple leaves
+        // (64 paras/leaf) and multiple internal nodes.
+        let mut reference: String = (0..200).map(|i| format!("行{i}\n")).collect();
+        let mut tree = ParagraphTree::from_str(&reference);
+        assert_tree_matches(&tree, &reference);
+        assert!(tree.as_contiguous_str().is_none());
+
+        // Leaf-start replacement (first paragraph, grows by one paragraph).
+        apply(&mut tree, &mut reference, 0, 0, "先頭置換\n追加行\n");
+        // Middle replacement inside a later leaf.
+        apply(&mut tree, &mut reference, 100, 100, "中央置換\n");
+        // Last content paragraph replacement (drops its trailing newline).
+        let last_content = tree.para_count() - 2;
+        apply(
+            &mut tree,
+            &mut reference,
+            last_content,
+            last_content,
+            "末尾置換",
+        );
+        // Cross-leaf deletion spanning several leaves.
+        apply(&mut tree, &mut reference, 60, 130, "");
+        // Delete almost everything: the surviving head/tail fragments sit
+        // in formerly separate leaves and must coalesce correctly.
+        let total = tree.para_count();
+        apply(&mut tree, &mut reference, 5, total - 6, "");
+        assert_eq!(tree.para_count(), 10);
+        // Leaf-end append after the merge.
+        let last = tree.para_count() - 1;
+        apply(&mut tree, &mut reference, last, last, "終");
+    }
+
+    #[test]
+    fn long_document_from_str_roundtrip_ten_thousand_paragraphs() {
+        let mut text = String::new();
+        for i in 0..10_000 {
+            text.push_str(&format!("段落{i} 本文です\n"));
+        }
+        let tree = ParagraphTree::from_str(&text);
+        assert_eq!(tree.para_count(), 10_001);
+        assert!(tree.as_contiguous_str().is_none());
+        assert_tree_matches(&tree, &text);
     }
 
     #[test]

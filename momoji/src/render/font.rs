@@ -507,11 +507,14 @@ impl SwashFontEngine {
     }
 
     pub fn empty() -> Self {
+        // Zero-capacity caches: an empty engine must not preallocate the
+        // 16k/4k-slot LRU tables that `load_from_dir` reserves. The caches
+        // still grow on demand and evict at the same `MAX_*` limits.
         Self {
             font_data: HashMap::new(),
             scale_ctx: ScaleContext::new(),
-            advance_cache: LruCache::with_capacity(MAX_ADVANCE_CACHE_ENTRIES),
-            glyph_cache: LruCache::with_capacity(MAX_BITMAP_CACHE_ENTRIES),
+            advance_cache: LruCache::with_capacity(0),
+            glyph_cache: LruCache::with_capacity(0),
             glyph_cache_bitmap_bytes: 0,
         }
     }
@@ -1237,6 +1240,17 @@ mod tests {
         assert!(fonts.glyph_cache.contains_key(&test_glyph_key(
             char::from_u32(MAX_BITMAP_CACHE_ENTRIES as u32).unwrap()
         )));
+    }
+
+    #[test]
+    fn empty_engine_does_not_preallocate_lru_caches() {
+        let fonts = SwashFontEngine::empty();
+        assert_eq!(fonts.advance_cache.entries.capacity(), 0);
+        assert_eq!(fonts.advance_cache.indices.capacity(), 0);
+        assert_eq!(fonts.glyph_cache.entries.capacity(), 0);
+        assert_eq!(fonts.glyph_cache.indices.capacity(), 0);
+        assert!(fonts.advance_cache.is_empty());
+        assert!(fonts.glyph_cache.is_empty());
     }
 
     #[test]

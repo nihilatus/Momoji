@@ -1,4 +1,5 @@
 use crate::ime::mozc_dict::{DictToken, PosRole};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -30,30 +31,52 @@ pub struct UserWordEntry {
     pub comment: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LearnedStat {
+#[derive(Debug, Clone)]
+struct LearnedEntry {
+    surface: String,
     count: i32,
     last_seq: u64,
 }
 
-pub fn normalize_reading_to_hiragana(raw: &str) -> String {
-    raw.trim()
+/// Zero-allocation normalization for the hot lookup paths: trims `raw` and
+/// only allocates when it actually contains Katakana needing conversion.
+/// Readings that are already Hiragana (the common case) borrow untouched.
+fn normalize_reading_cow(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    if !trimmed
         .chars()
-        .map(|ch| {
-            if ('\u{30A1}'..='\u{30F6}').contains(&ch) {
-                char::from_u32(ch as u32 - 0x60).unwrap_or(ch)
-            } else {
-                ch
-            }
-        })
-        .collect()
+        .any(|ch| ('\u{30A1}'..='\u{30F6}').contains(&ch))
+    {
+        return Cow::Borrowed(trimmed);
+    }
+    Cow::Owned(
+        trimmed
+            .chars()
+            .map(|ch| {
+                if ('\u{30A1}'..='\u{30F6}').contains(&ch) {
+                    char::from_u32(ch as u32 - 0x60).unwrap_or(ch)
+                } else {
+                    ch
+                }
+            })
+            .collect(),
+    )
+}
+
+pub fn normalize_reading_to_hiragana(raw: &str) -> String {
+    normalize_reading_cow(raw).into_owned()
 }
 
 pub struct UserDictionaryStore {
     learning_file: Option<PathBuf>,
     user_dict_file: Option<PathBuf>,
     sequence_counter: u64,
-    learned: HashMap<String, LearnedStat>,
+    /// Learned frequencies keyed by normalized reading (`yomi`); each
+    /// bucket holds one entry per distinct surface. `learned_count`
+    /// tracks the total entry count across buckets (the capacity limit
+    /// applies to entries, not buckets).
+    learned: HashMap<String, Vec<LearnedEntry>>,
+    learned_count: usize,
     user_words_by_yomi: HashMap<String, Vec<UserWordEntry>>,
     total_user_words: usize,
     learning_dirty: bool,
@@ -68,6 +91,7 @@ impl UserDictionaryStore {
             user_dict_file: None,
             sequence_counter: 0,
             learned: HashMap::with_capacity(256),
+            learned_count: 0,
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
             learning_dirty: false,
@@ -89,6 +113,7 @@ impl UserDictionaryStore {
             user_dict_file: Some(user_dict_file),
             sequence_counter: 0,
             learned: HashMap::with_capacity(256),
+            learned_count: 0,
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
             learning_dirty: false,
@@ -129,6 +154,7 @@ impl UserDictionaryStore {
         if let Some(ref path) = self.learning_file.clone() {
             if let Ok(content) = fs::read_to_string(path) {
                 self.learned.clear();
+                self.learned_count = 0;
                 self.sequence_counter = 0;
                 for line in content.lines() {
                     let mut parts = line.split('\t');
@@ -148,13 +174,24 @@ impl UserDictionaryStore {
                     if last_seq > self.sequence_counter {
                         self.sequence_counter = last_seq;
                     }
-                    self.learned.insert(
-                        format!("{}\t{}", yomi, surface),
-                        LearnedStat {
-                            count: count.clamp(1, 9999),
+                    // `yomi` is stored verbatim (the file is written from
+                    // already-normalized readings), exactly like the
+                    // previous flat `yomi\tsurface` key format. A repeated
+                    // `(yomi, surface)` line overwrites the earlier stat,
+                    // matching the old `HashMap::insert` semantics.
+                    let count = count.clamp(1, 9999);
+                    let entries = self.learned.entry(yomi.to_string()).or_default();
+                    if let Some(existing) = entries.iter_mut().find(|e| e.surface == surface) {
+                        existing.count = count;
+                        existing.last_seq = last_seq;
+                    } else {
+                        entries.push(LearnedEntry {
+                            surface: surface.to_string(),
+                            count,
                             last_seq,
-                        },
-                    );
+                        });
+                        self.learned_count += 1;
+                    }
                 }
                 self.clear_learning_dirty();
             }
@@ -162,26 +199,31 @@ impl UserDictionaryStore {
     }
 
     pub fn record_selection(&mut self, yomi: &str, surface: &str) {
-        let norm_yomi = normalize_reading_to_hiragana(yomi);
+        let norm_yomi = normalize_reading_cow(yomi);
         if norm_yomi.is_empty() || surface.is_empty() {
             return;
         }
         self.sequence_counter += 1;
-        let key = format!("{}\t{}", norm_yomi, surface);
-        if let Some(existing) = self.learned.get_mut(&key) {
-            existing.count = (existing.count + 1).min(9999);
-            existing.last_seq = self.sequence_counter;
-        } else {
-            if self.learned.len() >= MAX_LEARNING_ENTRIES {
+        let seq = self.sequence_counter;
+        let mut updated = false;
+        if let Some(entries) = self.learned.get_mut(norm_yomi.as_ref()) {
+            if let Some(existing) = entries.iter_mut().find(|e| e.surface == surface) {
+                existing.count = (existing.count + 1).min(9999);
+                existing.last_seq = seq;
+                updated = true;
+            }
+        }
+        if !updated {
+            if self.learned_count >= MAX_LEARNING_ENTRIES {
                 self.evict_oldest_learned();
             }
-            self.learned.insert(
-                key,
-                LearnedStat {
-                    count: 1,
-                    last_seq: self.sequence_counter,
-                },
-            );
+            let entries = self.learned.entry(norm_yomi.into_owned()).or_default();
+            entries.push(LearnedEntry {
+                surface: surface.to_string(),
+                count: 1,
+                last_seq: seq,
+            });
+            self.learned_count += 1;
         }
 
         self.learning_dirty = true;
@@ -203,8 +245,14 @@ impl UserDictionaryStore {
         let learned = &self.learned;
         crate::sys_util::write_atomic_with(&path, |file| {
             let mut writer = BufWriter::new(file);
-            for (k, stat) in learned {
-                writeln!(writer, "{}\t{}\t{}", k, stat.count, stat.last_seq)?;
+            for (yomi, entries) in learned {
+                for entry in entries {
+                    writeln!(
+                        writer,
+                        "{}\t{}\t{}\t{}",
+                        yomi, entry.surface, entry.count, entry.last_seq
+                    )?;
+                }
             }
             writer.flush()
         })?;
@@ -214,9 +262,15 @@ impl UserDictionaryStore {
     }
 
     pub fn learning_cost_delta(&self, yomi: &str, surface: &str) -> i32 {
-        let norm_yomi = normalize_reading_to_hiragana(yomi);
-        let key = format!("{}\t{}", norm_yomi, surface);
-        let Some(stat) = self.learned.get(&key) else {
+        if self.learned.is_empty() {
+            return 0;
+        }
+        let norm_yomi = normalize_reading_cow(yomi);
+        let Some(stat) = self
+            .learned
+            .get(norm_yomi.as_ref())
+            .and_then(|entries| entries.iter().find(|e| e.surface == surface))
+        else {
             return 0;
         };
         let bonus_steps = stat.count.min(MAX_HIT_BONUS_STEPS);
@@ -229,9 +283,13 @@ impl UserDictionaryStore {
     }
 
     pub fn is_learned(&self, yomi: &str, surface: &str) -> bool {
-        let norm_yomi = normalize_reading_to_hiragana(yomi);
+        if self.learned.is_empty() {
+            return false;
+        }
+        let norm_yomi = normalize_reading_cow(yomi);
         self.learned
-            .contains_key(&format!("{}\t{}", norm_yomi, surface))
+            .get(norm_yomi.as_ref())
+            .is_some_and(|entries| entries.iter().any(|e| e.surface == surface))
     }
 
     pub fn lookup_user_exact(&self, yomi: &str) -> Vec<DictToken> {
@@ -336,14 +394,37 @@ impl UserDictionaryStore {
     }
 
     fn evict_oldest_learned(&mut self) {
-        if let Some(oldest_key) = self
+        let oldest = self
             .learned
             .iter()
-            .min_by_key(|(_, stat)| stat.last_seq)
-            .map(|(k, _)| k.clone())
-        {
-            self.learned.remove(&oldest_key);
+            .flat_map(|(yomi, entries)| {
+                entries
+                    .iter()
+                    .map(move |entry| (entry.last_seq, yomi.as_str(), entry.surface.as_str()))
+            })
+            .min_by_key(|(last_seq, _, _)| *last_seq);
+        if let Some((_, yomi, surface)) = oldest {
+            let (yomi, surface) = (yomi.to_string(), surface.to_string());
+            self.remove_learned_entry(&yomi, &surface);
         }
+    }
+
+    fn remove_learned_entry(&mut self, yomi: &str, surface: &str) -> bool {
+        let bucket_now_empty = match self.learned.get_mut(yomi) {
+            Some(entries) => {
+                let Some(pos) = entries.iter().position(|e| e.surface == surface) else {
+                    return false;
+                };
+                entries.remove(pos);
+                self.learned_count = self.learned_count.saturating_sub(1);
+                entries.is_empty()
+            }
+            None => return false,
+        };
+        if bucket_now_empty {
+            self.learned.remove(yomi);
+        }
+        true
     }
 
     fn clear_learning_dirty(&mut self) {
@@ -392,6 +473,104 @@ mod tests {
 
         assert!(store.is_learned(" かたかな ", "語"));
         assert!(store.learning_cost_delta("カタカナ", "語") < 0);
+    }
+
+    #[test]
+    fn empty_learned_store_lookups_return_no_match() {
+        let store = UserDictionaryStore::in_memory();
+        assert!(!store.is_learned("かたかな", "語"));
+        assert!(!store.is_learned("カタカナ", "語"));
+        assert_eq!(store.learning_cost_delta("かたかな", "語"), 0);
+        assert_eq!(store.learning_cost_delta("カタカナ", "語"), 0);
+    }
+
+    #[test]
+    fn learning_evicts_oldest_last_seq_at_capacity() {
+        let mut store = UserDictionaryStore::in_memory();
+        for i in 0..super::MAX_LEARNING_ENTRIES + 1 {
+            store.record_selection(&format!("よみ{i}"), &format!("語{i}"));
+        }
+        assert_eq!(store.learned_count, super::MAX_LEARNING_ENTRIES);
+        // Distinct readings: the evicted oldest bucket is gone entirely.
+        assert_eq!(store.learned.len(), super::MAX_LEARNING_ENTRIES);
+        assert!(
+            !store.is_learned("よみ0", "語0"),
+            "oldest entry must be evicted"
+        );
+        assert!(store.is_learned("よみ1", "語1"));
+        assert!(store.is_learned(
+            &format!("よみ{}", super::MAX_LEARNING_ENTRIES),
+            &format!("語{}", super::MAX_LEARNING_ENTRIES)
+        ));
+    }
+
+    #[test]
+    fn learned_duplicate_surface_overwrites_count_without_growing_store() {
+        let mut store = UserDictionaryStore::in_memory();
+        store.record_selection("カタカナ", "語");
+        let first_delta = store.learning_cost_delta("かたかな", "語");
+        store.record_selection("かたかな", "語");
+        assert_eq!(store.learned_count, 1);
+        // Second hit: one more bonus step (350) at the same recency.
+        assert_eq!(
+            store.learning_cost_delta("カタカナ", "語"),
+            first_delta - super::PER_HIT_BOOST
+        );
+        // A different surface under the same reading shares the bucket.
+        store.record_selection("かたかな", "言葉");
+        assert_eq!(store.learned_count, 2);
+        assert_eq!(store.learned.len(), 1);
+        assert!(store.is_learned("カタカナ", "語"));
+        assert!(store.is_learned("かたかな", "言葉"));
+    }
+
+    #[test]
+    fn learned_flush_reload_roundtrip_and_duplicate_disk_keys_last_wins() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "momoji_user_dict_roundtrip_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+
+        let mut store = UserDictionaryStore::open(&root);
+        store.record_selection("カタカナ", "片仮名");
+        store.record_selection("かたかな", "片仮名");
+        store.record_selection("かたかな", "言葉");
+        store.flush_learning_now().unwrap();
+
+        // On-disk format is unchanged: `yomi\tsurface\tcount\tlast_seq`.
+        let on_disk = std::fs::read_to_string(root.join("learned_freq.tsv")).unwrap();
+        assert!(
+            on_disk.contains("かたかな\t片仮名\t2\t2"),
+            "disk={on_disk:?}"
+        );
+        assert!(on_disk.contains("かたかな\t言葉\t1\t3"), "disk={on_disk:?}");
+
+        let mut reloaded = UserDictionaryStore::open(&root);
+        assert_eq!(reloaded.learned_count, 2);
+        assert!(reloaded.is_learned("カタカナ", "片仮名"));
+        assert!(reloaded.is_learned("かたかな", "言葉"));
+        assert!(reloaded.learning_cost_delta("かたかな", "片仮名") < 0);
+
+        // A repeated `(yomi, surface)` line in the file overwrites the
+        // earlier stat (last wins) without inflating the entry count.
+        std::fs::write(
+            root.join("learned_freq.tsv"),
+            "かたかな\t語\t1\t5\nかたかな\t語\t3\t9\n",
+        )
+        .unwrap();
+        reloaded.reload_from_disk();
+        assert_eq!(reloaded.learned_count, 1);
+        // count=3, recency diff 0: -(2600 + 3*350 + 300) = -3950.
+        assert_eq!(reloaded.learning_cost_delta("カタカナ", "語"), -3950);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -7,7 +7,9 @@ struct StemRule {
 }
 
 struct HomophoneDb {
-    exact: HashMap<String, &'static str>,
+    // Keyed by `yomi`; each bucket lists `(surface, note)` pairs so a
+    // lookup never formats a temporary `yomi\tsurface` key string.
+    exact: HashMap<&'static str, Vec<(&'static str, &'static str)>>,
     stem_by_kanji: HashMap<String, Vec<StemRule>>,
 }
 
@@ -30,11 +32,12 @@ fn find_trailing_hiragana_start(s: &str) -> usize {
 fn db() -> &'static HomophoneDb {
     static DB: OnceLock<HomophoneDb> = OnceLock::new();
     DB.get_or_init(|| {
-        let mut exact = HashMap::with_capacity(512);
+        let mut exact: HashMap<&'static str, Vec<(&'static str, &'static str)>> =
+            HashMap::with_capacity(512);
         let mut stem_by_kanji: HashMap<String, Vec<StemRule>> = HashMap::with_capacity(256);
 
         let mut add = |yomi: &'static str, surface: &'static str, note: &'static str| {
-            exact.insert(format!("{}\t{}", yomi, surface), note);
+            exact.entry(yomi).or_default().push((surface, note));
 
             let y_chars: Vec<char> = yomi.chars().collect();
             let s_chars: Vec<char> = surface.chars().collect();
@@ -240,9 +243,10 @@ pub fn lookup(yomi: &str, surface: &str, custom_comment: Option<&str>) -> Option
     }
 
     let d = db();
-    let key = format!("{}\t{}", yomi, surface);
-    if let Some(&note) = d.exact.get(&key) {
-        return Some(note.to_string());
+    if let Some(entries) = d.exact.get(yomi) {
+        if let Some(&(_, note)) = entries.iter().find(|&&(s, _)| s == surface) {
+            return Some(note.to_string());
+        }
     }
 
     let okurigana_start = find_trailing_hiragana_start(surface);
@@ -258,4 +262,34 @@ pub fn lookup(yomi: &str, surface: &str, custom_comment: Option<&str>) -> Option
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lookup;
+
+    #[test]
+    fn exact_lookup_distinguishes_surfaces_under_same_yomi() {
+        assert_eq!(
+            lookup("はかる", "測る", None).as_deref(),
+            Some("長さ・高さ・深さ・面積")
+        );
+        assert_eq!(
+            lookup("はかる", "諮る", None).as_deref(),
+            Some("会議・専門家に意見を求める")
+        );
+        assert_eq!(lookup("はかる", "売る", None), None);
+        assert_eq!(lookup("ないよみ", "測る", None), None);
+    }
+
+    #[test]
+    fn stem_lookup_matches_inflected_surface_and_custom_comment_wins() {
+        assert!(lookup("はかった", "測った", None).is_some());
+        assert_eq!(
+            lookup("はかる", "測る", Some("  自前メモ  ")).as_deref(),
+            Some("自前メモ")
+        );
+        assert_eq!(lookup("", "測る", None), None);
+        assert_eq!(lookup("はかる", "", None), None);
+    }
 }

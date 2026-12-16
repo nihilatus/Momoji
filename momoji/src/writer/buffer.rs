@@ -361,19 +361,23 @@ impl WriterDocumentBuffer {
         let target_end = self
             .selection_range()
             .map(|(s, _)| s)
-            .unwrap_or(self.cursor);
-        let mut clusters: Vec<String> = Vec::new();
-        let mut pos = target_end.min(self.byte_len());
-        while pos > 0 && clusters.len() < max_graphemes {
+            .unwrap_or(self.cursor)
+            .min(self.byte_len());
+        // Walk back at most `max_graphemes` cluster boundaries to find the
+        // start, then copy the whole span in a single `slice_cow` instead
+        // of allocating one `String` per cluster.
+        let mut pos = target_end;
+        for _ in 0..max_graphemes {
+            if pos == 0 {
+                break;
+            }
             let prev = self.prev_cluster_start_at(pos);
             if prev >= pos {
                 break;
             }
-            clusters.push(self.slice_cow(prev..pos).into_owned());
             pos = prev;
         }
-        clusters.reverse();
-        clusters.concat()
+        self.slice_cow(pos..target_end).into_owned()
     }
 
     /// Previous grapheme cluster before `byte_idx` as `(start_byte, text)`.
@@ -1203,6 +1207,36 @@ mod tests {
 
         buf.set_text("か\nき", None, true);
         assert_metrics_match_text(&buf);
+    }
+
+    #[test]
+    fn preceding_context_returns_last_n_grapheme_clusters_including_cross_leaf() {
+        // Multi-codepoint clusters (NFD dakuten, IVS, ZWJ sequence, regional
+        // -indicator flag) repeated over many leaves: walking back from any
+        // cursor must land on grapheme boundaries and copy whole clusters.
+        let para = "あか\u{3099}葛\u{E0100}👨\u{200D}👩🇯🇵\n";
+        let text = para.repeat(200);
+        let boundaries = cjk_rules::grapheme_boundaries(&text);
+        let mut buf = WriterDocumentBuffer::new(&text);
+        for (idx, &cursor) in boundaries.iter().enumerate() {
+            buf.move_cursor(cursor, false);
+            for n in [0usize, 1, 3, 7, 64] {
+                let start = boundaries[idx.saturating_sub(n)];
+                assert_eq!(
+                    buf.preceding_context(n),
+                    &text[start..cursor],
+                    "cursor={cursor} n={n}"
+                );
+            }
+        }
+        // With an active selection the context ends at the selection start.
+        buf.move_cursor(boundaries[10], false);
+        buf.move_cursor(boundaries[20], true);
+        assert_eq!(
+            buf.preceding_context(3),
+            &text[boundaries[7]..boundaries[10]]
+        );
+        assert_eq!(buf.preceding_context(0), "");
     }
 
     fn assert_edit_sequence(original: &str, replacements: &[(&str, &str)]) {

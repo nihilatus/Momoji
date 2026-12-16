@@ -22,7 +22,15 @@ use unicode_segmentation::UnicodeSegmentation;
 /// inline diff before it degrades to whole-range marking.
 pub const MAX_INLINE_DIFF_CLUSTERS: usize = 512;
 
-/// Cell budget for the bounded LCS fallbacks (paragraph and inline tiers).
+// The inline LCS table stores lengths up to `MAX_INLINE_DIFF_CLUSTERS`,
+// so `u16` cells are always sufficient (worst case ~526 KB, half of the
+// previous `u32` table).
+const _: () = assert!(MAX_INLINE_DIFF_CLUSTERS <= u16::MAX as usize);
+
+/// Cell budget for the paragraph-level bounded LCS fallback
+/// (`fallback_tasks` only). The inline tier (`diff_paragraph_inline`) is
+/// bounded separately by `MAX_INLINE_DIFF_CLUSTERS` and does not use this
+/// budget.
 const MAX_LCS_CELLS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -620,11 +628,13 @@ pub fn diff_paragraph_inline(
         );
     }
 
-    // Bounded exact LCS over the remaining clusters.
+    // Bounded exact LCS over the remaining clusters. Cell values are LCS
+    // lengths bounded by `MAX_INLINE_DIFF_CLUSTERS` (compile-time asserted
+    // above), so `u16` suffices.
     let n = left_rem;
     let m = right_rem;
     let width = m + 1;
-    let mut dp: Vec<u32> = vec![0; (n + 1) * width];
+    let mut dp: Vec<u16> = vec![0; (n + 1) * width];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
             dp[i * width + j] = if left_clusters[l + i].1 == right_clusters[r + j].1 {

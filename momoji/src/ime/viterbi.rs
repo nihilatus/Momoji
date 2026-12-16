@@ -220,7 +220,7 @@ impl ViterbiKkcEngine {
             return Vec::new();
         }
         let morphemes = self.viterbi_best_morphemes(full_yomi, BOS_EOS_ID);
-        let grouped = group_morphemes_into_bunsetsu(full_yomi, &morphemes);
+        let grouped = group_morphemes_into_bunsetsu(full_yomi, morphemes);
 
         let mut result = Vec::with_capacity(grouped.len());
         let mut prev_rid = BOS_EOS_ID;
@@ -369,7 +369,7 @@ impl ViterbiKkcEngine {
                 ends_at[single_end].push(idx);
             }
 
-            let incoming = ends_at[i].clone();
+            let incoming = &ends_at[i];
             for next_idx in starts_here {
                 let (tok_cost, tok_lid, tok_rid, learn_delta) = {
                     let tok = &nodes[next_idx].token;
@@ -384,7 +384,7 @@ impl ViterbiKkcEngine {
 
                 let mut best_cost = INF_COST;
                 let mut best_prev = None;
-                for &prev_idx in &incoming {
+                for &prev_idx in incoming {
                     let prev_node = &nodes[prev_idx];
                     let conn = if prev_idx == 0 && tok_lid == 0 && tok_rid == 0 {
                         0i64
@@ -625,7 +625,7 @@ impl ViterbiKkcEngine {
     }
 }
 
-fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: &[LatticeNode]) -> Vec<BunsetsuSpan> {
+fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: Vec<LatticeNode>) -> Vec<BunsetsuSpan> {
     if nodes.is_empty() {
         return vec![BunsetsuSpan {
             start_byte: 0,
@@ -642,18 +642,22 @@ fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: &[LatticeNode]) -> Vec<
         }];
     }
 
+    // Consume the morphemes by value so each `DictToken` is moved into its
+    // span instead of cloned.
+    let mut nodes = nodes.into_iter();
+    let first = nodes.next().expect("non-empty morpheme list");
     let mut spans = Vec::new();
-    let mut cur_start = nodes[0].start_byte;
-    let mut cur_end = nodes[0].end_byte;
-    let mut cur_tokens = vec![nodes[0].token.clone()];
-    let mut attach_next_to_prefix = nodes[0].token.role == PosRole::Prefix;
+    let mut cur_start = first.start_byte;
+    let mut cur_end = first.end_byte;
+    let mut attach_next_to_prefix = first.token.role == PosRole::Prefix;
+    let mut cur_tokens = vec![first.token];
 
-    for node in &nodes[1..] {
+    for node in nodes {
         let role = node.token.role;
         let should_attach = role == PosRole::Functional || attach_next_to_prefix;
         if should_attach {
             cur_end = node.end_byte;
-            cur_tokens.push(node.token.clone());
+            cur_tokens.push(node.token);
             attach_next_to_prefix = role == PosRole::Prefix;
         } else {
             spans.push(BunsetsuSpan {
@@ -663,7 +667,7 @@ fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: &[LatticeNode]) -> Vec<
             });
             cur_start = node.start_byte;
             cur_end = node.end_byte;
-            cur_tokens = vec![node.token.clone()];
+            cur_tokens = vec![node.token];
             attach_next_to_prefix = role == PosRole::Prefix;
         }
     }
