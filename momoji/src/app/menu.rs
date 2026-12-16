@@ -171,6 +171,7 @@ impl WriterApp {
                 if tab == MenuTab::Bluetooth {
                     self.bt.send(BtCommand::Refresh);
                 } else if tab == MenuTab::Draft {
+                    self.drain_in_flight_save();
                     self.drafts.refresh_index();
                 }
                 RefreshMode::QualityGc16
@@ -273,7 +274,7 @@ impl WriterApp {
                         Some(rec) => {
                             self.current_draft_id = rec.summary.id;
                             self.doc_buffer.set_text(rec.content, None, true);
-                            self.last_saved_content = self.doc_buffer.text().to_string();
+                            self.sync_last_saved_state();
                             self.doc_dirty = false;
                             self.save_error_notice = None;
                             self.viewport.reset_to_cursor();

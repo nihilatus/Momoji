@@ -3,6 +3,8 @@ pub mod cjk_rules;
 pub mod drafts;
 pub mod layout;
 pub mod layout_cache;
+pub mod paragraph_tree;
+pub(crate) mod save_worker;
 
 pub use buffer::{AbsoluteClauseSpan, BufferEdit, WriterDocumentBuffer};
 #[allow(unused_imports)]
@@ -11,6 +13,7 @@ pub use cjk_rules::{
     page_step_next, page_step_prev, TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS,
     GENKO_LINES_PER_SHEET,
 };
+pub use paragraph_tree::{DocumentSnapshot, ParaMeta, ParagraphTree, TreeSummary};
 
 pub use drafts::{DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind};
 
@@ -130,6 +133,69 @@ mod tests {
         assert_eq!(next, "あいう\n".len());
         let back = move_cursor_vertical_rl("あいう\nえおか", next, 5, KeyCode::Right);
         assert_eq!(back, 0);
+    }
+
+    #[test]
+    fn million_char_document_edits_snapshot_streaming_and_cache_stability() {
+        let para_body = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ";
+        let mut original = String::new();
+        for i in 0..28_000 {
+            original.push_str(&format!("{i:05}:{para_body}\n"));
+        }
+        assert!(original.chars().count() > 1_000_000);
+        assert!(original.len() > 2_500_000);
+        let mut reference = original.clone();
+        let mut buf = WriterDocumentBuffer::new(original.clone());
+        assert_eq!(buf.text_metrics(), measure_text(&reference));
+        assert_eq!(buf.paragraph_tree().para_count(), 28_001);
+
+        // Head edit.
+        buf.move_cursor(0, false);
+        assert!(buf.insert("頭"));
+        reference.insert(0, '頭');
+        // Middle edit (snap through the buffer so both sides agree).
+        let mid = buf.byte_len() / 2;
+        buf.move_cursor(mid, false);
+        let mid = buf.cursor();
+        assert!(buf.insert("中"));
+        reference.insert(mid, '中');
+        // Tail edit.
+        buf.move_cursor(buf.byte_len(), false);
+        assert!(buf.insert("尾"));
+        reference.push('尾');
+
+        assert_eq!(buf.to_string_full(), reference);
+        assert_eq!(buf.text_metrics(), measure_text(&reference));
+
+        // Undo the three independent inserts.
+        assert!(buf.undo() && buf.undo() && buf.undo());
+        assert_eq!(buf.to_string_full(), original);
+        assert_eq!(buf.text_metrics(), measure_text(&original));
+
+        // O(1) snapshot streams back the exact bytes with no 3 MB buffer.
+        let snapshot = buf.snapshot();
+        let mut streamed = Vec::new();
+        snapshot.write_to(&mut streamed).unwrap();
+        assert_eq!(streamed, original.as_bytes());
+
+        // Phase-2 layout cache: a head edit keeps paragraph identities stable
+        // beyond the touched paragraph and paragraph count unchanged.
+        let mut cache = PaneLayoutCache::new();
+        cache.set_layout_key(LayoutKey::vertical(18));
+        cache.sync_with_buffer(&buf);
+        let total_before = cache.total_paras();
+        let tail_para_id = cache.paragraph_info(total_before - 2).unwrap().para_id;
+        buf.move_cursor(0, false);
+        assert!(buf.insert("X"));
+        cache.sync_with_buffer(&buf);
+        assert_eq!(cache.total_paras(), total_before);
+        assert_eq!(
+            cache.paragraph_info(total_before - 2).unwrap().para_id,
+            tail_para_id
+        );
+        // Directional cursor movement through the cache still works.
+        let target = cache.move_cursor_vertical_rl(&buf, 18, KeyCode::Left);
+        assert!(target > 0);
     }
 
     #[test]

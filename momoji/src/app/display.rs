@@ -32,7 +32,9 @@ impl WriterApp {
             .selection_range()
             .map_or((None, None), |(start, end)| (Some(start), Some(end)));
         let model = WriterRenderModel {
-            content: self.doc_buffer.text(),
+            // The cached renderer reads visible paragraphs via slice_cow on
+            // the buffer; the legacy fallback overrides `content` itself.
+            content: "",
             cursor_byte: self.doc_buffer.cursor(),
             clause_spans: &[],
             selection_start_byte: selection_start,

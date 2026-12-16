@@ -1,10 +1,11 @@
-use crate::sys_util::{sync_dir, write_atomic_bytes, write_atomic_with};
+use crate::sys_util::{sync_dir, write_atomic_with};
 use crate::writer::cjk_rules::TextMetrics;
+use crate::writer::paragraph_tree::DocumentSnapshot;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -215,9 +216,11 @@ fn load_index_entries(path: &Path) -> io::Result<HashMap<String, IndexEntry>> {
 }
 
 /// .bak バックアップを原子的に更新する（失敗してもメイン保存自体は止めない）
+/// Streams the source file through buffered copy so a multi-megabyte draft
+/// is never fully resident in RAM just to refresh its backup.
 fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
-    let bytes = match fs::read(target) {
-        Ok(bytes) => bytes,
+    let source = match File::open(target) {
+        Ok(file) => file,
         Err(err) => {
             eprintln!(
                 "[draft] Failed to read source for backup {}: {}",
@@ -227,7 +230,8 @@ fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
             return false;
         }
     };
-    if bytes.is_empty()
+    let source_len = source.metadata().map(|m| m.len()).unwrap_or(0);
+    if source_len == 0
         && fs::metadata(backup)
             .map(|metadata| metadata.len() > 0)
             .unwrap_or(false)
@@ -239,7 +243,13 @@ fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
         return false;
     }
 
-    if let Err(err) = write_atomic_bytes(backup, &bytes) {
+    let result = write_atomic_with(backup, |file| {
+        let mut reader = BufReader::new(source);
+        let mut writer = BufWriter::new(file);
+        io::copy(&mut reader, &mut writer)?;
+        writer.flush()
+    });
+    if let Err(err) = result {
         eprintln!(
             "[draft] Failed to update backup {}: {}",
             backup.display(),
@@ -249,6 +259,80 @@ fn write_backup_best_effort(target: &Path, backup: &Path) -> bool {
     } else {
         true
     }
+}
+
+/// Pure-disk streaming write request shared by synchronous saves and the
+/// background save worker. Carries only an O(1) snapshot, never a full String.
+pub(crate) struct StreamingWriteRequest {
+    pub drafts_dir: PathBuf,
+    pub draft_id: String,
+    pub snapshot: DocumentSnapshot,
+    pub create_backup: bool,
+    pub deferred_temp: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StreamingWriteOutcome {
+    pub mtime_secs: u64,
+    pub mtime_nanos: u32,
+    pub file_size: u64,
+    pub backup_updated: bool,
+}
+
+/// Writes `req.snapshot` to disk with the exact legacy atomic protocol:
+/// `.tmp.save` staging + `sync_all`, best-effort streaming `.bak` refresh,
+/// then rename (directly onto the target when a recovery `.tmp` is deferred,
+/// otherwise via `.tmp`), and finally a directory sync.
+pub(crate) fn write_snapshot_to_disk(
+    req: &StreamingWriteRequest,
+) -> io::Result<StreamingWriteOutcome> {
+    fs::create_dir_all(&req.drafts_dir)?;
+    let target = req.drafts_dir.join(&req.draft_id);
+    let staging = req.drafts_dir.join(format!("{}.tmp.save", req.draft_id));
+    let _ = fs::remove_file(&staging);
+
+    let write_res = (|| -> io::Result<()> {
+        let file = File::create(&staging)?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        req.snapshot.write_to(&mut writer)?;
+        writer.flush()?;
+        writer.get_ref().sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&staging);
+        return Err(e);
+    }
+
+    let mut backup_updated = false;
+    if req.create_backup && target.is_file() {
+        let backup = req.drafts_dir.join(format!("{}.bak", req.draft_id));
+        backup_updated = write_backup_best_effort(&target, &backup);
+    }
+
+    if req.deferred_temp {
+        if let Err(e) = fs::rename(&staging, &target) {
+            let _ = fs::remove_file(&staging);
+            return Err(e);
+        }
+    } else {
+        let tmp = req.drafts_dir.join(format!("{}.tmp", req.draft_id));
+        if let Err(e) = fs::rename(&staging, &tmp) {
+            let _ = fs::remove_file(&staging);
+            return Err(e);
+        }
+        fs::rename(&tmp, &target)?;
+    }
+
+    sync_dir(&req.drafts_dir)?;
+    let (file_size, mtime_secs, mtime_nanos) = fs::metadata(&target)
+        .map(|metadata| file_index_metadata(&metadata))
+        .unwrap_or((0, 0, 0));
+    Ok(StreamingWriteOutcome {
+        mtime_secs,
+        mtime_nanos,
+        file_size,
+        backup_updated,
+    })
 }
 
 /// Local manuscript draft storage under `/mnt/onboard/.adds/momoji/drafts/`.
@@ -488,6 +572,70 @@ impl DraftRepository {
         metrics: TextMetrics,
     ) -> io::Result<DraftSummary> {
         self.write_and_replace_target(id, content, true, metrics)
+    }
+
+    /// Prepares a streaming write: folds the backup-interval decision and the
+    /// deferred-temp protection into a self-contained request.
+    pub(crate) fn prepare_streaming_write(
+        &self,
+        id: &str,
+        snapshot: DocumentSnapshot,
+        create_backup: bool,
+    ) -> StreamingWriteRequest {
+        let now = Instant::now();
+        let backup_due = self
+            .last_backup_at
+            .get(id)
+            .map(|previous| now.duration_since(*previous) >= BACKUP_REFRESH_INTERVAL)
+            .unwrap_or(true);
+        StreamingWriteRequest {
+            drafts_dir: self.drafts_dir.clone(),
+            draft_id: id.to_string(),
+            snapshot,
+            create_backup: create_backup && backup_due,
+            deferred_temp: self.deferred_temp_ids.contains(id),
+        }
+    }
+
+    /// Applies a finished streaming write to the in-memory caches.
+    pub(crate) fn commit_streaming_write_result(
+        &mut self,
+        id: &str,
+        metrics: TextMetrics,
+        title_preview: String,
+        outcome: &StreamingWriteOutcome,
+    ) -> DraftSummary {
+        if outcome.backup_updated {
+            self.last_backup_at.insert(id.to_string(), Instant::now());
+        }
+        let index_entry = IndexEntry {
+            file_size: outcome.file_size,
+            mtime_secs: outcome.mtime_secs,
+            mtime_nanos: outcome.mtime_nanos,
+            char_count: metrics.visible_grapheme_count,
+            genko_cells: metrics.genko_cells,
+            title_preview,
+        };
+        let summary = index_entry.summary(id);
+        self.cached_summaries.retain(|s| s.id != id);
+        self.cached_summaries.insert(0, summary.clone());
+        self.index_entries.insert(id.to_string(), index_entry);
+        self.index_dirty = true;
+        summary
+    }
+
+    /// Zero-copy streaming save of an O(1) snapshot (synchronous convenience
+    /// wrapper over prepare -> write -> commit).
+    pub fn save_snapshot(
+        &mut self,
+        id: &str,
+        snapshot: &DocumentSnapshot,
+        metrics: TextMetrics,
+    ) -> io::Result<DraftSummary> {
+        let title_preview = snapshot.first_title_preview(id);
+        let req = self.prepare_streaming_write(id, snapshot.clone(), true);
+        let outcome = write_snapshot_to_disk(&req)?;
+        Ok(self.commit_streaming_write_result(id, metrics, title_preview, &outcome))
     }
 
     pub fn reset_backup_cycle(&mut self) {

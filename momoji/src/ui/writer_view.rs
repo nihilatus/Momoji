@@ -618,16 +618,14 @@ impl ActiveParagraphOverlay {
         } else {
             gap.unwrap().anchor_byte
         };
-        let anchor_global = crate::writer::cjk_rules::snap_to_cluster_boundary(
-            buf.text(),
-            anchor_global.min(buf.text().len()),
-        );
+        let anchor_global = buf.snap_to_cluster_boundary_at(anchor_global.min(buf.byte_len()));
         let (para_idx, para_start_byte) = cache.byte_to_para(anchor_global);
         let info = cache.paragraph_info(para_idx)?;
         let committed_units = cache
-            .ensure_paragraph_layout(buf.text(), para_idx, fonts)
+            .ensure_paragraph_layout_buf(buf, para_idx, fonts)
             .visual_units as usize;
-        let body = &buf.text()[info.para_start_byte..info.para_body_end_byte];
+        let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
+        let body: &str = &body_cow;
 
         let (text, cursor_rel_byte, clause_spans, hidden_range) = if composing {
             let insert_global = buf.cursor().min(info.para_body_end_byte);
@@ -650,15 +648,8 @@ impl ActiveParagraphOverlay {
             (text, insert_rel + ime.inline_cursor_byte, spans, None)
         } else {
             let gap = gap.unwrap();
-            let content = buf.text();
-            let anchor = crate::writer::cjk_rules::snap_to_cluster_boundary(
-                content,
-                gap.anchor_byte.min(content.len()),
-            );
-            let safe_cursor = crate::writer::cjk_rules::snap_to_cluster_boundary(
-                content,
-                buf.cursor().min(content.len()),
-            );
+            let anchor = buf.snap_to_cluster_boundary_at(gap.anchor_byte.min(buf.byte_len()));
+            let safe_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
             let anchor_rel = anchor.saturating_sub(info.para_start_byte).min(body.len());
             let mut text = String::with_capacity(body.len() + gap.hidden_text.len());
             text.push_str(&body[..anchor_rel]);
@@ -853,7 +844,7 @@ fn pre_materialize_visible_window(
             let info = cache.paragraph_info(para_idx).unwrap();
             if !info.is_exact {
                 let exact_units = cache
-                    .ensure_paragraph_layout(buf.text(), para_idx, fonts)
+                    .ensure_paragraph_layout_buf(buf, para_idx, fonts)
                     .visual_units as usize;
                 changed |= exact_units != info.visual_units;
             }
@@ -1112,10 +1103,7 @@ fn render_vertical_cached(
     let cols_per_page = ((right - left) / col_step_x).floor().max(1.0) as usize;
     viewport.last_rows_per_col = rows_per_col;
 
-    let safe_cursor = crate::writer::cjk_rules::snap_to_cluster_boundary(
-        buf.text(),
-        buf.cursor().min(buf.text().len()),
-    );
+    let safe_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
     let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
     let (cursor_local_col, cursor_row) =
         if overlay.is_some_and(|overlay| overlay.para_idx == cursor_para) {
@@ -1126,7 +1114,7 @@ fn render_vertical_cached(
             let stop = vertical_stop_at(stops, overlay.cursor_rel_byte);
             (stop.local_col as usize, stop.row as usize)
         } else {
-            let layout = cache.ensure_paragraph_layout(buf.text(), cursor_para, fonts);
+            let layout = cache.ensure_paragraph_layout_buf(buf, cursor_para, fonts);
             let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                 unreachable!()
             };
@@ -1197,11 +1185,12 @@ fn render_vertical_cached(
             );
         } else {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout(buf.text(), para_idx, fonts);
+            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
+            let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
             draw_vertical_paragraph_cached(
                 canvas,
                 fonts,
-                &buf.text()[info.para_start_byte..info.para_body_end_byte],
+                &body_cow,
                 layout,
                 info.para_start_byte,
                 para_start_unit,
@@ -1559,10 +1548,7 @@ fn render_horizontal_cached(
     let lines_per_page = ((bottom - top) / line_step_y).floor().max(1.0) as usize;
     viewport.last_horizontal_max_width = max_width;
 
-    let safe_cursor = crate::writer::cjk_rules::snap_to_cluster_boundary(
-        buf.text(),
-        buf.cursor().min(buf.text().len()),
-    );
+    let safe_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
     let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
     let (cursor_local_line, cursor_x) =
         if overlay.is_some_and(|overlay| overlay.para_idx == cursor_para) {
@@ -1573,7 +1559,7 @@ fn render_horizontal_cached(
             let stop = horizontal_stop_at(stops, overlay.cursor_rel_byte);
             (stop.local_line as usize, stop.x)
         } else {
-            let layout = cache.ensure_paragraph_layout(buf.text(), cursor_para, fonts);
+            let layout = cache.ensure_paragraph_layout_buf(buf, cursor_para, fonts);
             let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                 unreachable!()
             };
@@ -1644,11 +1630,12 @@ fn render_horizontal_cached(
             );
         } else {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout(buf.text(), para_idx, fonts);
+            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
+            let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
             draw_horizontal_paragraph_cached(
                 canvas,
                 fonts,
-                &buf.text()[info.para_start_byte..info.para_body_end_byte],
+                &body_cow,
                 layout,
                 info.para_start_byte,
                 para_start_unit,
@@ -2541,7 +2528,9 @@ mod tests {
     ) {
         let metrics = buf.text_metrics();
         let model = WriterRenderModel {
-            content: buf.text(),
+            // The cached renderer reads paragraphs via the buffer; the legacy
+            // fallback overrides `content` from the display snapshot.
+            content: "",
             cursor_byte: buf.cursor(),
             clause_spans: &[],
             selection_start_byte: None,
@@ -2607,7 +2596,7 @@ mod tests {
 
         let mut batches = 0;
         while cache.has_unmeasured() {
-            assert!(cache.refine_batch(buf.text(), &mut fonts, 11, Duration::from_secs(60)));
+            assert!(cache.refine_batch_buf(&buf, &mut fonts, 11, Duration::from_secs(60)));
             resolve_cached_start_unit(&mut viewport, &cache, None, cache.total_units(), 7, 0);
             let anchor = viewport.manual_anchor.unwrap();
             assert_eq!(anchor.para_id, target_id);
@@ -2620,7 +2609,7 @@ mod tests {
         assert!(batches > 1);
         assert_eq!(
             cache.total_units(),
-            place_vertical(buf.text(), 4).total_cols
+            place_vertical(&buf.to_string_full(), 4).total_cols
         );
         let anchored_para = cache.locate_para_id(target_id, target_idx).unwrap();
         let expected_start = cache.paragraph_info(anchored_para).unwrap().para_start_unit;
@@ -2653,7 +2642,7 @@ mod tests {
                 buf.move_cursor(cursor, false);
                 let metrics = buf.text_metrics();
                 let model = WriterRenderModel {
-                    content: buf.text(),
+                    content: &text,
                     cursor_byte: buf.cursor(),
                     clause_spans: &[],
                     selection_start_byte: None,
@@ -2746,7 +2735,7 @@ mod tests {
         cache.set_layout_key(LayoutKey::vertical(6));
         cache.sync_with_buffer(&buf);
         while cache.has_unmeasured() {
-            cache.refine_batch(buf.text(), &mut fonts, 512, Duration::from_secs(60));
+            cache.refine_batch_buf(&buf, &mut fonts, 512, Duration::from_secs(60));
         }
 
         let idle = idle_ime();

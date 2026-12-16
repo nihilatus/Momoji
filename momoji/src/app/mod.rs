@@ -10,6 +10,7 @@ use crate::ime::JapaneseImeController;
 use crate::input::KeyboardLifecycle;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
+use crate::writer::save_worker::{BackgroundSaveWorker, SaveJobDone};
 use crate::writer::{
     DraftRepository, PaneLayoutCache, PhantomDeletionGap, RecoveryCandidate, RecoveryKind,
     WriterDocumentBuffer,
@@ -110,8 +111,12 @@ pub struct WriterApp {
     pub current_draft_id: String,
     pub doc_dirty: bool,
     pub config_dirty: bool,
-    last_saved_content: String,
+    /// `(doc_generation, content_state_id)` of the last persisted manuscript
+    /// state; `(0, 0)` means nothing was ever persisted for this buffer.
+    last_saved_state: (u64, u64),
     last_saved_config: AppConfig,
+    async_autosave: bool,
+    save_worker: Option<BackgroundSaveWorker>,
     pub viewport: WriterViewport,
     pub(super) layout_cache: PaneLayoutCache,
     pub fonts: SwashFontEngine,
@@ -191,9 +196,14 @@ impl WriterApp {
                 }
             };
 
-        let doc_buffer = WriterDocumentBuffer::new(initial_content);
+        let mut doc_buffer = WriterDocumentBuffer::new(initial_content);
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
-        let last_saved_content = doc_buffer.text().to_string();
+        let last_saved_state = if initial_dirty {
+            (0, 0)
+        } else {
+            (doc_buffer.doc_generation(), doc_buffer.content_state_id())
+        };
+        doc_buffer.mark_save_point();
         let last_saved_config = config.clone();
 
         Self {
@@ -205,8 +215,10 @@ impl WriterApp {
             current_draft_id: initial_id,
             doc_dirty: initial_dirty,
             config_dirty: false,
-            last_saved_content,
+            last_saved_state,
             last_saved_config,
+            async_autosave: false,
+            save_worker: None,
             viewport: WriterViewport::default(),
             layout_cache: PaneLayoutCache::new(),
             fonts,
@@ -404,6 +416,115 @@ impl WriterApp {
         }
     }
 
+    /// Enables background autosave and lazily spawns the save worker thread.
+    /// `WriterApp::new` leaves this off so unit/integration tests stay
+    /// deterministic; `main` enables it for the real device loop.
+    pub fn enable_async_autosave(&mut self) {
+        self.async_autosave = true;
+        if self.save_worker.is_none() {
+            self.save_worker = Some(BackgroundSaveWorker::spawn());
+        }
+    }
+
+    pub fn async_autosave_enabled(&self) -> bool {
+        self.async_autosave
+    }
+
+    pub(super) fn save_worker_is_busy(&self) -> bool {
+        self.save_worker.as_ref().is_some_and(|w| w.is_busy())
+    }
+
+    /// O(1) "current content == last persisted content" check.
+    pub(super) fn is_saved_state(&self) -> bool {
+        self.doc_buffer.doc_generation() == self.last_saved_state.0
+            && self.doc_buffer.content_state_id() == self.last_saved_state.1
+    }
+
+    /// Records the current buffer state as the persisted save point.
+    pub(super) fn sync_last_saved_state(&mut self) {
+        self.last_saved_state = (
+            self.doc_buffer.doc_generation(),
+            self.doc_buffer.content_state_id(),
+        );
+        self.doc_buffer.mark_save_point();
+    }
+
+    /// Synchronization fence: blocks until any in-flight background save
+    /// finishes and applies its completion. Every synchronous save / draft
+    /// switch entry point drains first so disk writes never race.
+    pub fn drain_in_flight_save(&mut self) {
+        let done = match &mut self.save_worker {
+            Some(worker) => worker.wait_done(),
+            None => None,
+        };
+        if let Some(done) = done {
+            self.apply_async_save_done(done);
+        }
+    }
+
+    pub fn shutdown_save_worker(&mut self) {
+        self.drain_in_flight_save();
+        if let Some(worker) = &mut self.save_worker {
+            worker.shutdown();
+        }
+    }
+
+    pub(super) fn apply_async_save_done(&mut self, done: SaveJobDone) -> RefreshMode {
+        let prev_dirty = self.doc_dirty;
+        let prev_error = self.save_error_notice.clone();
+        match done.result {
+            Ok(outcome) => {
+                self.drafts.commit_streaming_write_result(
+                    &done.draft_id,
+                    done.metrics,
+                    done.title_preview,
+                    &outcome,
+                );
+                if self.current_draft_id == done.draft_id
+                    && self.doc_buffer.doc_generation() == done.doc_generation
+                {
+                    self.last_saved_state = (done.doc_generation, done.content_state_id);
+                    if self.doc_buffer.content_state_id() == done.content_state_id {
+                        self.doc_buffer.mark_save_point();
+                        self.doc_dirty = false;
+                        self.save_error_notice = None;
+                        self.exit_save_failure_confirmed = false;
+                    } else {
+                        // The user kept typing while the snapshot was being
+                        // written: stay dirty and restart the quiet period.
+                        self.doc_dirty = true;
+                        self.dirty_since = Some(self.now());
+                    }
+                }
+                if self.ime.kkc_engine.user_store.is_learning_dirty() {
+                    if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
+                        eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+                    }
+                }
+                let _ = self.save_config();
+                self.sync_learning_dirty();
+                self.clear_dirty_since_if_clean();
+            }
+            Err(err) => {
+                eprintln!(
+                    "[save] Background save failed for {}: {}",
+                    done.draft_id, err
+                );
+                self.doc_dirty = true;
+                self.flush_retry_after = Some(self.now() + FLUSH_RETRY_BACKOFF);
+                let msg = format!("保存失敗(未保存): {}", err);
+                self.save_error_notice = Some(msg.clone());
+                self.set_notice(msg);
+            }
+        }
+        if (self.doc_dirty != prev_dirty || self.save_error_notice != prev_error) && !self.menu_open
+        {
+            RefreshMode::QualityGc16
+        } else {
+            RefreshMode::None
+        }
+    }
+
     pub(super) fn flush_all_dirty(&mut self, options: FlushOptions) -> bool {
         self.flush_all_dirty_detailed(options).all_saved()
     }
@@ -431,6 +552,8 @@ impl WriterApp {
     }
 
     fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
+        // Fence first: never run a synchronous save alongside a background one.
+        self.drain_in_flight_save();
         let now = self.now();
         if options.respect_backoff
             && self
@@ -457,17 +580,17 @@ impl WriterApp {
         let mut configuration = PersistenceOutcome::Saved;
         let mut ime_learning = PersistenceOutcome::Saved;
         if self.doc_dirty {
-            let content = self.doc_buffer.text().to_string();
-            if content == self.last_saved_content {
+            if self.is_saved_state() {
                 self.doc_dirty = false;
             } else {
+                let snapshot = self.doc_buffer.snapshot();
                 let metrics = self.doc_buffer.text_metrics();
                 match self
                     .drafts
-                    .save_draft_with_metrics(&self.current_draft_id, &content, metrics)
+                    .save_snapshot(&self.current_draft_id, &snapshot, metrics)
                 {
                     Ok(_) => {
-                        self.last_saved_content = content;
+                        self.sync_last_saved_state();
                         self.doc_dirty = false;
                         self.save_error_notice = None;
                         self.exit_save_failure_confirmed = false;
@@ -485,7 +608,7 @@ impl WriterApp {
             }
         }
 
-        if self.doc_buffer.text() == self.last_saved_content {
+        if self.is_saved_state() {
             self.doc_dirty = false;
         }
         let current_draft_id = self.current_draft_id.clone();
@@ -541,7 +664,7 @@ impl WriterApp {
             Ok(rec) => {
                 self.current_draft_id = rec.summary.id;
                 self.doc_buffer.set_text("", Some(0), true);
-                self.last_saved_content.clear();
+                self.sync_last_saved_state();
                 self.doc_dirty = false;
                 self.save_error_notice = None;
                 self.viewport.reset_to_cursor();
@@ -595,7 +718,7 @@ impl WriterApp {
                 });
                 self.current_draft_id = rec.summary.id;
                 self.doc_buffer.set_text(rec.content, None, true);
-                self.last_saved_content = self.doc_buffer.text().to_string();
+                self.sync_last_saved_state();
                 self.doc_dirty = false;
                 self.save_error_notice = None;
                 self.viewport.reset_to_cursor();
@@ -621,6 +744,7 @@ impl WriterApp {
     }
 
     pub fn discard_current_recovery(&mut self) -> bool {
+        self.drain_in_flight_save();
         let Some(candidate) = self.pending_recoveries.first().cloned() else {
             return false;
         };
@@ -642,6 +766,7 @@ impl WriterApp {
     }
 
     pub fn defer_current_recovery(&mut self) {
+        self.drain_in_flight_save();
         if !self.pending_recoveries.is_empty() {
             let candidate = self.pending_recoveries.remove(0);
             if candidate.kind == RecoveryKind::TempFile {
@@ -742,6 +867,15 @@ impl WriterApp {
     pub(super) fn clear_phantom_gap(&mut self) {
         self.phantom_gap = None;
         self.phantom_deadline = None;
+    }
+}
+
+impl Drop for WriterApp {
+    fn drop(&mut self) {
+        self.drain_in_flight_save();
+        if let Some(worker) = &mut self.save_worker {
+            worker.shutdown();
+        }
     }
 }
 
@@ -900,6 +1034,101 @@ mod tests {
             modified
         );
         assert!(!draft_path.with_extension("txt.bak").exists());
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn async_autosave_preserves_dirty_when_user_edits_during_inflight_save() {
+        let (mut app, root) = test_app("async_inflight_edit");
+        app.enable_async_autosave();
+        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
+
+        app.doc_buffer.insert("version1");
+        app.mark_doc_dirty();
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers(); // submits snapshot "version1" to the worker
+
+        // Type while the background write is (or may be) in flight.
+        app.doc_buffer.insert("X");
+        app.mark_doc_dirty();
+        app.drain_in_flight_save();
+
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1");
+        assert!(app.doc_dirty, "in-flight edit must not be swallowed");
+
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1X");
+        assert!(!app.doc_dirty);
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn sync_save_and_draft_switch_drain_inflight_async_save_safely() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root) = test_app("async_drain_switch");
+        app.enable_async_autosave();
+        let first_id = app.current_draft_id.clone();
+        let first_path = root.root().join("drafts").join(&first_id);
+        app.drafts.save_draft("other.txt", "other-content").unwrap();
+
+        app.doc_buffer.insert("draft-one");
+        app.mark_doc_dirty();
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers(); // background job in flight for draft-one
+
+        // Ctrl+S-style synchronous flush must fence the background writer.
+        let flush = app.flush_and_save_draft_result(false);
+        assert!(flush.manuscript_saved());
+        assert_eq!(fs::read_to_string(&first_path).unwrap(), "draft-one");
+
+        // SelectDraft must also drain before switching buffers.
+        app.doc_buffer.insert("-more");
+        app.mark_doc_dirty();
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers();
+        let mut hw = KoboHardware::detect();
+        app.apply_menu_action(
+            MenuTouchAction::SelectDraft("other.txt".to_string()),
+            &mut hw,
+        );
+        assert_eq!(app.current_draft_id, "other.txt");
+        assert_eq!(app.doc_buffer.text().as_ref(), "other-content");
+        assert_eq!(fs::read_to_string(&first_path).unwrap(), "draft-one-more");
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn async_autosave_failure_sets_error_notice_and_recovers_on_retry() {
+        let (mut app, root) = test_app("async_failure_retry");
+        app.enable_async_autosave();
+        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
+        let staging_blocker = root
+            .root()
+            .join("drafts")
+            .join(format!("{}.tmp.save", app.current_draft_id));
+        fs::create_dir(&staging_blocker).unwrap();
+
+        app.doc_buffer.insert("will fail");
+        app.mark_doc_dirty();
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert!(app.doc_dirty);
+        assert!(app.save_error_notice.is_some());
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
+
+        fs::remove_dir(&staging_blocker).unwrap();
+        app.flush_retry_after = None;
+        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "will fail");
+        assert!(!app.doc_dirty);
+        assert!(app.save_error_notice.is_none());
         stop_test_app(app, root);
     }
 

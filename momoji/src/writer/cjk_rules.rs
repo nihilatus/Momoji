@@ -645,6 +645,76 @@ pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usi
     (total_cells, total_lines)
 }
 
+/// Per-paragraph measurements produced by a single grapheme traversal.
+/// Mirrors exactly what [`measure_text`] / [`compute_genko_grid`] would
+/// attribute to one `\n`-terminated (or final) paragraph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SingleParagraphMetrics {
+    pub grapheme_count: usize,
+    pub visible_grapheme_count: usize,
+    /// Genkō cells occupied by the paragraph body (half-width pairing applied,
+    /// trailing lone `\r` of a final paragraph excluded like [`compute_genko_grid`]).
+    pub line_cells: usize,
+    pub genko_cells: usize,
+    pub genko_lines: usize,
+}
+
+/// Measures one paragraph in a single grapheme pass.
+///
+/// `raw_para_with_nl` is the paragraph including its terminator;
+/// `nl_len` is 0 (final paragraph without `\n`), 1 (`\n`) or 2 (`\r\n`).
+/// For `nl_len >= 1` this is equivalent to `has_next_line == true` in
+/// [`compute_genko_grid`]; for `nl_len == 0` it matches the final-line rules.
+pub fn measure_single_paragraph(raw_para_with_nl: &str, nl_len: u8) -> SingleParagraphMetrics {
+    let body_len = raw_para_with_nl.len() - (nl_len as usize).min(raw_para_with_nl.len());
+    let mut grapheme_count = 0usize;
+    let mut visible_grapheme_count = 0usize;
+    let mut line_cells = 0usize;
+    let mut half_run = 0usize;
+    for (idx, cluster) in raw_para_with_nl.grapheme_indices(true) {
+        grapheme_count += 1;
+        if !is_newline_cluster(cluster) {
+            visible_grapheme_count += 1;
+        }
+        // The terminator cluster(s) at/after `body_len` never occupy genkō cells.
+        if idx >= body_len {
+            continue;
+        }
+        if is_halfwidth_grapheme(cluster) {
+            half_run += 1;
+        } else {
+            if half_run > 0 {
+                line_cells += half_run.div_ceil(2);
+                half_run = 0;
+            }
+            line_cells += 1;
+        }
+    }
+    if half_run > 0 {
+        line_cells += half_run.div_ceil(2);
+    }
+    // Final paragraph: `compute_genko_grid` strips one trailing `\r`, whose
+    // cell contribution is exactly 1 (it flushed any half-width run first).
+    if nl_len == 0 && raw_para_with_nl.ends_with('\r') && line_cells > 0 {
+        line_cells -= 1;
+    }
+    let (genko_cells, genko_lines) = if nl_len >= 1 {
+        let lines = line_cells.div_ceil(GENKO_COLS).max(1);
+        (lines * GENKO_COLS, lines)
+    } else if line_cells > 0 {
+        (line_cells, line_cells.div_ceil(GENKO_COLS))
+    } else {
+        (0, 0)
+    };
+    SingleParagraphMetrics {
+        grapheme_count,
+        visible_grapheme_count,
+        line_cells,
+        genko_cells,
+        genko_lines,
+    }
+}
+
 /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one call.
 pub fn measure_text(text: &str) -> TextMetrics {
     let mut total_graphemes = 0usize;

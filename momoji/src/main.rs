@@ -365,6 +365,8 @@ fn main() {
         fb.width as usize,
         fb.height as usize,
     );
+    // Real device loop uses background autosave; tests keep sync determinism.
+    app.enable_async_autosave();
 
     // SAFETY: `request_termination` is an `extern "C"` signal handler whose body only
     // performs an async-signal-safe atomic store on `TERMINATION_REQUESTED`.
@@ -494,6 +496,7 @@ fn main() {
         final_shutdown_flush.configuration,
         final_shutdown_flush.ime_learning
     );
+    app.shutdown_save_worker();
     app.bt.shutdown(bt_suspend_ack_timeout());
     hw.restore_initial_frontlight();
 

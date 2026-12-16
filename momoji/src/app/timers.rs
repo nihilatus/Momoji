@@ -2,12 +2,22 @@ use super::{FlushOptions, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
 use crate::bluetooth::BtEvent;
 use crate::ui::MenuTab;
 use crate::writer::compute_page_numbers;
+use crate::writer::save_worker::SaveJob;
 use std::time::Duration;
 
 impl WriterApp {
     pub fn tick_timers(&mut self) -> RefreshMode {
         let now = self.now();
-        let mut refresh = self.poll_bt_events();
+        // Apply any completed background save first (non-blocking poll).
+        let mut refresh = RefreshMode::None;
+        let done = match &mut self.save_worker {
+            Some(worker) => worker.try_recv_done(),
+            None => None,
+        };
+        if let Some(done) = done {
+            refresh = refresh.merge(self.apply_async_save_done(done));
+        }
+        refresh = refresh.merge(self.poll_bt_events());
 
         // 2. Phantom deletion deferred reflow
         if let Some(deadline) = self.phantom_deadline {
@@ -46,15 +56,15 @@ impl WriterApp {
                     self.viewport.last_units_per_page,
                     self.viewport.last_total_units,
                 );
-                self.layout_cache.refine_batch(
-                    self.doc_buffer.text(),
+                self.layout_cache.refine_batch_buf(
+                    &self.doc_buffer,
                     &mut self.fonts,
                     256,
                     Duration::from_millis(3),
                 );
                 if !self.layout_cache.has_unmeasured() {
-                    self.viewport.last_cursor_start_unit = self.layout_cache.cursor_start_unit(
-                        self.doc_buffer.text(),
+                    self.viewport.last_cursor_start_unit = self.layout_cache.cursor_start_unit_buf(
+                        &self.doc_buffer,
                         self.doc_buffer.cursor(),
                         self.viewport.last_units_per_page,
                         &mut self.fonts,
@@ -87,18 +97,45 @@ impl WriterApp {
                 .dirty_since
                 .is_some_and(|dirty_since| now.duration_since(dirty_since) >= AUTOSAVE_INTERVAL)
         {
-            let had_error = self.save_error_notice.is_some();
-            if !self.flush_all_dirty(FlushOptions {
-                commit_ime: false,
-                show_notice: false,
-                respect_backoff: true,
-            }) {
-                if !self.menu_open {
+            if self.async_autosave
+                && self.doc_dirty
+                && !self.save_worker_is_busy()
+                && !self.is_saved_state()
+            {
+                // Hand an O(1) snapshot to the background worker and return
+                // immediately; the main thread never blocks on disk I/O here.
+                let snapshot = self.doc_buffer.snapshot();
+                let metrics = self.doc_buffer.text_metrics();
+                let title_preview = snapshot.first_title_preview(&self.current_draft_id);
+                let request =
+                    self.drafts
+                        .prepare_streaming_write(&self.current_draft_id, snapshot, true);
+                let job = SaveJob {
+                    draft_id: self.current_draft_id.clone(),
+                    doc_generation: self.doc_buffer.doc_generation(),
+                    content_state_id: self.doc_buffer.content_state_id(),
+                    metrics,
+                    title_preview,
+                    request,
+                };
+                self.doc_buffer.mark_save_point();
+                if let Some(worker) = &mut self.save_worker {
+                    worker.submit(job);
+                }
+            } else if !self.save_worker_is_busy() {
+                let had_error = self.save_error_notice.is_some();
+                if !self.flush_all_dirty(FlushOptions {
+                    commit_ime: false,
+                    show_notice: false,
+                    respect_backoff: true,
+                }) {
+                    if !self.menu_open {
+                        refresh = refresh.merge(RefreshMode::QualityGc16);
+                    }
+                } else if had_error && !self.menu_open {
+                    self.save_error_notice = None;
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
-            } else if had_error && !self.menu_open {
-                self.save_error_notice = None;
-                refresh = refresh.merge(RefreshMode::QualityGc16);
             }
         }
 
@@ -222,8 +259,8 @@ mod tests {
             .set_layout_key(crate::writer::LayoutKey::vertical(3));
         app.layout_cache.sync_with_buffer(&app.doc_buffer);
         app.viewport.last_units_per_page = 2;
-        app.viewport.last_cursor_start_unit = app.layout_cache.cursor_start_unit(
-            app.doc_buffer.text(),
+        app.viewport.last_cursor_start_unit = app.layout_cache.cursor_start_unit_buf(
+            &app.doc_buffer,
             app.doc_buffer.cursor(),
             app.viewport.last_units_per_page,
             &mut app.fonts,

@@ -2,12 +2,14 @@ use crate::ime::ImeRenderState;
 use crate::writer::cjk_rules::{
     self, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary, TextMetrics,
 };
+use crate::writer::paragraph_tree::{DocumentSnapshot, ParagraphTree};
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::VecDeque;
-use unicode_segmentation::UnicodeSegmentation;
+use std::ops::Range;
 
 const MAX_UNDO_STEPS: usize = 500;
+pub(crate) const MAX_UNDO_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MIN_GUARANTEED_UNDO_STEPS: usize = 4;
 const MAX_COALESCED_CHARS: usize = 32;
 const MAX_RECENT_EDITS: usize = 64;
 
@@ -85,20 +87,30 @@ struct EditRecord {
     after_cursor: usize,
     after_sel_anchor: Option<usize>,
     kind: DocumentEditKind,
+    before_state_id: u64,
+    after_state_id: u64,
 }
 
-/// Pure-Rust manuscript text buffer with UTF-8 cluster safety, diff-based coalescing Undo/Redo,
-/// CJK word-group navigation, paragraph move, and line-level cut/copy.
+fn edit_record_bytes(rec: &EditRecord) -> usize {
+    rec.removed_text.len() + rec.inserted_text.len()
+}
+
+/// Pure-Rust manuscript text buffer backed by a copy-on-write paragraph
+/// B-tree: O(1) snapshots/metrics, leaf-local grapheme navigation, bounded
+/// diff-based coalescing Undo/Redo, and CJK word-group navigation.
 pub struct WriterDocumentBuffer {
-    text: String,
-    cached_metrics: Cell<Option<TextMetrics>>,
+    tree: ParagraphTree,
     cursor: usize,
     selection_anchor: Option<usize>,
     undo_stack: VecDeque<EditRecord>,
     redo_stack: VecDeque<EditRecord>,
+    undo_bytes: usize,
     doc_generation: u64,
     edit_version: u64,
     recent_edits: VecDeque<(u64, BufferEdit)>,
+    content_state_id: u64,
+    next_state_id: u64,
+    coalesce_barrier_state: Option<u64>,
 }
 
 impl WriterDocumentBuffer {
@@ -106,20 +118,52 @@ impl WriterDocumentBuffer {
         let text = initial.into();
         let cursor = text.len();
         Self {
-            text,
-            cached_metrics: Cell::new(None),
+            tree: ParagraphTree::from_str(&text),
             cursor,
             selection_anchor: None,
             undo_stack: VecDeque::with_capacity(64),
             redo_stack: VecDeque::with_capacity(32),
+            undo_bytes: 0,
             doc_generation: 1,
             edit_version: 0,
             recent_edits: VecDeque::with_capacity(MAX_RECENT_EDITS),
+            content_state_id: 1,
+            next_state_id: 2,
+            coalesce_barrier_state: None,
         }
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
+    /// Full text as `Cow`: borrowed when the document lives in a single leaf,
+    /// owned (assembled) otherwise. Hot paths should prefer `slice_cow`.
+    pub fn text(&self) -> Cow<'_, str> {
+        match self.tree.as_contiguous_str() {
+            Some(s) => Cow::Borrowed(s),
+            None => Cow::Owned(self.tree.to_string_full()),
+        }
+    }
+
+    pub fn to_string_full(&self) -> String {
+        self.tree.to_string_full()
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.tree.byte_len()
+    }
+
+    pub fn slice_cow(&self, range: Range<usize>) -> Cow<'_, str> {
+        self.tree.slice_cow(range)
+    }
+
+    pub(crate) fn byte_at(&self, byte: usize) -> Option<u8> {
+        self.tree.byte_at(byte)
+    }
+
+    pub fn snapshot(&self) -> DocumentSnapshot {
+        self.tree.snapshot()
+    }
+
+    pub fn paragraph_tree(&self) -> &ParagraphTree {
+        &self.tree
     }
 
     pub fn doc_generation(&self) -> u64 {
@@ -128,6 +172,23 @@ impl WriterDocumentBuffer {
 
     pub fn edit_version(&self) -> u64 {
         self.edit_version
+    }
+
+    pub fn content_state_id(&self) -> u64 {
+        self.content_state_id
+    }
+
+    /// Marks the current content state as a coalescing barrier: typing after a
+    /// save point never merges into the undo record that produced the saved
+    /// state, so one Undo returns exactly to the saved state.
+    pub fn mark_save_point(&mut self) {
+        self.coalesce_barrier_state = Some(self.content_state_id);
+    }
+
+    fn alloc_state_id(&mut self) -> u64 {
+        let id = self.next_state_id;
+        self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
+        id
     }
 
     /// Returns the exact merged edit since `since_version`, or `Err(())` when
@@ -179,14 +240,9 @@ impl WriterDocumentBuffer {
         }
     }
 
-    /// Computes UTF-8 byte length, grapheme counts, and genkō-yōshi metrics in one pass.
+    /// O(1) exact metrics from the paragraph tree summaries.
     pub fn text_metrics(&self) -> TextMetrics {
-        if let Some(metrics) = self.cached_metrics.get() {
-            return metrics;
-        }
-        let metrics = cjk_rules::measure_text(&self.text);
-        self.cached_metrics.set(Some(metrics));
-        metrics
+        self.tree.text_metrics()
     }
 
     pub fn cursor(&self) -> usize {
@@ -215,14 +271,15 @@ impl WriterDocumentBuffer {
     }
 
     pub fn select_all(&mut self) -> bool {
-        if self.text.is_empty() {
+        let len = self.byte_len();
+        if len == 0 {
             return false;
         }
-        if self.selection_anchor == Some(0) && self.cursor == self.text.len() {
+        if self.selection_anchor == Some(0) && self.cursor == len {
             return false;
         }
         self.selection_anchor = Some(0);
-        self.cursor = self.text.len();
+        self.cursor = len;
         true
     }
 
@@ -236,18 +293,20 @@ impl WriterDocumentBuffer {
         let target_cursor =
             snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
         if clear_history {
-            self.text = new_text;
-            self.cached_metrics.set(None);
+            self.tree = ParagraphTree::from_str(&new_text);
             self.cursor = target_cursor;
             self.selection_anchor = None;
             self.undo_stack.clear();
             self.redo_stack.clear();
+            self.undo_bytes = 0;
             self.doc_generation += 1;
             self.edit_version = 0;
             self.recent_edits.clear();
+            self.content_state_id = self.alloc_state_id();
+            self.coalesce_barrier_state = Some(self.content_state_id);
             return;
         }
-        let end = self.text.len();
+        let end = self.byte_len();
         self.replace_range(
             0,
             end,
@@ -263,13 +322,44 @@ impl WriterDocumentBuffer {
             .selection_range()
             .map(|(s, _)| s)
             .unwrap_or(self.cursor);
-        let prefix = &self.text[..target_end];
-        let clusters: Vec<&str> = prefix.graphemes(true).rev().take(max_graphemes).collect();
-        let mut out = String::new();
-        for cluster in clusters.into_iter().rev() {
-            out.push_str(cluster);
+        let mut clusters: Vec<String> = Vec::new();
+        let mut pos = target_end.min(self.byte_len());
+        while pos > 0 && clusters.len() < max_graphemes {
+            let prev = self.prev_cluster_start_at(pos);
+            if prev >= pos {
+                break;
+            }
+            clusters.push(self.slice_cow(prev..pos).into_owned());
+            pos = prev;
         }
-        out
+        clusters.reverse();
+        clusters.concat()
+    }
+
+    /// Previous grapheme cluster before `byte_idx` as `(start_byte, text)`.
+    pub fn prev_cluster_before(&self, byte_idx: usize) -> Option<(usize, String)> {
+        let byte_idx = byte_idx.min(self.byte_len());
+        if byte_idx == 0 {
+            return None;
+        }
+        let prev = self.prev_cluster_start_at(byte_idx);
+        if prev >= byte_idx {
+            return None;
+        }
+        Some((prev, self.slice_cow(prev..byte_idx).into_owned()))
+    }
+
+    /// Next grapheme cluster at `byte_idx` as `(end_byte, text)`.
+    pub fn next_cluster_at(&self, byte_idx: usize) -> Option<(usize, String)> {
+        let byte_idx = byte_idx.min(self.byte_len());
+        if byte_idx >= self.byte_len() {
+            return None;
+        }
+        let next = self.next_cluster_end_at(byte_idx);
+        if next <= byte_idx {
+            return None;
+        }
+        Some((next, self.slice_cow(byte_idx..next).into_owned()))
     }
 
     pub fn replace_range(
@@ -281,32 +371,37 @@ impl WriterDocumentBuffer {
         new_sel_anchor: Option<usize>,
         kind: DocumentEditKind,
     ) -> bool {
-        let safe_start = snap_to_cluster_boundary(&self.text, start.min(self.text.len()));
-        let safe_end = snap_to_cluster_boundary(&self.text, end.clamp(safe_start, self.text.len()));
-        let removed = self.text[safe_start..safe_end].to_string();
+        let len = self.byte_len();
+        let safe_start = self.snap_to_cluster_boundary_at(start.min(len));
+        let safe_end = self.snap_to_cluster_boundary_at(end.min(len).max(safe_start));
+        let removed = self.slice_cow(safe_start..safe_end).into_owned();
         if removed == replacement {
             return false;
         }
 
         let before_cursor = self.cursor;
         let before_sel_anchor = self.selection_anchor;
+        let before_state_id = self.content_state_id;
+        let after_state_id = self.alloc_state_id();
 
-        self.text.replace_range(safe_start..safe_end, replacement);
-        self.cached_metrics.set(None);
+        self.tree
+            .replace_byte_range(safe_start, safe_end, replacement);
         self.record_text_edit(BufferEdit {
             start_byte: safe_start,
             old_end_byte: safe_end,
             new_end_byte: safe_start + replacement.len(),
         });
 
-        let after_cursor = snap_to_cluster_boundary(
-            &self.text,
-            new_cursor.unwrap_or(safe_start + replacement.len()),
+        let after_cursor = self.snap_to_cluster_boundary_at(
+            new_cursor
+                .unwrap_or(safe_start + replacement.len())
+                .min(self.byte_len()),
         );
-        let after_sel_anchor = new_sel_anchor.map(|a| snap_to_cluster_boundary(&self.text, a));
+        let after_sel_anchor = new_sel_anchor.map(|a| self.snap_to_cluster_boundary_at(a));
 
         self.cursor = after_cursor;
         self.selection_anchor = after_sel_anchor;
+        self.content_state_id = after_state_id;
         let rec = EditRecord {
             start: safe_start,
             removed_text: removed,
@@ -316,41 +411,62 @@ impl WriterDocumentBuffer {
             after_cursor,
             after_sel_anchor,
             kind,
+            before_state_id,
+            after_state_id,
         };
         self.push_undo(rec);
         self.redo_stack.clear();
         true
     }
 
-    fn push_undo(&mut self, rec: EditRecord) {
-        if let Some(last) = self.undo_stack.back_mut() {
-            if let Some(merged) = try_coalesce(last, &rec) {
-                *last = merged;
-                return;
+    fn enforce_undo_budget(&mut self) {
+        while self.undo_stack.len() > MAX_UNDO_STEPS
+            || (self.undo_bytes > MAX_UNDO_BYTES
+                && self.undo_stack.len() > MIN_GUARANTEED_UNDO_STEPS)
+        {
+            match self.undo_stack.pop_front() {
+                Some(old) => self.undo_bytes -= edit_record_bytes(&old),
+                None => break,
             }
         }
-        self.undo_stack.push_back(rec);
-        if self.undo_stack.len() > MAX_UNDO_STEPS {
-            self.undo_stack.pop_front();
+    }
+
+    fn push_undo(&mut self, rec: EditRecord) {
+        if let Some(last) = self.undo_stack.back_mut() {
+            let barrier_hit = self.coalesce_barrier_state == Some(last.after_state_id);
+            if !barrier_hit {
+                if let Some(merged) = try_coalesce(last, &rec) {
+                    self.undo_bytes =
+                        self.undo_bytes - edit_record_bytes(last) + edit_record_bytes(&merged);
+                    *last = merged;
+                    self.enforce_undo_budget();
+                    return;
+                }
+            }
         }
+        self.undo_bytes += edit_record_bytes(&rec);
+        self.undo_stack.push_back(rec);
+        self.enforce_undo_budget();
     }
 
     pub fn undo(&mut self) -> bool {
         let Some(rec) = self.undo_stack.pop_back() else {
             return false;
         };
-        let end = (rec.start + rec.inserted_text.len()).min(self.text.len());
-        self.text.replace_range(rec.start..end, &rec.removed_text);
-        self.cached_metrics.set(None);
+        self.undo_bytes -= edit_record_bytes(&rec);
+        let end = (rec.start + rec.inserted_text.len()).min(self.byte_len());
+        self.tree
+            .replace_byte_range(rec.start, end, &rec.removed_text);
         self.record_text_edit(BufferEdit {
             start_byte: rec.start,
             old_end_byte: end,
             new_end_byte: rec.start + rec.removed_text.len(),
         });
-        self.cursor = snap_to_cluster_boundary(&self.text, rec.before_cursor);
+        self.cursor = self.snap_to_cluster_boundary_at(rec.before_cursor);
         self.selection_anchor = rec
             .before_sel_anchor
-            .map(|a| snap_to_cluster_boundary(&self.text, a));
+            .map(|a| self.snap_to_cluster_boundary_at(a));
+        self.content_state_id = rec.before_state_id;
         self.redo_stack.push_back(rec);
         true
     }
@@ -359,19 +475,22 @@ impl WriterDocumentBuffer {
         let Some(rec) = self.redo_stack.pop_back() else {
             return false;
         };
-        let end = (rec.start + rec.removed_text.len()).min(self.text.len());
-        self.text.replace_range(rec.start..end, &rec.inserted_text);
-        self.cached_metrics.set(None);
+        let end = (rec.start + rec.removed_text.len()).min(self.byte_len());
+        self.tree
+            .replace_byte_range(rec.start, end, &rec.inserted_text);
         self.record_text_edit(BufferEdit {
             start_byte: rec.start,
             old_end_byte: end,
             new_end_byte: rec.start + rec.inserted_text.len(),
         });
-        self.cursor = snap_to_cluster_boundary(&self.text, rec.after_cursor);
+        self.cursor = self.snap_to_cluster_boundary_at(rec.after_cursor);
         self.selection_anchor = rec
             .after_sel_anchor
-            .map(|a| snap_to_cluster_boundary(&self.text, a));
+            .map(|a| self.snap_to_cluster_boundary_at(a));
+        self.content_state_id = rec.after_state_id;
+        self.undo_bytes += edit_record_bytes(&rec);
         self.undo_stack.push_back(rec);
+        self.enforce_undo_budget();
         true
     }
 
@@ -401,7 +520,7 @@ impl WriterDocumentBuffer {
         let mut start = base_start;
         if base_start == base_end && delete_before_chars > 0 {
             for _ in 0..delete_before_chars {
-                start = prev_cluster_start(&self.text, start);
+                start = self.prev_cluster_start_at(start);
             }
         }
         if start == base_end && commit_text.is_empty() {
@@ -422,7 +541,7 @@ impl WriterDocumentBuffer {
         if self.cursor == 0 {
             return false;
         }
-        let prev = prev_cluster_start(&self.text, self.cursor);
+        let prev = self.prev_cluster_start_at(self.cursor);
         self.replace_range(
             prev,
             self.cursor,
@@ -437,10 +556,10 @@ impl WriterDocumentBuffer {
         if self.has_selection() {
             return self.delete_selection();
         }
-        if self.cursor >= self.text.len() {
+        if self.cursor >= self.byte_len() {
             return false;
         }
-        let next = next_cluster_end(&self.text, self.cursor);
+        let next = self.next_cluster_end_at(self.cursor);
         self.replace_range(
             self.cursor,
             next,
@@ -452,7 +571,7 @@ impl WriterDocumentBuffer {
     }
 
     pub fn move_cursor(&mut self, target_byte: usize, extend_selection: bool) -> bool {
-        let snapped = snap_to_cluster_boundary(&self.text, target_byte.min(self.text.len()));
+        let snapped = self.snap_to_cluster_boundary_at(target_byte.min(self.byte_len()));
         if extend_selection {
             if self.selection_anchor.is_none() {
                 self.selection_anchor = Some(self.cursor);
@@ -484,7 +603,7 @@ impl WriterDocumentBuffer {
                 return true;
             }
         }
-        let prev = prev_cluster_start(&self.text, self.cursor);
+        let prev = self.prev_cluster_start_at(self.cursor);
         self.move_cursor(prev, extend_selection)
     }
 
@@ -493,11 +612,11 @@ impl WriterDocumentBuffer {
         if pos == 0 {
             return self.move_cursor(0, extend_selection);
         }
-        pos = prev_cluster_start(&self.text, pos);
-        let target_class = char_class_at(&self.text, pos);
+        pos = self.prev_cluster_start_at(pos);
+        let target_class = self.char_class_at_byte(pos);
         while pos > 0 {
-            let p = prev_cluster_start(&self.text, pos);
-            if char_class_at(&self.text, p) != target_class {
+            let p = self.prev_cluster_start_at(pos);
+            if self.char_class_at_byte(p) != target_class {
                 break;
             }
             pos = p;
@@ -506,83 +625,71 @@ impl WriterDocumentBuffer {
     }
 
     pub fn move_word_right(&mut self, extend_selection: bool) -> bool {
-        let len = self.text.len();
+        let len = self.byte_len();
         let mut pos = self.cursor;
         if pos >= len {
             return self.move_cursor(len, extend_selection);
         }
-        let target_class = char_class_at(&self.text, pos);
-        pos = next_cluster_end(&self.text, pos);
-        while pos < len && char_class_at(&self.text, pos) == target_class {
-            pos = next_cluster_end(&self.text, pos);
+        let target_class = self.char_class_at_byte(pos);
+        pos = self.next_cluster_end_at(pos);
+        while pos < len && self.char_class_at_byte(pos) == target_class {
+            pos = self.next_cluster_end_at(pos);
         }
         self.move_cursor(pos, extend_selection)
     }
 
     pub fn move_line_start(&mut self, extend_selection: bool) -> bool {
-        let start = self.text[..self.cursor]
-            .rfind('\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        let start = self.paragraph_bounds_at(self.cursor).0;
         self.move_cursor(start, extend_selection)
     }
 
     pub fn move_line_end(&mut self, extend_selection: bool) -> bool {
-        let end = self.text[self.cursor..]
-            .find('\n')
-            .map(|i| self.cursor + i)
-            .unwrap_or(self.text.len());
+        let end = self.paragraph_bounds_at(self.cursor).1;
         self.move_cursor(end, extend_selection)
     }
 
     pub fn copy_selection_or_paragraph(&self) -> Option<ClipboardOpResult> {
         if let Some((s, e)) = self.selection_range() {
             return Some(ClipboardOpResult {
-                text: self.text[s..e].to_string(),
+                text: self.slice_cow(s..e).into_owned(),
                 is_whole_paragraph: false,
             });
         }
-        if self.text.is_empty() {
+        if self.byte_len() == 0 {
             return None;
         }
-        let (p_start, p_end) = self.paragraph_bounds(self.cursor);
-        let mut out = self.text[p_start..p_end].to_string();
-        if p_end < self.text.len() && self.text.as_bytes()[p_end] == b'\n' {
-            out.push('\n');
-        }
+        let para_idx = self.tree.para_idx_at_byte(self.cursor);
+        let (p_start, meta) = self.tree.paragraph_meta(para_idx);
+        let text = self
+            .slice_cow(p_start..p_start + meta.byte_len as usize)
+            .into_owned();
         Some(ClipboardOpResult {
-            text: out,
+            text,
             is_whole_paragraph: true,
         })
     }
 
     pub fn cut_selection_or_paragraph(&mut self) -> Option<ClipboardOpResult> {
         if let Some((s, e)) = self.selection_range() {
-            let cut = self.text[s..e].to_string();
+            let cut = self.slice_cow(s..e).into_owned();
             self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Atomic);
             return Some(ClipboardOpResult {
                 text: cut,
                 is_whole_paragraph: false,
             });
         }
-        if self.text.is_empty() {
+        if self.byte_len() == 0 {
             return None;
         }
-        let (p_start, p_end) = self.paragraph_bounds(self.cursor);
-        let del_end = if p_end < self.text.len() && self.text.as_bytes()[p_end] == b'\n' {
-            p_end + 1
-        } else {
-            p_end
-        };
-        let del_start = if del_end == self.text.len()
-            && p_start > 0
-            && self.text.as_bytes()[p_start - 1] == b'\n'
-        {
+        let para_idx = self.tree.para_idx_at_byte(self.cursor);
+        let (p_start, meta) = self.tree.paragraph_meta(para_idx);
+        let del_end = p_start + meta.byte_len as usize;
+        let del_start = if del_end == self.byte_len() && p_start > 0 {
             p_start - 1
         } else {
             p_start
         };
-        let cut = self.text[p_start..del_end].to_string();
+        let cut = self.slice_cow(p_start..del_end).into_owned();
         self.replace_range(
             del_start,
             del_end,
@@ -598,36 +705,37 @@ impl WriterDocumentBuffer {
     }
 
     pub fn move_selected_paragraphs(&mut self, direction: isize) -> bool {
-        if direction == 0 || self.text.is_empty() {
+        if direction == 0 || self.byte_len() == 0 {
             return false;
         }
         let (sel_start, sel_end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
-        let block_start = self.text[..sel_start]
-            .rfind('\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let eff_end =
-            if sel_end > sel_start && self.text.as_bytes().get(sel_end - 1) == Some(&b'\n') {
-                sel_end - 1
-            } else {
-                sel_end
+        let block_start = self.paragraph_bounds_at(sel_start).0;
+        let eff_end = if sel_end > sel_start && self.tree.byte_at(sel_end - 1) == Some(b'\n') {
+            sel_end - 1
+        } else {
+            sel_end
+        };
+        let block_end = self.paragraph_bounds_at(eff_end).1;
+
+        // Old-style body end: position of `\n` (a `\r` of `\r\n` is included).
+        let old_body_end =
+            |start: usize, meta: &crate::writer::paragraph_tree::ParaMeta| -> usize {
+                let nl = meta.nl_len as usize;
+                start + meta.byte_len as usize - nl + usize::from(nl == 2)
             };
-        let block_end = self.text[eff_end..]
-            .find('\n')
-            .map(|i| eff_end + i)
-            .unwrap_or(self.text.len());
 
         if direction < 0 {
             if block_start == 0 {
                 return false;
             }
-            let prev_end = block_start - 1;
-            let prev_start = self.text[..prev_end]
-                .rfind('\n')
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            let prev_para = &self.text[prev_start..prev_end];
-            let cur_block = &self.text[block_start..block_end];
+            let block_first_para = self.tree.para_idx_at_byte(block_start);
+            if block_first_para == 0 {
+                return false;
+            }
+            let (prev_start, prev_meta) = self.tree.paragraph_meta(block_first_para - 1);
+            let prev_end = old_body_end(prev_start, &prev_meta);
+            let prev_para = self.slice_cow(prev_start..prev_end).into_owned();
+            let cur_block = self.slice_cow(block_start..block_end).into_owned();
             let replacement = format!("{}\n{}", cur_block, prev_para);
             let shift = block_start - prev_start;
             let new_cursor = self.cursor.saturating_sub(shift);
@@ -641,18 +749,18 @@ impl WriterDocumentBuffer {
                 DocumentEditKind::Atomic,
             )
         } else {
-            if block_end >= self.text.len() {
+            if block_end >= self.byte_len() {
                 return false;
             }
             let next_start = block_end + 1;
-            let next_end = self.text[next_start..]
-                .find('\n')
-                .map(|i| next_start + i)
-                .unwrap_or(self.text.len());
-            let cur_block = &self.text[block_start..block_end];
-            let next_para = &self.text[next_start..next_end];
+            let next_para_idx = self.tree.para_idx_at_byte(next_start);
+            let (ns, next_meta) = self.tree.paragraph_meta(next_para_idx);
+            debug_assert_eq!(ns, next_start);
+            let next_end = old_body_end(next_start, &next_meta);
+            let cur_block = self.slice_cow(block_start..block_end).into_owned();
+            let next_para = self.slice_cow(next_start..next_end).into_owned();
             let replacement = format!("{}\n{}", next_para, cur_block);
-            let shift = next_para.len() + 1;
+            let shift = (next_end - next_start) + 1;
             let new_cursor = self.cursor + shift;
             let new_anchor = self.selection_anchor.map(|a| a + shift);
             self.replace_range(
@@ -673,7 +781,7 @@ impl WriterDocumentBuffer {
                 None => (None, None),
             };
             return ComposedDisplaySnapshot {
-                display_text: Cow::Borrowed(&self.text),
+                display_text: self.text(),
                 display_cursor_byte: self.cursor,
                 clause_spans: Vec::new(),
                 selection_start_byte: sel_s,
@@ -682,10 +790,10 @@ impl WriterDocumentBuffer {
         }
 
         let insert_at = self.cursor;
-        let mut display = String::with_capacity(self.text.len() + ime.inline_text.len());
-        display.push_str(&self.text[..insert_at]);
+        let mut display = String::with_capacity(self.byte_len() + ime.inline_text.len());
+        display.push_str(&self.slice_cow(0..insert_at));
         display.push_str(&ime.inline_text);
-        display.push_str(&self.text[insert_at..]);
+        display.push_str(&self.slice_cow(insert_at..self.byte_len()));
 
         let spans = ime
             .clause_spans
@@ -706,12 +814,54 @@ impl WriterDocumentBuffer {
         }
     }
 
-    fn paragraph_bounds(&self, at: usize) -> (usize, usize) {
-        let start = self.text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let end = self.text[at..]
-            .find('\n')
-            .map(|i| at + i)
-            .unwrap_or(self.text.len());
+    // ---- Leaf-local grapheme helpers (clusters never cross leaf edges) ----
+
+    pub(crate) fn snap_to_cluster_boundary_at(&self, byte_idx: usize) -> usize {
+        let byte_idx = byte_idx.min(self.byte_len());
+        if byte_idx == 0 || byte_idx == self.byte_len() {
+            return byte_idx;
+        }
+        let (leaf_start, leaf_text) = self.tree.leaf_containing(byte_idx);
+        leaf_start + snap_to_cluster_boundary(leaf_text, byte_idx - leaf_start)
+    }
+
+    pub(crate) fn prev_cluster_start_at(&self, byte_idx: usize) -> usize {
+        if byte_idx == 0 || self.byte_len() == 0 {
+            return 0;
+        }
+        let byte_idx = byte_idx.min(self.byte_len());
+        let (leaf_start, leaf_text) = self.tree.leaf_before_byte(byte_idx);
+        leaf_start + prev_cluster_start(leaf_text, byte_idx - leaf_start)
+    }
+
+    pub(crate) fn next_cluster_end_at(&self, byte_idx: usize) -> usize {
+        let len = self.byte_len();
+        if byte_idx >= len {
+            return len;
+        }
+        let (leaf_start, leaf_text) = self.tree.leaf_containing(byte_idx);
+        leaf_start + next_cluster_end(leaf_text, byte_idx - leaf_start)
+    }
+
+    fn char_class_at_byte(&self, byte_idx: usize) -> CharClass {
+        if byte_idx >= self.byte_len() {
+            return CharClass::Punctuation;
+        }
+        let (leaf_start, leaf_text) = self.tree.leaf_containing(byte_idx);
+        let Some(ch) = leaf_text[byte_idx - leaf_start..].chars().next() else {
+            return CharClass::Punctuation;
+        };
+        char_class_of(ch)
+    }
+
+    /// `(para_start, body_end)` where `body_end` is the position of the `\n`
+    /// terminator (a preceding `\r` is included), matching legacy semantics.
+    pub(crate) fn paragraph_bounds_at(&self, at: usize) -> (usize, usize) {
+        let at = at.min(self.byte_len());
+        let para_idx = self.tree.para_idx_at_byte(at);
+        let (start, meta) = self.tree.paragraph_meta(para_idx);
+        let nl = meta.nl_len as usize;
+        let end = start + meta.byte_len as usize - nl + usize::from(nl == 2);
         (start, end)
     }
 }
@@ -734,6 +884,7 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
                 merged.inserted_text.push_str(&next.inserted_text);
                 merged.after_cursor = next.after_cursor;
                 merged.after_sel_anchor = next.after_sel_anchor;
+                merged.after_state_id = next.after_state_id;
                 return Some(merged);
             }
         }
@@ -751,6 +902,7 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
                 merged.removed_text = format!("{}{}", next.removed_text, prev.removed_text);
                 merged.after_cursor = next.after_cursor;
                 merged.after_sel_anchor = next.after_sel_anchor;
+                merged.after_state_id = next.after_state_id;
                 return Some(merged);
             }
         }
@@ -767,6 +919,7 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
             merged.removed_text.push_str(&next.removed_text);
             merged.after_cursor = next.after_cursor;
             merged.after_sel_anchor = next.after_sel_anchor;
+            merged.after_state_id = next.after_state_id;
             return Some(merged);
         }
         _ => {}
@@ -774,10 +927,7 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
     None
 }
 
-fn char_class_at(text: &str, byte_idx: usize) -> CharClass {
-    let Some(ch) = text[byte_idx..].chars().next() else {
-        return CharClass::Punctuation;
-    };
+fn char_class_of(ch: char) -> CharClass {
     if ch == '\n' {
         return CharClass::Newline;
     }
@@ -808,7 +958,7 @@ mod tests {
     use super::*;
 
     fn assert_metrics_match_text(buf: &WriterDocumentBuffer) {
-        assert_eq!(buf.text_metrics(), cjk_rules::measure_text(buf.text()));
+        assert_eq!(buf.text_metrics(), cjk_rules::measure_text(&buf.text()));
     }
 
     #[test]
@@ -957,5 +1107,55 @@ mod tests {
         );
         assert_eq!(comp_snap.selection_start_byte, None);
         assert_eq!(comp_snap.selection_end_byte, None);
+    }
+
+    #[test]
+    fn undo_budget_evicts_oldest_beyond_eight_megabytes_but_keeps_minimum_steps() {
+        let mut buf = WriterDocumentBuffer::new("");
+        // Newline-terminated paragraph chunks: each insert stays leaf-local
+        // and the embedded `\n` also prevents undo coalescing.
+        let chunk = format!("{}\n", "あ".repeat(10_000)); // 30_001 bytes per record
+        for _ in 0..300 {
+            assert!(buf.insert(&chunk));
+        }
+        assert!(
+            buf.undo_bytes <= MAX_UNDO_BYTES,
+            "undo_bytes={} exceeds budget",
+            buf.undo_bytes
+        );
+        assert!(buf.undo_stack.len() >= MIN_GUARANTEED_UNDO_STEPS);
+        // The newest steps remain undoable.
+        for _ in 0..MIN_GUARANTEED_UNDO_STEPS {
+            assert!(buf.undo());
+        }
+    }
+
+    #[test]
+    fn mark_save_point_prevents_coalescing_across_the_barrier() {
+        let mut buf = WriterDocumentBuffer::new("");
+        assert!(buf.insert("a"));
+        let saved_state = buf.content_state_id();
+        buf.mark_save_point();
+        assert!(buf.insert("b"));
+        assert_ne!(buf.content_state_id(), saved_state);
+        assert_eq!(buf.text().as_ref(), "ab");
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), "a");
+        assert_eq!(buf.content_state_id(), saved_state);
+        assert!(buf.redo());
+        assert_eq!(buf.text().as_ref(), "ab");
+    }
+
+    #[test]
+    fn paragraph_copy_cut_on_consecutive_empty_lines_preserves_lines() {
+        let mut buf = WriterDocumentBuffer::new("甲\n\n乙");
+        buf.move_cursor("甲\n".len(), false);
+        let copied = buf.copy_selection_or_paragraph().unwrap();
+        assert_eq!(copied.text, "\n");
+        assert!(copied.is_whole_paragraph);
+        // Cut the empty middle paragraph: the following line must survive.
+        let cut = buf.cut_selection_or_paragraph().unwrap();
+        assert!(cut.is_whole_paragraph);
+        assert_eq!(buf.text().as_ref(), "甲\n乙");
     }
 }

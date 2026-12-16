@@ -915,7 +915,7 @@ fn run_assert_state(
                 .get(key)
                 .ok_or_else(|| format!("unknown snapshot {key:?}"))?;
             check(
-                s.app.doc_buffer.text() != snap,
+                s.app.doc_buffer.text() != *snap,
                 format!("expected doc text to differ from snapshot {key:?}"),
             )
         }
@@ -925,7 +925,7 @@ fn run_assert_state(
                 .get(key)
                 .ok_or_else(|| format!("unknown snapshot {key:?}"))?;
             check(
-                s.app.doc_buffer.text() == snap,
+                s.app.doc_buffer.text() == *snap,
                 format!("expected doc text to match snapshot {key:?}"),
             )
         }

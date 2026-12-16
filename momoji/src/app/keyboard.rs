@@ -1,6 +1,5 @@
 use super::{RefreshMode, WriterApp};
 use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
-use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start};
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
@@ -328,10 +327,8 @@ impl WriterApp {
             KeyCode::Backspace => {
                 let prev_cursor = self.doc_buffer.cursor();
                 let pending_deleted =
-                    if !had_sel && prev_cursor > 0 && prev_cursor < self.doc_buffer.text().len() {
-                        let text = self.doc_buffer.text();
-                        let prev = prev_cluster_start(text, prev_cursor);
-                        (prev < prev_cursor).then(|| (prev, text[prev..prev_cursor].to_string()))
+                    if !had_sel && prev_cursor > 0 && prev_cursor < self.doc_buffer.byte_len() {
+                        self.doc_buffer.prev_cluster_before(prev_cursor)
                     } else {
                         None
                     };
@@ -340,8 +337,7 @@ impl WriterApp {
                     self.viewport.reset_to_cursor();
                     if let Some((expected_cursor, deleted)) = pending_deleted {
                         let new_cursor = self.doc_buffer.cursor();
-                        if new_cursor == expected_cursor
-                            && new_cursor < self.doc_buffer.text().len()
+                        if new_cursor == expected_cursor && new_cursor < self.doc_buffer.byte_len()
                         {
                             self.record_phantom_delete(new_cursor, &deleted, false);
                         } else {
@@ -361,22 +357,21 @@ impl WriterApp {
             }
             KeyCode::ForwardDelete => {
                 let prev_cursor = self.doc_buffer.cursor();
-                let old_len = self.doc_buffer.text().len();
+                let old_len = self.doc_buffer.byte_len();
                 let pending_deleted = if !had_sel && prev_cursor < old_len {
-                    let text = self.doc_buffer.text();
-                    let next = next_cluster_end(text, prev_cursor);
-                    (prev_cursor < next && next < old_len)
-                        .then(|| text[prev_cursor..next].to_string())
+                    self.doc_buffer
+                        .next_cluster_at(prev_cursor)
+                        .filter(|(next, _)| *next < old_len)
                 } else {
                     None
                 };
                 if self.doc_buffer.delete_forward() {
                     self.mark_doc_dirty();
                     self.viewport.reset_to_cursor();
-                    if let Some(deleted) = pending_deleted {
-                        let del_len = old_len.saturating_sub(self.doc_buffer.text().len());
+                    if let Some((_next_end, deleted)) = pending_deleted {
+                        let del_len = old_len.saturating_sub(self.doc_buffer.byte_len());
                         if self.doc_buffer.cursor() == prev_cursor
-                            && prev_cursor < self.doc_buffer.text().len()
+                            && prev_cursor < self.doc_buffer.byte_len()
                             && del_len == deleted.len()
                         {
                             self.record_phantom_delete(prev_cursor, &deleted, true);
@@ -502,7 +497,7 @@ mod tests {
             app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
             RefreshMode::QualityGc16
         );
-        assert_eq!(app.doc_buffer.text(), "あ🇯🇵い");
+        assert_eq!(app.doc_buffer.to_string_full(), "あ🇯🇵い");
         let gap = app
             .phantom_gap
             .as_ref()
@@ -516,7 +511,7 @@ mod tests {
             app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
             RefreshMode::QualityGc16
         );
-        assert_eq!(app.doc_buffer.text(), "あい");
+        assert_eq!(app.doc_buffer.to_string_full(), "あい");
         let gap = app
             .phantom_gap
             .as_ref()
@@ -530,7 +525,7 @@ mod tests {
             app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
             RefreshMode::QualityGc16
         );
-        assert_eq!(app.doc_buffer.text(), "あ");
+        assert_eq!(app.doc_buffer.to_string_full(), "あ");
         assert!(app.phantom_gap.is_none());
 
         // Backspace at document end also clears phantom gap
@@ -539,7 +534,7 @@ mod tests {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete));
         assert!(app.phantom_gap.is_some());
         app.doc_buffer
-            .move_cursor(app.doc_buffer.text().len(), false);
+            .move_cursor(app.doc_buffer.to_string_full().len(), false);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
         assert!(app.phantom_gap.is_none());
 
@@ -547,7 +542,7 @@ mod tests {
         app.doc_buffer.set_text("あ\nい", None, true);
         app.doc_buffer.move_cursor("あ\n".len(), false);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
-        assert_eq!(app.doc_buffer.text(), "あい");
+        assert_eq!(app.doc_buffer.to_string_full(), "あい");
         assert!(app.phantom_gap.is_none());
 
         // Deleting an active selection clears phantom gap
@@ -555,7 +550,7 @@ mod tests {
         app.doc_buffer.move_cursor("あ".len(), false);
         app.doc_buffer.move_cursor("あい".len(), true);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
-        assert_eq!(app.doc_buffer.text(), "あう");
+        assert_eq!(app.doc_buffer.to_string_full(), "あう");
         assert!(app.phantom_gap.is_none());
 
         stop_test_app(app, root);

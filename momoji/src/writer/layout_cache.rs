@@ -2,7 +2,7 @@ use crate::config::WriterFontFamily;
 use crate::ime::{KeyCode, WritingDirection};
 use crate::render::SwashFontEngine;
 use crate::writer::buffer::{BufferEdit, WriterDocumentBuffer};
-use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start, snap_to_cluster_boundary};
+use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units,
     place_horizontal_paragraph, place_vertical_paragraph, ParagraphLayout, ParagraphPlaced,
@@ -149,9 +149,28 @@ struct BlockedParagraphIndex {
 }
 
 impl BlockedParagraphIndex {
+    /// Retained `&str` constructor (thin wrapper over the chunked scan) for
+    /// tests and legacy callers; hot rebuilds use `new_from_chunks`.
+    #[allow(dead_code)]
     fn new(full_text: &str, key: LayoutKey) -> Self {
+        Self::from_parts(scan_paragraph_parts(full_text), full_text.len(), key)
+    }
+
+    /// Builds the index by linearly scanning snapshot leaf chunks (never
+    /// assembling the full text). Lone `\r` still terminates a layout
+    /// paragraph here, exactly like the legacy full-text scan — this is
+    /// intentionally independent of `ParagraphTree`'s `\n`-only splitting.
+    fn new_from_chunks<'a>(
+        chunks: impl Iterator<Item = &'a str>,
+        total_bytes: usize,
+        key: LayoutKey,
+    ) -> Self {
+        Self::from_parts(scan_paragraph_chunks(chunks, total_bytes), total_bytes, key)
+    }
+
+    fn from_parts(parts: Vec<(usize, u8)>, total_bytes: usize, key: LayoutKey) -> Self {
         let mut next_para_id = 1;
-        let entries = scan_paragraph_parts(full_text)
+        let entries = parts
             .into_iter()
             .map(|(byte_len, nl_len)| {
                 let para_id = next_para_id;
@@ -169,7 +188,7 @@ impl BlockedParagraphIndex {
             next_para_id,
         };
         index.recompute_totals();
-        index.debug_assert_consistent(full_text.len());
+        index.debug_assert_consistent(total_bytes);
         index
     }
 
@@ -392,12 +411,14 @@ impl BlockedParagraphIndex {
 
     /// Applies one old-to-new replacement and returns paragraph IDs whose Tier-2
     /// entries must be invalidated. Only the affected blocks are re-packed.
-    fn apply_merged_edit(&mut self, full_text: &str, edit: BufferEdit) -> Vec<u64> {
+    /// The affected span is read through `buf.slice_cow` (zero-copy when it
+    /// falls inside one tree leaf).
+    fn apply_merged_edit(&mut self, buf: &WriterDocumentBuffer, edit: BufferEdit) -> Vec<u64> {
         let old_total = self.total_bytes;
         debug_assert!(edit.start_byte <= edit.old_end_byte);
         debug_assert!(edit.old_end_byte <= old_total);
         debug_assert!(edit.start_byte <= edit.new_end_byte);
-        debug_assert!(edit.new_end_byte <= full_text.len());
+        debug_assert!(edit.new_end_byte <= buf.byte_len());
 
         let (mut first_para, _) = self.byte_to_para(edit.start_byte);
         let (mut last_para, _) = self.byte_to_para(edit.old_end_byte);
@@ -407,7 +428,7 @@ impl BlockedParagraphIndex {
         let first_info = self.paragraph_info(first_para).unwrap();
         if first_para > 0
             && edit.start_byte == first_info.para_start_byte
-            && full_text.as_bytes()[edit.start_byte - 1] == b'\r'
+            && buf.byte_at(edit.start_byte - 1) == Some(b'\r')
         {
             first_para -= 1;
         }
@@ -431,11 +452,9 @@ impl BlockedParagraphIndex {
         };
         debug_assert!(old_span_start <= edit.start_byte);
         debug_assert!(new_span_end >= edit.new_end_byte);
-        debug_assert!(new_span_end <= full_text.len());
-        let new_parts = scan_paragraph_span(
-            &full_text[old_span_start..new_span_end],
-            new_span_end == full_text.len(),
-        );
+        debug_assert!(new_span_end <= buf.byte_len());
+        let span_cow = buf.slice_cow(old_span_start..new_span_end);
+        let new_parts = scan_paragraph_span(&span_cow, new_span_end == buf.byte_len());
 
         let old_first_entry = *self.entry(first_para).unwrap();
         let key = self.key;
@@ -453,7 +472,7 @@ impl BlockedParagraphIndex {
             let replacement = ParaBlock::new(std::mem::take(&mut self.blocks[block_idx].entries));
             self.blocks[block_idx] = replacement;
             self.recompute_totals();
-            self.debug_assert_consistent(full_text.len());
+            self.debug_assert_consistent(buf.byte_len());
             return vec![old_first_entry.para_id];
         }
 
@@ -495,7 +514,7 @@ impl BlockedParagraphIndex {
             self.normalize_small_block(first_block.min(self.blocks.len() - 1));
         }
         self.recompute_totals();
-        self.debug_assert_consistent(full_text.len());
+        self.debug_assert_consistent(buf.byte_len());
         invalidated
     }
 
@@ -526,8 +545,65 @@ impl BlockedParagraphIndex {
     }
 }
 
+#[allow(dead_code)]
 fn scan_paragraph_parts(text: &str) -> Vec<(usize, u8)> {
     scan_paragraph_span(text, true)
+}
+
+/// Chunked equivalent of [`scan_paragraph_parts`]: same `\n`/`\r\n`/lone-`\r`
+/// segmentation over the concatenated chunks without assembling them.
+fn scan_paragraph_chunks<'a>(
+    chunks: impl Iterator<Item = &'a str>,
+    total_bytes: usize,
+) -> Vec<(usize, u8)> {
+    let mut parts: Vec<(usize, u8)> = Vec::new();
+    let mut para_start = 0usize;
+    let mut global = 0usize;
+    let mut pending_cr: Option<usize> = None;
+    let mut last_byte: Option<u8> = None;
+    for chunk in chunks {
+        let bytes = chunk.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            let gi = global + i;
+            last_byte = Some(b);
+            if let Some(cr_idx) = pending_cr.take() {
+                if b == b'\n' {
+                    parts.push((gi + 1 - para_start, 2));
+                    para_start = gi + 1;
+                    continue;
+                }
+                parts.push((cr_idx + 1 - para_start, 1));
+                para_start = cr_idx + 1;
+            }
+            match b {
+                b'\n' => {
+                    let nl_len = if i > 0 && bytes[i - 1] == b'\r' { 2 } else { 1 };
+                    parts.push((gi + 1 - para_start, nl_len));
+                    para_start = gi + 1;
+                }
+                b'\r' => {
+                    if i + 1 < bytes.len() {
+                        if bytes[i + 1] != b'\n' {
+                            parts.push((gi + 1 - para_start, 1));
+                            para_start = gi + 1;
+                        }
+                    } else {
+                        pending_cr = Some(gi);
+                    }
+                }
+                _ => {}
+            }
+        }
+        global += bytes.len();
+    }
+    if let Some(cr_idx) = pending_cr {
+        parts.push((cr_idx + 1 - para_start, 1));
+        para_start = cr_idx + 1;
+    }
+    if para_start < total_bytes || parts.is_empty() || matches!(last_byte, Some(b'\n' | b'\r')) {
+        parts.push((total_bytes - para_start, 0));
+    }
+    parts
 }
 
 fn scan_paragraph_span(text: &str, document_end: bool) -> Vec<(usize, u8)> {
@@ -798,7 +874,12 @@ impl PaneLayoutCache {
         });
         let needs_rebuild = self.index.is_none() || self.doc_generation != buf.doc_generation();
         if needs_rebuild {
-            self.index = Some(BlockedParagraphIndex::new(buf.text(), key));
+            let snapshot = buf.snapshot();
+            self.index = Some(BlockedParagraphIndex::new_from_chunks(
+                snapshot.chunks(),
+                snapshot.byte_len(),
+                key,
+            ));
             self.doc_generation = buf.doc_generation();
             self.synced_edit_version = buf.edit_version();
             self.lru.clear();
@@ -814,7 +895,7 @@ impl PaneLayoutCache {
                 self.synced_edit_version = buf.edit_version();
             }
             Ok(Some(edit)) => {
-                let invalidated = index.apply_merged_edit(buf.text(), edit);
+                let invalidated = index.apply_merged_edit(buf, edit);
                 for para_id in invalidated {
                     self.lru.remove(para_id);
                 }
@@ -822,7 +903,12 @@ impl PaneLayoutCache {
                 self.refine_cursor = self.refine_cursor.min(index.total_paras - 1);
             }
             Err(()) => {
-                self.index = Some(BlockedParagraphIndex::new(buf.text(), key));
+                let snapshot = buf.snapshot();
+                self.index = Some(BlockedParagraphIndex::new_from_chunks(
+                    snapshot.chunks(),
+                    snapshot.byte_len(),
+                    key,
+                ));
                 self.doc_generation = buf.doc_generation();
                 self.synced_edit_version = buf.edit_version();
                 self.lru.clear();
@@ -842,7 +928,7 @@ impl PaneLayoutCache {
         self.sync_with_buffer(buf);
         if self.total_paras() <= SHORT_DOCUMENT_PARAS {
             let max_paras = self.total_paras();
-            self.refine_batch(buf.text(), fonts, max_paras, Duration::from_secs(60));
+            self.refine_batch_buf(buf, fonts, max_paras, Duration::from_secs(60));
         }
     }
 
@@ -905,9 +991,37 @@ impl PaneLayoutCache {
         Some((info.para_start_unit + local_unit, resolved))
     }
 
+    /// Thin `&str` wrapper kept for tests and legacy callers; hot paths use
+    /// [`Self::ensure_paragraph_layout_buf`] with zero-copy paragraph slices.
     pub fn ensure_paragraph_layout(
         &mut self,
         full_text: &str,
+        para_idx: usize,
+        fonts: &mut SwashFontEngine,
+    ) -> &ParagraphLayout {
+        let info = self
+            .paragraph_info(para_idx)
+            .expect("visible paragraph index must exist");
+        let body = &full_text[info.para_start_byte..info.para_body_end_byte];
+        self.ensure_from_body(body, para_idx, fonts)
+    }
+
+    pub fn ensure_paragraph_layout_buf(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        para_idx: usize,
+        fonts: &mut SwashFontEngine,
+    ) -> &ParagraphLayout {
+        let info = self
+            .paragraph_info(para_idx)
+            .expect("visible paragraph index must exist");
+        let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
+        self.ensure_from_body(&body, para_idx, fonts)
+    }
+
+    fn ensure_from_body(
+        &mut self,
+        body: &str,
         para_idx: usize,
         fonts: &mut SwashFontEngine,
     ) -> &ParagraphLayout {
@@ -921,7 +1035,6 @@ impl PaneLayoutCache {
             return self.lru.get(info.para_id, info.para_version).unwrap();
         }
         let key = self.layout_key.expect("layout key must be initialized");
-        let body = &full_text[info.para_start_byte..info.para_body_end_byte];
         #[cfg(test)]
         {
             self.layout_computations += 1;
@@ -944,9 +1057,45 @@ impl PaneLayoutCache {
             .expect("newly inserted paragraph layout must be present")
     }
 
+    /// `&str` thin wrapper retained for tests; hot paths use
+    /// [`Self::refine_batch_buf`].
     pub fn refine_batch(
         &mut self,
         full_text: &str,
+        fonts: &mut SwashFontEngine,
+        max_paras: usize,
+        time_budget: Duration,
+    ) -> bool {
+        let total = full_text.len();
+        self.refine_batch_inner(
+            |s, e| std::borrow::Cow::Borrowed(&full_text[s..e]),
+            total,
+            fonts,
+            max_paras,
+            time_budget,
+        )
+    }
+
+    pub fn refine_batch_buf(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        fonts: &mut SwashFontEngine,
+        max_paras: usize,
+        time_budget: Duration,
+    ) -> bool {
+        self.refine_batch_inner(
+            |s, e| buf.slice_cow(s..e),
+            buf.byte_len(),
+            fonts,
+            max_paras,
+            time_budget,
+        )
+    }
+
+    fn refine_batch_inner<'a>(
+        &mut self,
+        get_body: impl Fn(usize, usize) -> std::borrow::Cow<'a, str>,
+        total_bytes: usize,
         fonts: &mut SwashFontEngine,
         max_paras: usize,
         time_budget: Duration,
@@ -958,7 +1107,7 @@ impl PaneLayoutCache {
         let total_paras = self.total_paras();
         let key = self.layout_key.unwrap();
         let index = self.index.as_mut().unwrap();
-        debug_assert_eq!(full_text.len(), index.total_bytes);
+        debug_assert_eq!(total_bytes, index.total_bytes);
         let (mut block_idx, _) = index
             .entry_location(self.refine_cursor % total_paras)
             .expect("a non-empty paragraph index has a refinement cursor");
@@ -1002,7 +1151,8 @@ impl PaneLayoutCache {
                 if refined > 0 && started.elapsed() >= time_budget {
                     break 'blocks;
                 }
-                let body = &full_text[entry_start_byte..entry_start_byte + entry.body_len()];
+                let body_cow = get_body(entry_start_byte, entry_start_byte + entry.body_len());
+                let body: &str = &body_cow;
                 let exact_units = match key.direction {
                     WritingDirection::VerticalRl => {
                         measure_vertical_paragraph_units(body, key.rows_per_col())
@@ -1040,6 +1190,9 @@ impl PaneLayoutCache {
         refined > 0
     }
 
+    /// `&str` thin wrapper retained for tests; hot paths use
+    /// `cursor_start_unit_buf`.
+    #[allow(dead_code)]
     pub(crate) fn cursor_start_unit(
         &mut self,
         full_text: &str,
@@ -1067,40 +1220,66 @@ impl PaneLayoutCache {
         cursor_unit.saturating_sub(units_per_page.max(1).saturating_sub(1))
     }
 
+    pub(crate) fn cursor_start_unit_buf(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        cursor_byte: usize,
+        units_per_page: usize,
+        fonts: &mut SwashFontEngine,
+    ) -> usize {
+        let key = self.layout_key.expect("layout key must be initialized");
+        let cursor = buf.snap_to_cluster_boundary_at(cursor_byte.min(buf.byte_len()));
+        let (para_idx, para_start) = self.byte_to_para(cursor);
+        let local_unit = {
+            let layout = self.ensure_paragraph_layout_buf(buf, para_idx, fonts);
+            match &layout.data {
+                ParagraphPlaced::Vertical { stops, .. } => {
+                    debug_assert_eq!(key.direction, WritingDirection::VerticalRl);
+                    find_vertical_stop(stops, cursor - para_start).local_col as usize
+                }
+                ParagraphPlaced::Horizontal { stops, .. } => {
+                    debug_assert_eq!(key.direction, WritingDirection::Horizontal);
+                    find_horizontal_stop(stops, cursor - para_start).local_line as usize
+                }
+            }
+        };
+        let cursor_unit = self.paragraph_info(para_idx).unwrap().para_start_unit + local_unit;
+        cursor_unit.saturating_sub(units_per_page.max(1).saturating_sub(1))
+    }
+
     pub fn move_cursor_vertical_rl(
         &mut self,
         buf: &WriterDocumentBuffer,
         rows_per_col: usize,
         key: KeyCode,
     ) -> usize {
-        let content = buf.text();
-        let clamped = buf.cursor().min(content.len());
+        let clamped = buf.cursor().min(buf.byte_len());
         match key {
             KeyCode::Up => {
-                let cursor = snap_to_cluster_boundary(content, clamped);
+                let cursor = buf.snap_to_cluster_boundary_at(clamped);
                 if cursor > 0 {
-                    prev_cluster_start(content, cursor)
+                    buf.prev_cluster_start_at(cursor)
                 } else {
                     0
                 }
             }
             KeyCode::Down => {
-                let cursor = snap_to_cluster_boundary(content, clamped);
-                if cursor < content.len() {
-                    next_cluster_end(content, cursor)
+                let cursor = buf.snap_to_cluster_boundary_at(clamped);
+                if cursor < buf.byte_len() {
+                    buf.next_cluster_end_at(cursor)
                 } else {
-                    content.len()
+                    buf.byte_len()
                 }
             }
             KeyCode::Right | KeyCode::Left => {
                 self.set_layout_key(LayoutKey::vertical(rows_per_col));
                 self.sync_with_buffer(buf);
-                let cursor = snap_to_cluster_boundary(content, clamped);
+                let cursor = buf.snap_to_cluster_boundary_at(clamped);
                 let (para_idx, para_start) = self.byte_to_para(cursor);
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
                     let mut unused_fonts = SwashFontEngine::empty();
-                    let layout = self.ensure_paragraph_layout(content, para_idx, &mut unused_fonts);
+                    let layout = self.ensure_paragraph_layout_buf(buf, para_idx, &mut unused_fonts);
                     let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                         unreachable!("vertical key produces vertical layout")
                     };
@@ -1119,7 +1298,7 @@ impl PaneLayoutCache {
                 };
                 let target_start = self.paragraph_info(target_para).unwrap().para_start_byte;
                 let mut unused_fonts = SwashFontEngine::empty();
-                let layout = self.ensure_paragraph_layout(content, target_para, &mut unused_fonts);
+                let layout = self.ensure_paragraph_layout_buf(buf, target_para, &mut unused_fonts);
                 let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                     unreachable!("vertical key produces vertical layout")
                 };
@@ -1137,7 +1316,7 @@ impl PaneLayoutCache {
                 }
                 best_stop
             }
-            _ => snap_to_cluster_boundary(content, clamped),
+            _ => buf.snap_to_cluster_boundary_at(clamped),
         }
     }
 
@@ -1152,23 +1331,22 @@ impl PaneLayoutCache {
         fonts: &mut SwashFontEngine,
         key: KeyCode,
     ) -> usize {
-        let content = buf.text();
-        let clamped = buf.cursor().min(content.len());
+        let clamped = buf.cursor().min(buf.byte_len());
         match key {
             KeyCode::Left => {
-                let cursor = snap_to_cluster_boundary(content, clamped);
+                let cursor = buf.snap_to_cluster_boundary_at(clamped);
                 if cursor > 0 {
-                    prev_cluster_start(content, cursor)
+                    buf.prev_cluster_start_at(cursor)
                 } else {
                     0
                 }
             }
             KeyCode::Right => {
-                let cursor = snap_to_cluster_boundary(content, clamped);
-                if cursor < content.len() {
-                    next_cluster_end(content, cursor)
+                let cursor = buf.snap_to_cluster_boundary_at(clamped);
+                if cursor < buf.byte_len() {
+                    buf.next_cluster_end_at(cursor)
                 } else {
-                    content.len()
+                    buf.byte_len()
                 }
             }
             KeyCode::Up | KeyCode::Down => {
@@ -1179,11 +1357,11 @@ impl PaneLayoutCache {
                     font_weight,
                 ));
                 self.sync_with_buffer(buf);
-                let cursor = snap_to_cluster_boundary(content, clamped);
+                let cursor = buf.snap_to_cluster_boundary_at(clamped);
                 let (para_idx, para_start) = self.byte_to_para(cursor);
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
-                    let layout = self.ensure_paragraph_layout(content, para_idx, fonts);
+                    let layout = self.ensure_paragraph_layout_buf(buf, para_idx, fonts);
                     let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                         unreachable!("horizontal key produces horizontal layout")
                     };
@@ -1201,7 +1379,7 @@ impl PaneLayoutCache {
                     return cursor;
                 };
                 let target_start = self.paragraph_info(target_para).unwrap().para_start_byte;
-                let layout = self.ensure_paragraph_layout(content, target_para, fonts);
+                let layout = self.ensure_paragraph_layout_buf(buf, target_para, fonts);
                 let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                     unreachable!("horizontal key produces horizontal layout")
                 };
@@ -1219,7 +1397,7 @@ impl PaneLayoutCache {
                 }
                 best_stop
             }
-            _ => snap_to_cluster_boundary(content, clamped),
+            _ => buf.snap_to_cluster_boundary_at(clamped),
         }
     }
 
@@ -1306,17 +1484,17 @@ mod tests {
         HorizontalPlacement, PlacedHorizontalChar, PlacedVerticalChar, VerticalPlacement,
     };
 
-    fn prepare_vertical<'a>(
+    fn prepare_vertical(
         cache: &mut PaneLayoutCache,
-        buf: &'a WriterDocumentBuffer,
+        buf: &WriterDocumentBuffer,
         rows: usize,
-    ) -> &'a str {
+    ) -> String {
         let mut fonts = SwashFontEngine::empty();
         cache.sync_and_prepare(buf, LayoutKey::vertical(rows), &mut fonts);
         while cache.has_unmeasured() {
-            cache.refine_batch(buf.text(), &mut fonts, 256, Duration::from_secs(60));
+            cache.refine_batch_buf(buf, &mut fonts, 256, Duration::from_secs(60));
         }
-        buf.text()
+        buf.to_string_full()
     }
 
     fn assert_vertical_matches(
@@ -1325,14 +1503,14 @@ mod tests {
         rows: usize,
     ) {
         let text = prepare_vertical(cache, buf, rows);
-        let expected = place_vertical(text, rows);
+        let expected = place_vertical(&text, rows);
         let mut placed = Vec::new();
         let mut stop_cols = vec![0usize; text.len() + 1];
         let mut stop_rows = vec![0usize; text.len() + 1];
         let mut fonts = SwashFontEngine::empty();
         for para_idx in 0..cache.total_paras() {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout(text, para_idx, &mut fonts);
+            let layout = cache.ensure_paragraph_layout(&text, para_idx, &mut fonts);
             let ParagraphPlaced::Vertical {
                 placed: para_placed,
                 stops,
@@ -1363,7 +1541,7 @@ mod tests {
         };
         assert_eq!(actual.total_cols, expected.total_cols, "text={text:?}");
         assert_eq!(actual.placed, expected.placed, "text={text:?}");
-        for stop in grapheme_boundaries(text) {
+        for stop in grapheme_boundaries(&text) {
             assert_eq!(
                 actual.stop_cols[stop], expected.stop_cols[stop],
                 "col at {stop}, text={text:?}"
@@ -1387,11 +1565,11 @@ mod tests {
             &mut fonts,
         );
         while cache.has_unmeasured() {
-            cache.refine_batch(buf.text(), &mut fonts, 256, Duration::from_secs(60));
+            cache.refine_batch_buf(buf, &mut fonts, 256, Duration::from_secs(60));
         }
-        let text = buf.text();
+        let text = buf.to_string_full();
         let mut reference_fonts = SwashFontEngine::empty();
-        let expected = place_horizontal(text, max_width, 22.0, |cluster| {
+        let expected = place_horizontal(&text, max_width, 22.0, |cluster| {
             reference_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0)
         });
         let mut placed = Vec::new();
@@ -1399,7 +1577,7 @@ mod tests {
         let mut stop_x = vec![0.0f32; text.len() + 1];
         for para_idx in 0..cache.total_paras() {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout(text, para_idx, &mut fonts);
+            let layout = cache.ensure_paragraph_layout(&text, para_idx, &mut fonts);
             let ParagraphPlaced::Horizontal {
                 placed: para_placed,
                 stops,
@@ -1431,7 +1609,7 @@ mod tests {
         };
         assert_eq!(actual.total_lines, expected.total_lines, "text={text:?}");
         assert_eq!(actual.placed, expected.placed, "text={text:?}");
-        for stop in grapheme_boundaries(text) {
+        for stop in grapheme_boundaries(&text) {
             assert_eq!(
                 actual.stop_lines[stop], expected.stop_lines[stop],
                 "line at {stop}, text={text:?}"
@@ -1482,7 +1660,7 @@ mod tests {
             (1, 4, "X"),
         ];
         for (start, end, replacement) in edits {
-            let old_len = buf.text().len();
+            let old_len = buf.byte_len();
             buf.replace_range(
                 start.min(old_len),
                 end.min(old_len),
@@ -1600,7 +1778,7 @@ mod tests {
         let replacements = ["挿", "\n", "XYZ", "\r\n", "", "。", "\r"];
         for step in 0..72 {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let len = buf.text().len();
+            let len = buf.byte_len();
             let start = (seed as usize) % (len + 1);
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let span = (seed as usize) % 400;
@@ -1621,7 +1799,7 @@ mod tests {
             cache.sync_with_buffer(&buf);
             assert_eq!(
                 cache.total_paras(),
-                scan_paragraph_parts(buf.text()).len(),
+                scan_paragraph_parts(&buf.to_string_full()).len(),
                 "paragraph count diverged at scripted step {step}"
             );
             assert_vertical_matches(&mut cache, &buf, 7);
@@ -1686,7 +1864,7 @@ mod tests {
         let replacements = ["X", "", "挿入", "\n", "\r\n", "YZ"];
         for step in 0..12 {
             let needle = format!("p{step:02}");
-            let start = buf.text().find(&needle).unwrap();
+            let start = buf.to_string_full().find(&needle).unwrap();
             buf.replace_range(
                 start,
                 start + needle.len(),
@@ -1753,7 +1931,7 @@ mod tests {
         let mut cache = PaneLayoutCache::new();
         prepare_vertical(&mut cache, &buf, 3);
         let mut fonts = SwashFontEngine::empty();
-        cache.ensure_paragraph_layout(buf.text(), 0, &mut fonts);
+        cache.ensure_paragraph_layout_buf(&buf, 0, &mut fonts);
         assert_eq!(cache.cached_paragraph_count(), 1);
     }
 }
