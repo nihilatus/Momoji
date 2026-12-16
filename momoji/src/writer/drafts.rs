@@ -1,8 +1,10 @@
 use crate::sys_util::{sync_dir, write_atomic_with};
 use crate::writer::cjk_rules::{measure_single_paragraph, TextMetrics};
 use crate::writer::paragraph_tree::{
-    stream_normalized_paragraphs, DocumentSnapshot, ParagraphTree,
+    hash_normalized_reader, stream_normalized_paragraphs, DocHash, DocumentSnapshot, ParagraphTree,
+    SnapshotDiff,
 };
+use crate::writer::wal;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -107,6 +109,29 @@ pub enum RecoveryKind {
     BackupForMissingMain,
     /// 正式ファイルと内容が異なる（または正式ファイルが無い）.tmp 暫定ファイルが残っている
     TempFile,
+}
+
+/// Outcome of startup WAL reconciliation for one draft (Phase 2),
+/// drained once via [`DraftRepository::take_wal_reconcile_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WalReconcileEvent {
+    Recovered {
+        draft_id: String,
+        frames_replayed: usize,
+    },
+    RecoveredFromBackup {
+        draft_id: String,
+        frames_replayed: usize,
+    },
+    CleanedStale {
+        draft_id: String,
+    },
+    QuarantinedConflict {
+        draft_id: String,
+    },
+    QuarantinedCorrupt {
+        draft_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,6 +628,7 @@ pub(crate) fn write_snapshot_to_disk(
 /// Uses atomic replacement and periodically refreshes backups while the device is awake.
 pub struct DraftRepository {
     drafts_dir: PathBuf,
+    wal_reconcile_events: Vec<WalReconcileEvent>,
     cached_summaries: Vec<DraftSummary>,
     index_entries: HashMap<String, IndexEntry>,
     index_dirty: bool,
@@ -616,14 +642,24 @@ impl DraftRepository {
         let _ = fs::create_dir_all(&dir);
         let mut repo = Self {
             drafts_dir: dir,
+            wal_reconcile_events: Vec::new(),
             cached_summaries: Vec::new(),
             index_entries: HashMap::new(),
             index_dirty: false,
             last_backup_at: BTreeMap::new(),
             deferred_temp_ids: BTreeSet::new(),
         };
+        // WAL reconciliation must run before the index is built so a
+        // recovered/compaction-rewritten main file is indexed as-is.
+        repo.reconcile_wal_files();
         repo.refresh_index();
         repo
+    }
+
+    /// Drains the startup WAL reconciliation events recorded by
+    /// [`Self::open`] (empty when no WAL files were present).
+    pub fn take_wal_reconcile_events(&mut self) -> Vec<WalReconcileEvent> {
+        std::mem::take(&mut self.wal_reconcile_events)
     }
 
     /// Marks a draft whose startup `.tmp` recovery was deferred so subsequent saves
@@ -634,6 +670,241 @@ impl DraftRepository {
 
     pub fn summaries(&self) -> &[DraftSummary] {
         &self.cached_summaries
+    }
+
+    fn wal_file_fingerprint(path: &Path) -> Option<(u64, DocHash)> {
+        if !path.is_file() {
+            return None;
+        }
+        let file = File::open(path).ok()?;
+        hash_normalized_reader(file).ok()
+    }
+
+    /// Atomically compacts `tree` onto the main file for `id` without
+    /// creating a backup and without ever overwriting an existing
+    /// `<id>.tmp` recovery candidate, then updates the index cache.
+    fn wal_compact_tree(&mut self, id: &str, tree: &ParagraphTree) -> io::Result<DraftSummary> {
+        let snapshot = tree.snapshot();
+        let metrics = tree.text_metrics();
+        let title_preview = snapshot.first_title_preview(id);
+        let tmp_exists = self.drafts_dir.join(format!("{id}.tmp")).exists();
+        let req = StreamingWriteRequest {
+            drafts_dir: self.drafts_dir.clone(),
+            draft_id: id.to_string(),
+            snapshot,
+            create_backup: false,
+            deferred_temp: tmp_exists,
+        };
+        let outcome = write_snapshot_to_disk(&req)?;
+        Ok(self.commit_streaming_write_result(id, metrics, title_preview, &outcome))
+    }
+
+    fn load_and_apply_wal(path: &Path, frames: &[wal::WalFrame]) -> io::Result<ParagraphTree> {
+        let file = File::open(path)?;
+        let mut tree = ParagraphTree::from_reader_normalized(file)?;
+        wal::apply_wal_frames(&mut tree, frames)?;
+        Ok(tree)
+    }
+
+    /// Startup reconciliation of `<drafts_dir>/.wal/*.wal` files
+    /// against main-file / `.bak` fingerprints (see `WalReconcileEvent`).
+    fn reconcile_wal_files(&mut self) {
+        let wal_dir = wal::wal_dir_path(&self.drafts_dir);
+        let Ok(entries) = fs::read_dir(&wal_dir) else {
+            return;
+        };
+        let mut wal_ids = BTreeSet::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(base) = name.strip_suffix(".wal") {
+                if is_draft_file_name(base) {
+                    wal_ids.insert(base.to_string());
+                }
+            }
+        }
+
+        for draft_id in wal_ids {
+            let wal_path = wal::wal_file_path(&self.drafts_dir, &draft_id);
+            let parsed = match wal::read_wal_file(&wal_path) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    let size = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+                    if size > 52 {
+                        eprintln!(
+                            "[wal] Quarantining corrupt WAL {} ({}): {}",
+                            wal_path.display(),
+                            draft_id,
+                            err
+                        );
+                        let _ = wal::quarantine_wal_file(&self.drafts_dir, &draft_id, ".corrupt");
+                        self.wal_reconcile_events
+                            .push(WalReconcileEvent::QuarantinedCorrupt { draft_id });
+                    } else {
+                        eprintln!(
+                            "[wal] Removing invalid WAL {} ({}): {}",
+                            wal_path.display(),
+                            draft_id,
+                            err
+                        );
+                        let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
+                    }
+                    continue;
+                }
+            };
+            if parsed.frames.is_empty() {
+                let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
+                continue;
+            }
+            let header = parsed.header.clone();
+            let frames = parsed.frames.clone();
+            let last = frames.last().expect("frames checked non-empty").clone();
+            let main_path = self.drafts_dir.join(&draft_id);
+            let main_fingerprint = Self::wal_file_fingerprint(&main_path);
+
+            if let Some((main_len, main_hash)) = main_fingerprint {
+                if main_len == last.after_byte_len && main_hash == last.after_doc_hash {
+                    // Scenario A: compaction already landed; WAL is stale.
+                    let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
+                    self.wal_reconcile_events
+                        .push(WalReconcileEvent::CleanedStale { draft_id });
+                } else if main_len == header.base_byte_len && main_hash == header.base_doc_hash {
+                    // Scenario B: power loss with uncompacted WAL.
+                    match Self::load_and_apply_wal(&main_path, &frames) {
+                        Ok(tree) => match self.wal_compact_tree(&draft_id, &tree) {
+                            Ok(_) => {
+                                let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
+                                self.wal_reconcile_events
+                                    .push(WalReconcileEvent::Recovered {
+                                        draft_id,
+                                        frames_replayed: frames.len(),
+                                    });
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[wal] Failed to compact recovered {} ({}): {}; keeping WAL for next startup",
+                                    main_path.display(),
+                                    draft_id,
+                                    err
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            eprintln!(
+                                "[wal] WAL replay failed for {} ({}): {}; quarantining",
+                                main_path.display(),
+                                draft_id,
+                                err
+                            );
+                            let _ =
+                                wal::quarantine_wal_file(&self.drafts_dir, &draft_id, ".corrupt");
+                            self.wal_reconcile_events
+                                .push(WalReconcileEvent::QuarantinedCorrupt { draft_id });
+                        }
+                    }
+                } else {
+                    // Scenario C: main file changed externally since the WAL.
+                    let _ = wal::quarantine_wal_file(&self.drafts_dir, &draft_id, ".conflict");
+                    self.wal_reconcile_events
+                        .push(WalReconcileEvent::QuarantinedConflict { draft_id });
+                }
+            } else {
+                // Main missing/corrupt: only a .bak matching the WAL base
+                // can serve as the replay foundation.
+                let bak_path = self.backup_path(&draft_id);
+                let bak_fingerprint = Self::wal_file_fingerprint(&bak_path);
+                if bak_fingerprint == Some((header.base_byte_len, header.base_doc_hash)) {
+                    match Self::load_and_apply_wal(&bak_path, &frames) {
+                        Ok(tree) => match self.wal_compact_tree(&draft_id, &tree) {
+                            Ok(_) => {
+                                let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
+                                self.wal_reconcile_events.push(
+                                    WalReconcileEvent::RecoveredFromBackup {
+                                        draft_id,
+                                        frames_replayed: frames.len(),
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[wal] Failed to compact backup-recovered {} ({}): {}; keeping WAL for next startup",
+                                    main_path.display(),
+                                    draft_id,
+                                    err
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            eprintln!(
+                                "[wal] WAL replay from backup failed for {} ({}): {}; quarantining",
+                                bak_path.display(),
+                                draft_id,
+                                err
+                            );
+                            let _ =
+                                wal::quarantine_wal_file(&self.drafts_dir, &draft_id, ".corrupt");
+                            self.wal_reconcile_events
+                                .push(WalReconcileEvent::QuarantinedCorrupt { draft_id });
+                        }
+                    }
+                } else {
+                    let _ = wal::quarantine_wal_file(&self.drafts_dir, &draft_id, ".conflict");
+                    self.wal_reconcile_events
+                        .push(WalReconcileEvent::QuarantinedConflict { draft_id });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn remove_wal_file_for(&self, id: &str) -> io::Result<()> {
+        wal::remove_wal_file(&self.drafts_dir, id)
+    }
+
+    /// Best-effort emergency WAL append used when a synchronous
+    /// compaction fails (e.g. disk full): diffs `snapshot` against the
+    /// last persisted snapshot and appends one frame at `lsn`,
+    /// returning the new total WAL length (`None` when the content is
+    /// already exactly the last persisted state).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_snapshot_to_wal(
+        &self,
+        id: &str,
+        prev_snapshot: &DocumentSnapshot,
+        snapshot: &DocumentSnapshot,
+        base_byte_len: u64,
+        base_doc_hash: DocHash,
+        lsn: u64,
+        metrics: TextMetrics,
+    ) -> io::Result<Option<u64>> {
+        let ops = match prev_snapshot.diff_to(snapshot, usize::MAX) {
+            SnapshotDiff::Identical => return Ok(None),
+            SnapshotDiff::TooLarge => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "snapshot diff too large for emergency WAL append",
+                ));
+            }
+            SnapshotDiff::Ops(ops) => ops,
+        };
+        let total = wal::append_wal_frame(
+            &self.drafts_dir,
+            id,
+            wal::WAL_EPOCH,
+            base_byte_len,
+            base_doc_hash,
+            lsn,
+            &ops,
+            snapshot.byte_len() as u64,
+            snapshot.doc_hash(),
+            u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),
+            u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX),
+        )?;
+        Ok(Some(total))
     }
 
     pub fn refresh_index(&mut self) {
@@ -992,6 +1263,8 @@ impl DraftRepository {
         let title_preview = snapshot.first_title_preview(id);
         let req = self.prepare_streaming_write(id, snapshot.clone(), true);
         let outcome = write_snapshot_to_disk(&req)?;
+        // The main file now holds this snapshot; any WAL is obsolete.
+        let _ = wal::remove_wal_file(&self.drafts_dir, id);
         Ok(self.commit_streaming_write_result(id, metrics, title_preview, &outcome))
     }
 
@@ -1241,6 +1514,7 @@ impl DraftRepository {
 
         if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
             sync_dir(&self.drafts_dir)?;
+            let _ = wal::remove_wal_file(&self.drafts_dir, id);
             return Ok(self.update_cached_summary(id, content, &target, metrics));
         }
 
@@ -1292,6 +1566,7 @@ impl DraftRepository {
 
         // 4. 親ディレクトリを同期して rename の永続性を確保
         sync_dir(&self.drafts_dir)?;
+        let _ = wal::remove_wal_file(&self.drafts_dir, id);
 
         // 5. 成功した場合のみキャッシュを更新
         let summary = self.update_cached_summary(id, content, &target, metrics);
@@ -1885,6 +2160,137 @@ mod tests {
             ".bak must never be overwritten by backup recovery"
         );
         assert!(repo.scan_recovery_candidates().is_empty());
+    }
+
+    fn write_append_wal(dir: &Path, id: &str, base: &str, inserted: &str) {
+        use crate::writer::paragraph_tree::ByteReplaceOp;
+        let base_tree = ParagraphTree::from_str(base);
+        let mut after_tree = base_tree.clone();
+        after_tree.replace_byte_range(after_tree.byte_len(), after_tree.byte_len(), inserted);
+        let ops = vec![ByteReplaceOp {
+            start_byte: base_tree.byte_len() as u64,
+            old_len: 0,
+            inserted: inserted.as_bytes().to_vec(),
+        }];
+        let metrics = after_tree.text_metrics();
+        wal::append_wal_frame(
+            dir,
+            id,
+            wal::WAL_EPOCH,
+            base_tree.byte_len() as u64,
+            base_tree.doc_hash(),
+            1,
+            &ops,
+            after_tree.byte_len() as u64,
+            after_tree.doc_hash(),
+            u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),
+            u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn wal_reconcile_scenario_a_cleans_stale_wal() {
+        let sandbox = TestSandbox::new("wal_reconcile_a");
+        let dir = sandbox.root();
+        let base = "旧基準です\n";
+        let inserted = "圧實済み追加\n";
+        let after = format!("{base}{inserted}");
+        fs::write(dir.join("note.txt"), &after).unwrap();
+        write_append_wal(dir, "note.txt", base, inserted);
+
+        let mut repo = DraftRepository::open(dir);
+        assert_eq!(
+            repo.take_wal_reconcile_events(),
+            vec![WalReconcileEvent::CleanedStale {
+                draft_id: "note.txt".to_string()
+            }]
+        );
+        assert!(!wal::wal_file_path(dir, "note.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), after);
+    }
+
+    #[test]
+    fn wal_reconcile_scenario_b_recovers_and_preserves_tmp() {
+        let sandbox = TestSandbox::new("wal_reconcile_b");
+        let dir = sandbox.root();
+        let base = "基準原稿です\n";
+        let inserted = "復元追加です\n";
+        let after = format!("{base}{inserted}");
+        fs::write(dir.join("note.txt"), base).unwrap();
+        fs::write(dir.join("note.txt.tmp"), "保留中の暫定原稿").unwrap();
+        write_append_wal(dir, "note.txt", base, inserted);
+
+        let mut repo = DraftRepository::open(dir);
+        assert_eq!(
+            repo.take_wal_reconcile_events(),
+            vec![WalReconcileEvent::Recovered {
+                draft_id: "note.txt".to_string(),
+                frames_replayed: 1
+            }]
+        );
+        assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), after);
+        assert!(!wal::wal_file_path(dir, "note.txt").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.tmp")).unwrap(),
+            "保留中の暫定原稿",
+            "existing .tmp recovery candidate must be preserved verbatim"
+        );
+    }
+
+    #[test]
+    fn wal_reconcile_scenario_c_quarantines_external_edit() {
+        let sandbox = TestSandbox::new("wal_reconcile_c");
+        let dir = sandbox.root();
+        let base = "基準原稿です\n";
+        let external = "PCで外部編集した原稿\n";
+        fs::write(dir.join("note.txt"), external).unwrap();
+        write_append_wal(dir, "note.txt", base, "WAL側の追加\n");
+        let wal_before = fs::read(wal::wal_file_path(dir, "note.txt")).unwrap();
+
+        let mut repo = DraftRepository::open(dir);
+        assert_eq!(
+            repo.take_wal_reconcile_events(),
+            vec![WalReconcileEvent::QuarantinedConflict {
+                draft_id: "note.txt".to_string()
+            }]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt")).unwrap(),
+            external,
+            "externally edited main file must never be overwritten"
+        );
+        assert!(!wal::wal_file_path(dir, "note.txt").exists());
+        let conflict_path = wal::wal_dir_path(dir).join("note.txt.wal.conflict");
+        assert_eq!(fs::read(&conflict_path).unwrap(), wal_before);
+    }
+
+    #[test]
+    fn wal_reconcile_scenario_d_recovers_from_matching_backup() {
+        let sandbox = TestSandbox::new("wal_reconcile_d");
+        let dir = sandbox.root();
+        let base = "備份基準です\n";
+        let inserted = "備份から復元追加\n";
+        let after = format!("{base}{inserted}");
+        fs::write(dir.join("note.txt"), [0xFF, 0xFE, 0x41]).unwrap();
+        fs::write(dir.join("note.txt.bak"), base).unwrap();
+        write_append_wal(dir, "note.txt", base, inserted);
+
+        let mut repo = DraftRepository::open(dir);
+        assert_eq!(
+            repo.take_wal_reconcile_events(),
+            vec![WalReconcileEvent::RecoveredFromBackup {
+                draft_id: "note.txt".to_string(),
+                frames_replayed: 1
+            }]
+        );
+        assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), after);
+        assert_eq!(
+            fs::read_to_string(dir.join("note.txt.bak")).unwrap(),
+            base,
+            ".bak must be preserved byte-for-byte"
+        );
+        assert!(!wal::wal_file_path(dir, "note.txt").exists());
     }
 
     #[test]

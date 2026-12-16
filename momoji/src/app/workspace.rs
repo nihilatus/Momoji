@@ -17,7 +17,8 @@
 use crate::render::RectF;
 use crate::ui::WriterViewport;
 use crate::writer::{
-    DiffHunk, OutlineEntry, PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer,
+    DiffHunk, DocHash, DocumentSnapshot, OutlineEntry, PaneLayoutCache, PhantomDeletionGap,
+    WriterDocumentBuffer,
 };
 use std::time::Instant;
 
@@ -73,6 +74,17 @@ pub struct DocumentState {
     /// `(doc_generation, content_state_id)` of the last persisted state;
     /// `(0, 0)` means nothing was ever persisted for this buffer.
     pub(crate) last_saved_state: (u64, u64),
+    /// Snapshot of the last content known to be durably persisted
+    /// (main file after compaction, or main+WAL after an append).
+    /// `None` until the document has a clean on-disk base.
+    pub(crate) last_persisted_snapshot: Option<DocumentSnapshot>,
+    /// `(byte_len, DocHash)` of the compacted main file (the WAL base
+    /// fingerprint). `None` until a clean on-disk base exists.
+    pub(crate) base_disk_fingerprint: Option<(u64, DocHash)>,
+    /// Number of frames appended to the current WAL (0 = none).
+    pub(crate) wal_lsn: u64,
+    /// Total bytes of the current WAL file (0 when none).
+    pub(crate) wal_bytes_written: u64,
 }
 
 impl DocumentState {
@@ -90,6 +102,15 @@ impl DocumentState {
         } else {
             (buffer.doc_generation(), buffer.content_state_id())
         };
+        let last_persisted_snapshot = if dirty { None } else { Some(buffer.snapshot()) };
+        let base_disk_fingerprint = if dirty {
+            None
+        } else {
+            Some((
+                u64::try_from(buffer.byte_len()).unwrap_or(u64::MAX),
+                buffer.paragraph_tree().doc_hash(),
+            ))
+        };
         Self {
             id,
             draft_id,
@@ -100,6 +121,10 @@ impl DocumentState {
             last_edit_at: dirty_since,
             dirty_since,
             last_saved_state,
+            last_persisted_snapshot,
+            base_disk_fingerprint,
+            wal_lsn: 0,
+            wal_bytes_written: 0,
         }
     }
 
@@ -113,6 +138,28 @@ impl DocumentState {
     pub fn sync_last_saved_state(&mut self) {
         self.last_saved_state = (self.buffer.doc_generation(), self.buffer.content_state_id());
         self.buffer.mark_save_point();
+    }
+
+    /// Whether this document has WAL frames that have not yet been
+    /// compacted into the main file.
+    pub fn has_uncompacted_wal(&self) -> bool {
+        self.wal_lsn > 0
+    }
+
+    /// Marks `snapshot` as fully compacted into the main file: it
+    /// becomes both the last persisted snapshot and the disk base
+    /// fingerprint, WAL counters reset, and the buffer save point
+    /// syncs to the snapshot's (current) state.
+    pub(crate) fn mark_compacted(&mut self, snapshot: DocumentSnapshot) {
+        let fingerprint = (
+            u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
+            snapshot.doc_hash(),
+        );
+        self.last_persisted_snapshot = Some(snapshot);
+        self.base_disk_fingerprint = Some(fingerprint);
+        self.wal_lsn = 0;
+        self.wal_bytes_written = 0;
+        self.sync_last_saved_state();
     }
 }
 

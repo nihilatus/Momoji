@@ -13,10 +13,37 @@ use crate::config::AppConfig;
 use crate::sys_util::write_atomic_bytes;
 use crate::writer::cjk_rules::TextMetrics;
 use crate::writer::drafts::{write_snapshot_to_disk, StreamingWriteOutcome, StreamingWriteRequest};
+use crate::writer::paragraph_tree::{DocHash, DocumentSnapshot, SnapshotDiff};
+use crate::writer::wal;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+
+/// How a draft part must be persisted (Phase 2).
+pub(crate) enum DraftWriteMode {
+    FullCompact {
+        request: StreamingWriteRequest,
+    },
+    WalOrCompact {
+        prev_snapshot: DocumentSnapshot,
+        base_byte_len: u64,
+        base_doc_hash: DocHash,
+        next_lsn: u64,
+        wal_bytes_so_far: u64,
+        max_wal_bytes: u64,
+        fallback_request: StreamingWriteRequest,
+    },
+}
+
+/// What the worker actually did for a draft part.
+#[derive(Debug)]
+pub(crate) enum DraftWriteOutcome {
+    Compacted(StreamingWriteOutcome),
+    WalAppended { new_lsn: u64, new_wal_bytes: u64 },
+    ClearedToBase,
+    NoChange,
+}
 
 pub(crate) struct DraftSavePart {
     pub draft_id: String,
@@ -24,7 +51,8 @@ pub(crate) struct DraftSavePart {
     pub content_state_id: u64,
     pub metrics: TextMetrics,
     pub title_preview: String,
-    pub request: StreamingWriteRequest,
+    pub snapshot: DocumentSnapshot,
+    pub mode: DraftWriteMode,
 }
 
 #[derive(Debug)]
@@ -34,7 +62,108 @@ pub(crate) struct DraftSaveDone {
     pub content_state_id: u64,
     pub metrics: TextMetrics,
     pub title_preview: String,
-    pub result: io::Result<StreamingWriteOutcome>,
+    pub snapshot: DocumentSnapshot,
+    pub result: io::Result<DraftWriteOutcome>,
+}
+
+fn compact_fallback(
+    request: &StreamingWriteRequest,
+    draft_id: &str,
+) -> io::Result<DraftWriteOutcome> {
+    let outcome = write_snapshot_to_disk(request)?;
+    let _ = wal::remove_wal_file(&request.drafts_dir, draft_id);
+    Ok(DraftWriteOutcome::Compacted(outcome))
+}
+
+fn execute_draft_part(part: DraftSavePart) -> DraftSaveDone {
+    let DraftSavePart {
+        draft_id,
+        doc_generation,
+        content_state_id,
+        metrics,
+        title_preview,
+        snapshot,
+        mode,
+    } = part;
+    let result = match mode {
+        DraftWriteMode::FullCompact { request } => compact_fallback(&request, &draft_id),
+        DraftWriteMode::WalOrCompact {
+            prev_snapshot,
+            base_byte_len,
+            base_doc_hash,
+            next_lsn,
+            wal_bytes_so_far,
+            max_wal_bytes,
+            fallback_request,
+        } => {
+            let cur_byte_len = snapshot.byte_len() as u64;
+            let cur_hash = snapshot.doc_hash();
+            if cur_byte_len == base_byte_len && cur_hash == base_doc_hash {
+                // Undone back to the on-disk base: drop the WAL, write nothing.
+                let _ = wal::remove_wal_file(&fallback_request.drafts_dir, &draft_id);
+                Ok(DraftWriteOutcome::ClearedToBase)
+            } else {
+                let remaining = max_wal_bytes.saturating_sub(wal_bytes_so_far);
+                let remaining_usize = usize::try_from(remaining).unwrap_or(usize::MAX);
+                match prev_snapshot.diff_to(&snapshot, remaining_usize) {
+                    SnapshotDiff::Identical => Ok(DraftWriteOutcome::NoChange),
+                    SnapshotDiff::TooLarge => compact_fallback(&fallback_request, &draft_id),
+                    SnapshotDiff::Ops(ops) => {
+                        let visible =
+                            u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX);
+                        let genko = u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX);
+                        let encoded = wal::encode_wal_frame(
+                            wal::WAL_EPOCH,
+                            next_lsn,
+                            &ops,
+                            cur_byte_len,
+                            cur_hash,
+                            visible,
+                            genko,
+                        );
+                        let within_budget = match &encoded {
+                            Ok(frame) => wal_bytes_so_far
+                                .checked_add(frame.len() as u64)
+                                .is_some_and(|total| total <= max_wal_bytes),
+                            Err(_) => false,
+                        };
+                        if within_budget {
+                            match wal::append_wal_frame(
+                                &fallback_request.drafts_dir,
+                                &draft_id,
+                                wal::WAL_EPOCH,
+                                base_byte_len,
+                                base_doc_hash,
+                                next_lsn,
+                                &ops,
+                                cur_byte_len,
+                                cur_hash,
+                                visible,
+                                genko,
+                            ) {
+                                Ok(new_wal_bytes) => Ok(DraftWriteOutcome::WalAppended {
+                                    new_lsn: next_lsn,
+                                    new_wal_bytes,
+                                }),
+                                Err(_) => compact_fallback(&fallback_request, &draft_id),
+                            }
+                        } else {
+                            compact_fallback(&fallback_request, &draft_id)
+                        }
+                    }
+                }
+            }
+        }
+    };
+    DraftSaveDone {
+        draft_id,
+        doc_generation,
+        content_state_id,
+        metrics,
+        title_preview,
+        snapshot,
+        result,
+    }
 }
 
 #[derive(Debug)]
@@ -103,17 +232,7 @@ impl BackgroundSaveWorker {
                             // Each part runs (and fails) independently:
                             // a draft failure never skips the auxiliary
                             // learning/config writes in the same job.
-                            let draft = job.draft.map(|part| {
-                                let result = write_snapshot_to_disk(&part.request);
-                                DraftSaveDone {
-                                    draft_id: part.draft_id,
-                                    doc_generation: part.doc_generation,
-                                    content_state_id: part.content_state_id,
-                                    metrics: part.metrics,
-                                    title_preview: part.title_preview,
-                                    result,
-                                }
-                            });
+                            let draft = job.draft.map(execute_draft_part);
                             let learning = job.learning.map(|part| {
                                 let result = write_atomic_bytes(&part.path, &part.bytes);
                                 LearningSaveDone {

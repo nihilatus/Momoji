@@ -9,6 +9,7 @@
 
 use crate::writer::cjk_rules::{detect_heading_level, measure_single_paragraph, TextMetrics};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
@@ -36,6 +37,90 @@ pub struct ParaMeta {
     pub genko_cells: u32,
     pub genko_lines: u32,
     pub content_hash: u64,
+    pub doc_hash_hi: u64,
+}
+
+/// 128-bit order-sensitive whole-document hash, maintained through the
+/// B-tree summaries in O(log P) per edit and readable in O(1). The
+/// value depends only on the paragraph sequence — never on leaf
+/// packing or tree height — and matches a streaming computation over
+/// the normalized file bytes exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct DocHash {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+const HASH_BASE_1: u64 = 0x9e37_79b9_7f4a_7c15;
+const HASH_BASE_2: u64 = 0xbf58_476d_1ce4_e5b9;
+
+/// Associative polynomial rolling-hash monoid over the paragraph
+/// sequence. `combine` is the standard monoid multiplication for
+/// concatenated sequences, so any grouping (leaf splits, internal
+/// fan-out, streaming accumulation) yields the identical result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HashMonoid {
+    h1: u64,
+    p1: u64,
+    h2: u64,
+    p2: u64,
+}
+
+impl HashMonoid {
+    const IDENTITY: Self = Self {
+        h1: 0,
+        p1: 1,
+        h2: 0,
+        p2: 1,
+    };
+
+    fn combine(left: Self, right: Self) -> Self {
+        Self {
+            h1: left.h1.wrapping_mul(right.p1).wrapping_add(right.h1),
+            p1: left.p1.wrapping_mul(right.p1),
+            h2: left.h2.wrapping_mul(right.p2).wrapping_add(right.h2),
+            p2: left.p2.wrapping_mul(right.p2),
+        }
+    }
+
+    fn to_doc_hash(self) -> DocHash {
+        DocHash {
+            lo: self.h1,
+            hi: self.h2,
+        }
+    }
+}
+
+impl Default for HashMonoid {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Monoid atom for one paragraph. The empty final paragraph is the
+/// identity so `doc_hash` of an empty document is `{0, 0}`; every
+/// other paragraph mixes both content hashes with its byte length and
+/// line-terminator length via splitmix64.
+fn para_hash_monoid(content_hash: u64, doc_hash_hi: u64, byte_len: u32, nl_len: u8) -> HashMonoid {
+    if byte_len == 0 && nl_len == 0 {
+        return HashMonoid::IDENTITY;
+    }
+    let len_mix = splitmix64(
+        u64::from(byte_len).wrapping_add(u64::from(nl_len).wrapping_mul(0x9e37_79b9_7f4a_7c15)),
+    );
+    HashMonoid {
+        h1: splitmix64(content_hash ^ len_mix),
+        p1: HASH_BASE_1.wrapping_pow(byte_len),
+        h2: splitmix64(doc_hash_hi ^ len_mix.rotate_left(32) ^ 0xa076_1d64_78bd_642f),
+        p2: HASH_BASE_2.wrapping_pow(byte_len),
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,10 +132,23 @@ pub struct TreeSummary {
     pub genko_cells: usize,
     pub genko_lines: usize,
     pub heading_count: usize,
+    doc_hash_monoid: HashMonoid,
 }
 
 impl TreeSummary {
+    pub fn doc_hash(&self) -> DocHash {
+        self.doc_hash_monoid.to_doc_hash()
+    }
+
     fn add_meta(&mut self, meta: &ParaMeta) {
+        // Strict left-to-right monoid accumulation (tree-shape independent).
+        let atom = para_hash_monoid(
+            meta.content_hash,
+            meta.doc_hash_hi,
+            meta.byte_len,
+            meta.nl_len,
+        );
+        self.doc_hash_monoid = HashMonoid::combine(self.doc_hash_monoid, atom);
         self.bytes += meta.byte_len as usize;
         self.para_count += 1;
         self.grapheme_count += meta.grapheme_count as usize;
@@ -63,6 +161,7 @@ impl TreeSummary {
     }
 
     fn add_summary(&mut self, other: &TreeSummary) {
+        self.doc_hash_monoid = HashMonoid::combine(self.doc_hash_monoid, other.doc_hash_monoid);
         self.bytes += other.bytes;
         self.para_count += other.para_count;
         self.grapheme_count += other.grapheme_count;
@@ -94,6 +193,19 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Second independent 64-bit FNV-1a-style hash for the high half of
+/// [`DocHash`]: different offset basis and multiplier from
+/// [`fnv1a64`] so a collision in one stream does not imply one in the
+/// other.
+fn fnv1a64_hi(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0x8422_2325_cbf2_9ce4;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
     hash
 }
@@ -227,6 +339,7 @@ fn make_meta(raw_para: &str, nl_len: u8) -> ParaMeta {
         genko_cells: u32::try_from(m.genko_cells).unwrap_or(u32::MAX),
         genko_lines: u32::try_from(m.genko_lines).unwrap_or(u32::MAX),
         content_hash: fnv1a64(body.as_bytes()),
+        doc_hash_hi: fnv1a64_hi(body.as_bytes()),
     }
 }
 
@@ -532,6 +645,33 @@ where
     on_para(&state.cur_para, 0)
 }
 
+/// Streams a normalized file through [`stream_normalized_paragraphs`]
+/// accumulating `(byte_len, DocHash)` in O(1) RAM. The result is
+/// bit-identical to `ParagraphTree::from_reader_normalized` on the
+/// same bytes (including CRLF inputs, whose normalized length/hash
+/// are computed, not the raw on-disk ones).
+pub(crate) fn hash_normalized_reader<R: io::Read>(reader: R) -> io::Result<(u64, DocHash)> {
+    let mut total: u64 = 0;
+    let mut monoid = HashMonoid::IDENTITY;
+    stream_normalized_paragraphs(reader, |raw, nl_len| {
+        total = total
+            .checked_add(u64::try_from(raw.len()).map_err(|_| invalid_utf8_error())?)
+            .ok_or_else(invalid_utf8_error)?;
+        let body_len = raw.len() - nl_len as usize;
+        let body = &raw[..body_len];
+        let byte_len = u32::try_from(raw.len()).map_err(|_| invalid_utf8_error())?;
+        let atom = para_hash_monoid(
+            fnv1a64(body.as_bytes()),
+            fnv1a64_hi(body.as_bytes()),
+            byte_len,
+            nl_len,
+        );
+        monoid = HashMonoid::combine(monoid, atom);
+        Ok(())
+    })?;
+    Ok((total, monoid.to_doc_hash()))
+}
+
 fn build_root(mut nodes: Vec<Arc<TreeNode>>) -> Arc<TreeNode> {
     if nodes.is_empty() {
         return TreeNode::leaf(&[("", make_meta("", 0))]);
@@ -789,6 +929,18 @@ fn leaf_containing(node: &TreeNode, byte: usize) -> (usize, &LeafNode) {
     }
 }
 
+fn tree_is_char_boundary(root: &TreeNode, byte: usize) -> bool {
+    let len = root.summary().bytes;
+    if byte > len {
+        return false;
+    }
+    if byte == 0 || byte == len {
+        return true;
+    }
+    let (leaf_start, leaf) = leaf_containing(root, byte);
+    leaf.text.is_char_boundary(byte - leaf_start)
+}
+
 fn write_snapshot_node<W: io::Write>(node: &TreeNode, writer: &mut W) -> io::Result<()> {
     match node {
         TreeNode::Leaf(leaf) => writer.write_all(leaf.text.as_bytes()),
@@ -875,6 +1027,18 @@ impl ParagraphTree {
 
     pub fn summary(&self) -> TreeSummary {
         *self.root.summary()
+    }
+
+    /// 128-bit whole-document hash in O(1) from the root summary.
+    pub fn doc_hash(&self) -> DocHash {
+        self.root.summary().doc_hash()
+    }
+
+    /// Strict UTF-8 char-boundary test (never silently floors):
+    /// `byte == 0` and `byte == byte_len()` are boundaries, offsets
+    /// past the end are not.
+    pub(crate) fn is_char_boundary(&self, byte: usize) -> bool {
+        tree_is_char_boundary(&self.root, byte)
     }
 
     /// Summary of the paragraph range `para_range` computed from the
@@ -1148,6 +1312,544 @@ impl ParagraphTree {
     }
 }
 
+/// One sequential byte replacement: applying ops in order (each op's
+/// `start_byte` is in coordinates of the document after all previous
+/// ops have been applied, which equals the span's `new_start`) turns
+/// the old snapshot's text into the new snapshot's text exactly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ByteReplaceOp {
+    pub start_byte: u64,
+    pub old_len: u64,
+    pub inserted: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SnapshotDiff {
+    Identical,
+    Ops(Vec<ByteReplaceOp>),
+    TooLarge,
+}
+
+const SNAPSHOT_DIFF_MAX_VISITED_NODES: usize = 4096;
+const SNAPSHOT_DIFF_MAX_OPS: usize = 4096;
+
+struct RawSpan {
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_end: usize,
+    inserted: Vec<u8>,
+}
+
+struct SnapshotDiffer {
+    max_inserted_bytes: usize,
+    inserted_total: usize,
+    visited: usize,
+    spans: Vec<RawSpan>,
+    aborted: bool,
+}
+
+struct LeafPara<'a> {
+    start: usize,
+    meta: ParaMeta,
+    raw: &'a str,
+}
+
+fn slice_bytes(nodes: &[Arc<TreeNode>]) -> usize {
+    nodes
+        .iter()
+        .fold(0usize, |acc, node| acc.saturating_add(node.summary().bytes))
+}
+
+fn collect_node_bytes(node: &TreeNode, out: &mut Vec<u8>) {
+    match node {
+        TreeNode::Leaf(leaf) => out.extend_from_slice(leaf.text.as_bytes()),
+        TreeNode::Internal(internal) => {
+            for child in &internal.children {
+                collect_node_bytes(child, out);
+            }
+        }
+    }
+}
+
+fn collect_slice_bytes(nodes: &[Arc<TreeNode>], out: &mut Vec<u8>) {
+    for node in nodes {
+        collect_node_bytes(node, out);
+    }
+}
+
+fn collect_paras_in_node<'a>(node: &'a TreeNode, node_start: usize, out: &mut Vec<LeafPara<'a>>) {
+    match node {
+        TreeNode::Leaf(leaf) => {
+            let mut local = 0usize;
+            for meta in &leaf.metas {
+                let end = local + meta.byte_len as usize;
+                out.push(LeafPara {
+                    start: node_start + local,
+                    meta: *meta,
+                    raw: &leaf.text[local..end],
+                });
+                local = end;
+            }
+        }
+        TreeNode::Internal(internal) => {
+            let mut acc = node_start;
+            for child in &internal.children {
+                collect_paras_in_node(child, acc, out);
+                acc += child.summary().bytes;
+            }
+        }
+    }
+}
+
+fn collect_slice_paras<'a>(nodes: &'a [Arc<TreeNode>], base: usize, out: &mut Vec<LeafPara<'a>>) {
+    let mut acc = base;
+    for node in nodes {
+        collect_paras_in_node(node, acc, out);
+        acc += node.summary().bytes;
+    }
+}
+
+fn para_list_total_len(paras: &[LeafPara<'_>]) -> usize {
+    paras
+        .iter()
+        .fold(0usize, |acc, para| acc.saturating_add(para.raw.len()))
+}
+
+fn para_list_is_boundary(paras: &[LeafPara<'_>], offset: usize) -> bool {
+    if offset == 0 {
+        return true;
+    }
+    let mut acc = 0usize;
+    for para in paras {
+        let end = acc + para.raw.len();
+        if offset == end {
+            return true;
+        }
+        if offset < end {
+            return para.raw.is_char_boundary(offset - acc);
+        }
+        acc = end;
+    }
+    offset == acc
+}
+
+fn common_prefix_len(old: &[LeafPara<'_>], new: &[LeafPara<'_>]) -> usize {
+    let mut old_iter = old
+        .iter()
+        .flat_map(|para| para.raw.as_bytes().iter().copied());
+    let mut new_iter = new
+        .iter()
+        .flat_map(|para| para.raw.as_bytes().iter().copied());
+    let mut count = 0usize;
+    loop {
+        match (old_iter.next(), new_iter.next()) {
+            (Some(a), Some(b)) if a == b => count += 1,
+            _ => break,
+        }
+    }
+    count
+}
+
+fn common_suffix_len(old: &[LeafPara<'_>], new: &[LeafPara<'_>]) -> usize {
+    let mut old_iter = old
+        .iter()
+        .rev()
+        .flat_map(|para| para.raw.as_bytes().iter().rev().copied());
+    let mut new_iter = new
+        .iter()
+        .rev()
+        .flat_map(|para| para.raw.as_bytes().iter().rev().copied());
+    let mut count = 0usize;
+    loop {
+        match (old_iter.next(), new_iter.next()) {
+            (Some(a), Some(b)) if a == b => count += 1,
+            _ => break,
+        }
+    }
+    count
+}
+
+fn collect_para_range_bytes(paras: &[LeafPara<'_>], from: usize, to: usize, out: &mut Vec<u8>) {
+    let mut acc = 0usize;
+    for para in paras {
+        let start = acc;
+        let end = acc + para.raw.len();
+        let seg_start = from.max(start);
+        let seg_end = to.min(end);
+        if seg_start < seg_end {
+            out.extend_from_slice(&para.raw.as_bytes()[seg_start - start..seg_end - start]);
+        }
+        acc = end;
+        if acc >= to {
+            break;
+        }
+    }
+}
+
+fn leaf_para_equal(old: &LeafPara<'_>, new: &LeafPara<'_>) -> bool {
+    old.meta.content_hash == new.meta.content_hash
+        && old.meta.doc_hash_hi == new.meta.doc_hash_hi
+        && old.meta.byte_len == new.meta.byte_len
+        && old.meta.nl_len == new.meta.nl_len
+        && old.raw == new.raw
+}
+
+/// Monotonic (LIS by new index) matching of node pointers that occur
+/// exactly once in both slices.
+fn snapshot_anchor_pairs(old: &[Arc<TreeNode>], new: &[Arc<TreeNode>]) -> Vec<(usize, usize)> {
+    fn occurrence_map(nodes: &[Arc<TreeNode>]) -> HashMap<usize, (usize, usize)> {
+        let mut map: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (idx, node) in nodes.iter().enumerate() {
+            let key = Arc::as_ptr(node) as usize;
+            match map.get_mut(&key) {
+                Some((count, _)) => *count += 1,
+                None => {
+                    map.insert(key, (1, idx));
+                }
+            }
+        }
+        map
+    }
+    let old_map = occurrence_map(old);
+    let new_map = occurrence_map(new);
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    for (old_idx, node) in old.iter().enumerate() {
+        let key = Arc::as_ptr(node) as usize;
+        if let Some(&(1, _)) = old_map.get(&key) {
+            if let Some(&(1, new_idx)) = new_map.get(&key) {
+                candidates.push((old_idx, new_idx));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return candidates;
+    }
+    // Longest strictly-increasing subsequence over new indices.
+    let len = candidates.len();
+    let mut dp = vec![1usize; len];
+    let mut parent = vec![usize::MAX; len];
+    let mut best = 0usize;
+    for i in 0..len {
+        for j in 0..i {
+            if candidates[j].1 < candidates[i].1 && dp[j] + 1 > dp[i] {
+                dp[i] = dp[j] + 1;
+                parent[i] = j;
+            }
+        }
+        if dp[i] > dp[best] {
+            best = i;
+        }
+    }
+    let mut pairs = Vec::with_capacity(dp[best]);
+    let mut cursor = best;
+    loop {
+        pairs.push(candidates[cursor]);
+        if parent[cursor] == usize::MAX {
+            break;
+        }
+        cursor = parent[cursor];
+    }
+    pairs.reverse();
+    pairs
+}
+
+impl SnapshotDiffer {
+    fn add_span(&mut self, span: RawSpan) {
+        if self.aborted {
+            return;
+        }
+        let new_len = match span.new_end.checked_sub(span.new_start) {
+            Some(len) => len,
+            None => {
+                self.aborted = true;
+                return;
+            }
+        };
+        if span.inserted.len() != new_len {
+            self.aborted = true;
+            return;
+        }
+        match self.inserted_total.checked_add(new_len) {
+            Some(total) => self.inserted_total = total,
+            None => {
+                self.aborted = true;
+                return;
+            }
+        }
+        if self.inserted_total > self.max_inserted_bytes {
+            self.aborted = true;
+            return;
+        }
+        self.spans.push(span);
+        if self.spans.len() > SNAPSHOT_DIFF_MAX_OPS {
+            self.aborted = true;
+        }
+    }
+
+    fn expand_at(nodes: &[Arc<TreeNode>], idx: usize) -> Vec<Arc<TreeNode>> {
+        let TreeNode::Internal(internal) = &*nodes[idx] else {
+            unreachable!("expand_at called on a leaf");
+        };
+        let mut out = Vec::with_capacity(nodes.len() - 1 + internal.children.len());
+        out.extend_from_slice(&nodes[..idx]);
+        out.extend(internal.children.iter().cloned());
+        out.extend_from_slice(&nodes[idx + 1..]);
+        out
+    }
+
+    fn run(
+        &mut self,
+        old: &[Arc<TreeNode>],
+        new: &[Arc<TreeNode>],
+        old_base: usize,
+        new_base: usize,
+    ) {
+        if self.aborted {
+            return;
+        }
+        self.visited = self.visited.saturating_add(old.len() + new.len());
+        if self.visited > SNAPSHOT_DIFF_MAX_VISITED_NODES {
+            self.aborted = true;
+            return;
+        }
+        // Head/tail Arc::ptr_eq peeling skips untouched subtrees in O(1) each.
+        let mut old_start = 0usize;
+        let mut new_start = 0usize;
+        let mut old_base = old_base;
+        let mut new_base = new_base;
+        while old_start < old.len()
+            && new_start < new.len()
+            && Arc::ptr_eq(&old[old_start], &new[new_start])
+        {
+            let bytes = old[old_start].summary().bytes;
+            old_base += bytes;
+            new_base += bytes;
+            old_start += 1;
+            new_start += 1;
+        }
+        let mut old_end = old.len();
+        let mut new_end = new.len();
+        while old_end > old_start
+            && new_end > new_start
+            && Arc::ptr_eq(&old[old_end - 1], &new[new_end - 1])
+        {
+            old_end -= 1;
+            new_end -= 1;
+        }
+        let old_slice = &old[old_start..old_end];
+        let new_slice = &new[new_start..new_end];
+        if old_slice.is_empty() && new_slice.is_empty() {
+            return;
+        }
+        if old_slice.is_empty() || new_slice.is_empty() {
+            let old_bytes = slice_bytes(old_slice);
+            let new_bytes = slice_bytes(new_slice);
+            if new_bytes > self.max_inserted_bytes.saturating_sub(self.inserted_total) {
+                self.aborted = true;
+                return;
+            }
+            let mut inserted = Vec::with_capacity(new_bytes);
+            collect_slice_bytes(new_slice, &mut inserted);
+            self.add_span(RawSpan {
+                old_start: old_base,
+                old_end: old_base + old_bytes,
+                new_start: new_base,
+                new_end: new_base + new_bytes,
+                inserted,
+            });
+            return;
+        }
+        let anchors = snapshot_anchor_pairs(old_slice, new_slice);
+        if !anchors.is_empty() {
+            let mut prev_old = 0usize;
+            let mut prev_new = 0usize;
+            let mut cur_old_base = old_base;
+            let mut cur_new_base = new_base;
+            for &(anchor_old, anchor_new) in &anchors {
+                self.run(
+                    &old_slice[prev_old..anchor_old],
+                    &new_slice[prev_new..anchor_new],
+                    cur_old_base,
+                    cur_new_base,
+                );
+                if self.aborted {
+                    return;
+                }
+                let seg_old_bytes = slice_bytes(&old_slice[prev_old..anchor_old]);
+                let seg_new_bytes = slice_bytes(&new_slice[prev_new..anchor_new]);
+                let anchor_bytes = old_slice[anchor_old].summary().bytes;
+                cur_old_base += seg_old_bytes + anchor_bytes;
+                cur_new_base += seg_new_bytes + anchor_bytes;
+                prev_old = anchor_old + 1;
+                prev_new = anchor_new + 1;
+            }
+            self.run(
+                &old_slice[prev_old..],
+                &new_slice[prev_new..],
+                cur_old_base,
+                cur_new_base,
+            );
+            return;
+        }
+        let old_internal = old_slice
+            .iter()
+            .position(|node| matches!(&**node, TreeNode::Internal(_)));
+        let new_internal = new_slice
+            .iter()
+            .position(|node| matches!(&**node, TreeNode::Internal(_)));
+        match (old_internal, new_internal) {
+            (None, None) => self.leaf_diff(old_slice, new_slice, old_base, new_base),
+            (Some(old_idx), Some(new_idx)) => {
+                let expanded_old = Self::expand_at(old_slice, old_idx);
+                let expanded_new = Self::expand_at(new_slice, new_idx);
+                self.run(&expanded_old, &expanded_new, old_base, new_base);
+            }
+            (Some(old_idx), None) => {
+                let expanded_old = Self::expand_at(old_slice, old_idx);
+                self.run(&expanded_old, new_slice, old_base, new_base);
+            }
+            (None, Some(new_idx)) => {
+                let expanded_new = Self::expand_at(new_slice, new_idx);
+                self.run(old_slice, &expanded_new, old_base, new_base);
+            }
+        }
+    }
+
+    fn leaf_diff<'a>(
+        &mut self,
+        old_nodes: &'a [Arc<TreeNode>],
+        new_nodes: &'a [Arc<TreeNode>],
+        old_base: usize,
+        new_base: usize,
+    ) {
+        let mut old_paras: Vec<LeafPara<'_>> = Vec::new();
+        collect_slice_paras(old_nodes, old_base, &mut old_paras);
+        let mut new_paras: Vec<LeafPara<'_>> = Vec::new();
+        collect_slice_paras(new_nodes, new_base, &mut new_paras);
+        let old_segment_end = old_base + slice_bytes(old_nodes);
+        let new_segment_end = new_base + slice_bytes(new_nodes);
+
+        let mut prefix_paras = 0usize;
+        while prefix_paras < old_paras.len()
+            && prefix_paras < new_paras.len()
+            && leaf_para_equal(&old_paras[prefix_paras], &new_paras[prefix_paras])
+        {
+            prefix_paras += 1;
+        }
+        let mut suffix_paras = 0usize;
+        while suffix_paras < old_paras.len() - prefix_paras
+            && suffix_paras < new_paras.len() - prefix_paras
+            && leaf_para_equal(
+                &old_paras[old_paras.len() - 1 - suffix_paras],
+                &new_paras[new_paras.len() - 1 - suffix_paras],
+            )
+        {
+            suffix_paras += 1;
+        }
+        let old_mid_lo = prefix_paras;
+        let old_mid_hi = old_paras.len() - suffix_paras;
+        let new_mid_lo = prefix_paras;
+        let new_mid_hi = new_paras.len() - suffix_paras;
+        let old_mid_start = if old_mid_lo < old_mid_hi {
+            old_paras[old_mid_lo].start
+        } else if suffix_paras > 0 {
+            old_paras[old_mid_hi].start
+        } else {
+            old_segment_end
+        };
+        let old_mid_end = if suffix_paras > 0 {
+            old_paras[old_mid_hi].start
+        } else {
+            old_segment_end
+        };
+        let new_mid_start = if new_mid_lo < new_mid_hi {
+            new_paras[new_mid_lo].start
+        } else if suffix_paras > 0 {
+            new_paras[new_mid_hi].start
+        } else {
+            new_segment_end
+        };
+        let new_mid_end = if suffix_paras > 0 {
+            new_paras[new_mid_hi].start
+        } else {
+            new_segment_end
+        };
+        if old_mid_lo == old_mid_hi && new_mid_lo == new_mid_hi {
+            return;
+        }
+        if old_mid_lo == old_mid_hi || new_mid_lo == new_mid_hi {
+            let new_len = new_mid_end - new_mid_start;
+            if new_len > self.max_inserted_bytes.saturating_sub(self.inserted_total) {
+                self.aborted = true;
+                return;
+            }
+            let mut inserted = Vec::with_capacity(new_len);
+            collect_para_range_bytes(
+                &new_paras[new_mid_lo..new_mid_hi],
+                0,
+                para_list_total_len(&new_paras[new_mid_lo..new_mid_hi]),
+                &mut inserted,
+            );
+            self.add_span(RawSpan {
+                old_start: old_mid_start,
+                old_end: old_mid_end,
+                new_start: new_mid_start,
+                new_end: new_mid_end,
+                inserted,
+            });
+            return;
+        }
+        let old_mid = &old_paras[old_mid_lo..old_mid_hi];
+        let new_mid = &new_paras[new_mid_lo..new_mid_hi];
+        let old_mid_len = old_mid_end - old_mid_start;
+        let new_mid_len = new_mid_end - new_mid_start;
+        let mut prefix_bytes = common_prefix_len(old_mid, new_mid);
+        let mut suffix_bytes = common_suffix_len(old_mid, new_mid);
+        let max_suffix = old_mid_len.min(new_mid_len).saturating_sub(prefix_bytes);
+        if suffix_bytes > max_suffix {
+            suffix_bytes = max_suffix;
+        }
+        // Hard rule: retreat the prefix / advance the suffix end until
+        // both cut points are UTF-8 char boundaries on both sides.
+        while prefix_bytes > 0
+            && !(para_list_is_boundary(old_mid, prefix_bytes)
+                && para_list_is_boundary(new_mid, prefix_bytes))
+        {
+            prefix_bytes -= 1;
+        }
+        while suffix_bytes > 0
+            && !(para_list_is_boundary(old_mid, old_mid_len - suffix_bytes)
+                && para_list_is_boundary(new_mid, new_mid_len - suffix_bytes))
+        {
+            suffix_bytes -= 1;
+        }
+        let old_start = old_mid_start + prefix_bytes;
+        let old_end = old_mid_end - suffix_bytes;
+        let new_start = new_mid_start + prefix_bytes;
+        let new_end = new_mid_end - suffix_bytes;
+        let inserted_len = new_end - new_start;
+        if inserted_len > self.max_inserted_bytes.saturating_sub(self.inserted_total) {
+            self.aborted = true;
+            return;
+        }
+        let mut inserted = Vec::with_capacity(inserted_len);
+        collect_para_range_bytes(
+            new_mid,
+            prefix_bytes,
+            new_mid_len - suffix_bytes,
+            &mut inserted,
+        );
+        self.add_span(RawSpan {
+            old_start,
+            old_end,
+            new_start,
+            new_end,
+            inserted,
+        });
+    }
+}
+
 /// O(1) copy-on-write snapshot sharing the tree's nodes.
 #[derive(Debug, Clone)]
 pub struct DocumentSnapshot {
@@ -1161,6 +1863,61 @@ impl DocumentSnapshot {
 
     pub fn summary(&self) -> TreeSummary {
         *self.root.summary()
+    }
+
+    pub fn doc_hash(&self) -> DocHash {
+        self.root.summary().doc_hash()
+    }
+
+    /// Computes the minimal sequential byte replacements transforming
+    /// this snapshot into `next`, walking only changed CoW subtrees
+    /// (`Arc::ptr_eq` pruning). Returns [`SnapshotDiff::TooLarge`]
+    /// when the visited-node or inserted-byte budgets are exceeded —
+    /// callers must fall back to a full compaction write in that case.
+    pub(crate) fn diff_to(
+        &self,
+        next: &DocumentSnapshot,
+        max_inserted_bytes: usize,
+    ) -> SnapshotDiff {
+        if Arc::ptr_eq(&self.root, &next.root) {
+            return SnapshotDiff::Identical;
+        }
+        let mut differ = SnapshotDiffer {
+            max_inserted_bytes,
+            inserted_total: 0,
+            visited: 0,
+            spans: Vec::new(),
+            aborted: false,
+        };
+        let old_slice = [self.root.clone()];
+        let new_slice = [next.root.clone()];
+        differ.run(&old_slice, &new_slice, 0, 0);
+        if differ.aborted {
+            return SnapshotDiff::TooLarge;
+        }
+        if differ.spans.is_empty() {
+            return SnapshotDiff::Identical;
+        }
+        let mut ops = Vec::with_capacity(differ.spans.len());
+        let mut prev_old_end = 0usize;
+        let mut prev_new_end = 0usize;
+        for span in differ.spans {
+            if span.old_start < prev_old_end || span.new_start < prev_new_end {
+                return SnapshotDiff::TooLarge;
+            }
+            prev_old_end = span.old_end;
+            prev_new_end = span.new_end;
+            ops.push(ByteReplaceOp {
+                start_byte: u64::try_from(span.new_start).unwrap_or(u64::MAX),
+                old_len: u64::try_from(span.old_end - span.old_start).unwrap_or(u64::MAX),
+                inserted: span.inserted,
+            });
+        }
+        if ops.is_empty() {
+            SnapshotDiff::Identical
+        } else {
+            SnapshotDiff::Ops(ops)
+        }
     }
 
     pub fn text_metrics(&self) -> TextMetrics {
@@ -1925,6 +2682,181 @@ mod tests {
         let err = ParagraphTree::from_reader_normalized(io::Cursor::new(truncated))
             .expect_err("truncated trailing sequence must fail");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn doc_hash_is_invariant_to_tree_structure_and_matches_streaming_reader() {
+        use crate::writer::drafts::normalize_line_endings;
+
+        let mut raw = String::new();
+        for i in 0..120 {
+            match i % 3 {
+                0 => raw.push_str(&format!("# 見出し{i}\r\n")),
+                1 => raw.push_str(&format!("本文{i} か\u{3099} 葛\u{E0100}\n")),
+                _ => raw.push_str(&format!("孤立CR{i}\r行{i}\r\n")),
+            }
+        }
+        raw.push_str("末尾の段落です");
+        let normalized = normalize_line_endings(&raw).into_owned();
+        let from_str = ParagraphTree::from_str(&normalized);
+        let from_reader =
+            ParagraphTree::from_reader_normalized(io::Cursor::new(raw.as_bytes())).unwrap();
+        let (stream_len, stream_hash) =
+            hash_normalized_reader(io::Cursor::new(raw.as_bytes())).unwrap();
+        assert_eq!(from_reader.to_string_full(), normalized);
+        assert_eq!(from_reader.doc_hash(), from_str.doc_hash());
+        assert_eq!(stream_len, normalized.len() as u64);
+        assert_eq!(stream_hash, from_str.doc_hash());
+        assert_eq!(stream_hash, from_reader.doc_hash());
+        for chunk in [1usize, 3, 7] {
+            let reader = ChunkedReader {
+                data: raw.as_bytes(),
+                chunk,
+                pos: 0,
+            };
+            let tree = ParagraphTree::from_reader_normalized(reader).unwrap();
+            assert_eq!(tree.doc_hash(), from_str.doc_hash(), "chunk={chunk}");
+        }
+
+        // Built by sequential appends (repeated leaf splits/merges
+        // along the way) must land on the identical hash.
+        let mut built = ParagraphTree::from_str("");
+        for segment in normalized.split_inclusive('\n') {
+            let at = built.byte_len();
+            built.replace_byte_range(at, at, segment);
+        }
+        assert_eq!(built.to_string_full(), normalized);
+        assert_eq!(built.doc_hash(), from_str.doc_hash());
+
+        // Net-zero edits (insert then delete, replace with same text)
+        // restore the hash exactly.
+        let mut edited = from_str.clone();
+        edited.replace_byte_range(0, 0, "X");
+        edited.replace_byte_range(0, 1, "");
+        assert_eq!(edited.to_string_full(), normalized);
+        assert_eq!(edited.doc_hash(), from_str.doc_hash());
+
+        // Any one-character or newline change flips the 128-bit hash.
+        let mut changed = from_str.clone();
+        let first_len = normalized.chars().next().unwrap().len_utf8();
+        changed.replace_byte_range(0, first_len, "違");
+        assert_ne!(changed.doc_hash(), from_str.doc_hash());
+        let nl_pos = normalized.find('\n').unwrap();
+        let mut changed_nl = from_str.clone();
+        changed_nl.replace_byte_range(nl_pos, nl_pos, "\n");
+        assert_ne!(changed_nl.doc_hash(), from_str.doc_hash());
+        // Empty document hashes to the identity.
+        assert_eq!(ParagraphTree::from_str("").doc_hash(), DocHash::default());
+        assert_eq!(
+            hash_normalized_reader(io::Cursor::new(&[] as &[u8]))
+                .unwrap()
+                .1,
+            DocHash::default()
+        );
+    }
+
+    #[test]
+    fn snapshot_diff_handles_single_edit_multi_site_edit_utf8_boundaries_and_tree_growth() {
+        fn apply_ops(text: &str, ops: &[ByteReplaceOp]) -> String {
+            let mut result = text.to_string();
+            for op in ops {
+                let inserted = std::str::from_utf8(&op.inserted).unwrap();
+                let start = op.start_byte as usize;
+                result.replace_range(start..start + op.old_len as usize, inserted);
+            }
+            result
+        }
+        fn assert_applies(old_text: &str, new_tree: &ParagraphTree, ops: &[ByteReplaceOp]) {
+            let applied = apply_ops(old_text, ops);
+            assert_eq!(applied, new_tree.to_string_full());
+            assert_eq!(
+                ParagraphTree::from_str(&applied).doc_hash(),
+                new_tree.doc_hash()
+            );
+            for op in ops {
+                assert!(std::str::from_utf8(&op.inserted).is_ok());
+            }
+        }
+
+        // Single edit sharing a two-byte UTF-8 prefix: あ (E3 81 82)
+        // -> い (E3 81 84) must retreat to the char boundary, never
+        // cut the character in half.
+        let old_text = "あいうえお\nかきくけこ\n";
+        let old_tree = ParagraphTree::from_str(old_text);
+        let mut new_tree = old_tree.clone();
+        new_tree.replace_byte_range(0, "あ".len(), "い");
+        let diff = old_tree.snapshot().diff_to(&new_tree.snapshot(), 1 << 20);
+        let SnapshotDiff::Ops(ops) = &diff else {
+            panic!("expected Ops, got {diff:?}");
+        };
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].start_byte, 0);
+        assert_eq!(ops[0].old_len, "あ".len() as u64);
+        assert_eq!(ops[0].inserted, "い".as_bytes());
+        assert_applies(old_text, &new_tree, ops);
+
+        // Zero inserted-byte budget immediately yields TooLarge.
+        assert_eq!(
+            old_tree.snapshot().diff_to(&new_tree.snapshot(), 0),
+            SnapshotDiff::TooLarge
+        );
+
+        // Multi-site edit across a large multi-leaf document: exactly
+        // two tiny ops (first + last paragraph), not a full copy.
+        let big_text: String = (0..240).map(|i| format!("第{i}段落です\n")).collect();
+        let old_tree = ParagraphTree::from_str(&big_text);
+        let mut new_tree = old_tree.clone();
+        let char_len = "第".len();
+        new_tree.replace_byte_range(0, char_len, "始");
+        let last_content_para = new_tree.para_count() - 2;
+        let (last_start, _) = new_tree.paragraph_meta(last_content_para);
+        new_tree.replace_byte_range(last_start, last_start + char_len, "終");
+        let diff = old_tree.snapshot().diff_to(&new_tree.snapshot(), 1 << 20);
+        let SnapshotDiff::Ops(ops) = &diff else {
+            panic!("expected Ops, got {diff:?}");
+        };
+        assert_eq!(ops.len(), 2, "ops={ops:?}");
+        assert!(ops.iter().all(|op| op.inserted.len() == char_len));
+        assert_applies(&big_text, &new_tree, ops);
+
+        // Growth: appending hundreds of paragraphs raises tree height.
+        let small_text = "一行目\n二行目\n";
+        let old_tree = ParagraphTree::from_str(small_text);
+        let mut new_tree = old_tree.clone();
+        let appended: String = (0..500).map(|i| format!("追加{i}行です\n")).collect();
+        let at = new_tree.byte_len();
+        new_tree.replace_byte_range(at, at, &appended);
+        let diff = old_tree.snapshot().diff_to(&new_tree.snapshot(), 1 << 22);
+        let SnapshotDiff::Ops(ops) = &diff else {
+            panic!("expected Ops, got {diff:?}");
+        };
+        assert_applies(small_text, &new_tree, ops);
+
+        // Shrinkage: deleting a middle span merges leaves back down.
+        let old_tree = ParagraphTree::from_str(&big_text);
+        let mut new_tree = old_tree.clone();
+        let (del_start, _) = new_tree.paragraph_meta(60);
+        let (del_end, _) = new_tree.paragraph_meta(180);
+        new_tree.replace_byte_range(del_start, del_end, "");
+        let diff = old_tree.snapshot().diff_to(&new_tree.snapshot(), 1 << 20);
+        let SnapshotDiff::Ops(ops) = &diff else {
+            panic!("expected Ops, got {diff:?}");
+        };
+        assert_applies(&big_text, &new_tree, ops);
+
+        // Undo back to the original content (fresh Arc nodes, same
+        // text) diffs as Identical.
+        let mut undone = old_tree.clone();
+        undone.replace_byte_range(0, 0, "X");
+        undone.replace_byte_range(0, 1, "");
+        assert_eq!(undone.to_string_full(), big_text);
+        assert_eq!(
+            old_tree.snapshot().diff_to(&undone.snapshot(), 1 << 20),
+            SnapshotDiff::Identical
+        );
+        // Same-Arc snapshots are trivially identical.
+        let snap = old_tree.snapshot();
+        assert_eq!(snap.diff_to(&snap, 0), SnapshotDiff::Identical);
     }
 
     #[test]

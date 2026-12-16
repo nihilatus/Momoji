@@ -320,8 +320,7 @@ impl UserDictionaryStore {
     pub fn complete_learning_save(&mut self, saved_revision: u64) {
         if self.learning_revision == saved_revision {
             self.clear_learning_dirty();
-        } else {
-            self.learning_dirty = true;
+        } else if self.learning_dirty {
             self.learning_dirty_at = Some(Instant::now());
         }
     }

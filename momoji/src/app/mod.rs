@@ -13,10 +13,11 @@ use crate::ime::JapaneseImeController;
 use crate::input::KeyboardLifecycle;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, SplitGeometry, WriterViewport};
-use crate::writer::save_worker::{BackgroundSaveWorker, SaveJobDone};
+use crate::writer::save_worker::{BackgroundSaveWorker, DraftWriteOutcome, SaveJobDone};
+use crate::writer::wal::WAL_MIN_FILE_BYTES;
 use crate::writer::{
     translate_position_through_edit, DraftRepository, PaneLayoutCache, ParagraphTree,
-    PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
+    PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WalReconcileEvent, WriterDocumentBuffer,
 };
 
 pub use workspace::{
@@ -131,9 +132,10 @@ pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
 
 /// Whether `doc` is due for a background autosave at `now`: the shared
 /// 30-second quiet period must have elapsed since the first dirty
-/// marking, and then either the size-adaptive ceiling is reached or —
-/// for large files (> 256 KiB) — the user has been idle for 10 seconds
-/// since the last edit.
+/// marking, and then either the document is WAL-eligible (plain 30s
+/// trigger), the size-adaptive ceiling is reached, or — for large
+/// files (> 256 KiB) — the user has been idle for 10 seconds since
+/// the last edit.
 pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
     let Some(dirty_since) = doc.dirty_since else {
         return false;
@@ -142,6 +144,15 @@ pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
         return false;
     }
     let byte_len = doc.buffer.byte_len();
+    // WAL-eligible large files only append a few KB per save, so they
+    // keep the plain 30-second trigger instead of the Phase 1
+    // size-adaptive ceiling backoff.
+    if byte_len > WAL_MIN_FILE_BYTES
+        && doc.last_persisted_snapshot.is_some()
+        && doc.base_disk_fingerprint.is_some()
+    {
+        return true;
+    }
     if now.duration_since(dirty_since) >= WriterApp::autosave_ceiling_for_bytes(byte_len) {
         return true;
     }
@@ -243,6 +254,30 @@ impl WriterApp {
         native_w: usize,
         native_h: usize,
     ) -> Self {
+        let wal_events = drafts.take_wal_reconcile_events();
+        for event in &wal_events {
+            eprintln!("[wal] {:?}", event);
+        }
+        let wal_notice: Option<String> = if wal_events
+            .iter()
+            .any(|event| matches!(event, WalReconcileEvent::QuarantinedConflict { .. }))
+        {
+            Some("外部編集を検出したため差分ログを退避しました".to_string())
+        } else if wal_events
+            .iter()
+            .any(|event| matches!(event, WalReconcileEvent::QuarantinedCorrupt { .. }))
+        {
+            Some("差分ログ破損のため退避しました".to_string())
+        } else if wal_events.iter().any(|event| {
+            matches!(
+                event,
+                WalReconcileEvent::Recovered { .. } | WalReconcileEvent::RecoveredFromBackup { .. }
+            )
+        }) {
+            Some("前回終了時の自動保存を復元しました".to_string())
+        } else {
+            None
+        };
         let pending_recoveries = drafts.scan_recovery_candidates();
         if !pending_recoveries.is_empty() {
             eprintln!(
@@ -327,7 +362,7 @@ impl WriterApp {
             exit_requested: false,
             exit_reason: None,
             last_candidate_bar: None,
-            status_notice: None,
+            status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
             last_rendered_pairing_prompt_id: None,
             flush_retry_after: None,
@@ -1257,30 +1292,76 @@ impl WriterApp {
 
         if let Some(draft_done) = done.draft {
             match draft_done.result {
-                Ok(outcome) => {
-                    self.drafts.commit_streaming_write_result(
-                        &draft_done.draft_id,
-                        draft_done.metrics,
-                        draft_done.title_preview,
-                        &outcome,
-                    );
+                Ok(write_outcome) => {
+                    if let DraftWriteOutcome::Compacted(outcome) = &write_outcome {
+                        self.drafts.commit_streaming_write_result(
+                            &draft_done.draft_id,
+                            draft_done.metrics,
+                            draft_done.title_preview.clone(),
+                            outcome,
+                        );
+                    }
                     let doc_id = self
                         .documents
                         .iter()
                         .find(|d| d.draft_id == draft_done.draft_id)
                         .map(|d| d.id);
+                    let mut should_clear_exit_latch = false;
                     if let Some(doc_id) = doc_id {
                         if let Some(doc) = self.document_mut(doc_id) {
                             if doc.buffer.doc_generation() == draft_done.doc_generation {
+                                let state_matches =
+                                    doc.buffer.content_state_id() == draft_done.content_state_id;
                                 doc.last_saved_state =
                                     (draft_done.doc_generation, draft_done.content_state_id);
-                                if doc.buffer.content_state_id() == draft_done.content_state_id {
+                                match &write_outcome {
+                                    DraftWriteOutcome::Compacted(_) => {
+                                        if state_matches {
+                                            doc.mark_compacted(draft_done.snapshot.clone());
+                                        } else {
+                                            // Typed-during-flight: the disk now holds
+                                            // the done snapshot, but the buffer has
+                                            // moved on — update WAL/base state from
+                                            // the done snapshot without syncing the
+                                            // buffer save point to the newer state.
+                                            doc.base_disk_fingerprint = Some((
+                                                u64::try_from(draft_done.snapshot.byte_len())
+                                                    .unwrap_or(u64::MAX),
+                                                draft_done.snapshot.doc_hash(),
+                                            ));
+                                            doc.last_persisted_snapshot =
+                                                Some(draft_done.snapshot.clone());
+                                            doc.wal_lsn = 0;
+                                            doc.wal_bytes_written = 0;
+                                        }
+                                    }
+                                    DraftWriteOutcome::WalAppended {
+                                        new_lsn,
+                                        new_wal_bytes,
+                                    } => {
+                                        doc.last_persisted_snapshot =
+                                            Some(draft_done.snapshot.clone());
+                                        doc.wal_lsn = *new_lsn;
+                                        doc.wal_bytes_written = *new_wal_bytes;
+                                    }
+                                    DraftWriteOutcome::ClearedToBase => {
+                                        doc.last_persisted_snapshot =
+                                            Some(draft_done.snapshot.clone());
+                                        doc.wal_lsn = 0;
+                                        doc.wal_bytes_written = 0;
+                                    }
+                                    DraftWriteOutcome::NoChange => {
+                                        doc.last_persisted_snapshot =
+                                            Some(draft_done.snapshot.clone());
+                                    }
+                                }
+                                if state_matches {
                                     doc.buffer.mark_save_point();
                                     doc.dirty = false;
                                     doc.dirty_since = None;
                                     doc.last_edit_at = None;
                                     doc.save_error_notice = None;
-                                    self.clear_exit_save_failure_if_no_errors();
+                                    should_clear_exit_latch = true;
                                 } else {
                                     // The user kept typing while the snapshot was
                                     // being written: stay dirty and restart this
@@ -1292,6 +1373,9 @@ impl WriterApp {
                                 }
                             }
                         }
+                    }
+                    if should_clear_exit_latch {
+                        self.clear_exit_save_failure_if_no_errors();
                     }
                 }
                 Err(err) => {
@@ -1454,27 +1538,52 @@ impl WriterApp {
             let Some(doc_idx) = self.document_index(document_id) else {
                 continue;
             };
-            let (draft_id, dirty, read_only) = {
+            let (draft_id, dirty, read_only, has_uncompacted_wal, base_fingerprint) = {
                 let doc = &self.documents[doc_idx];
-                (doc.draft_id.clone(), doc.dirty, doc.read_only)
+                (
+                    doc.draft_id.clone(),
+                    doc.dirty,
+                    doc.read_only,
+                    doc.has_uncompacted_wal(),
+                    doc.base_disk_fingerprint,
+                )
             };
-            if !dirty || read_only {
-                continue;
-            }
-            if self.documents[doc_idx].is_saved_state() {
-                let doc = &mut self.documents[doc_idx];
-                doc.dirty = false;
-                doc.dirty_since = None;
+            if read_only || (!dirty && !has_uncompacted_wal) {
                 continue;
             }
             let snapshot = self.documents[doc_idx].buffer.snapshot();
             let metrics = self.documents[doc_idx].buffer.text_metrics();
+            let current_fingerprint = (
+                u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
+                snapshot.doc_hash(),
+            );
+            if base_fingerprint == Some(current_fingerprint) {
+                // Content already equals the compacted disk base: any
+                // WAL is obsolete and the main file needs no rewrite.
+                if has_uncompacted_wal {
+                    let _ = self.drafts.remove_wal_file_for(&draft_id);
+                }
+                let doc = &mut self.documents[doc_idx];
+                doc.mark_compacted(snapshot.clone());
+                doc.dirty = false;
+                doc.dirty_since = None;
+                doc.last_edit_at = None;
+                continue;
+            }
+            if !has_uncompacted_wal && self.documents[doc_idx].is_saved_state() {
+                let doc = &mut self.documents[doc_idx];
+                doc.dirty = false;
+                doc.dirty_since = None;
+                doc.last_edit_at = None;
+                continue;
+            }
             match self.drafts.save_snapshot(&draft_id, &snapshot, metrics) {
                 Ok(_) => {
                     let doc = &mut self.documents[doc_idx];
-                    doc.sync_last_saved_state();
+                    doc.mark_compacted(snapshot);
                     doc.dirty = false;
                     doc.dirty_since = None;
+                    doc.last_edit_at = None;
                     doc.save_error_notice = None;
                     self.clear_exit_save_failure_if_no_errors();
                     eprintln!("[save] Persisted {}", draft_id);
@@ -1482,6 +1591,62 @@ impl WriterApp {
                 Err(err) => {
                     eprintln!("[save] Failed to save {}: {}", draft_id, err);
                     let msg = format!("保存失敗(未保存): {}", err);
+                    // Best-effort emergency WAL append so the latest
+                    // edits survive even though compaction failed. The
+                    // manuscript outcome below STILL reports failure,
+                    // preserving the abort-suspend-before-save guard.
+                    let emergency = {
+                        let doc = &self.documents[doc_idx];
+                        if doc.dirty
+                            && doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
+                            && doc.base_disk_fingerprint.is_some()
+                        {
+                            doc.last_persisted_snapshot.as_ref().map(|prev| {
+                                (
+                                    prev.clone(),
+                                    doc.base_disk_fingerprint.expect("checked above").0,
+                                    doc.base_disk_fingerprint.expect("checked above").1,
+                                    doc.wal_lsn + 1,
+                                )
+                            })
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((prev_snapshot, base_len, base_hash, next_lsn)) = emergency {
+                        match self.drafts.append_snapshot_to_wal(
+                            &draft_id,
+                            &prev_snapshot,
+                            &snapshot,
+                            base_len,
+                            base_hash,
+                            next_lsn,
+                            metrics,
+                        ) {
+                            Ok(Some(new_wal_bytes)) => {
+                                let doc = &mut self.documents[doc_idx];
+                                doc.last_persisted_snapshot = Some(snapshot.clone());
+                                doc.wal_lsn = next_lsn;
+                                doc.wal_bytes_written = new_wal_bytes;
+                                eprintln!(
+                                    "[wal] Emergency WAL append preserved {} at LSN {}",
+                                    draft_id, next_lsn
+                                );
+                            }
+                            Ok(None) => {
+                                eprintln!(
+                                    "[wal] Emergency WAL append for {} needs no frame (already persisted)",
+                                    draft_id
+                                );
+                            }
+                            Err(append_err) => {
+                                eprintln!(
+                                    "[wal] Emergency WAL append failed for {}: {}",
+                                    draft_id, append_err
+                                );
+                            }
+                        }
+                    }
                     let doc = &mut self.documents[doc_idx];
                     doc.dirty = true;
                     doc.save_error_notice = Some(msg.clone());
@@ -1498,6 +1663,7 @@ impl WriterApp {
             if doc.is_saved_state() && !doc.read_only {
                 doc.dirty = false;
                 doc.dirty_since = None;
+                doc.last_edit_at = None;
             }
         }
         self.update_last_draft_config();
@@ -1610,8 +1776,9 @@ impl WriterApp {
                     self.document_by_draft_id(&recovered_id).map(|d| d.id)
                 {
                     if let Some(doc) = self.document_mut(existing_id) {
+                        let recovered_snapshot = rec.tree.snapshot();
                         doc.buffer.set_tree(rec.tree, None);
-                        doc.sync_last_saved_state();
+                        doc.mark_compacted(recovered_snapshot);
                         doc.dirty = false;
                         doc.dirty_since = None;
                         doc.last_edit_at = None;

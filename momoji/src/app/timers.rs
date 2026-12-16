@@ -3,7 +3,10 @@ use crate::bluetooth::BtEvent;
 use crate::ime::LearningSaveSnapshot;
 use crate::ui::MenuTab;
 use crate::writer::compute_page_numbers;
-use crate::writer::save_worker::{ConfigSavePart, DraftSavePart, LearningSavePart, SaveJob};
+use crate::writer::save_worker::{
+    ConfigSavePart, DraftSavePart, DraftWriteMode, LearningSavePart, SaveJob,
+};
+use crate::writer::wal::{wal_compact_budget, WAL_COMPACT_MAX_FRAMES, WAL_MIN_FILE_BYTES};
 use std::time::Duration;
 
 impl WriterApp {
@@ -166,22 +169,52 @@ impl WriterApp {
                         let doc_idx = self
                             .document_index(document_id)
                             .expect("background document must be open");
-                        let draft_id = self.documents[doc_idx].draft_id.clone();
-                        let snapshot = self.documents[doc_idx].buffer.snapshot();
-                        let metrics = self.documents[doc_idx].buffer.text_metrics();
-                        let doc_generation = self.documents[doc_idx].buffer.doc_generation();
-                        let content_state_id = self.documents[doc_idx].buffer.content_state_id();
+                        let doc = &self.documents[doc_idx];
+                        let draft_id = doc.draft_id.clone();
+                        let snapshot = doc.buffer.snapshot();
+                        let metrics = doc.buffer.text_metrics();
+                        let doc_generation = doc.buffer.doc_generation();
+                        let content_state_id = doc.buffer.content_state_id();
                         let title_preview = snapshot.first_title_preview(&draft_id);
-                        let request = self
-                            .drafts
-                            .prepare_streaming_write(&draft_id, snapshot, true);
+                        let request =
+                            self.drafts
+                                .prepare_streaming_write(&draft_id, snapshot.clone(), true);
+                        // WAL route only while the WAL is still small and
+                        // short; anything else compacts the whole file.
+                        let wal_route = doc
+                            .base_disk_fingerprint
+                            .filter(|_| {
+                                doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
+                                    && doc.last_persisted_snapshot.is_some()
+                                    && doc.wal_lsn < WAL_COMPACT_MAX_FRAMES
+                            })
+                            .filter(|(base_len, _)| {
+                                doc.wal_bytes_written < wal_compact_budget(*base_len)
+                            });
+                        let mode = if let Some((base_byte_len, base_doc_hash)) = wal_route {
+                            DraftWriteMode::WalOrCompact {
+                                prev_snapshot: doc
+                                    .last_persisted_snapshot
+                                    .clone()
+                                    .expect("checked by wal_route filter"),
+                                base_byte_len,
+                                base_doc_hash,
+                                next_lsn: doc.wal_lsn + 1,
+                                wal_bytes_so_far: doc.wal_bytes_written,
+                                max_wal_bytes: wal_compact_budget(base_byte_len),
+                                fallback_request: request,
+                            }
+                        } else {
+                            DraftWriteMode::FullCompact { request }
+                        };
                         Some(DraftSavePart {
                             draft_id,
                             doc_generation,
                             content_state_id,
                             metrics,
                             title_preview,
-                            request,
+                            snapshot,
+                            mode,
                         })
                     } else {
                         None
@@ -309,6 +342,23 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
+    fn wal_ready_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox, String) {
+        let (mut app, root) = test_app(tag);
+        app.enable_async_autosave();
+        let big = "あ".repeat(90_000);
+        app.doc_buffer_mut().set_text(big.clone(), None, true);
+        app.mark_doc_dirty();
+        assert!(app.flush_and_save_draft_result(false).manuscript_saved());
+        assert!(!app.active_document().has_uncompacted_wal());
+        assert_eq!(
+            app.active_document()
+                .base_disk_fingerprint
+                .map(|(len, _)| len),
+            Some(big.len() as u64)
+        );
+        (app, root, big)
+    }
+
     fn big_dirty_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox) {
         let (mut app, root) = test_app(tag);
         app.enable_async_autosave();
@@ -317,6 +367,11 @@ mod tests {
         let big = "あ".repeat(90_000);
         app.doc_buffer_mut().set_text(big, None, true);
         app.mark_doc_dirty();
+        // Phase 2: a WAL-eligible doc would autosave at 30s via WAL.
+        // Clear the WAL base so these tests keep exercising the
+        // Phase 1 adaptive-ceiling path for non-WAL large files.
+        app.active_document_mut().last_persisted_snapshot = None;
+        app.active_document_mut().base_disk_fingerprint = None;
         (app, root)
     }
 
@@ -518,6 +573,129 @@ mod tests {
         assert_eq!(other.title_preview, "外部標題");
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1");
         assert!(!app.doc_dirty());
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn wal_background_appends_then_lifecycle_flush_compacts() {
+        let (mut app, root, big) = wal_ready_app("wal_lifecycle");
+        let draft_id = app.current_draft_id().to_string();
+        let draft_path = root.root().join("drafts").join(&draft_id);
+        let wal_path = root
+            .root()
+            .join("drafts")
+            .join(".wal")
+            .join(format!("{draft_id}.wal"));
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
+
+        // First edit: 30s tick appends WAL frame 1; main file untouched.
+        app.doc_buffer_mut().insert("x");
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        assert!(app.save_worker_is_busy());
+        app.drain_in_flight_save();
+        assert!(!app.doc_dirty());
+        assert!(app.active_document().has_uncompacted_wal());
+        assert_eq!(app.active_document().wal_lsn, 1);
+        assert!(wal_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&draft_path).unwrap(),
+            big,
+            "main file must not be rewritten while WAL is active"
+        );
+
+        // Second edit: WAL accumulates frame 2.
+        app.doc_buffer_mut().insert("y");
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert_eq!(app.active_document().wal_lsn, 2);
+        assert!(!app.doc_dirty());
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
+
+        // Lifecycle boundary (Ctrl+S / suspend / exit path): compaction.
+        let result = app.flush_and_save_draft_result(false);
+        assert!(result.manuscript_saved());
+        assert!(!app.active_document().has_uncompacted_wal());
+        assert_eq!(app.active_document().wal_lsn, 0);
+        assert!(!wal_path.exists());
+        assert_eq!(
+            fs::read_to_string(&draft_path).unwrap(),
+            app.doc_buffer().text().as_ref()
+        );
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn wal_undo_back_to_base_clears_wal_without_rewriting_main_or_bak() {
+        let (mut app, root, big) = wal_ready_app("wal_undo_base");
+        let draft_id = app.current_draft_id().to_string();
+        let draft_path = root.root().join("drafts").join(&draft_id);
+        let bak_path = root.root().join("drafts").join(format!("{draft_id}.bak"));
+        let wal_path = root
+            .root()
+            .join("drafts")
+            .join(".wal")
+            .join(format!("{draft_id}.wal"));
+        let bak_before = fs::read(&bak_path).unwrap();
+
+        app.doc_buffer_mut().insert("x");
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert_eq!(app.active_document().wal_lsn, 1);
+        assert!(wal_path.is_file());
+
+        // Undo to the exact on-disk base content, then let the next
+        // 30s tick run: ClearedToBase must drop the WAL with zero
+        // main-file (and zero backup) writes.
+        assert!(app.doc_buffer_mut().undo());
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert!(!app.doc_dirty());
+        assert!(!app.active_document().has_uncompacted_wal());
+        assert_eq!(app.active_document().wal_lsn, 0);
+        assert!(!wal_path.exists());
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
+        assert_eq!(fs::read(&bak_path).unwrap(), bak_before);
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn wal_emergency_append_preserves_edits_when_compaction_fails() {
+        let (mut app, root, big) = wal_ready_app("wal_emergency");
+        let draft_id = app.current_draft_id().to_string();
+        let draft_path = root.root().join("drafts").join(&draft_id);
+        let wal_path = root
+            .root()
+            .join("drafts")
+            .join(".wal")
+            .join(format!("{draft_id}.wal"));
+        let blocker = root
+            .root()
+            .join("drafts")
+            .join(format!("{draft_id}.tmp.save"));
+        fs::create_dir(&blocker).unwrap();
+
+        app.doc_buffer_mut().insert("z");
+        app.mark_doc_dirty();
+        let result = app.flush_and_save_draft_result(false);
+        // Compaction failed: the suspend guard must still see failure…
+        assert!(!result.manuscript_saved());
+        assert!(app.doc_dirty());
+        assert!(app.save_error_notice().is_some());
+        // …while the emergency WAL frame preserves the latest edit.
+        assert!(app.active_document().has_uncompacted_wal());
+        assert_eq!(app.active_document().wal_lsn, 1);
+        assert!(wal_path.is_file());
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
+
+        fs::remove_dir(&blocker).unwrap();
         stop_test_app(app, root);
     }
 
