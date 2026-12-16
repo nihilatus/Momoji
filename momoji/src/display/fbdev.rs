@@ -16,6 +16,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct FbBitfield {
     offset: u32,
     length: u32,
@@ -24,6 +25,7 @@ struct FbBitfield {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct FbFixScreenInfo {
     id: [libc::c_char; 16],
     smem_start: libc::c_ulong,
@@ -51,6 +53,7 @@ impl Default for FbFixScreenInfo {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct FbVarScreenInfo {
     xres: u32,
     yres: u32,

@@ -13,14 +13,18 @@ use std::thread;
 use std::time::Duration;
 
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const EV_SYN: usize = 0x00;
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const EV_KEY: usize = 0x01;
 #[cfg(any(target_os = "linux", test))]
 const EV_ABS: usize = 0x03;
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const EV_MAX: usize = 0x1f;
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const ABS_MAX: usize = 0x3f;
 #[cfg(any(target_os = "linux", test))]
 const KEY_MAX: usize = 0x2ff;
@@ -40,8 +44,10 @@ const KEY_POWER: usize = 116;
 const KEY_SLEEP: usize = 142;
 
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const EV_BITS_LEN: usize = EV_MAX / 8 + 1;
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const ABS_BITS_LEN: usize = ABS_MAX / 8 + 1;
 #[cfg(any(target_os = "linux", test))]
 const KEY_BITS_LEN: usize = KEY_MAX / 8 + 1;

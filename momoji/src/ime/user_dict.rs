@@ -79,7 +79,9 @@ impl UserDictionaryStore {
         let _ = fs::create_dir_all(dict_dir);
         let user_dict_file = dict_dir.join("user_dict.tsv");
         if !user_dict_file.exists() {
-            let _ = fs::write(&user_dict_file, DEFAULT_USER_DICT_TEMPLATE);
+            let _ = crate::sys_util::write_atomic_with(&user_dict_file, |file| {
+                file.write_all(DEFAULT_USER_DICT_TEMPLATE.as_bytes())
+            });
         }
         let learning_file = dict_dir.join("learned_freq.tsv");
         let mut store = Self {

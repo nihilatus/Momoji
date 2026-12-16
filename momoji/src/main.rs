@@ -335,8 +335,6 @@ fn main() {
     let running = Arc::new(AtomicBool::new(true));
     let input_rx = spawn_input_watchers(Arc::clone(&running), fb.width, fb.height);
 
-    hw.print_probe_report();
-
     let config_path = base_dir.join("momoji.conf");
     let config = AppConfig::load_file(&config_path);
     if config.brightness.is_some() || config.warmth.is_some() {
