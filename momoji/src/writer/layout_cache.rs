@@ -306,6 +306,11 @@ impl BlockedParagraphIndex {
         let mut para_idx = 0usize;
         let mut para_start = 0usize;
         for block in &self.blocks {
+            if byte_offset >= para_start + block.total_bytes {
+                para_idx += block.entries.len();
+                para_start += block.total_bytes;
+                continue;
+            }
             for entry in &block.entries {
                 let para_end = para_start + entry.byte_len as usize;
                 if byte_offset < para_end {
@@ -324,6 +329,12 @@ impl BlockedParagraphIndex {
         let mut para_start_byte = 0usize;
         let mut para_start_unit = 0usize;
         for block in &self.blocks {
+            if global_unit >= para_start_unit + block.total_units {
+                para_idx += block.entries.len();
+                para_start_byte += block.total_bytes;
+                para_start_unit += block.total_units;
+                continue;
+            }
             for entry in &block.entries {
                 let units = entry.visual_units as usize;
                 if global_unit < para_start_unit + units {
@@ -390,11 +401,14 @@ impl BlockedParagraphIndex {
 
         let (mut first_para, _) = self.byte_to_para(edit.start_byte);
         let (mut last_para, _) = self.byte_to_para(edit.old_end_byte);
-        // At a paragraph-start seam, include the previous terminator as well. This
-        // conservatively covers a lone CR combining with newly inserted LF (and
-        // the inverse CRLF seam) without needing a second copy of the old text.
+        // Only a lone CR immediately before the edit can combine with a newly
+        // inserted LF. Other paragraph-start edits retain the single-paragraph
+        // fast path and the current paragraph's ID.
         let first_info = self.paragraph_info(first_para).unwrap();
-        if first_para > 0 && edit.start_byte == first_info.para_start_byte {
+        if first_para > 0
+            && edit.start_byte == first_info.para_start_byte
+            && full_text.as_bytes()[edit.start_byte - 1] == b'\r'
+        {
             first_para -= 1;
         }
         if last_para < first_para {
@@ -943,45 +957,114 @@ impl PaneLayoutCache {
         let started = Instant::now();
         let total_paras = self.total_paras();
         let key = self.layout_key.unwrap();
-        let mut scanned = 0usize;
+        let index = self.index.as_mut().unwrap();
+        debug_assert_eq!(full_text.len(), index.total_bytes);
+        let (mut block_idx, _) = index
+            .entry_location(self.refine_cursor % total_paras)
+            .expect("a non-empty paragraph index has a refinement cursor");
+        let block_count = index.blocks.len();
+        let mut block_para_base = index.block_para_base(block_idx);
+        let mut block_start_byte = index
+            .blocks
+            .iter()
+            .take(block_idx)
+            .map(|block| block.total_bytes)
+            .sum::<usize>();
+        let mut previous_block_paras = 0usize;
+        let mut previous_block_bytes = 0usize;
         let mut refined = 0usize;
-        while scanned < total_paras && refined < max_paras {
-            let para_idx = self.refine_cursor % total_paras;
-            self.refine_cursor = (para_idx + 1) % total_paras;
-            scanned += 1;
-            let info = self.paragraph_info(para_idx).unwrap();
-            if info.is_exact {
+
+        'blocks: for block_offset in 0..block_count {
+            if block_offset > 0 {
+                if block_idx == 0 {
+                    block_para_base = 0;
+                    block_start_byte = 0;
+                } else {
+                    block_para_base += previous_block_paras;
+                    block_start_byte += previous_block_bytes;
+                }
+            }
+            let block = &mut index.blocks[block_idx];
+            previous_block_paras = block.entries.len();
+            previous_block_bytes = block.total_bytes;
+            if block.unmeasured_count == 0 {
+                block_idx = (block_idx + 1) % block_count;
                 continue;
             }
-            if refined > 0 && started.elapsed() >= time_budget {
-                break;
-            }
-            let body = &full_text[info.para_start_byte..info.para_body_end_byte];
-            let exact_units = match key.direction {
-                WritingDirection::VerticalRl => {
-                    measure_vertical_paragraph_units(body, key.rows_per_col())
+
+            let mut para_start_byte = block_start_byte;
+            for (entry_idx, entry) in block.entries.iter_mut().enumerate() {
+                let entry_start_byte = para_start_byte;
+                para_start_byte += entry.byte_len as usize;
+                if entry.is_exact {
+                    continue;
                 }
-                WritingDirection::Horizontal => measure_horizontal_paragraph_units(
-                    body,
-                    key.max_width(),
-                    key.font_size(),
-                    |cluster| {
-                        fonts.measure_text(
-                            cluster,
-                            key.font_family,
-                            key.font_size(),
-                            key.font_weight,
-                        )
-                    },
-                ),
-            };
-            self.index
-                .as_mut()
-                .unwrap()
-                .set_exact_units(para_idx, exact_units);
-            refined += 1;
+                if refined > 0 && started.elapsed() >= time_budget {
+                    break 'blocks;
+                }
+                let body = &full_text[entry_start_byte..entry_start_byte + entry.body_len()];
+                let exact_units = match key.direction {
+                    WritingDirection::VerticalRl => {
+                        measure_vertical_paragraph_units(body, key.rows_per_col())
+                    }
+                    WritingDirection::Horizontal => measure_horizontal_paragraph_units(
+                        body,
+                        key.max_width(),
+                        key.font_size(),
+                        |cluster| {
+                            fonts.measure_text(
+                                cluster,
+                                key.font_family,
+                                key.font_size(),
+                                key.font_weight,
+                            )
+                        },
+                    ),
+                };
+                let old_units = entry.visual_units as usize;
+                let new_units = exact_units.max(1) as usize;
+                block.total_units = block.total_units - old_units + new_units;
+                index.total_units = index.total_units - old_units + new_units;
+                entry.visual_units = exact_units.max(1);
+                entry.is_exact = true;
+                block.unmeasured_count -= 1;
+                index.unmeasured_total -= 1;
+                self.refine_cursor = (block_para_base + entry_idx + 1) % total_paras;
+                refined += 1;
+                if refined >= max_paras {
+                    break 'blocks;
+                }
+            }
+            block_idx = (block_idx + 1) % block_count;
         }
         refined > 0
+    }
+
+    pub(crate) fn cursor_start_unit(
+        &mut self,
+        full_text: &str,
+        cursor_byte: usize,
+        units_per_page: usize,
+        fonts: &mut SwashFontEngine,
+    ) -> usize {
+        let key = self.layout_key.expect("layout key must be initialized");
+        let cursor = snap_to_cluster_boundary(full_text, cursor_byte.min(full_text.len()));
+        let (para_idx, para_start) = self.byte_to_para(cursor);
+        let local_unit = {
+            let layout = self.ensure_paragraph_layout(full_text, para_idx, fonts);
+            match &layout.data {
+                ParagraphPlaced::Vertical { stops, .. } => {
+                    debug_assert_eq!(key.direction, WritingDirection::VerticalRl);
+                    find_vertical_stop(stops, cursor - para_start).local_col as usize
+                }
+                ParagraphPlaced::Horizontal { stops, .. } => {
+                    debug_assert_eq!(key.direction, WritingDirection::Horizontal);
+                    find_horizontal_stop(stops, cursor - para_start).local_line as usize
+                }
+            }
+        };
+        let cursor_unit = self.paragraph_info(para_idx).unwrap().para_start_unit + local_unit;
+        cursor_unit.saturating_sub(units_per_page.max(1).saturating_sub(1))
     }
 
     pub fn move_cursor_vertical_rl(
@@ -1040,7 +1123,7 @@ impl PaneLayoutCache {
                 let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                     unreachable!("vertical key produces vertical layout")
                 };
-                let target_unit = target_unit.min(layout.visual_units.saturating_sub(1) as usize);
+                let target_unit = target_unit.resolve(layout.visual_units as usize);
                 let mut best_stop = cursor;
                 let mut best_dist = usize::MAX;
                 for stop in stops {
@@ -1122,7 +1205,7 @@ impl PaneLayoutCache {
                 let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                     unreachable!("horizontal key produces horizontal layout")
                 };
-                let target_unit = target_unit.min(layout.visual_units.saturating_sub(1) as usize);
+                let target_unit = target_unit.resolve(layout.visual_units as usize);
                 let mut best_stop = cursor;
                 let mut best_dist = f32::MAX;
                 for stop in stops {
@@ -1171,29 +1254,42 @@ fn find_horizontal_stop(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetUnit {
+    Exact(usize),
+    Last,
+}
+
+impl TargetUnit {
+    fn resolve(self, exact_units: usize) -> usize {
+        match self {
+            Self::Exact(unit) => unit.min(exact_units.saturating_sub(1)),
+            Self::Last => exact_units.saturating_sub(1),
+        }
+    }
+}
+
 fn adjacent_paragraph_unit(
     cache: &PaneLayoutCache,
     para_idx: usize,
     current_unit: usize,
     current_units: usize,
     forward: bool,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, TargetUnit)> {
     if forward {
         if current_unit + 1 < current_units {
-            Some((para_idx, current_unit + 1))
+            Some((para_idx, TargetUnit::Exact(current_unit + 1)))
         } else if para_idx + 1 < cache.total_paras() {
-            Some((para_idx + 1, 0))
+            Some((para_idx + 1, TargetUnit::Exact(0)))
         } else {
             None
         }
     } else if current_unit > 0 {
-        Some((para_idx, current_unit - 1))
+        Some((para_idx, TargetUnit::Exact(current_unit - 1)))
     } else if para_idx > 0 {
-        let previous = para_idx - 1;
-        let previous_units = cache.paragraph_info(previous)?.visual_units;
-        // The caller materializes the previous paragraph and re-clamps this unit
-        // against its exact layout if an estimate was larger than the exact count.
-        Some((previous, previous_units.saturating_sub(1)))
+        // The previous paragraph may still be an underestimate. Resolve its
+        // final unit only after the caller has materialized the exact layout.
+        Some((para_idx - 1, TargetUnit::Last))
     } else {
         None
     }
@@ -1444,6 +1540,56 @@ mod tests {
     }
 
     #[test]
+    fn unmeasured_backward_cross_paragraph_navigation_matches_reference() {
+        let vertical_text = "abcdef\nx";
+        let mut vertical_buf = WriterDocumentBuffer::new(vertical_text);
+        vertical_buf.move_cursor("abcdef\n".len(), false);
+        let mut vertical_cache = PaneLayoutCache::new();
+        vertical_cache.set_layout_key(LayoutKey::vertical(3));
+        vertical_cache.sync_with_buffer(&vertical_buf);
+        assert!(vertical_cache.has_unmeasured());
+        let actual = vertical_cache.move_cursor_vertical_rl(&vertical_buf, 3, KeyCode::Right);
+        let expected =
+            reference_move_vertical(vertical_text, vertical_buf.cursor(), 3, KeyCode::Right);
+        assert_eq!(actual, expected);
+        assert_ne!(actual, 0, "the final column must not be skipped");
+
+        let horizontal_text = "abcdefghijkl\nx";
+        let mut horizontal_buf = WriterDocumentBuffer::new(horizontal_text);
+        horizontal_buf.move_cursor("abcdefghijkl\n".len(), false);
+        let mut horizontal_cache = PaneLayoutCache::new();
+        horizontal_cache.set_layout_key(LayoutKey::horizontal(
+            60.0,
+            WriterFontFamily::Mincho,
+            22.0,
+            0,
+        ));
+        horizontal_cache.sync_with_buffer(&horizontal_buf);
+        assert!(horizontal_cache.has_unmeasured());
+        let mut fonts = SwashFontEngine::empty();
+        let actual = horizontal_cache.move_cursor_horizontal(
+            &horizontal_buf,
+            60.0,
+            WriterFontFamily::Mincho,
+            22.0,
+            0,
+            &mut fonts,
+            KeyCode::Up,
+        );
+        let mut reference_fonts = SwashFontEngine::empty();
+        let expected = reference_move_horizontal(
+            horizontal_text,
+            horizontal_buf.cursor(),
+            60.0,
+            22.0,
+            KeyCode::Up,
+            |cluster| reference_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0),
+        );
+        assert_eq!(actual, expected);
+        assert_ne!(actual, 0, "the final line must not be skipped");
+    }
+
+    #[test]
     fn scripted_cross_block_edits_and_history_fallback_stay_bit_equivalent() {
         let text = (0..300)
             .map(|idx| format!("{idx:03}-あいうえお-ABC/def/gh\n"))
@@ -1493,6 +1639,111 @@ mod tests {
         buf.set_text("新しい\r\n文書\r", None, true);
         assert_vertical_matches(&mut cache, &buf, 7);
         assert_horizontal_matches(&mut cache, &buf, 110.0);
+    }
+
+    #[test]
+    fn lone_cr_seams_match_full_layout_after_incremental_edits() {
+        for (initial, start, end, replacement) in [
+            ("a\rb", 2, 2, "\n"),
+            ("a\r\nb", 1, 2, ""),
+            ("a\r\nb", 2, 3, ""),
+        ] {
+            let mut buf = WriterDocumentBuffer::new(initial);
+            let mut cache = PaneLayoutCache::new();
+            cache.set_layout_key(LayoutKey::vertical(3));
+            cache.sync_with_buffer(&buf);
+            buf.replace_range(
+                start,
+                end,
+                replacement,
+                None,
+                None,
+                DocumentEditKind::Atomic,
+            );
+            cache.sync_with_buffer(&buf);
+            assert_vertical_matches(&mut cache, &buf, 3);
+            assert_horizontal_matches(&mut cache, &buf, 60.0);
+        }
+    }
+
+    #[test]
+    fn merged_nonoverlapping_edit_batch_matches_full_layout() {
+        let text = (0..20)
+            .map(|idx| {
+                let ending = match idx % 3 {
+                    0 => "\r\n",
+                    1 => "\n",
+                    _ => "\r",
+                };
+                format!("p{idx:02}abcdef{ending}")
+            })
+            .collect::<String>();
+        let mut buf = WriterDocumentBuffer::new(text);
+        let mut cache = PaneLayoutCache::new();
+        cache.set_layout_key(LayoutKey::vertical(4));
+        cache.sync_with_buffer(&buf);
+
+        let replacements = ["X", "", "挿入", "\n", "\r\n", "YZ"];
+        for step in 0..12 {
+            let needle = format!("p{step:02}");
+            let start = buf.text().find(&needle).unwrap();
+            buf.replace_range(
+                start,
+                start + needle.len(),
+                replacements[step % replacements.len()],
+                None,
+                None,
+                DocumentEditKind::Atomic,
+            );
+        }
+        assert_eq!(buf.edit_version(), 12);
+        cache.sync_with_buffer(&buf);
+        assert_vertical_matches(&mut cache, &buf, 4);
+        assert_horizontal_matches(&mut cache, &buf, 90.0);
+    }
+
+    #[test]
+    fn layout_key_changes_preserve_paragraph_ids_and_anchor_resolution() {
+        let text = (0..300)
+            .map(|idx| format!("段落{idx:03} abcdef\n"))
+            .collect::<String>();
+        let buf = WriterDocumentBuffer::new(text);
+        let mut cache = PaneLayoutCache::new();
+        cache.set_layout_key(LayoutKey::vertical(5));
+        cache.sync_with_buffer(&buf);
+        let indices = [0, 63, 127, 128, 255, 299];
+        let anchors: Vec<ViewportAnchor> = indices
+            .into_iter()
+            .map(|para_idx| {
+                let info = cache.paragraph_info(para_idx).unwrap();
+                ViewportAnchor {
+                    para_id: info.para_id,
+                    para_idx_hint: para_idx,
+                    local_unit: 0,
+                }
+            })
+            .collect();
+
+        for key in [
+            LayoutKey::vertical(2),
+            LayoutKey::horizontal(90.0, WriterFontFamily::Mincho, 20.0, 0),
+            LayoutKey::vertical(9),
+        ] {
+            cache.set_layout_key(key);
+            for (para_idx, anchor) in indices.into_iter().zip(anchors.iter().copied()) {
+                assert_eq!(
+                    cache.paragraph_info(para_idx).unwrap().para_id,
+                    anchor.para_id
+                );
+                let (start, resolved) = cache.resolve_anchor(anchor).unwrap();
+                assert_eq!(resolved.para_id, anchor.para_id);
+                assert_eq!(resolved.para_idx_hint, para_idx);
+                assert_eq!(
+                    start,
+                    cache.paragraph_info(para_idx).unwrap().para_start_unit
+                );
+            }
+        }
     }
 
     #[test]

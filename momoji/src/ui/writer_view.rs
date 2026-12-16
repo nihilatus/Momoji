@@ -618,6 +618,10 @@ impl ActiveParagraphOverlay {
         } else {
             gap.unwrap().anchor_byte
         };
+        let anchor_global = crate::writer::cjk_rules::snap_to_cluster_boundary(
+            buf.text(),
+            anchor_global.min(buf.text().len()),
+        );
         let (para_idx, para_start_byte) = cache.byte_to_para(anchor_global);
         let info = cache.paragraph_info(para_idx)?;
         let committed_units = cache
@@ -760,7 +764,105 @@ fn virtual_unit_to_para(
     } else {
         global_unit.saturating_add(overlay.unit_delta.unsigned_abs())
     };
-    cache.unit_to_para(committed_unit)
+    let mut location = cache.unit_to_para(committed_unit);
+    location.para_start_unit = add_unit_delta(location.para_start_unit, overlay.unit_delta);
+    location
+}
+
+fn peek_cached_start_unit(
+    viewport: &WriterViewport,
+    cache: &PaneLayoutCache,
+    overlay: Option<&ActiveParagraphOverlay>,
+    total_units: usize,
+    units_per_page: usize,
+    cursor_start_unit: usize,
+) -> usize {
+    let max_start = total_units.saturating_sub(units_per_page);
+    if let Some(pending) = viewport.pending_manual_unit {
+        return pending.min(max_start);
+    }
+    if let Some(anchor) = viewport.manual_anchor {
+        let resolved = if overlay.is_some_and(|overlay| {
+            anchor.para_id == cache.paragraph_info(overlay.para_idx).unwrap().para_id
+        }) {
+            let overlay = overlay.unwrap();
+            cache
+                .locate_para_id(anchor.para_id, anchor.para_idx_hint)
+                .map(|para_idx| {
+                    let local_unit = anchor.local_unit.min(overlay.visual_units() - 1);
+                    virtual_para_start_unit(cache, Some(overlay), para_idx) + local_unit
+                })
+        } else {
+            cache.resolve_anchor(anchor).map(|(committed, resolved)| {
+                if overlay.is_some_and(|overlay| resolved.para_idx_hint > overlay.para_idx) {
+                    add_unit_delta(committed, overlay.unwrap().unit_delta)
+                } else {
+                    committed
+                }
+            })
+        };
+        if let Some(start) = resolved {
+            return start.min(max_start);
+        }
+        // The mutating resolver drops an invalid manual position and follows
+        // the cursor; the read-only peek must make the same choice.
+        return cursor_start_unit.min(max_start);
+    }
+    if let Some(manual) = viewport.manual_start_unit {
+        return manual.min(max_start);
+    }
+    cursor_start_unit.min(max_start)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pre_materialize_visible_window(
+    viewport: &WriterViewport,
+    cache: &mut PaneLayoutCache,
+    buf: &WriterDocumentBuffer,
+    overlay: Option<&ActiveParagraphOverlay>,
+    fonts: &mut SwashFontEngine,
+    cursor_para: usize,
+    cursor_local_unit: usize,
+    units_per_page: usize,
+) {
+    loop {
+        let cursor_unit = virtual_para_start_unit(cache, overlay, cursor_para) + cursor_local_unit;
+        let total_units = virtual_total_units(cache, overlay).max(cursor_unit + 1);
+        let cursor_start_unit = cursor_unit.saturating_sub(units_per_page.saturating_sub(1));
+        let start_unit = peek_cached_start_unit(
+            viewport,
+            cache,
+            overlay,
+            total_units,
+            units_per_page,
+            cursor_start_unit,
+        );
+        let end_unit = start_unit + units_per_page - 1;
+        let first = virtual_unit_to_para(cache, overlay, start_unit);
+        let mut para_idx = first.para_idx;
+        let mut changed = false;
+        while para_idx < cache.total_paras() {
+            let para_start_unit = virtual_para_start_unit(cache, overlay, para_idx);
+            if para_start_unit > end_unit {
+                break;
+            }
+            if overlay.is_some_and(|overlay| overlay.para_idx == para_idx) {
+                para_idx += 1;
+                continue;
+            }
+            let info = cache.paragraph_info(para_idx).unwrap();
+            if !info.is_exact {
+                let exact_units = cache
+                    .ensure_paragraph_layout(buf.text(), para_idx, fonts)
+                    .visual_units as usize;
+                changed |= exact_units != info.visual_units;
+            }
+            para_idx += 1;
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 fn resolve_cached_start_unit(
@@ -1015,27 +1117,33 @@ fn render_vertical_cached(
         buf.cursor().min(buf.text().len()),
     );
     let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
-    let (cursor_col, cursor_row) = if overlay.is_some_and(|overlay| overlay.para_idx == cursor_para)
-    {
-        let overlay = overlay.unwrap();
-        let ParagraphPlaced::Vertical { stops, .. } = &overlay.layout.data else {
-            unreachable!()
+    let (cursor_local_col, cursor_row) =
+        if overlay.is_some_and(|overlay| overlay.para_idx == cursor_para) {
+            let overlay = overlay.unwrap();
+            let ParagraphPlaced::Vertical { stops, .. } = &overlay.layout.data else {
+                unreachable!()
+            };
+            let stop = vertical_stop_at(stops, overlay.cursor_rel_byte);
+            (stop.local_col as usize, stop.row as usize)
+        } else {
+            let layout = cache.ensure_paragraph_layout(buf.text(), cursor_para, fonts);
+            let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
+                unreachable!()
+            };
+            let stop = vertical_stop_at(stops, safe_cursor - cursor_para_start);
+            (stop.local_col as usize, stop.row as usize)
         };
-        let stop = vertical_stop_at(stops, overlay.cursor_rel_byte);
-        let para_start = cache
-            .paragraph_info(overlay.para_idx)
-            .unwrap()
-            .para_start_unit;
-        (para_start + stop.local_col as usize, stop.row as usize)
-    } else {
-        let layout = cache.ensure_paragraph_layout(buf.text(), cursor_para, fonts);
-        let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
-            unreachable!()
-        };
-        let stop = vertical_stop_at(stops, safe_cursor - cursor_para_start);
-        let para_start = virtual_para_start_unit(cache, overlay, cursor_para);
-        (para_start + stop.local_col as usize, stop.row as usize)
-    };
+    pre_materialize_visible_window(
+        viewport,
+        cache,
+        buf,
+        overlay,
+        fonts,
+        cursor_para,
+        cursor_local_col,
+        cols_per_page,
+    );
+    let cursor_col = virtual_para_start_unit(cache, overlay, cursor_para) + cursor_local_col;
 
     let total_cols = virtual_total_units(cache, overlay).max(cursor_col + 1);
     let max_start_col = total_cols.saturating_sub(cols_per_page);
@@ -1456,27 +1564,33 @@ fn render_horizontal_cached(
         buf.cursor().min(buf.text().len()),
     );
     let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
-    let (cursor_line, cursor_x) = if overlay.is_some_and(|overlay| overlay.para_idx == cursor_para)
-    {
-        let overlay = overlay.unwrap();
-        let ParagraphPlaced::Horizontal { stops, .. } = &overlay.layout.data else {
-            unreachable!()
+    let (cursor_local_line, cursor_x) =
+        if overlay.is_some_and(|overlay| overlay.para_idx == cursor_para) {
+            let overlay = overlay.unwrap();
+            let ParagraphPlaced::Horizontal { stops, .. } = &overlay.layout.data else {
+                unreachable!()
+            };
+            let stop = horizontal_stop_at(stops, overlay.cursor_rel_byte);
+            (stop.local_line as usize, stop.x)
+        } else {
+            let layout = cache.ensure_paragraph_layout(buf.text(), cursor_para, fonts);
+            let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
+                unreachable!()
+            };
+            let stop = horizontal_stop_at(stops, safe_cursor - cursor_para_start);
+            (stop.local_line as usize, stop.x)
         };
-        let stop = horizontal_stop_at(stops, overlay.cursor_rel_byte);
-        let para_start = cache
-            .paragraph_info(overlay.para_idx)
-            .unwrap()
-            .para_start_unit;
-        (para_start + stop.local_line as usize, stop.x)
-    } else {
-        let layout = cache.ensure_paragraph_layout(buf.text(), cursor_para, fonts);
-        let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
-            unreachable!()
-        };
-        let stop = horizontal_stop_at(stops, safe_cursor - cursor_para_start);
-        let para_start = virtual_para_start_unit(cache, overlay, cursor_para);
-        (para_start + stop.local_line as usize, stop.x)
-    };
+    pre_materialize_visible_window(
+        viewport,
+        cache,
+        buf,
+        overlay,
+        fonts,
+        cursor_para,
+        cursor_local_line,
+        lines_per_page,
+    );
+    let cursor_line = virtual_para_start_unit(cache, overlay, cursor_para) + cursor_local_line;
 
     let total_lines = virtual_total_units(cache, overlay).max(cursor_line + 1);
     let max_start_line = total_lines.saturating_sub(lines_per_page);
@@ -2514,6 +2628,110 @@ mod tests {
     }
 
     #[test]
+    fn unmeasured_long_document_first_frame_matches_legacy_body_pixels() {
+        let mut paragraph_starts = Vec::new();
+        let mut text = String::new();
+        for idx in 0..520 {
+            paragraph_starts.push(text.len());
+            if idx % 4 == 0 {
+                text.push_str("abcdef\n");
+            } else if idx % 4 == 1 {
+                text.push_str(&format!(
+                    "第{idx}段落 {}\n",
+                    "あいうえおかきくけこ".repeat(3)
+                ));
+            } else if idx % 4 == 2 {
+                text.push_str("か\u{3099}か\u{3099}か\u{3099}か\u{3099}\n");
+            } else {
+                text.push_str(&format!("{idx}: supercalifragilisticexpialidocious\n"));
+            }
+        }
+        let idle = idle_ime();
+        for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+            for cursor in [paragraph_starts[250], text.len()] {
+                let mut buf = WriterDocumentBuffer::new(text.clone());
+                buf.move_cursor(cursor, false);
+                let metrics = buf.text_metrics();
+                let model = WriterRenderModel {
+                    content: buf.text(),
+                    cursor_byte: buf.cursor(),
+                    clause_spans: &[],
+                    selection_start_byte: None,
+                    selection_end_byte: None,
+                    file_name: "first-frame.txt",
+                    doc_dirty: false,
+                    committed_char_count: metrics.visible_grapheme_count,
+                    committed_genko_cells: metrics.genko_cells,
+                    ime_mode_badge: "あ",
+                    draft_focus_mode: false,
+                    battery_pct: 100,
+                    is_charging: true,
+                    bt_keyboard_connected: false,
+                    status_notice: None,
+                    phantom_gap: None,
+                    show_candidate_bar: false,
+                    candidates: &[],
+                    selected_candidate_index: 0,
+                };
+                let mut legacy_canvas = GrayCanvas::new(420, 360);
+                let mut cached_canvas = GrayCanvas::new(420, 360);
+                let mut legacy_viewport = WriterViewport::default();
+                let mut cached_viewport = WriterViewport::default();
+                let mut legacy_fonts = SwashFontEngine::empty();
+                let mut cached_fonts = SwashFontEngine::empty();
+                let mut cache = PaneLayoutCache::new();
+                render_writer_screen(
+                    &mut legacy_canvas,
+                    &mut legacy_fonts,
+                    &mut legacy_viewport,
+                    direction,
+                    WriterFontFamily::Mincho,
+                    22.0,
+                    0,
+                    &model,
+                );
+                render_writer_screen_cached(
+                    &mut cached_canvas,
+                    &mut cached_fonts,
+                    &mut cached_viewport,
+                    direction,
+                    WriterFontFamily::Mincho,
+                    22.0,
+                    0,
+                    &model,
+                    &buf,
+                    &idle,
+                    None,
+                    &mut cache,
+                );
+                assert!(cache.total_paras() > 500);
+                assert!(
+                    cache.has_unmeasured(),
+                    "off-screen paragraphs must stay lazy"
+                );
+                assert!(cache.layout_computations() < cache.total_paras());
+
+                let body_height = cached_canvas.height - STATUS_BAR_HEIGHT as usize;
+                let body_len = body_height * cached_canvas.width;
+                if cached_canvas.pixels[..body_len] != legacy_canvas.pixels[..body_len] {
+                    let difference = cached_canvas.pixels[..body_len]
+                        .iter()
+                        .zip(&legacy_canvas.pixels[..body_len])
+                        .position(|(actual, expected)| actual != expected)
+                        .unwrap();
+                    panic!(
+                        "first-frame body pixel mismatch at ({}, {}), cursor={cursor}, direction={direction:?}: actual={} legacy={}",
+                        difference % cached_canvas.width,
+                        difference / cached_canvas.width,
+                        cached_canvas.pixels[difference],
+                        legacy_canvas.pixels[difference],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
         use crate::ime::ImePhase;
         use std::time::Duration;
@@ -2561,7 +2779,7 @@ mod tests {
             );
             let edit_computations = cache.layout_computations() - before_edit;
             assert!(
-                edit_computations <= 2,
+                edit_computations <= 1,
                 "para={para_idx} edit={edit_computations}"
             );
 

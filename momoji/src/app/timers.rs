@@ -39,31 +39,40 @@ impl WriterApp {
         // batches never repaint; only the final converged page-number change
         // requests one non-flashing GC16 update.
         if self.layout_cache.has_unmeasured() && self.phantom_deadline.is_none() {
-            let old_pages = compute_page_numbers(
-                self.viewport.last_displayed_start_unit,
-                self.viewport.last_units_per_page,
-                self.viewport.last_total_units,
-            );
-            self.layout_cache.refine_batch(
-                self.doc_buffer.text(),
-                &mut self.fonts,
-                256,
-                Duration::from_millis(3),
-            );
-            if !self.layout_cache.has_unmeasured() {
-                self.viewport
-                    .refresh_after_layout_refinement(&self.layout_cache);
-                let new_pages = compute_page_numbers(
+            self.layout_cache.sync_with_buffer(&self.doc_buffer);
+            if self.layout_cache.has_unmeasured() {
+                let old_pages = compute_page_numbers(
                     self.viewport.last_displayed_start_unit,
                     self.viewport.last_units_per_page,
                     self.viewport.last_total_units,
                 );
-                if new_pages != old_pages
-                    && !self.menu_open
-                    && !self.has_active_pairing_prompt()
-                    && !self.has_pending_recovery()
-                {
-                    refresh = refresh.merge(RefreshMode::QualityGc16);
+                self.layout_cache.refine_batch(
+                    self.doc_buffer.text(),
+                    &mut self.fonts,
+                    256,
+                    Duration::from_millis(3),
+                );
+                if !self.layout_cache.has_unmeasured() {
+                    self.viewport.last_cursor_start_unit = self.layout_cache.cursor_start_unit(
+                        self.doc_buffer.text(),
+                        self.doc_buffer.cursor(),
+                        self.viewport.last_units_per_page,
+                        &mut self.fonts,
+                    );
+                    self.viewport
+                        .refresh_after_layout_refinement(&self.layout_cache);
+                    let new_pages = compute_page_numbers(
+                        self.viewport.last_displayed_start_unit,
+                        self.viewport.last_units_per_page,
+                        self.viewport.last_total_units,
+                    );
+                    if new_pages != old_pages
+                        && !self.menu_open
+                        && !self.has_active_pairing_prompt()
+                        && !self.has_pending_recovery()
+                    {
+                        refresh = refresh.merge(RefreshMode::QualityGc16);
+                    }
                 }
             }
         }
@@ -171,6 +180,81 @@ mod tests {
                 assert!(matches!(mode, RefreshMode::None | RefreshMode::QualityGc16));
             }
         }
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn refinement_synchronizes_a_shorter_buffer_before_slicing() {
+        let (mut app, root) = test_app("layout_refinement_buffer_sync");
+        let text = (0..520)
+            .map(|idx| format!("{idx}:abcdefあいうえお\n"))
+            .collect::<String>();
+        app.doc_buffer.set_text(text, None, true);
+        app.layout_cache
+            .set_layout_key(crate::writer::LayoutKey::vertical(3));
+        app.layout_cache.sync_with_buffer(&app.doc_buffer);
+        assert!(app.layout_cache.has_unmeasured());
+
+        app.doc_buffer.set_text("短い", None, false);
+        let _ = app.tick_timers();
+        assert_eq!(app.layout_cache.total_paras(), 1);
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
+        let (mut app, root) = test_app("layout_refinement_cursor_page");
+        let mut paragraph_starts = Vec::new();
+        let mut text = String::new();
+        for idx in 0..201 {
+            paragraph_starts.push(text.len());
+            if idx < 50 {
+                text.push_str("abcdef\n");
+            } else if (150..200).contains(&idx) {
+                text.push_str("か\u{3099}か\u{3099}か\u{3099}\n");
+            } else {
+                text.push_str("あ\n");
+            }
+        }
+        app.doc_buffer.set_text(text, None, true);
+        app.doc_buffer.move_cursor(paragraph_starts[100], false);
+        app.layout_cache
+            .set_layout_key(crate::writer::LayoutKey::vertical(3));
+        app.layout_cache.sync_with_buffer(&app.doc_buffer);
+        app.viewport.last_units_per_page = 2;
+        app.viewport.last_cursor_start_unit = app.layout_cache.cursor_start_unit(
+            app.doc_buffer.text(),
+            app.doc_buffer.cursor(),
+            app.viewport.last_units_per_page,
+            &mut app.fonts,
+        );
+        app.viewport.last_displayed_start_unit = app.viewport.last_cursor_start_unit;
+        app.viewport.last_total_units = app.layout_cache.total_units();
+        let old_total_units = app.viewport.last_total_units;
+        let old_pages = compute_page_numbers(
+            app.viewport.last_displayed_start_unit,
+            app.viewport.last_units_per_page,
+            app.viewport.last_total_units,
+        );
+
+        let mut final_refresh = None;
+        for _ in 0..8 {
+            let mode = app.tick_timers();
+            if !app.layout_cache.has_unmeasured() {
+                final_refresh = Some(mode);
+                break;
+            }
+        }
+        assert!(!app.layout_cache.has_unmeasured());
+        assert_eq!(app.layout_cache.total_units(), old_total_units);
+        let new_pages = compute_page_numbers(
+            app.viewport.last_displayed_start_unit,
+            app.viewport.last_units_per_page,
+            app.viewport.last_total_units,
+        );
+        assert_eq!(new_pages.1, old_pages.1);
+        assert_ne!(new_pages.0, old_pages.0);
+        assert_eq!(final_refresh, Some(RefreshMode::QualityGc16));
         stop_test_app(app, root);
     }
 }
