@@ -510,6 +510,43 @@ impl DraftRepository {
         self.create_new_draft()
     }
 
+    /// Path of the `.bak` backup belonging to `id`
+    /// (`<drafts_dir>/<id>.bak`); the backup naming rule is unchanged.
+    pub fn backup_path(&self, id: &str) -> PathBuf {
+        self.drafts_dir.join(format!("{id}.bak"))
+    }
+
+    /// Whether a readable `.bak` backup exists for `id` (Phase 4C
+    /// `Ctrl+B` comparison entry).
+    pub fn has_backup(&self, id: &str) -> bool {
+        self.backup_path(id).is_file()
+    }
+
+    /// Loads the `.bak` backup of `id` as a standalone record whose
+    /// summary id is `<id>.bak`. The content is line-ending normalized
+    /// exactly like [`Self::load_draft`]; nothing is written back.
+    pub fn load_backup(&self, id: &str) -> Option<DraftRecord> {
+        let bak_id = format!("{id}.bak");
+        let path = self.backup_path(id);
+        if !path.is_file() {
+            return None;
+        }
+        let content = normalize_line_endings_owned(fs::read_to_string(&path).ok()?);
+        let mtime = file_mtime_secs(&path);
+        let metrics = crate::writer::cjk_rules::measure_text(&content);
+        Some(DraftRecord {
+            summary: DraftSummary {
+                id: bak_id.clone(),
+                file_name: bak_id.clone(),
+                title_preview: extract_title_preview(&bak_id, &content),
+                char_count: metrics.visible_grapheme_count,
+                genko_cells: metrics.genko_cells,
+                last_modified_secs: mtime,
+            },
+            content,
+        })
+    }
+
     pub fn load_draft(&self, id: &str) -> Option<DraftRecord> {
         let path = self.drafts_dir.join(id);
         if !path.is_file() {

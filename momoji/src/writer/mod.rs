@@ -1,5 +1,6 @@
 pub mod buffer;
 pub mod cjk_rules;
+pub mod diff;
 pub mod drafts;
 pub mod layout;
 pub mod layout_cache;
@@ -18,6 +19,11 @@ pub use cjk_rules::{
 };
 pub use paragraph_tree::{DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeSummary};
 
+pub use diff::{
+    diff_hunk_index_at, diff_kind_at, diff_paragraph_inline, diff_paragraph_trees,
+    map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind,
+    MAX_INLINE_DIFF_CLUSTERS,
+};
 pub use drafts::{DraftRepository, DraftSummary, RecoveryCandidate, RecoveryKind};
 
 pub use layout::{

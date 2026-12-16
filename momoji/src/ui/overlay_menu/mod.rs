@@ -76,6 +76,12 @@ pub struct OverlayMenuState {
     pub current_draft_id: String,
     pub draft_page: usize,
     pub user_dict_word_count: usize,
+    // Phase 4C `[ 原稿 ]` workspace-row state (buttons render inverted
+    // while active).
+    pub outline_open: bool,
+    pub split_enabled: bool,
+    pub split_diff_enabled: bool,
+    pub open_draft_in_secondary: bool,
     // Bluetooth tab state
     pub bt_powered: bool,
     pub bt_scanning: bool,
@@ -108,6 +114,12 @@ pub enum MenuTouchAction {
     ReloadUserDict,
     SelectDraft(String),
     SetDraftPage(usize),
+    // Phase 4C `[ 原稿 ]` workspace row.
+    ToggleOutline,
+    ToggleSplitScreen,
+    ToggleSplitDiff,
+    ToggleOpenDraftInSecondary,
+    OpenDraftInSecondary(String),
     BtTogglePower(bool),
     BtToggleScan,
     BtConnectDevice(String),

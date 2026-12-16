@@ -9,7 +9,28 @@ impl WriterApp {
         // pane's cursor is translated through the intervening BufferEdits.
         self.sync_active_pane_from_buffer();
         self.sync_inactive_pane_with_document();
+        // Phase 4C review P0: split-diff viewport synchronization is NOT
+        // unconditional here. Alt+PageUp/Down diff jumps and Ctrl+W pane
+        // switches position both panes deliberately; syncing afterwards
+        // would map the active pane's anchor paragraph across the diff
+        // (e.g. a pure Deleted hunk's right-side anchor lands on the
+        // following Equal paragraph) and scroll the just-jumped
+        // paragraphs out of the other pane. Sync instead fires only at
+        // the sites that genuinely move, page, edit, or open split-diff
+        // (see `split_diff_sync_snapshot` callers below).
         mode
+    }
+
+    /// Snapshot of the active pane state that counts as "the user moved,
+    /// paged, or edited" for split-diff synchronized scrolling: buffer
+    /// cursor, edit version, and manual paging position. Sites that
+    /// change any of these (and only those) re-sync the other pane.
+    fn split_diff_sync_snapshot(&self) -> (usize, u64, Option<usize>) {
+        (
+            self.doc_buffer().cursor(),
+            self.doc_buffer().edit_version(),
+            self.viewport().manual_start_unit,
+        )
     }
 
     fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
@@ -74,6 +95,12 @@ impl WriterApp {
             return self.handle_outline_focused_stroke(stroke, was_menu_open);
         }
 
+        // Phase 4C: Alt+PageUp/Down diff navigation owns the stroke in
+        // split-diff mode (before IME and the paragraph-move handler).
+        if let Some(mode) = self.handle_split_diff_navigation(stroke) {
+            return mode;
+        }
+
         // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
         if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
             return mode;
@@ -109,6 +136,7 @@ impl WriterApp {
                 commit_text,
                 delete_before_chars,
             } => {
+                let sync_snapshot = self.split_diff_sync_snapshot();
                 // Read-only protection: never apply IME commits, selection
                 // deletion, or newly-started composition to the document.
                 // Discard any composition this stroke started/continued so
@@ -142,6 +170,12 @@ impl WriterApp {
                 } else {
                     self.viewport_mut().reset_to_cursor();
                 }
+                // Split-diff sync only when this stroke actually
+                // committed/deleted text (cursor/edit/manual changed);
+                // preedit-only strokes leave the other pane alone.
+                if sync_snapshot != self.split_diff_sync_snapshot() {
+                    self.sync_split_diff_other_viewport();
+                }
                 if was_menu_open {
                     RefreshMode::ForceFull
                 } else {
@@ -149,7 +183,13 @@ impl WriterApp {
                 }
             }
             ImeKeyOutcome::NotHandled => {
+                let sync_snapshot = self.split_diff_sync_snapshot();
                 let mode = self.handle_direct_edit(stroke, was_menu_open);
+                // Direct edits sync only on a real cursor move, page, or
+                // text change (snapshot), never on blocked/no-op keys.
+                if sync_snapshot != self.split_diff_sync_snapshot() {
+                    self.sync_split_diff_other_viewport();
+                }
                 if was_menu_open {
                     RefreshMode::ForceFull
                 } else {
@@ -168,6 +208,7 @@ impl WriterApp {
         let allow_selection = is_idle && !self.config.draft_focus_mode;
         let allow_edit = allow_selection && !read_only;
         let block_read_only = allow_selection && read_only;
+        let sync_snapshot = self.split_diff_sync_snapshot();
 
         let mode = match stroke.key {
             KeyCode::R => {
@@ -219,6 +260,7 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             KeyCode::E => self.toggle_split_screen(),
+            KeyCode::B => self.toggle_split_diff(),
             KeyCode::G => self.toggle_outline(),
             KeyCode::W => {
                 if self.outline.open {
@@ -319,6 +361,15 @@ impl WriterApp {
             }
             _ => return None,
         };
+        // Split-diff sync for genuine edits/moves through Ctrl shortcuts
+        // (cut/paste/undo/redo/select-all). Excluded: Ctrl+W pane
+        // switches (must not drag the pane just left) and Ctrl+B, whose
+        // activation path syncs exactly once inside `toggle_split_diff`.
+        if !matches!(stroke.key, KeyCode::W | KeyCode::B)
+            && sync_snapshot != self.split_diff_sync_snapshot()
+        {
+            self.sync_split_diff_other_viewport();
+        }
         Some(mode)
     }
 
@@ -353,6 +404,8 @@ impl WriterApp {
         if self.doc_buffer_mut().move_selected_paragraphs(dir) {
             self.mark_doc_dirty();
             self.viewport_mut().reset_to_cursor();
+            // A paragraph move is a real edit: keep the other pane aligned.
+            self.sync_split_diff_other_viewport();
             Some(RefreshMode::QualityGc16)
         } else {
             Some(RefreshMode::None)

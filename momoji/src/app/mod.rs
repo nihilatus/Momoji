@@ -1,3 +1,4 @@
+mod diff_mode;
 mod display;
 mod keyboard;
 mod menu;
@@ -18,7 +19,9 @@ use crate::writer::{
     RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
 };
 
-pub use workspace::{DocumentId, DocumentState, OutlineState, PaneDrawStamp, PaneId, PaneState};
+pub use workspace::{
+    DiffCache, DocumentId, DocumentState, OutlineState, PaneDrawStamp, PaneId, PaneState,
+};
 
 /// Short status-bar notice shown when an edit is blocked on a read-only
 /// document (Phase 4A).
@@ -124,6 +127,17 @@ pub struct WriterApp {
     pub split_enabled: bool,
     /// Phase 4B outline-mode state (mutually exclusive with split).
     pub outline: OutlineState,
+    /// Phase 4C split-diff mode (only meaningful while split is enabled
+    /// with distinct primary/secondary documents; Secondary = left
+    /// baseline, Primary = right current manuscript).
+    pub split_diff_enabled: bool,
+    pub diff_cache: DiffCache,
+    /// Hunk index diff navigation last jumped to (reset on any cache
+    /// rebuild, so repeated Alt+PageUp/Down walks the diff list).
+    pub diff_current_hunk: Option<usize>,
+    /// Phase 4C `[ 原稿 ]` menu flag: when on, tapping a draft row opens
+    /// it in the Secondary pane instead of the active pane.
+    pub menu_open_draft_in_secondary: bool,
     next_document_id: DocumentId,
     last_background_save_doc: Option<DocumentId>,
     pub config_dirty: bool,
@@ -246,6 +260,10 @@ impl WriterApp {
             active_pane: PaneId::Primary,
             split_enabled: false,
             outline: OutlineState::new(),
+            split_diff_enabled: false,
+            diff_cache: DiffCache::new(),
+            diff_current_hunk: None,
+            menu_open_draft_in_secondary: false,
             next_document_id: 2,
             last_background_save_doc: None,
             config_dirty: false,
@@ -550,6 +568,13 @@ impl WriterApp {
         };
         let buffer = &self.documents[idx].buffer;
         self.panes[pane_id.index()].reset_to_document(document_id, buffer);
+        // Phase 4C invariant: split-diff requires split mode with two
+        // distinct documents. Any reassignment that breaks that (same
+        // document in both panes, or split off) turns diff mode off.
+        let distinct = self.panes[0].document_id != self.panes[1].document_id;
+        if !self.split_enabled || !distinct {
+            self.clear_split_diff_state();
+        }
     }
 
     /// Removes documents no pane references (post-flush cleanup after a
@@ -857,6 +882,7 @@ impl WriterApp {
                 .set_cursor_and_selection(cursor, anchor);
         }
         self.split_enabled = false;
+        self.clear_split_diff_state();
         if distinct_secondary {
             self.assign_document_to_pane(PaneId::Secondary, primary_doc);
         }
@@ -2609,6 +2635,593 @@ mod tests {
             app.pane(PaneId::Secondary).document_id,
             app.pane(PaneId::Primary).document_id
         );
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+
+        // --- Missing .bak first: notice, no mode change, no error. ---
+        let (mut app, root) = test_app("ctrl_b_missing_bak");
+        let missing_primary = app.current_draft_id().to_string();
+        app.doc_buffer_mut()
+            .set_text("基準行\n本文です\n末尾行", Some(0), true);
+        assert!(!root
+            .root()
+            .join("drafts")
+            .join(format!("{missing_primary}.bak"))
+            .exists());
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::QualityGc16
+        );
+        assert!(!app.split_enabled);
+        assert!(!app.is_split_diff_active());
+        assert_eq!(app.documents.len(), 1);
+        assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
+        assert_eq!(
+            app.doc_buffer().to_string_full(),
+            "基準行\n本文です\n末尾行"
+        );
+
+        // The same holds while the outline is focused (mode preserved).
+        assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
+        assert!(app.outline_open());
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.outline_open());
+        assert!(!app.split_enabled);
+
+        // Review P1 (menu path): ToggleSplitDiff from the open menu
+        // closes the menu with ForceFull even when the backup is
+        // missing, so the notice reaches the status bar.
+        {
+            use crate::hardware::KoboHardware;
+            use crate::ui::MenuTouchAction;
+            let mut hw = KoboHardware::detect();
+            app.menu_open = true;
+            app.active_tab = MenuTab::Draft;
+            assert_eq!(
+                app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
+                RefreshMode::ForceFull
+            );
+            assert!(!app.menu_open);
+            assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
+            assert!(app.outline_open(), "missing .bak keeps the current mode");
+            assert!(!app.split_enabled);
+        }
+
+        // Once the .bak appears, Ctrl+B from the outline closes it and
+        // opens the read-only comparison.
+        fs::write(
+            root.root()
+                .join("drafts")
+                .join(format!("{missing_primary}.bak")),
+            "基準行\n旧本文です\n末尾行",
+        )
+        .unwrap();
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.outline_open());
+        assert!(app.is_split_diff_active());
+        stop_test_app(app, root);
+
+        // --- Existing .bak: read-only Secondary, never written back. ---
+        let (mut app, root) = test_app("ctrl_b_bak_diff");
+        let primary_id = app.current_draft_id().to_string();
+        let primary_path = root.root().join("drafts").join(&primary_id);
+        let bak_path = root.root().join("drafts").join(format!("{primary_id}.bak"));
+        let bak_text = "基準行\n旧本文です\n末尾行";
+        let primary_text = "基準行\n新本文です\n追加行\n末尾行";
+        fs::write(&bak_path, bak_text).unwrap();
+        app.doc_buffer_mut().set_text(primary_text, Some(0), true);
+        app.set_document_dirty(app.active_document_id(), true);
+        app.update_config(|config| config.ime.japanese_mode = false);
+        let primary_doc_id = app.active_document_id();
+
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.split_enabled);
+        assert!(app.is_split_diff_active());
+        assert_eq!(app.active_pane, PaneId::Primary);
+        let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
+        assert_ne!(secondary_doc_id, primary_doc_id);
+        let secondary = app.document(secondary_doc_id).unwrap();
+        assert_eq!(secondary.draft_id, format!("{primary_id}.bak"));
+        assert!(secondary.read_only);
+        assert_eq!(secondary.buffer.to_string_full(), bak_text);
+        assert_eq!(app.documents.len(), 2);
+        // The shared-instance guard: exactly one document per draft_id.
+        assert_eq!(
+            app.documents
+                .iter()
+                .filter(|d| d.draft_id == primary_id)
+                .count(),
+            1
+        );
+
+        let hunks = app.split_diff_hunks().to_vec();
+        assert_eq!(
+            hunks.iter().map(|h| h.kind).collect::<Vec<_>>(),
+            vec![
+                crate::writer::DiffKind::Equal,
+                crate::writer::DiffKind::Modified,
+                crate::writer::DiffKind::Equal,
+            ]
+        );
+
+        // Editing in the read-only Secondary is blocked with the shared
+        // notice and leaves its text untouched.
+        assert_eq!(
+            app.switch_active_pane(PaneId::Secondary),
+            RefreshMode::QualityGc16
+        );
+        let before = app.doc_buffer().to_string_full();
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::B));
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
+        assert_eq!(app.doc_buffer().to_string_full(), before);
+        assert_eq!(app.status_notice(), Some(READ_ONLY_NOTICE));
+
+        // A flush saves the writable Primary but never writes the .bak
+        // document back to either file.
+        assert_eq!(
+            app.switch_active_pane(PaneId::Primary),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.flush_all_dirty(FlushOptions::forced(false)));
+        assert_eq!(fs::read_to_string(&primary_path).unwrap(), primary_text);
+        assert_eq!(fs::read_to_string(&bak_path).unwrap(), bak_text);
+
+        // Ctrl+B in a distinct-document split just toggles diff mode.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.split_enabled);
+        assert!(!app.is_split_diff_active());
+        assert_eq!(
+            app.pane(PaneId::Secondary).document_id,
+            secondary_doc_id,
+            "toggling diff off keeps the comparison document open"
+        );
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.is_split_diff_active());
+
+        // Closing split releases the .bak document entirely.
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(!app.split_enabled);
+        assert!(!app.is_split_diff_active());
+        assert_eq!(app.documents.len(), 1);
+        assert!(app
+            .document_by_draft_id(&format!("{primary_id}.bak"))
+            .is_none());
+        assert_eq!(fs::read_to_string(&bak_path).unwrap(), bak_text);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+        use crate::writer::{diff_kind_at, DiffKind};
+
+        let (mut app, root) = test_app("split_diff_navigation");
+        let primary_id = app.current_draft_id().to_string();
+        // Left (.bak / Secondary): paragraph 3 carries a lone '\r', so
+        // ParagraphTree sees 5 paragraphs while the layout cache sees 6.
+        let bak_text = "共通の行\n変更前の文です\n間隔の行\n孤立CR前の文\r続きは変更前\n末尾行";
+        // Right (Primary): paragraphs 1 and 3 modified (3 via the '\r'
+        // sub-paragraphs), everything else equal.
+        let primary_text = "共通の行\n変更後の文です\n間隔の行\n孤立CR前の文\r続きは変更後\n末尾行";
+        fs::write(
+            root.root().join("drafts").join(format!("{primary_id}.bak")),
+            bak_text,
+        )
+        .unwrap();
+        app.doc_buffer_mut().set_text(primary_text, Some(0), true);
+        app.update_config(|config| config.ime.japanese_mode = false);
+
+        let alt_page_down = alt_stroke(KeyCode::PageDown);
+        let alt_page_up = alt_stroke(KeyCode::PageUp);
+
+        // Outside split-diff, Alt+PageDown keeps its legacy meaning
+        // (plain paging): the cursor does not move and no diff jump
+        // state is created.
+        app.handle_key_stroke(alt_page_down);
+        assert_eq!(app.doc_buffer().cursor(), 0);
+        assert!(app.diff_current_hunk.is_none());
+        app.viewport_mut().reset_to_cursor();
+
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.is_split_diff_active());
+        let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
+
+        let right_para1 = primary_text.find("変更後の文です").unwrap();
+        let left_para1 = bak_text.find("変更前の文です").unwrap();
+        let right_para3 = primary_text.find("孤立CR前の文").unwrap();
+        let left_para3 = bak_text.find("孤立CR前の文").unwrap();
+
+        // First jump: cursor paragraph 0 -> first Modified hunk on both
+        // panes, with the progress notice.
+        assert_eq!(
+            app.handle_key_stroke(alt_page_down),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), right_para1);
+        assert_eq!(
+            app.document(secondary_doc_id).unwrap().buffer.cursor(),
+            left_para1
+        );
+        assert_eq!(app.status_notice(), Some("差分 1/2"));
+
+        // Second jump: the lone-'\r' Modified paragraph. The byte-offset
+        // bridge lands on tree paragraph 3 (not layout paragraph 4/5).
+        assert_eq!(
+            app.handle_key_stroke(alt_page_down),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), right_para3);
+        assert_eq!(
+            app.document(secondary_doc_id).unwrap().buffer.cursor(),
+            left_para3
+        );
+        assert_eq!(app.status_notice(), Some("差分 2/2"));
+
+        // Third jump: already at the last diff — stay, same progress.
+        assert_eq!(
+            app.handle_key_stroke(alt_page_down),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), right_para3);
+        assert_eq!(app.status_notice(), Some("差分 2/2"));
+
+        // Walk back through the list.
+        assert_eq!(app.handle_key_stroke(alt_page_up), RefreshMode::QualityGc16);
+        assert_eq!(app.doc_buffer().cursor(), right_para1);
+        assert_eq!(app.status_notice(), Some("差分 1/2"));
+        assert_eq!(app.handle_key_stroke(alt_page_up), RefreshMode::QualityGc16);
+        assert_eq!(app.doc_buffer().cursor(), right_para1);
+        assert_eq!(app.status_notice(), Some("差分 1/2"));
+
+        // Synchronized scrolling follows the active cursor paragraph:
+        // parking the Primary cursor at the last paragraph aligns the
+        // Secondary viewport to the corresponding (equal) paragraph.
+        let last_para = primary_text.find("末尾行").unwrap();
+        app.doc_buffer_mut().move_cursor(last_para, false);
+        app.sync_split_diff_other_viewport();
+        {
+            let secondary_pane = app.pane(PaneId::Secondary);
+            let (layout_para, _) = secondary_pane
+                .layout_cache
+                .byte_to_para(bak_text.find("末尾行").unwrap());
+            let expected_unit = secondary_pane
+                .layout_cache
+                .paragraph_info(layout_para)
+                .unwrap()
+                .para_start_unit;
+            assert_eq!(
+                secondary_pane.viewport.manual_start_unit,
+                Some(expected_unit)
+            );
+        }
+
+        // Touch/keyboard paging sync: after a real render gives both
+        // viewports their page metrics, PageDown on the Primary must
+        // drag the Secondary viewport to the mapped paragraph.
+        let fb = crate::display::EinkDisplay::open().unwrap();
+        app.doc_buffer_mut().move_cursor(0, false);
+        app.viewport_mut().reset_to_cursor();
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::PageDown)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.viewport().manual_start_unit.is_some());
+        assert!(app
+            .pane(PaneId::Secondary)
+            .viewport
+            .manual_start_unit
+            .is_some());
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        {
+            // The Secondary's displayed first paragraph is the diff-map
+            // of the Primary's displayed first paragraph (byte-bridged).
+            let primary_displayed = app.viewport().last_displayed_start_unit;
+            let layout_para = app.layout_cache().unit_to_para(primary_displayed).para_idx;
+            let info = app.layout_cache().paragraph_info(layout_para).unwrap();
+            let primary_tree_para = app
+                .doc_buffer()
+                .paragraph_tree()
+                .para_idx_at_byte(info.para_start_byte);
+            let hunks = app.split_diff_hunks().to_vec();
+            let mapped = crate::writer::map_para_across_diff(&hunks, false, primary_tree_para);
+            let other_tree = app
+                .document(secondary_doc_id)
+                .unwrap()
+                .buffer
+                .paragraph_tree()
+                .clone();
+            let mapped_byte = if mapped >= other_tree.para_count() {
+                other_tree.byte_len()
+            } else {
+                other_tree.paragraph_meta(mapped).0
+            };
+            let secondary_pane = app.pane(PaneId::Secondary);
+            let (other_layout_para, _) = secondary_pane.layout_cache.byte_to_para(mapped_byte);
+            let expected_unit = secondary_pane
+                .layout_cache
+                .paragraph_info(other_layout_para)
+                .unwrap()
+                .para_start_unit;
+            assert_eq!(
+                secondary_pane.viewport.last_displayed_start_unit,
+                expected_unit.min(
+                    secondary_pane
+                        .layout_cache
+                        .total_units()
+                        .saturating_sub(secondary_pane.viewport.last_units_per_page.max(1))
+                )
+            );
+        }
+
+        // Editing the Primary invalidates the Secondary's draw stamp via
+        // the diff cache key (no stale diff marks survive via the
+        // inactive-pane preservation shortcut).
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        let stamp_before = app
+            .pane(PaneId::Secondary)
+            .last_drawn_stamp
+            .expect("secondary pane stamped after split render");
+        let rendered_before = app.rendered_native_gray.clone();
+        let insert_at = primary_text.find("変更後の文です").unwrap() + "変更後の文です".len();
+        app.doc_buffer_mut().move_cursor(insert_at, false);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::X)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app
+            .doc_buffer()
+            .to_string_full()
+            .contains("変更後の文ですx"));
+        let stamp_mid = app
+            .pane(PaneId::Secondary)
+            .last_drawn_stamp
+            .expect("stamp still recorded before re-render");
+        assert_eq!(stamp_mid.diff_key, stamp_before.diff_key);
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        let stamp_after = app
+            .pane(PaneId::Secondary)
+            .last_drawn_stamp
+            .expect("secondary pane re-stamped after edit render");
+        assert_ne!(stamp_after.diff_key, stamp_before.diff_key);
+        assert_ne!(
+            stamp_after.diff_key.unwrap().5,
+            stamp_before.diff_key.unwrap().5,
+            "right (Primary) edit version must be in the secondary stamp"
+        );
+        assert!(stamp_after.diff_enabled);
+        assert_ne!(app.rendered_native_gray, rendered_before);
+        // The paragraph is still reported Modified after the edit.
+        let hunks = app.split_diff_hunks().to_vec();
+        assert_eq!(diff_kind_at(&hunks, false, 1), Some(DiffKind::Modified));
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
+        use crate::ime::KeyCode;
+        use crate::writer::DiffKind;
+
+        // Phase 4C review P0 regression: jumping to a pure Deleted hunk
+        // from the Primary must leave the Secondary parked on the
+        // deleted paragraphs; a post-jump viewport sync would map the
+        // Primary's right-side anchor (the following Equal paragraph)
+        // across the diff and scroll the deleted block away. The same
+        // holds symmetrically for a pure Inserted hunk from the
+        // Secondary, and Ctrl+W focus switches must not drag either
+        // pane's viewport.
+        let (mut app, root) = test_app("split_diff_jump_viewport");
+        let primary_id = app.current_draft_id().to_string();
+        // Left (.bak): a three-paragraph pure Deleted block at 1..4.
+        let bak_text = "共通行\n削除行一\n削除行二\n削除行三\n間隔行\n末尾行";
+        // Right (current): after 間隔行 a two-paragraph pure Inserted
+        // block (so the diff has Deleted, Equal, Inserted, Equal hunks).
+        let primary_text = "共通行\n間隔行\n新規行一\n新規行二\n末尾行";
+        fs::write(
+            root.root().join("drafts").join(format!("{primary_id}.bak")),
+            bak_text,
+        )
+        .unwrap();
+        app.doc_buffer_mut().set_text(primary_text, Some(0), true);
+        app.update_config(|config| config.ime.japanese_mode = false);
+
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.is_split_diff_active());
+        let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
+
+        let hunks = app.split_diff_hunks().to_vec();
+        let deleted_idx = hunks
+            .iter()
+            .position(|h| h.kind == DiffKind::Deleted)
+            .expect("pure Deleted hunk");
+        let inserted_idx = hunks
+            .iter()
+            .position(|h| h.kind == DiffKind::Inserted)
+            .expect("pure Inserted hunk");
+        let deleted = hunks[deleted_idx].clone();
+        let inserted = hunks[inserted_idx].clone();
+        assert_eq!(deleted.left_paras, 1..4);
+        assert_eq!(deleted.right_paras, 1..1);
+        assert_eq!(inserted.left_paras, 5..5);
+        assert_eq!(inserted.right_paras, 2..4);
+
+        let left_deleted_start = bak_text.find("削除行一").unwrap();
+        let right_anchor = primary_text.find("間隔行").unwrap();
+        let left_inserted_anchor = bak_text.find("末尾行").unwrap();
+        let right_inserted_start = primary_text.find("新規行一").unwrap();
+
+        // Primary -> Alt+PageDown lands on the Deleted hunk: Secondary
+        // cursor at left_paras.start and its viewport untouched (no
+        // manual override from the Primary-side anchor mapping).
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::PageDown)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), right_anchor);
+        assert_eq!(
+            app.document(secondary_doc_id).unwrap().buffer.cursor(),
+            left_deleted_start
+        );
+        assert_eq!(app.pane(PaneId::Secondary).cursor, left_deleted_start);
+        assert_eq!(
+            app.pane(PaneId::Secondary).viewport.manual_start_unit,
+            None,
+            "jump to Deleted must not be overridden by a viewport sync"
+        );
+        assert_eq!(app.pane(PaneId::Primary).viewport.manual_start_unit, None);
+        let primary_cursor_after_jump = app.pane(PaneId::Primary).cursor;
+        let secondary_cursor_after_jump = app.pane(PaneId::Secondary).cursor;
+
+        // Ctrl+W focus switch must not change either pane's viewport or
+        // cursor (the arrived-at Deleted block stays on screen).
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_pane, PaneId::Secondary);
+        assert_eq!(app.pane(PaneId::Primary).cursor, primary_cursor_after_jump);
+        assert_eq!(
+            app.pane(PaneId::Secondary).cursor,
+            secondary_cursor_after_jump
+        );
+        assert_eq!(app.pane(PaneId::Primary).viewport.manual_start_unit, None);
+        assert_eq!(app.pane(PaneId::Secondary).viewport.manual_start_unit, None);
+
+        // Symmetric case: from the Secondary, Alt+PageDown lands on the
+        // pure Inserted hunk; the Primary (which owns the new
+        // paragraphs) must keep its viewport at the hunk start.
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::PageDown)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), left_inserted_anchor);
+        assert_eq!(
+            app.document(app.pane(PaneId::Primary).document_id)
+                .unwrap()
+                .buffer
+                .cursor(),
+            right_inserted_start
+        );
+        assert_eq!(app.pane(PaneId::Primary).cursor, right_inserted_start);
+        assert_eq!(
+            app.pane(PaneId::Primary).viewport.manual_start_unit,
+            None,
+            "jump to Inserted must not be overridden by a viewport sync"
+        );
+        assert_eq!(app.pane(PaneId::Secondary).viewport.manual_start_unit, None);
+
+        // And back: Alt+PageUp re-parks both panes on the Deleted hunk.
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::PageUp)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), left_deleted_start);
+        assert_eq!(app.pane(PaneId::Primary).cursor, right_anchor);
+        assert_eq!(app.pane(PaneId::Primary).viewport.manual_start_unit, None);
+        assert_eq!(app.pane(PaneId::Secondary).viewport.manual_start_unit, None);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root) = test_app("menu_secondary_open");
+        let primary_id = app.current_draft_id().to_string();
+        app.drafts.save_draft("other.txt", "別の原稿です").unwrap();
+        let mut hw = KoboHardware::detect();
+
+        // Flip the flag: menu stays open, split still off.
+        app.menu_open = true;
+        app.active_tab = MenuTab::Draft;
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::ToggleOpenDraftInSecondary, &mut hw),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.menu_open);
+        assert!(app.menu_open_draft_in_secondary);
+        assert!(!app.split_enabled);
+        assert!(app.build_menu_state().open_draft_in_secondary);
+
+        // Opening via the action enables split with the target in the
+        // Secondary pane; Primary is untouched.
+        assert_eq!(
+            app.apply_menu_action(
+                MenuTouchAction::OpenDraftInSecondary("other.txt".to_string()),
+                &mut hw,
+            ),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.menu_open);
+        // Review P1: the one-shot flag resets after a successful open.
+        assert!(!app.menu_open_draft_in_secondary);
+        assert!(!app.build_menu_state().open_draft_in_secondary);
+        assert!(app.split_enabled);
+        assert!(!app.is_split_diff_active());
+        assert_eq!(
+            app.document(app.pane(PaneId::Primary).document_id)
+                .unwrap()
+                .draft_id,
+            primary_id
+        );
+        assert_eq!(
+            app.document(app.pane(PaneId::Secondary).document_id)
+                .unwrap()
+                .draft_id,
+            "other.txt"
+        );
+        assert_eq!(app.documents.len(), 2);
+
+        // The workspace diff button toggles diff mode in this split.
+        app.menu_open = true;
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.menu_open);
+        assert!(app.is_split_diff_active());
+        assert!(app.build_menu_state().split_diff_enabled);
+        app.menu_open = true;
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.is_split_diff_active());
+
+        // Closing split releases the secondary document.
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(!app.split_enabled);
+        assert_eq!(app.documents.len(), 1);
 
         stop_test_app(app, root);
     }

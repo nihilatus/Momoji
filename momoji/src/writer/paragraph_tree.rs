@@ -793,6 +793,34 @@ impl ParagraphTree {
         Cow::Owned(out)
     }
 
+    /// Linear leaf walk collecting `(content_hash, body)` for every
+    /// paragraph in document order (Phase 4C diff signatures). Bodies
+    /// borrow the leaf text, so no paragraph text is copied; the walk is
+    /// O(paragraphs + tree height), never per-index tree searches.
+    pub(crate) fn collect_para_signatures(&self) -> Vec<(u64, &str)> {
+        fn collect<'a>(node: &'a TreeNode, out: &mut Vec<(u64, &'a str)>) {
+            match node {
+                TreeNode::Leaf(leaf) => {
+                    let mut local = 0usize;
+                    for meta in &leaf.metas {
+                        let body_len = meta.byte_len as usize - meta.nl_len as usize;
+                        out.push((meta.content_hash, &leaf.text[local..local + body_len]));
+                        local += meta.byte_len as usize;
+                    }
+                }
+                TreeNode::Internal(internal) => {
+                    for child in &internal.children {
+                        collect(child, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.para_count());
+        collect(&self.root, &mut out);
+        debug_assert_eq!(out.len(), self.para_count());
+        out
+    }
+
     pub fn paragraph_body(&self, para_idx: usize) -> &str {
         let (start, meta) = self.paragraph_meta(para_idx);
         let body_len = meta.byte_len as usize - meta.nl_len as usize;

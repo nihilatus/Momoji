@@ -104,6 +104,7 @@ impl WriterApp {
                             self.sync_active_pane_from_buffer();
                             self.sync_inactive_pane_with_document();
                             self.viewport_mut().reset_to_cursor();
+                            self.sync_split_diff_other_viewport();
                             return RefreshMode::QualityGc16;
                         }
                     }
@@ -258,6 +259,9 @@ impl WriterApp {
                 }
             };
             return if changed {
+                // Phase 4C: touch paging in split-diff drags the other
+                // pane's viewport along (byte-bridged paragraph mapping).
+                self.sync_split_diff_other_viewport();
                 RefreshMode::QualityGc16
             } else {
                 RefreshMode::None
@@ -415,6 +419,36 @@ impl WriterApp {
                 self.set_notice(format!("ユーザー辞書再読込: {}語", count));
                 RefreshMode::QualityGc16
             }
+            // Phase 4C `[ 原稿 ]` workspace row: mode switches close the
+            // menu into the editor; the secondary-open flag simply flips
+            // (the menu stays up so its inverted state is visible).
+            MenuTouchAction::ToggleOutline => {
+                self.menu_open = false;
+                self.toggle_outline()
+            }
+            MenuTouchAction::ToggleSplitScreen => {
+                self.menu_open = false;
+                self.toggle_split_screen()
+            }
+            MenuTouchAction::ToggleSplitDiff => {
+                // Always close the menu (review P1): with no `.bak` the
+                // toggle only sets the status-bar notice, which must be
+                // visible once the menu overlay is gone — hence ForceFull
+                // whenever the menu was up, so no menu pixels linger.
+                let was_menu_open = self.menu_open;
+                let mode = self.toggle_split_diff();
+                self.menu_open = false;
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    mode
+                }
+            }
+            MenuTouchAction::ToggleOpenDraftInSecondary => {
+                self.menu_open_draft_in_secondary = !self.menu_open_draft_in_secondary;
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::OpenDraftInSecondary(id) => self.open_draft_in_secondary_pane(&id),
             MenuTouchAction::SelectDraft(id) => {
                 if id != self.current_draft_id() {
                     self.clear_phantom_gap();
@@ -519,6 +553,46 @@ impl WriterApp {
         }
     }
 
+    /// Phase 4C: opens `draft_id` in the Secondary pane (enabling split
+    /// screen first when needed) after the usual flush guard. The
+    /// Primary pane and its document are untouched; opening the
+    /// Primary's own draft yields same-draft dual view.
+    fn open_draft_in_secondary_pane(&mut self, draft_id: &str) -> RefreshMode {
+        self.clear_phantom_gap();
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            self.menu_open = false;
+            return RefreshMode::QualityGc16;
+        }
+        self.log_auxiliary_flush_failure("OpenDraftInSecondary", &flush);
+        let Some(document_id) = self.load_or_open_document(draft_id, false) else {
+            self.set_notice(format!("原稿の読込失敗: {}", draft_id));
+            self.menu_open = false;
+            return RefreshMode::QualityGc16;
+        };
+        // Split and outline are mutually exclusive; any active diff
+        // belonged to the previous Secondary document.
+        self.outline.open = false;
+        self.outline.focused = false;
+        self.clear_split_diff_state();
+        if !self.split_enabled {
+            self.split_enabled = true;
+            self.active_pane = PaneId::Primary;
+        }
+        self.assign_document_to_pane(PaneId::Secondary, document_id);
+        self.close_unreferenced_documents();
+        self.update_last_draft_config();
+        if let Some(aux_label) = flush.auxiliary_failure_label() {
+            self.set_notice(format!("{}（原稿は保存済）", aux_label));
+        }
+        // One-shot flag (review P1): a successful secondary open resets
+        // it, so the next menu visit cannot misroute a primary switch.
+        self.menu_open_draft_in_secondary = false;
+        self.menu_open = false;
+        RefreshMode::ForceFull
+    }
+
     pub fn build_menu_state(&self) -> OverlayMenuState {
         let bt_snap = self.bt.latest();
         OverlayMenuState {
@@ -541,6 +615,10 @@ impl WriterApp {
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.draft_page,
             user_dict_word_count: self.ime.kkc_engine.user_store.user_word_count(),
+            outline_open: self.outline.open,
+            split_enabled: self.split_enabled,
+            split_diff_enabled: self.is_split_diff_active(),
+            open_draft_in_secondary: self.menu_open_draft_in_secondary,
             bt_powered: bt_snap.powered,
             bt_scanning: bt_snap.scanning,
             bt_status_text: bt_snap.status_text.clone(),

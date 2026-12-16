@@ -315,6 +315,9 @@ impl WriterApp {
                 KeyCode::G => self.toggle_outline(),
                 KeyCode::W => self.focus_primary_editor(),
                 KeyCode::E => self.toggle_split_screen(),
+                // Phase 4C: Ctrl+B from the outline closes the outline
+                // (inside the backup-open path) and compares against .bak.
+                KeyCode::B => self.toggle_split_diff(),
                 KeyCode::O => {
                     self.clear_phantom_gap();
                     let orientation = self.config.orientation.next();

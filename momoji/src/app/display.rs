@@ -269,6 +269,10 @@ impl WriterApp {
             is_active,
             has_ime_or_phantom,
             body_rect,
+            // Phase 4C: the other pane's edits change the cache key, which
+            // stamps this pane stale and forces its diff marks to redraw.
+            diff_enabled: self.is_split_diff_active(),
+            diff_key: self.diff_cache.key,
         })
     }
 
@@ -375,7 +379,26 @@ impl WriterApp {
         let font_family = self.config.font_family;
         let font_size_px = self.config.font_size_px as f32;
         let font_weight = self.config.font_weight;
-        render_writer_screen_cached(
+        // Phase 4C: only an active split-diff pane carries a diff context
+        // (Secondary = left/baseline, Primary = right/current); every
+        // other render passes `None` and is pixel-identical to before.
+        let diff_ctx = if self.is_split_diff_active() {
+            self.ensure_diff_cache();
+            let (from_left, other_doc_id) = if pane_id == PaneId::Secondary {
+                (true, self.pane(PaneId::Primary).document_id)
+            } else {
+                (false, self.pane(PaneId::Secondary).document_id)
+            };
+            self.document_index(other_doc_id)
+                .map(|other_idx| crate::ui::DiffRenderContext {
+                    hunks: &self.diff_cache.hunks,
+                    from_left,
+                    other_tree: self.documents[other_idx].buffer.paragraph_tree(),
+                })
+        } else {
+            None
+        };
+        crate::ui::render_writer_screen_cached_with_diff(
             &mut self.split_scratch_canvas,
             &mut self.fonts,
             &mut self.panes[pane_idx].viewport,
@@ -388,6 +411,7 @@ impl WriterApp {
             &ime_pane,
             phantom_owned.as_ref(),
             &mut self.panes[pane_idx].layout_cache,
+            diff_ctx,
         );
 
         if let Some((cursor, anchor)) = restore {
@@ -462,6 +486,10 @@ impl WriterApp {
         // clear a phantom gap, and secondary document changes alike.
         self.sync_active_pane_from_buffer();
         self.sync_pane_with_document(inactive_id);
+        // Phase 4C: rebuild the diff cache before stamping so an edit in
+        // either pane changes both panes' stamps (no stale marks, and
+        // the preservation shortcut below cannot skip the update).
+        self.ensure_diff_cache();
 
         let current_inactive_stamp = self.pane_draw_stamp(inactive_id, inactive_body_rect);
         let can_preserve = mode != RefreshMode::ForceFull
@@ -519,6 +547,9 @@ impl WriterApp {
             let mut tags = String::new();
             if read_only {
                 tags.push_str(" [読専]");
+            }
+            if self.is_split_diff_active() {
+                tags.push_str(" [差分]");
             }
             if same_doc {
                 tags.push_str(" [同稿]");

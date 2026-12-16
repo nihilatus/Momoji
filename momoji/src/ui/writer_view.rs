@@ -2,14 +2,15 @@ use crate::config::{ScreenOrientation, WriterFontFamily};
 use crate::ime::{ImeRenderState, KkcCandidate, WritingDirection};
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
 use crate::writer::{
-    compute_page_numbers, format_genko_sheets, map_for_vertical, page_step_next, page_step_prev,
-    place_horizontal, place_horizontal_paragraph, place_vertical, place_vertical_paragraph,
-    AbsoluteClauseSpan, HorizontalClusterStop, LayoutKey, PaneLayoutCache, ParagraphLayout,
-    ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView, RecoveryCandidate, RecoveryKind,
-    UnitParaLocation, VerticalClusterStop, ViewportAnchor, WriterDocumentBuffer,
+    compute_page_numbers, diff_hunk_index_at, diff_paragraph_inline, format_genko_sheets,
+    map_for_vertical, map_para_across_diff, page_step_next, page_step_prev, place_horizontal,
+    place_horizontal_paragraph, place_vertical, place_vertical_paragraph, AbsoluteClauseSpan,
+    DiffHunk, DiffKind, HorizontalClusterStop, LayoutKey, PaneLayoutCache, ParagraphLayout,
+    ParagraphPlaced, ParagraphTree, PhantomDeletionGap, PhantomLayoutView, RecoveryCandidate,
+    RecoveryKind, UnitParaLocation, VerticalClusterStop, ViewportAnchor, WriterDocumentBuffer,
 };
 use std::cmp::Ordering;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 pub const STATUS_BAR_HEIGHT: f32 = 76.0;
 pub const MARGIN_H: f32 = 72.0;
@@ -614,6 +615,15 @@ impl WriterViewport {
         self.manual_start_unit.take().is_some()
     }
 
+    /// Phase 4C split-diff synchronized scrolling: jump this viewport to
+    /// the page starting at `unit`, discarding any stale manual anchor so
+    /// the next render resolves the new start instead of the old anchor.
+    pub fn set_manual_start_unit(&mut self, unit: usize) {
+        self.manual_start_unit = Some(unit);
+        self.pending_manual_unit = Some(unit);
+        self.manual_anchor = None;
+    }
+
     pub(crate) fn refresh_after_layout_refinement(&mut self, cache: &PaneLayoutCache) {
         let total_units = cache.total_units();
         self.last_total_units = total_units;
@@ -1054,6 +1064,84 @@ fn resolve_cached_start_unit(
     cursor_start_unit.min(max_start)
 }
 
+/// Phase 4C optional diff rendering context for one split pane. `None`
+/// (single-pane and ordinary split rendering) draws exactly as before;
+/// `Some` additionally paints the pure black/white diff marks:
+/// `Inserted` = 4px solid side bar, `Deleted` = double-line side bar,
+/// `Modified` = 2px side bar plus 2px inline underlines (horizontal) /
+/// left guide lines (vertical, opposite the IME right guide).
+/// `from_left` selects this pane's side (`true` = Secondary/left,
+/// baseline; `false` = Primary/right, current manuscript).
+#[derive(Clone, Copy)]
+pub struct DiffRenderContext<'a> {
+    pub hunks: &'a [DiffHunk],
+    pub from_left: bool,
+    pub other_tree: &'a ParagraphTree,
+}
+
+/// Per-layout-paragraph diff mark: the hunk kind plus, for `Modified`
+/// paragraphs, the changed byte ranges clipped to this layout paragraph's
+/// body (a `\n` paragraph may be split into several layout paragraphs by
+/// lone `\r`, so ranges are intersected, never assumed to align).
+struct ParaDiffMark {
+    kind: DiffKind,
+    inline_ranges: Vec<Range<usize>>,
+}
+
+fn para_diff_mark(
+    buf: &WriterDocumentBuffer,
+    diff: Option<DiffRenderContext<'_>>,
+    layout_para_start_byte: usize,
+    layout_body_len: usize,
+    include_inline: bool,
+) -> Option<ParaDiffMark> {
+    let diff = diff?;
+    let tree = buf.paragraph_tree();
+    if tree.para_count() == 0 {
+        return None;
+    }
+    // Byte-offset bridge: layout paragraphs (\r-aware) must never be
+    // equated with ParagraphTree paragraphs (\n-only).
+    let tree_para = tree.para_idx_at_byte(layout_para_start_byte.min(tree.byte_len()));
+    let hunk_idx = diff_hunk_index_at(diff.hunks, diff.from_left, tree_para)?;
+    let hunk = &diff.hunks[hunk_idx];
+    if hunk.kind == DiffKind::Equal {
+        return None;
+    }
+    let mut inline_ranges: Vec<Range<usize>> = Vec::new();
+    if include_inline && hunk.kind == DiffKind::Modified {
+        let (tree_start, _) = tree.paragraph_meta(tree_para);
+        let rel_start = layout_para_start_byte.saturating_sub(tree_start);
+        let rel_end = rel_start.saturating_add(layout_body_len);
+        let other_para = map_para_across_diff(diff.hunks, diff.from_left, tree_para);
+        if other_para < diff.other_tree.para_count() {
+            let this_body = tree.paragraph_body(tree_para);
+            let other_body = diff.other_tree.paragraph_body(other_para);
+            let (left_ranges, right_ranges) = if diff.from_left {
+                diff_paragraph_inline(this_body, other_body)
+            } else {
+                diff_paragraph_inline(other_body, this_body)
+            };
+            let ranges = if diff.from_left {
+                &left_ranges
+            } else {
+                &right_ranges
+            };
+            for range in ranges {
+                let start = range.start.max(rel_start);
+                let end = range.end.min(rel_end);
+                if start < end {
+                    inline_ranges.push((start - rel_start)..(end - rel_start));
+                }
+            }
+        }
+    }
+    Some(ParaDiffMark {
+        kind: hunk.kind,
+        inline_ranges,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_writer_screen_cached(
     canvas: &mut GrayCanvas,
@@ -1068,6 +1156,74 @@ pub fn render_writer_screen_cached(
     ime: &ImeRenderState,
     phantom_gap: Option<&PhantomDeletionGap>,
     cache: &mut PaneLayoutCache,
+) -> Option<CandidateBarLayout> {
+    render_writer_screen_cached_inner(
+        canvas,
+        fonts,
+        viewport,
+        direction,
+        family,
+        font_size_px,
+        weight_level,
+        model,
+        buf,
+        ime,
+        phantom_gap,
+        cache,
+        None,
+    )
+}
+
+/// [`render_writer_screen_cached`] with an optional Phase 4C diff context
+/// (used only for split-diff panes).
+#[allow(clippy::too_many_arguments)]
+pub fn render_writer_screen_cached_with_diff(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    viewport: &mut WriterViewport,
+    direction: WritingDirection,
+    family: WriterFontFamily,
+    font_size_px: f32,
+    weight_level: i8,
+    model: &WriterRenderModel<'_>,
+    buf: &WriterDocumentBuffer,
+    ime: &ImeRenderState,
+    phantom_gap: Option<&PhantomDeletionGap>,
+    cache: &mut PaneLayoutCache,
+    diff: Option<DiffRenderContext<'_>>,
+) -> Option<CandidateBarLayout> {
+    render_writer_screen_cached_inner(
+        canvas,
+        fonts,
+        viewport,
+        direction,
+        family,
+        font_size_px,
+        weight_level,
+        model,
+        buf,
+        ime,
+        phantom_gap,
+        cache,
+        diff,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_writer_screen_cached_inner(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    viewport: &mut WriterViewport,
+    direction: WritingDirection,
+    family: WriterFontFamily,
+    font_size_px: f32,
+    weight_level: i8,
+    model: &WriterRenderModel<'_>,
+    buf: &WriterDocumentBuffer,
+    ime: &ImeRenderState,
+    phantom_gap: Option<&PhantomDeletionGap>,
+    cache: &mut PaneLayoutCache,
+    diff_ctx: Option<DiffRenderContext<'_>>,
 ) -> Option<CandidateBarLayout> {
     // Cross-paragraph transient text is outside the single-paragraph overlay
     // contract. Preserve exact behavior through the existing full-layout path.
@@ -1154,6 +1310,7 @@ pub fn render_writer_screen_cached(
             selection_start,
             selection_end,
             cache,
+            diff_ctx,
         ),
         WritingDirection::Horizontal => render_horizontal_cached(
             canvas,
@@ -1171,6 +1328,7 @@ pub fn render_writer_screen_cached(
             selection_start,
             selection_end,
             cache,
+            diff_ctx,
         ),
     }
 
@@ -1217,6 +1375,7 @@ fn render_vertical_cached(
     sel_start: Option<usize>,
     sel_end: Option<usize>,
     cache: &mut PaneLayoutCache,
+    diff_ctx: Option<DiffRenderContext<'_>>,
 ) {
     let cell_step_y = font_size_px * 1.12;
     let col_step_x = font_size_px * 1.65;
@@ -1285,6 +1444,17 @@ fn render_vertical_cached(
         }
         if overlay.is_some_and(|overlay| overlay.para_idx == para_idx) {
             let overlay = overlay.unwrap();
+            let info = cache.paragraph_info(para_idx).unwrap();
+            // Overlay text (IME/phantom) shifts byte offsets after the
+            // cursor: paint the side bar from the committed paragraph but
+            // skip the inline marks for this paragraph.
+            let mark = para_diff_mark(
+                buf,
+                diff_ctx,
+                info.para_start_byte,
+                info.para_body_end_byte - info.para_start_byte,
+                false,
+            );
             draw_vertical_paragraph_cached(
                 canvas,
                 fonts,
@@ -1296,6 +1466,7 @@ fn render_vertical_cached(
                 end_col,
                 right,
                 top,
+                bottom,
                 family,
                 font_size_px,
                 weight_level,
@@ -1303,11 +1474,13 @@ fn render_vertical_cached(
                 sel_start,
                 sel_end,
                 Some(overlay),
+                mark.as_ref(),
             );
         } else {
             let info = cache.paragraph_info(para_idx).unwrap();
             let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
             let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
+            let mark = para_diff_mark(buf, diff_ctx, info.para_start_byte, body_cow.len(), true);
             draw_vertical_paragraph_cached(
                 canvas,
                 fonts,
@@ -1319,6 +1492,7 @@ fn render_vertical_cached(
                 end_col,
                 right,
                 top,
+                bottom,
                 family,
                 font_size_px,
                 weight_level,
@@ -1326,6 +1500,7 @@ fn render_vertical_cached(
                 sel_start,
                 sel_end,
                 None,
+                mark.as_ref(),
             );
         }
         para_idx += 1;
@@ -1357,6 +1532,7 @@ fn draw_vertical_paragraph_cached(
     end_col: usize,
     right: f32,
     top: f32,
+    bottom: f32,
     family: WriterFontFamily,
     font_size_px: f32,
     weight_level: i8,
@@ -1364,6 +1540,7 @@ fn draw_vertical_paragraph_cached(
     sel_start: Option<usize>,
     sel_end: Option<usize>,
     overlay: Option<&ActiveParagraphOverlay>,
+    diff_mark: Option<&ParaDiffMark>,
 ) {
     let ParagraphPlaced::Vertical {
         placed,
@@ -1390,6 +1567,29 @@ fn draw_vertical_paragraph_cached(
     let converting = clause_spans.iter().any(|span| span.is_focused);
     let sel_half_w = font_size_px * 0.56;
     let sel_half_h = cell_step_y * 0.5;
+
+    // Phase 4C side bar in the slot right of this paragraph's first
+    // visible column (never over glyphs): Inserted = 4px solid,
+    // Modified = 2px solid, Deleted = double 2px lines.
+    if let Some(mark) = diff_mark {
+        let first_vis_col = para_start_unit.max(start_col);
+        let vis_col = first_vis_col - start_col;
+        let center_x = right - (vis_col as f32) * col_step_x - col_step_x * 0.5;
+        let bar_x = center_x + font_size_px * 0.62;
+        match mark.kind {
+            DiffKind::Inserted => {
+                canvas.fill_rect(RectF::new(bar_x - 2.0, top, bar_x + 2.0, bottom), 0x00);
+            }
+            DiffKind::Modified => {
+                canvas.fill_rect(RectF::new(bar_x - 1.0, top, bar_x + 1.0, bottom), 0x00);
+            }
+            DiffKind::Deleted => {
+                canvas.fill_rect(RectF::new(bar_x - 4.0, top, bar_x - 2.0, bottom), 0x00);
+                canvas.fill_rect(RectF::new(bar_x + 2.0, top, bar_x + 4.0, bottom), 0x00);
+            }
+            DiffKind::Equal => {}
+        }
+    }
 
     for item in &placed[item_start..item_end] {
         let global_col = para_start_unit + item.local_col as usize;
@@ -1472,6 +1672,25 @@ fn draw_vertical_paragraph_cached(
                     center_y - cell_step_y * 0.5 + top_gap,
                     center_y + cell_step_y * 0.5 - bot_gap,
                     thick,
+                    0x00,
+                );
+            }
+        }
+        // Phase 4C inline mark: 2px guide on the LEFT of the glyph
+        // (the IME clause guide sits on the right, so they never merge).
+        if let Some(mark) = diff_mark {
+            let rel_byte = item.rel_start_byte as usize;
+            if mark
+                .inline_ranges
+                .iter()
+                .any(|range| rel_byte >= range.start && rel_byte < range.end)
+            {
+                let line_x = center_x - font_size_px * 0.58;
+                canvas.draw_vline(
+                    line_x,
+                    center_y - cell_step_y * 0.5 + 2.0,
+                    center_y + cell_step_y * 0.5 - 2.0,
+                    2.0,
                     0x00,
                 );
             }
@@ -1663,6 +1882,7 @@ fn render_horizontal_cached(
     sel_start: Option<usize>,
     sel_end: Option<usize>,
     cache: &mut PaneLayoutCache,
+    diff_ctx: Option<DiffRenderContext<'_>>,
 ) {
     let max_width = (right - left).max(font_size_px);
     let line_step_y = font_size_px * 1.52;
@@ -1730,6 +1950,14 @@ fn render_horizontal_cached(
         }
         if overlay.is_some_and(|overlay| overlay.para_idx == para_idx) {
             let overlay = overlay.unwrap();
+            let info = cache.paragraph_info(para_idx).unwrap();
+            let mark = para_diff_mark(
+                buf,
+                diff_ctx,
+                info.para_start_byte,
+                info.para_body_end_byte - info.para_start_byte,
+                false,
+            );
             draw_horizontal_paragraph_cached(
                 canvas,
                 fonts,
@@ -1748,11 +1976,13 @@ fn render_horizontal_cached(
                 sel_start,
                 sel_end,
                 Some(overlay),
+                mark.as_ref(),
             );
         } else {
             let info = cache.paragraph_info(para_idx).unwrap();
             let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
             let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
+            let mark = para_diff_mark(buf, diff_ctx, info.para_start_byte, body_cow.len(), true);
             draw_horizontal_paragraph_cached(
                 canvas,
                 fonts,
@@ -1771,6 +2001,7 @@ fn render_horizontal_cached(
                 sel_start,
                 sel_end,
                 None,
+                mark.as_ref(),
             );
         }
         para_idx += 1;
@@ -1809,6 +2040,7 @@ fn draw_horizontal_paragraph_cached(
     sel_start: Option<usize>,
     sel_end: Option<usize>,
     overlay: Option<&ActiveParagraphOverlay>,
+    diff_mark: Option<&ParaDiffMark>,
 ) {
     let ParagraphPlaced::Horizontal {
         placed,
@@ -1832,6 +2064,29 @@ fn draw_horizontal_paragraph_cached(
     let item_end = unit_starts[last_local + 1] as usize;
     let line_step_y = font_size_px * 1.52;
     let converting = clause_spans.iter().any(|span| span.is_focused);
+
+    // Phase 4C side bar in the left margin slot (left of the text column,
+    // never over glyphs): Inserted = 4px solid, Modified = 2px solid,
+    // Deleted = double 2px lines.
+    if let Some(mark) = diff_mark {
+        let first_vis_line = para_start_unit.max(start_line);
+        let last_vis_line = (para_start_unit + visual_units - 1).min(end_line);
+        let y0 = top + (first_vis_line - start_line) as f32 * line_step_y;
+        let y1 = top + (last_vis_line - start_line + 1) as f32 * line_step_y - line_step_y * 0.25;
+        match mark.kind {
+            DiffKind::Inserted => {
+                canvas.fill_rect(RectF::new(left - 14.0, y0, left - 10.0, y1), 0x00);
+            }
+            DiffKind::Modified => {
+                canvas.fill_rect(RectF::new(left - 12.0, y0, left - 10.0, y1), 0x00);
+            }
+            DiffKind::Deleted => {
+                canvas.fill_rect(RectF::new(left - 16.0, y0, left - 14.0, y1), 0x00);
+                canvas.fill_rect(RectF::new(left - 10.0, y0, left - 8.0, y1), 0x00);
+            }
+            DiffKind::Equal => {}
+        }
+    }
 
     for item in &placed[item_start..item_end] {
         let global_line = para_start_unit + item.local_line as usize;
@@ -1892,6 +2147,23 @@ fn draw_horizontal_paragraph_cached(
                 };
                 let thick = if span.is_focused { 7.0 } else { 3.0 };
                 canvas.draw_hline(gx + left_gap, gx + item.w - right_gap, line_y, thick, 0x00);
+            }
+        }
+        // Phase 4C inline mark: 2px underline below the glyph box.
+        if let Some(mark) = diff_mark {
+            let rel_byte = item.rel_start_byte as usize;
+            if mark
+                .inline_ranges
+                .iter()
+                .any(|range| rel_byte >= range.start && rel_byte < range.end)
+            {
+                canvas.draw_hline(
+                    gx + 1.0,
+                    gx + item.w - 1.0,
+                    baseline_y + font_size_px * 0.34,
+                    2.0,
+                    0x00,
+                );
             }
         }
     }
@@ -2929,6 +3201,199 @@ mod tests {
             ));
         }
         eprintln!("long-document paragraph relayout counts (para, edit, IME overlay, navigation): {observed:?}");
+    }
+
+    fn render_diff_pane(
+        buf: &WriterDocumentBuffer,
+        direction: WritingDirection,
+        w: usize,
+        h: usize,
+        diff: Option<DiffRenderContext<'_>>,
+    ) -> GrayCanvas {
+        let mut canvas = GrayCanvas::new(w, h);
+        let mut fonts = SwashFontEngine::empty();
+        let mut viewport = WriterViewport::default();
+        let mut cache = PaneLayoutCache::new();
+        let metrics = buf.text_metrics();
+        let model = WriterRenderModel {
+            content: "",
+            cursor_byte: buf.cursor(),
+            clause_spans: &[],
+            selection_start_byte: None,
+            selection_end_byte: None,
+            file_name: "diff.txt",
+            doc_dirty: false,
+            committed_char_count: metrics.visible_grapheme_count,
+            committed_genko_cells: metrics.genko_cells,
+            ime_mode_badge: "あ",
+            draft_focus_mode: false,
+            battery_pct: 100,
+            is_charging: false,
+            bt_keyboard_connected: false,
+            status_notice: None,
+            phantom_gap: None,
+            show_candidate_bar: false,
+            candidates: &[],
+            selected_candidate_index: 0,
+        };
+        render_writer_screen_cached_with_diff(
+            &mut canvas,
+            &mut fonts,
+            &mut viewport,
+            direction,
+            WriterFontFamily::Mincho,
+            44.0,
+            0,
+            &model,
+            buf,
+            &idle_ime(),
+            None,
+            &mut cache,
+            diff,
+        );
+        canvas
+    }
+
+    #[test]
+    fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
+        use crate::writer::{diff_paragraph_trees, DiffKind};
+        // Each change is isolated by equal anchor paragraphs so the
+        // Deleted / Modified / Inserted kinds stay distinct.
+        let left_text = "共通行\n旧行\n間隔一\n変更前の文です\n間隔二\n末尾行";
+        let right_text = "共通行\n間隔一\n変更後の文です\n間隔二\n新行\n末尾行";
+        let left_tree = ParagraphTree::from_str(left_text);
+        let right_tree = ParagraphTree::from_str(right_text);
+        let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+        let kinds: Vec<DiffKind> = hunks.iter().map(|h| h.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                DiffKind::Equal,
+                DiffKind::Deleted,
+                DiffKind::Equal,
+                DiffKind::Modified,
+                DiffKind::Equal,
+                DiffKind::Inserted,
+                DiffKind::Equal,
+            ]
+        );
+
+        let mut left_buf = WriterDocumentBuffer::new(left_text);
+        left_buf.move_cursor(0, false);
+        let mut right_buf = WriterDocumentBuffer::new(right_text);
+        right_buf.move_cursor(0, false);
+
+        for &(w, h) in &[(1072usize, 1448usize), (1448, 1072)] {
+            for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+                // Right (current manuscript) pane: Deleted side has no
+                // paragraph here; Modified + Inserted marks must paint.
+                let with_diff = render_diff_pane(
+                    &right_buf,
+                    direction,
+                    w,
+                    h,
+                    Some(DiffRenderContext {
+                        hunks: &hunks,
+                        from_left: false,
+                        other_tree: &left_tree,
+                    }),
+                );
+                let without = render_diff_pane(&right_buf, direction, w, h, None);
+                assert_ne!(
+                    with_diff.pixels, without.pixels,
+                    "right pane diff marks missing {direction:?} {w}x{h}"
+                );
+
+                // Left (baseline) pane: Deleted + Modified marks must paint.
+                let with_diff = render_diff_pane(
+                    &left_buf,
+                    direction,
+                    w,
+                    h,
+                    Some(DiffRenderContext {
+                        hunks: &hunks,
+                        from_left: true,
+                        other_tree: &right_tree,
+                    }),
+                );
+                let without = render_diff_pane(&left_buf, direction, w, h, None);
+                assert_ne!(
+                    with_diff.pixels, without.pixels,
+                    "left pane diff marks missing {direction:?} {w}x{h}"
+                );
+            }
+        }
+
+        // Single-pane rendering (no diff context) is byte-identical to the
+        // legacy renderer for the same buffers.
+        for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+            let snapshot = right_buf.build_display_snapshot(&idle_ime());
+            let metrics = right_buf.text_metrics();
+            let model = WriterRenderModel {
+                content: snapshot.display_text.as_ref(),
+                cursor_byte: snapshot.display_cursor_byte,
+                clause_spans: &[],
+                selection_start_byte: None,
+                selection_end_byte: None,
+                file_name: "diff.txt",
+                doc_dirty: false,
+                committed_char_count: metrics.visible_grapheme_count,
+                committed_genko_cells: metrics.genko_cells,
+                ime_mode_badge: "あ",
+                draft_focus_mode: false,
+                battery_pct: 100,
+                is_charging: false,
+                bt_keyboard_connected: false,
+                status_notice: None,
+                phantom_gap: None,
+                show_candidate_bar: false,
+                candidates: &[],
+                selected_candidate_index: 0,
+            };
+            let mut legacy = GrayCanvas::new(800, 600);
+            let mut legacy_viewport = WriterViewport::default();
+            let mut fonts = SwashFontEngine::empty();
+            render_writer_screen(
+                &mut legacy,
+                &mut fonts,
+                &mut legacy_viewport,
+                direction,
+                WriterFontFamily::Mincho,
+                44.0,
+                0,
+                &model,
+            );
+            let cached = render_diff_pane(&right_buf, direction, 800, 600, None);
+            assert_eq!(
+                cached.pixels, legacy.pixels,
+                "single-pane changed {direction:?}"
+            );
+        }
+
+        // A Modified paragraph containing a lone '\r' splits into several
+        // layout paragraphs; inline ranges must clip safely (no panic).
+        let left_cr = "共通\r変更前の文です\n末尾";
+        let right_cr = "共通\r変更後の文です\n末尾";
+        let left_cr_tree = ParagraphTree::from_str(left_cr);
+        let right_cr_tree = ParagraphTree::from_str(right_cr);
+        let cr_hunks = diff_paragraph_trees(&left_cr_tree, &right_cr_tree);
+        let mut cr_buf = WriterDocumentBuffer::new(right_cr);
+        cr_buf.move_cursor(0, false);
+        for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+            let with_diff = render_diff_pane(
+                &cr_buf,
+                direction,
+                800,
+                600,
+                Some(DiffRenderContext {
+                    hunks: &cr_hunks,
+                    from_left: false,
+                    other_tree: &left_cr_tree,
+                }),
+            );
+            let without = render_diff_pane(&cr_buf, direction, 800, 600, None);
+            assert_ne!(with_diff.pixels, without.pixels, "lone-CR marks missing");
+        }
     }
 
     #[test]

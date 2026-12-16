@@ -20,9 +20,10 @@ pub use writer_view::{
     bt_badge_rect, compute_recovery_dialog_layout, compute_split_geometry,
     hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
     render_sleep_screen_native, render_split_title_bar, render_writer_screen,
-    render_writer_screen_cached, CandidateBarLayout, CandidateTapAction, RecoveryDialogAction,
-    RecoveryDialogLayout, SplitGeometry, WriterRenderModel, WriterViewport,
-    SPLIT_DIVIDER_THICKNESS, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
+    render_writer_screen_cached, render_writer_screen_cached_with_diff, CandidateBarLayout,
+    CandidateTapAction, DiffRenderContext, RecoveryDialogAction, RecoveryDialogLayout,
+    SplitGeometry, WriterRenderModel, WriterViewport, SPLIT_DIVIDER_THICKNESS, SPLIT_TITLE_HEIGHT,
+    STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]
@@ -57,6 +58,10 @@ mod tests {
             current_draft_id: String::new(),
             draft_page: 0,
             user_dict_word_count: 0,
+            outline_open: false,
+            split_enabled: false,
+            split_diff_enabled: false,
+            open_draft_in_secondary: false,
             bt_powered: false,
             bt_scanning: false,
             bt_status_text: "待機中".into(),
@@ -307,6 +312,11 @@ mod tests {
             // Phase 4B outline panel: 見出しなし（行頭に # を入力）,
             // （無題）, ◀ 前へ / 次へ ▶, ×, … and the "{}字" counter.
             '見', '出', '行', '頭', '入', '力', '無', '題', '前', '次', '字', '×', '…',
+            // Phase 4C: アウトライン / 分割表示・分割終了 / 副画面で開く /
+            // 差分比較・[差分]・差分なし / バックアップ(.bak)がありません.
+            'ア', 'ウ', 'ト', 'ラ', 'イ', 'ン', '表', '示', '終', '了', '副', '画', '面', 'で',
+            '開', 'く', '差', '分', '比', '較', 'バ', 'ッ', 'ク', 'プ', 'が', 'な', 'い', 'ま',
+            'せ', 'ん', 'し', 'あ', 'り',
         ] {
             assert_ne!(
                 charmap.map(ch),
@@ -442,6 +452,10 @@ mod tests {
             current_draft_id: "draft_1.txt".into(),
             draft_page: 0,
             user_dict_word_count: 1,
+            outline_open: false,
+            split_enabled: false,
+            split_diff_enabled: false,
+            open_draft_in_secondary: false,
             bt_powered: true,
             bt_scanning: false,
             bt_status_text: "待機中".into(),
@@ -454,6 +468,19 @@ mod tests {
             menu_state.active_tab = tab;
             menu_state.exit_confirm_armed = tab == MenuTab::Bluetooth;
             render_overlay_menu(&mut canvas, &mut fonts, &menu_state);
+            if tab == MenuTab::Draft {
+                // Phase 4C workspace row in its active (inverted) states:
+                // アウトライン / 分割終了 / 副画面で開く / 差分比較.
+                menu_state.outline_open = true;
+                menu_state.split_enabled = true;
+                menu_state.split_diff_enabled = true;
+                menu_state.open_draft_in_secondary = true;
+                render_overlay_menu(&mut canvas, &mut fonts, &menu_state);
+                menu_state.outline_open = false;
+                menu_state.split_enabled = false;
+                menu_state.split_diff_enabled = false;
+                menu_state.open_draft_in_secondary = false;
+            }
         }
 
         let recovery_tmp = RecoveryCandidate {
@@ -532,6 +559,97 @@ mod tests {
                 let geometry = compute_outline_geometry(w, h, many.len(), 0);
                 render_outline_panel(&mut canvas, &mut fonts, &geometry, &many, 3, true);
             }
+        }
+
+        // Phase 4C split-diff screens: both panes, both writing
+        // directions, diff side bars + inline marks, the [差分] title
+        // tags and the 差分なし status notice.
+        {
+            use crate::ime::{ImePhase, ImeRenderState};
+            use crate::render::RectF;
+            use crate::writer::{diff_paragraph_trees, ParagraphTree, WriterDocumentBuffer};
+
+            let left_text = "共通行\n旧行\n変更前の文です\n末尾行";
+            let right_text = "共通行\n変更後の文です\n新行\n末尾行";
+            let left_tree = ParagraphTree::from_str(left_text);
+            let right_tree = ParagraphTree::from_str(right_text);
+            let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+            let idle = ImeRenderState {
+                phase: ImePhase::Idle,
+                inline_text: String::new(),
+                inline_cursor_byte: 0,
+                clause_spans: Vec::new(),
+                active_candidates: Vec::new(),
+                selected_candidate_index: 0,
+            };
+            for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+                for (text, from_left, other_tree) in [
+                    (left_text, true, &right_tree),
+                    (right_text, false, &left_tree),
+                ] {
+                    let mut buf = WriterDocumentBuffer::new(text);
+                    buf.move_cursor(0, false);
+                    let metrics = buf.text_metrics();
+                    let model = WriterRenderModel {
+                        content: "",
+                        cursor_byte: 0,
+                        clause_spans: &[],
+                        selection_start_byte: None,
+                        selection_end_byte: None,
+                        file_name: "draft_1.txt",
+                        doc_dirty: false,
+                        committed_char_count: metrics.visible_grapheme_count,
+                        committed_genko_cells: metrics.genko_cells,
+                        ime_mode_badge: "あ",
+                        draft_focus_mode: false,
+                        battery_pct: 90,
+                        is_charging: false,
+                        bt_keyboard_connected: false,
+                        status_notice: Some("差分なし"),
+                        phantom_gap: None,
+                        show_candidate_bar: false,
+                        candidates: &[],
+                        selected_candidate_index: 0,
+                    };
+                    let mut pane_viewport = WriterViewport::default();
+                    let mut pane_cache = crate::writer::PaneLayoutCache::new();
+                    render_writer_screen_cached_with_diff(
+                        &mut canvas,
+                        &mut fonts,
+                        &mut pane_viewport,
+                        direction,
+                        WriterFontFamily::Gothic,
+                        44.0,
+                        0,
+                        &model,
+                        &buf,
+                        &idle,
+                        None,
+                        &mut pane_cache,
+                        Some(DiffRenderContext {
+                            hunks: &hunks,
+                            from_left,
+                            other_tree,
+                        }),
+                    );
+                }
+            }
+            // Split title bars carrying [読専] + [差分].
+            let title_rect = RectF::new(0.0, 0.0, 700.0, 200.0);
+            render_split_title_bar(
+                &mut canvas,
+                &mut fonts,
+                title_rect,
+                true,
+                "draft_1.txt.bak [読専] [差分] 1/2",
+            );
+            render_split_title_bar(
+                &mut canvas,
+                &mut fonts,
+                title_rect,
+                false,
+                "draft_1.txt [差分] 1/2",
+            );
         }
 
         for glyph in fonts.cached_glyphs() {

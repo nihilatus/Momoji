@@ -16,7 +16,9 @@
 
 use crate::render::RectF;
 use crate::ui::WriterViewport;
-use crate::writer::{OutlineEntry, PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer};
+use crate::writer::{
+    DiffHunk, OutlineEntry, PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer,
+};
 use std::time::Instant;
 
 /// Stable identity of an open document within a workspace session.
@@ -127,6 +129,12 @@ pub struct PaneDrawStamp {
     pub is_active: bool,
     pub has_ime_or_phantom: bool,
     pub body_rect: RectF,
+    /// Phase 4C: split-diff on/off plus the diff cache key
+    /// `(left_doc, gen, ver, right_doc, gen, ver)`. Editing the *other*
+    /// pane changes the key, so this pane's diff marks redraw instead of
+    /// preserving stale pixels.
+    pub diff_enabled: bool,
+    pub diff_key: Option<(DocumentId, u64, u64, DocumentId, u64, u64)>,
 }
 
 /// One editor window (Primary or Secondary) onto a [`DocumentState`].
@@ -217,5 +225,31 @@ pub struct OutlineState {
 impl OutlineState {
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+/// Phase 4C cache of the paragraph diff between the Secondary (left,
+/// baseline) and Primary (right, current) documents. Keyed by both
+/// documents' `(DocumentId, generation, edit_version)`; scrolling,
+/// paging and cursor motion never recompute it — only a version change
+/// (an edit) or a document switch does.
+#[derive(Debug, Default)]
+pub struct DiffCache {
+    pub key: Option<(DocumentId, u64, u64, DocumentId, u64, u64)>,
+    pub hunks: Vec<DiffHunk>,
+    /// Bumped whenever the cache is rebuilt or diff mode toggles; part of
+    /// the draw-stamp invalidation story alongside `key`.
+    pub version: u64,
+}
+
+impl DiffCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.hunks.clear();
+        self.version = self.version.wrapping_add(1);
     }
 }
