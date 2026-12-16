@@ -27,9 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Cache Rust dependencies and build outputs
@@ -69,8 +66,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust dependencies and build outputs
         uses: actions/cache@v6
@@ -124,7 +119,7 @@ jobs:
             bash -euo pipefail -c '
               export PATH="/root/.cargo/bin:$PATH"
               if ! command -v cargo >/dev/null 2>&1; then
-                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
               fi
               rustup target add armv7-unknown-linux-musleabihf
 
