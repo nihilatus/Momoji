@@ -1,7 +1,11 @@
-* text=auto
+# 預設所有文字檔統一使用 LF
+* text=auto eol=lf
+
 *.yml text eol=lf
 *.yaml text eol=lf
 *.sh text eol=lf
-tests/fixtures/** text=auto eol=lf
-tests/replay/** text=auto eol=lf
 
+# Windows 專用腳本保留 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

@@ -1,32 +1,31 @@
-# AGENTS.md — `momoji/src/ime` 日文輸入法規範
+# AGENTS.md — `momoji/src/ime` Japanese IME Guidelines
 
-> 本模組為無 UI、無硬體依賴的離線日文輸入法核心（US/JIS 鍵位、ローマ字與小說符號捷徑、`mmap` Mozc 辭典、Lattice + Viterbi 兩段式連文節轉換、同音語短註、TSV 用戶與學習辭典）。
+> This module is a UI-free, hardware-independent offline Japanese IME core (US/JIS layouts, Romaji and fiction punctuation shortcuts, `mmap` Mozc dictionary, Lattice + Viterbi two-stage multi-clause conversion, homophone glosses, and TSV user/learning dictionaries).
 
-## 1. 二進位資產向下相容契約（`KDMD` v1 / `KDCN`）
+## 1. Binary Asset Backward-Compatibility Contract (`KDMD` v1 / `KDCN`)
 
-- CI 產出的輕量更新包 `momoji-update` **不含字型與 Mozc 二進位辭典**。
-- **嚴禁擅自更改** `momoji_mozc.bin`（`KDMD` v1）與 `momoji_conn.bin`（`KDCN`）的 magic header、binary 欄位佈局，或用戶辭典依賴的 Mozc POS ID（`1851` 一般名詞、`1921` 人名；同步見 `xtask/src/main.rs` 與 `ime/user_dict.rs`）。
-- 若必須變更二進位格式，**必須遞增版本號並要求使用者重新下載完整 `momoji-release`**；否則僅更新執行檔的裝置會因 header 驗證失敗靜默退回 `EmptyKkcDictionary`，失去漢字轉換。
+- The lightweight CI update package `momoji-update` **does not bundle fonts or binary Mozc dictionaries**.
+- **Never modify** the magic headers or binary field layouts of `momoji_mozc.bin` (`KDMD` v1) and `momoji_conn.bin` (`KDCN`), or the Mozc POS IDs relied upon by the user dictionary (`1851` common noun, `1921` personal name; kept in sync across `xtask/src/main.rs` and `ime/user_dict.rs`).
+- If a binary format change is unavoidable, **bump the format version and instruct users to re-download the full `momoji-release`**; otherwise, binary-only upgrades will fail header validation and silently fall back to `EmptyKkcDictionary`, losing Kanji conversion.
 
-## 2. `ImePrefs` 單一來源（禁止重複快取）
+## 2. Single Source of Truth for `ImePrefs` (No Duplicate Caches)
 
-- `japanese_mode`、`keyboard_layout`、`space_width_mode`、`vertical_arrow_mode` 統一由 `ime::ImePrefs` 定義，並收斂於 `AppConfig.ime` 單一持有。
-- `JapaneseImeController` 對偏好設定保持無狀態，僅透過 `handle_key(..., &mut ImePrefs, ...)` 讀取與回寫切換結果。
-- 所有設定異動一律經由 `WriterApp::update_config` 維護 dirty 追蹤（選單切回英數模式時須先 flush 未確定組字），**禁止在控制器或 UI 重複快取偏好欄位**。
+- `japanese_mode`, `keyboard_layout`, `space_width_mode`, and `vertical_arrow_mode` are defined centrally in `ime::ImePrefs` and owned solely by `AppConfig.ime`.
+- `JapaneseImeController` remains stateless with respect to preferences, reading and writing toggles exclusively via `handle_key(..., &mut ImePrefs, ...)`.
+- Route all preference changes through `WriterApp::update_config` to maintain dirty tracking (flush uncommitted preedit text before switching back to alphanumeric mode from the menu). **Never cache preference fields redundantly in the controller or UI.**
 
-## 3. 驗證分工與真資產整合測試（AI vs GitHub CI）
+## 3. Verification Split & Real-Asset Integration Tests (AI vs. GitHub CI)
 
-- **AI（本機 Windows／雲端環境）預設驗證**：僅需執行靜態語法與排版檢查（`cargo check --workspace --all-targets` 與 `cargo fmt --all -- --check`），不需在本機下載字型、編譯 Mozc 辭典或跑 ARMv7 交叉編譯。
-- **測試跳過與強制保護（`MOMOJI_REQUIRE_REAL_ASSETS`）**：`ime::tests::real_mozc_mmap_and_swash_font_integration` 透過 `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")` 控制檢查行為：
-  - 未設定時：若 `target/momoji-assets/` 缺少所需檔案則維持靜默跳過（方便本機純單元測試）。
-  - 設定為 `1` 時：若缺少 `momoji_mozc.bin`、`momoji_conn.bin` 或 `NotoSerifJP-VF.ttf` 任一檔案，測試會直接 `panic!` 失敗。
-- **GitHub CI 完整把關**：完整真資產測試（`MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` 與真資產 `cargo xtask sim --no-png`）及 ARMv7 打包由 GitHub CI（`.github/workflows/build-kobo.yml`）統一執行；若需於本機手動複現真資產測試，可執行：
+- **Default AI verification (local Windows 11 / cloud Linux)**: Run static syntax and formatting checks only (`cargo check --workspace --all-targets` and `cargo fmt --all -- --check`). Do not download fonts, compile the Mozc dictionary, or cross-compile ARMv7 locally.
+- **Skip vs. hard-fail guard (`MOMOJI_REQUIRE_REAL_ASSETS`)**: `ime::tests::real_mozc_mmap_and_swash_font_integration` reads `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")`:
+  - Unset: silently skips if required files are absent under `target/momoji-assets/` (friendly to local unit testing).
+  - Set to `1`: **panics immediately** if any of `momoji_mozc.bin`, `momoji_conn.bin`, or `NotoSerifJP-VF.ttf` is missing.
+- **GitHub CI gate**: Full real-asset tests (`MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` and real-asset `cargo xtask sim --no-png`) and ARMv7 packaging run in GitHub CI (`.github/workflows/build-kobo.yml`). To reproduce locally (Bash syntax; on Windows PowerShell, set `$env:MOMOJI_REQUIRE_REAL_ASSETS="1"` on a separate line):
   ```bash
   cargo run --release -p xtask -- prepare-assets
   MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
-  ```
 
-## 4. 32-bit `mmap` 安全與手寫解析邊界
+## 4. 32-bit `mmap` Safety & Hand-Written Parsing Boundaries
 
-- `mozc_dict.rs` 的 `mmap` 與二進位偏移計算必須使用 `AsFd` / `NonNull`、`usize::try_from`（含 `isize::MAX` 邊界檢查）、`checked_add` / `checked_mul`，且每處 `unsafe` 必須附 `// SAFETY:` 註解。
-- 用戶辭典與學習詞頻維持手寫 TSV 解析，不可引入 `serde`、`rusqlite` 等外部框架；持久化寫入統一經由 `sys_util.rs` 進行 FAT32 原子寫盤。
+- `mmap` and binary offset arithmetic in `mozc_dict.rs` must use `AsFd` / `NonNull`, `usize::try_from` (including `isize::MAX` bounds checks), and `checked_add` / `checked_mul`, with a `// SAFETY:` comment on every `unsafe` block.
+- Keep user dictionary and learned word-frequency parsing hand-written in TSV without pulling in external frameworks such as `serde` or `rusqlite`; route all persistent writes through `sys_util.rs` for FAT32 atomic writes.

@@ -1,68 +1,75 @@
-# AGENTS.md — Momoji AI 開發護欄與架構規範
+# AGENTS.md — Momoji AI Development Guardrails & Architecture Rules
 
-> [`docs/hardware/kobo-clara-bw.md`](docs/hardware/kobo-clara-bw.md) 是本專案唯一的硬體與 OS 實測事實來源（SSOT；Kobo Clara BW 韌體 4.46, Linux 4.9.77 ARMv7）。修改藍牙、`evdev` 輸入、前光、電池、休眠、`fbdev`/`hwtcon` 顯示或儲存前**必須先閱讀**，嚴禁以桌機 Linux 或標準 BlueZ 假設覆蓋，並同步遵守下方索引表中的子模組 `AGENTS.md`。
+> [`docs/hardware/kobo-clara-bw.md`](docs/hardware/kobo-clara-bw.md) is the single source of truth (SSOT) for empirical hardware and OS behavior (Kobo Clara BW, firmware 4.46, Linux 4.9.77 ARMv7). **You MUST read it before** modifying Bluetooth, `evdev` input, frontlight, battery, suspend/resume, `fbdev`/`hwtcon` display, or storage logic. Never override hardware facts with desktop Linux or standard BlueZ assumptions, and always follow the relevant submodule `AGENTS.md` listed in §2.
 
 ---
 
-## 1. 建置、測試、Lint 與診斷指令
+## 1. Build, Test, Lint & Diagnostic Commands
 
-- **AI 預設驗證策略（本機 Windows／雲端環境）**：**僅執行靜態語法與排版檢查**，不需在本機下載字型／辭典資產、編譯 Mozc 辭典或執行 ARMv7 交叉編譯：
-  - 語法／型別檢查：`cargo check --workspace --all-targets`
-  - Format 檢查：`cargo fmt --all -- --check`（改動後可直接執行 `cargo fmt --all`）
-  - 選用 Lint：`cargo clippy --workspace --all-targets`（確保變更區零新增警告）
-- **GitHub CI 完整實測與發行把關**（[`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：完整格式檢查、真資產測試與 ARMv7 靜態打包全數交由 GitHub CI 執行：
-  - `test-host` 先執行 `cargo fmt --all -- --check`，建置或命中快取（`target/momoji-assets`、`target/asset-cache`）後，再執行 `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` 與真資產 `cargo xtask sim --no-png`；`build-kobo-armv7` 還原同一組資產快取並產出 ARMv7 發行包。
-  - 當 `MOMOJI_REQUIRE_REAL_ASSETS=1` 時，`ime::tests::real_mozc_mmap_and_swash_font_integration`、`ui::writer_view::tests::vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters` 與 `ui::tests::ui_symbols_and_rendered_screens_are_covered_by_gothic_font` 若缺少 `momoji_mozc.bin`、`momoji_conn.bin`、`NotoSerifJP-VF.ttf` 或 `NotoSansJP-VF.ttf` 任一資產將直接 `panic!` 失敗；未設定該環境變數時，本機 `cargo test --workspace` 仍維持缺資產即跳過之友善行為（詳見 [`momoji/src/ime/AGENTS.md`](momoji/src/ime/AGENTS.md)）。
-  - 注意：Linux 桌機非 test 執行 `cargo run -p momoji` 會連結真實 `/dev/fb0`（詳見 [`momoji/src/display/AGENTS.md`](momoji/src/display/AGENTS.md)）。
-- **參考指令（本機手動複現／CI 內部使用）**：
-  - 建置字型與 Mozc 辭典（需網路與 `curl`；預設輸出 `target/momoji-assets`，快取 `target/asset-cache`；CI 由 `test-host` 建置快取並與 `build-kobo-armv7` 共用）：
+- **Default AI Verification Policy (Local Windows 11 / Cloud Linux)**: **Run static syntax, type, and formatting checks only.** Do not download font/dictionary assets, compile the Mozc dictionary, or cross-compile ARMv7 locally unless explicitly requested:
+  - Type/syntax check: `cargo check --workspace --all-targets`
+  - Format check: `cargo fmt --all -- --check` (run `cargo fmt --all` after edits)
+  - Optional lint: `cargo clippy --workspace --all-targets` (zero new warnings in touched code)
+  - **Shell compatibility**: Local dev runs on Windows 11 PowerShell while cloud/CI runs on Linux Bash. Prefer cross-platform `cargo` / `cargo xtask` commands; never assume Bash-only inline env syntax (`VAR=1 cmd`), `export`, or `rm -rf` works on PowerShell—explicitly label shell-specific commands when needed.
+  - **Windows `cargo check` blind spot**: Running `cargo check` on a Windows host skips type- and borrow-checking for `#[cfg(target_os = "linux")]` / `#[cfg(unix)]` code (and skips parsing conditionally gated module files). When editing Linux-only modules on Windows, double-check them carefully and treat Linux cloud / GitHub CI (or `cargo check --workspace --all-targets --target <linux-target>` if installed) as the authoritative check.
+- **GitHub CI Full Verification & Release Gate** ([`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)): Full format checks, real-asset tests, and ARMv7 static packaging are enforced by GitHub CI:
+  - `test-host` runs `cargo fmt --all -- --check`, builds or restores cached assets (`target/momoji-assets`, `target/asset-cache`), then runs `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` and real-asset `cargo xtask sim --no-png`; `build-kobo-armv7` restores the same asset cache and builds the ARMv7 release bundle.
+  - When `MOMOJI_REQUIRE_REAL_ASSETS=1` is set, `ime::tests::real_mozc_mmap_and_swash_font_integration`, `ui::writer_view::tests::vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters`, and `ui::tests::ui_symbols_and_rendered_screens_are_covered_by_gothic_font` will **`panic!` immediately** if any of `momoji_mozc.bin`, `momoji_conn.bin`, `NotoSerifJP-VF.ttf`, or `NotoSansJP-VF.ttf` is missing. Without this env var, local `cargo test --workspace` gracefully skips missing-asset tests (see [`momoji/src/ime/AGENTS.md`](momoji/src/ime/AGENTS.md)).
+  - Warning: Running `cargo run -p momoji` (non-test) on desktop Linux opens the real `/dev/fb0` (see [`momoji/src/display/AGENTS.md`](momoji/src/display/AGENTS.md)).
+- **Reference Commands (Local Reproduction / CI Internal, Bash Syntax)**:
+  - Build font & Mozc dictionary assets (requires network + `curl`; default output `target/momoji-assets`, cache `target/asset-cache`; built/cached by CI `test-host` and shared with `build-kobo-armv7`):
     ```bash
-    cargo run --release -p xtask -- prepare-assets                                  # 建置真資產（本機複現／CI test-host）
-    cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/momoji/assets # 直接輸出至發行打包目錄
+    cargo run --release -p xtask -- prepare-assets                                     # Build real assets (local repro / CI test-host)
+    cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/momoji/assets  # Output directly to release bundle dir
     cargo run -p xtask -- prepare-fonts [--out-dir <dir>]
     cargo run -p xtask -- compile-mozc  [--out-dir <dir>] [--cache-dir <dir>]
     ```
-  - 真資產單元測試與 Headless 劇本測試（預設輸出 PNG、`*.dirty.png`、離線 HTML 畫廊至 `target/sim-output`）：
+  - Real-asset unit tests & headless scenario simulator (outputs PNG, `*.dirty.png`, and offline HTML gallery to `target/sim-output` by default):
     ```bash
-    MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace # CI Gate：缺真資產即 panic!
-    cargo xtask sim                                 # 需已建置 target/momoji-assets（CI 執行 --no-png）
-    cargo xtask sim --list                          # 列出內建劇本
-    cargo xtask sim --scenario 02_ime               # 執行單一劇本
-    cargo xtask sim --allow-empty-assets --no-png   # 選用：無資產純斷言回歸（空字型＋迷你測試辭典）
+    MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace  # CI gate: panic! if real assets are missing
+    cargo xtask sim                                      # Requires built target/momoji-assets (CI uses --no-png)
+    cargo xtask sim --list                               # List built-in scenarios
+    cargo xtask sim --scenario 02_ime                    # Run a single scenario
+    cargo xtask sim --allow-empty-assets --no-png        # Optional: asset-free assertion regression (empty font + mini dict)
     ```
-  - Kobo ARMv7 靜態交叉編譯（由 CI `build-kobo-armv7` 執行；`armv7-unknown-linux-musleabihf`，零外部 C 顯示庫、不需 `FBINK_DIR`；CI 使用 `ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main` 並自動偵測容器內 `*musleabihf-gcc`，詳見 [`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)）：
+  - Kobo ARMv7 static cross-compilation (run by CI `build-kobo-armv7`; `armv7-unknown-linux-musleabihf`, zero external C display libraries, no `FBINK_DIR` needed; CI uses `ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main` and auto-detects `*musleabihf-gcc`, see [`.github/workflows/build-kobo.yml`](.github/workflows/build-kobo.yml)):
     ```bash
     CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
       cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
     ```
-  - 實機診斷與輔助：唯讀探測（不殺 Nickel、不進主迴圈）`/mnt/onboard/.adds/momoji/momoji --probe-hw`；產生外部 LLM 脈絡包 `python3 pack_for_llm.py`（輸出至 `target/llm-context-*.md`）。
+  - On-device diagnostics & helper scripts: read-only hardware probe (does not kill Nickel or enter the main loop) `/mnt/onboard/.adds/momoji/momoji --probe-hw`; generate external LLM context bundle via `python3 pack_for_llm.py` (outputs to `target/llm-context-*.md`).
 
 ---
 
-## 2. 子模組規範索引
+## 2. Submodule Guidelines Index
 
-修改以下範圍前，必先閱讀對應子規範（單檔硬體與 FAT32 紅線見下方 §3 與 `docs/hardware/kobo-clara-bw.md`）：
+Before editing any area below, you **MUST** read its corresponding submodule `AGENTS.md` (single-file hardware and FAT32 guardrails are in §3 and `docs/hardware/kobo-clara-bw.md`):
 
-- `momoji/src/display/` → [`display/AGENTS.md`](momoji/src/display/AGENTS.md)（`/dev/fb0` 與 MTK `hwtcon` 顯示層）
-- `momoji/src/input/` → [`input/AGENTS.md`](momoji/src/input/AGENTS.md)（`evdev`、`uhid` 與輸入裝置探測）
-- `momoji/src/bluetooth/` → [`bluetooth/AGENTS.md`](momoji/src/bluetooth/AGENTS.md)（D-Bus、`mtk` Bluedroid 與配對 Agent）
-- `momoji/src/ime/` 與 `xtask/` 辭典建置 → [`ime/AGENTS.md`](momoji/src/ime/AGENTS.md)（含 `mmap` 辭典格式與 POS ID `1851`/`1921` 跨模組契約）
-
----
-
-## 3. 全域工具鏈、架構與儲存紅線
-
-- **100% 純 Rust 靜態連結**：Rust Stable、Edition 2021。`momoji` 執行期僅用 `libc`、`swash`、`unicode-segmentation` 與 `zbus`（必須維持 `default-features = false, features = ["async-io", "blocking-api"]`，不可開啟預設 features 拉入 `tokio`）。**嚴禁新增 C/`.so` 依賴**（如 `libdbus-sys`、`freetype-sys`、`openssl-sys`、`rusqlite`）及 `serde`/`clap`/`anyhow`/`tracing`；設定檔與 TSV 維持手寫解析，診斷統一 `eprintln!("[模組標籤] ...")`（僅 `--probe-hw` 報告用 `println!`）。
-- **32-bit ARMv7 vs 64-bit Host**：目標機為 32-bit ARMv7（`usize`/`libc::c_ulong` = **4 bytes**，無 swap，可用 RAM ~304 MiB）。修改任何 `#[repr(C)]` kernel UAPI 結構必維持 32/64-bit `size_of`/`offset_of!` 斷言；`mmap` 長度、`u64` 檔長與偏移計算必用 `usize::try_from`（含 `isize::MAX`）、`checked_add`/`checked_mul`；系統層 FFI（`display/fbdev.rs`、`ime/mozc_dict.rs`、`input/evdev.rs`）統一 `OwnedFd`/`BorrowedFd`/`AsFd`、`NonNull` 與每處 `unsafe` 附 `// SAFETY:`。
-- **Grapheme Cluster 邊界鐵律**：所有游標移動、選取、Backspace/Delete 與字數／原稿紙計算必須經 `unicode-segmentation`（`writer/cjk_rules.rs`），嚴禁 `.chars()` 或裸 byte 位移切分（會切壞濁點合成假名、IVS 異體字選擇符與 ZWJ Emoji）。
-- **儲存與 FAT32 原子寫盤**：嚴禁寫入 `/var/log`、`/var/lib`（16 KB tmpfs）；暫存與即時 log 放 `/tmp`（休眠前自動裁切 `/tmp/momoji.log`）；持久化放 `/mnt/onboard/.adds/momoji/`（`vfat` 無 POSIX `+x`，`.sh` 必為 Unix `LF` 並由 `/bin/sh` 啟動）。原子寫檔（`sync_dir` 忽略 `InvalidInput`/`Unsupported`、`write_atomic_with`、`write_atomic_bytes`、`append_path_suffix`）與布林解析（`parse_bool_str`、`env_bool`、`env_flag_enabled`）集中於 `sys_util.rs`；僅 `writer/drafts.rs::write_and_replace_target` 保留 `.tmp.save` → `.bak` → `.tmp` → 正式檔兩階段復原並共用 `sync_dir`（見 [`kobo-clara-bw.md` §1, §6](docs/hardware/kobo-clara-bw.md)）。
-- **單檔硬體紅線（`hardware.rs`）與明確非目標**：LM3630A 雙通道前光必須強制守住 **`leda <= 251`、`ledb <= 254`、相對總電流 `<= 1.08`（嚴禁雙通道同時寫 `255`）**，忽略無效的 `mxc_msp430.0` 與不存在的 `color` 節點；完整混光曲線、四情境寫入順序與喚醒重試**必先閱讀 [`kobo-clara-bw.md` §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend)**。USB OTG Host 為硬體不支援項目（見 [§5](docs/hardware/kobo-clara-bw.md#5-usb-otg--wired-keyboard--explicitly-unsupported-non-goal)），嚴禁實作有線 USB 鍵盤或軟體切換 Host 模式。
+- `momoji/src/display/` -> [`display/AGENTS.md`](momoji/src/display/AGENTS.md) (`/dev/fb0` and MTK `hwtcon` display layer)
+- `momoji/src/input/` -> [`input/AGENTS.md`](momoji/src/input/AGENTS.md) (`evdev`, `uhid`, and input device probing)
+- `momoji/src/bluetooth/` -> [`bluetooth/AGENTS.md`](momoji/src/bluetooth/AGENTS.md) (D-Bus, `mtk` Bluedroid, and pairing agent)
+- `momoji/src/ime/` and `xtask/` dictionary builder -> [`ime/AGENTS.md`](momoji/src/ime/AGENTS.md) (`mmap` dictionary format and POS ID `1851`/`1921` cross-module contract)
 
 ---
 
-## 4. 執行期迴圈與系統交接不變量
+## 3. Global Toolchain, Architecture & Storage Guardrails
 
-- **80ms 事件合併與主執行緒零阻塞**：慢速 I/O（D-Bus、`evdev`）留在背景執行緒經 `mpsc` 通訊；主迴圈最多等 80ms 取得首筆事件後必 `try_recv()` 抽乾並以 `RefreshMode::merge`（`ForceFull > QualityGc16 > FastDu > None`）合併為單次 `render_and_flush`。
-- **邏輯畫布與原生座標正逆對稱**：排版、繪製與 Hit-Test 一律在旋轉後的邏輯座標運算；僅於進出硬體時經 `GrayCanvas::project_to_native` 與 `native_touch_to_logical`（`1072×1448`）轉換，兩者須嚴格互為反函數。
-- **30 秒共用靜默落盤與休眠防掉稿**：草稿、設定、學習詞頻共用 `dirty_since`，滿 30 秒由 `flush_all_dirty` 批次寫盤（還原至已存檔內容則自動清 dirty 跳過寫盤）；**進入休眠前若原稿落盤失敗，必中止休眠並留在前景提示使用者**。
-- **Nickel 前景接管與退出碼協定**：`start_momoji.sh` 啟動時徹底終止 Nickel（非 `SIGSTOP`），程式內不可嘗試恢復 Nickel；退出碼 `0` = 重開機回 Kobo、`42` = 低電量（`<= 15%` 且未充電）存檔關機；`MOMOJI_MANAGED_LAUNCHER=1` 時 Rust 僅呼叫 `std::process::exit(code)`，由腳本 `EXIT` trap 統一完成 `/tmp/momoji.log` 尾端落盤、`sync` 與 `reboot`/`poweroff`。
+- **100% Pure-Rust Static Linking**: Rust Stable, Edition 2021. Runtime dependencies of `momoji` are strictly limited to `libc`, `swash`, `unicode-segmentation`, and `zbus` (must keep `default-features = false, features = ["async-io", "blocking-api"]`; never enable default features that pull in `tokio`). **Strictly forbid adding C/`.so` dependencies** (e.g., `libdbus-sys`, `freetype-sys`, `openssl-sys`, `rusqlite`) as well as `serde`/`clap`/`anyhow`/`tracing`. Keep config and TSV parsers hand-written; emit diagnostics via `eprintln!("[module-tag] ...")` (`println!` is reserved exclusively for `--probe-hw` reports).
+- **32-bit ARMv7 vs. 64-bit Host**: Target hardware is 32-bit ARMv7 (`usize`/`libc::c_ulong` = **4 bytes**, no swap, ~304 MiB usable RAM). Any change to `#[repr(C)]` kernel UAPI structs must preserve 32/64-bit `size_of`/`offset_of!` assertions. All `mmap` lengths, `u64` file sizes, and offset arithmetic must use `usize::try_from` (checking `isize::MAX`) and `checked_add`/`checked_mul`. System-level FFI (`display/fbdev.rs`, `ime/mozc_dict.rs`, `input/evdev.rs`) must use `OwnedFd`/`BorrowedFd`/`AsFd`, `NonNull`, and a `// SAFETY:` comment on every `unsafe` block.
+- **Cross-Platform Host Hygiene (Windows 11 Local / Linux Cloud & CI)**:
+  - **Line Endings**: Always use Unix `LF` (`\n`), enforced by `.gitattributes` (critical for Kobo `.sh` scripts and text/JSONL test fixtures). Never introduce `CRLF` unless explicitly editing `.bat`/`.cmd`/`.ps1` files.
+  - **Windows-Safe Repo & Test Paths**: Never commit or generate filenames containing Windows-forbidden characters (`<>:"/\|?*`), trailing dots/spaces, Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), case-only collisions in the same directory, or Git symlinks.
+  - **Host vs. Target Path Scope**: Target Kobo runtime code intentionally uses POSIX paths (`/dev/fb0`, `/tmp/momoji.log`, `/mnt/onboard/.adds/momoji/`). In **host-side tools (`xtask`), tests, and fixtures**, always build paths with `std::path::Path`/`PathBuf` and `std::env::temp_dir()` instead of hardcoding `/tmp` or OS-specific separators, and properly gate Linux-only syscalls/tests (`#[cfg(target_os = "linux")]`) so Windows `cargo check --workspace --all-targets` and host tests stay green.
+- **Grapheme Cluster Boundary Rule**: All cursor movement, selection, Backspace/Delete, and character/`genkoyoshi` grid counting must go through `unicode-segmentation` (`writer/cjk_rules.rs`). Never slice with `.chars()` or raw byte offsets (which corrupt combining dakuten kana, IVS variation selectors, and ZWJ emoji).
+- **Storage & FAT32 Atomic Writes**: Never write to `/var/log` or `/var/lib` (16 KB tmpfs). Place transient data and live logs in `/tmp` (`/tmp/momoji.log` is auto-truncated before suspend); place persistent data under `/mnt/onboard/.adds/momoji/` (`vfat` has no POSIX `+x`; `.sh` scripts must use Unix `LF` and be launched via `/bin/sh`). Atomic write helpers (`sync_dir` ignoring `InvalidInput`/`Unsupported`, `write_atomic_with`, `write_atomic_bytes`, `append_path_suffix`) and boolean parsers (`parse_bool_str`, `env_bool`, `env_flag_enabled`) live centrally in `sys_util.rs`. Only `writer/drafts.rs::write_and_replace_target` retains the two-phase `.tmp.save` -> `.bak` -> `.tmp` -> target recovery flow while sharing `sync_dir` (see [`kobo-clara-bw.md` §1, §6](docs/hardware/kobo-clara-bw.md)).
+- **Single-File Hardware Guardrails (`hardware.rs`) & Explicit Non-Goals**: LM3630A dual-channel frontlight must strictly enforce **`leda <= 251`, `ledb <= 254`, and relative total current `<= 1.08` (never write `255` to both channels simultaneously)**; ignore the invalid `mxc_msp430.0` and nonexistent `color` sysfs nodes. **Read [`kobo-clara-bw.md` §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) first** for the full blending curve, 4-scenario write ordering, and wake retry logic. USB OTG Host is hardware-unsupported (see [§5](docs/hardware/kobo-clara-bw.md#5-usb-otg--wired-keyboard--explicitly-unsupported-non-goal)); never implement wired USB keyboards or software Host-mode switching.
+- **Windows-Safe Repo & Test Paths**: Never commit or generate filenames containing Windows-forbidden characters (`<>:"/\|?*`), trailing dots/spaces, Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without extensions), case-only collisions in the same directory, or Git symlinks.
+
+---
+
+## 4. Runtime Loop & System Handoff Invariants
+
+- **80ms Event Coalescing & Non-Blocking Main Thread**: Keep slow I/O (D-Bus, `evdev`) on background threads communicating over `mpsc`. The main loop waits at most 80ms for the first event, drains all queued events via `try_recv()`, and merges them with `RefreshMode::merge` (`ForceFull > QualityGc16 > FastDu > None`) into a single `render_and_flush`.
+- **Logical Canvas / Native Coordinate Symmetry**: Perform all layout, rendering, and hit-testing in rotated logical coordinates. Convert only at hardware boundaries via `GrayCanvas::project_to_native` and `native_touch_to_logical` (`1072x1448`), which must remain strict mathematical inverses.
+- **30-Second Shared Silent Flush & Suspend Data-Loss Guard**: Drafts, settings, and learned word frequency share `dirty_since` and batch-flush after 30 seconds via `flush_all_dirty` (reverting to saved content clears the dirty flag and skips disk writes). **If flushing drafts fails before suspend, abort suspend and remain in the foreground to warn the user.**
+- **Nickel Foreground Takeover & Exit-Code Protocol**: `start_momoji.sh` fully terminates Nickel on launch (never `SIGSTOP`); the Rust binary must never attempt to resume Nickel. Exit code `0` = reboot back to Kobo; `42` = low battery (`<= 15%` and not charging) save-and-poweroff. When `MOMOJI_MANAGED_LAUNCHER=1` is set, Rust only calls `std::process::exit(code)`, delegating `/tmp/momoji.log` tail persistence, `sync`, and `reboot`/`poweroff` to the launcher script's `EXIT` trap.
