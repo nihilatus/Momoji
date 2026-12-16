@@ -1,8 +1,9 @@
 use super::{FlushOptions, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
 use crate::bluetooth::BtEvent;
+use crate::ime::LearningSaveSnapshot;
 use crate::ui::MenuTab;
 use crate::writer::compute_page_numbers;
-use crate::writer::save_worker::SaveJob;
+use crate::writer::save_worker::{ConfigSavePart, DraftSavePart, LearningSavePart, SaveJob};
 use std::time::Duration;
 
 impl WriterApp {
@@ -142,41 +143,96 @@ impl WriterApp {
                 if doc.dirty && !doc.read_only && doc.is_saved_state() {
                     doc.dirty = false;
                     doc.dirty_since = None;
+                    doc.last_edit_at = None;
                 }
             }
-            let background_doc = if self.async_autosave {
-                self.next_background_save_document()
-            } else {
-                None
-            };
-            if let Some(document_id) = background_doc {
-                // Hand an O(1) snapshot to the background worker (single
-                // in-flight job; the next tick rotates to the next dirty
-                // document) and return immediately.
-                let doc_idx = self
-                    .document_index(document_id)
-                    .expect("background document must be open");
-                let draft_id = self.documents[doc_idx].draft_id.clone();
-                let snapshot = self.documents[doc_idx].buffer.snapshot();
-                let metrics = self.documents[doc_idx].buffer.text_metrics();
-                let doc_generation = self.documents[doc_idx].buffer.doc_generation();
-                let content_state_id = self.documents[doc_idx].buffer.content_state_id();
-                let title_preview = snapshot.first_title_preview(&draft_id);
-                let request = self
-                    .drafts
-                    .prepare_streaming_write(&draft_id, snapshot, true);
-                let job = SaveJob {
-                    draft_id,
-                    doc_generation,
-                    content_state_id,
-                    metrics,
-                    title_preview,
-                    request,
-                };
-                self.documents[doc_idx].buffer.mark_save_point();
-                self.last_background_save_doc = Some(document_id);
-                if let Some(worker) = &mut self.save_worker {
-                    worker.submit(job);
+            if self.async_autosave {
+                // Background mode never falls back to the synchronous
+                // main-thread flush: any due part (draft / config /
+                // learning) is handed to the worker in a single job,
+                // together with any other currently-dirty auxiliary
+                // state, and the tick returns immediately.
+                let background_doc = self.next_background_save_document();
+                let config_due = self.config_dirty
+                    && self
+                        .config_dirty_since
+                        .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL);
+                let learning_due = self.ime.kkc_engine.user_store.is_learning_dirty()
+                    && self
+                        .learning_dirty_since_adjusted()
+                        .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL);
+                if background_doc.is_some() || config_due || learning_due {
+                    let draft_part = if let Some(document_id) = background_doc {
+                        let doc_idx = self
+                            .document_index(document_id)
+                            .expect("background document must be open");
+                        let draft_id = self.documents[doc_idx].draft_id.clone();
+                        let snapshot = self.documents[doc_idx].buffer.snapshot();
+                        let metrics = self.documents[doc_idx].buffer.text_metrics();
+                        let doc_generation = self.documents[doc_idx].buffer.doc_generation();
+                        let content_state_id = self.documents[doc_idx].buffer.content_state_id();
+                        let title_preview = snapshot.first_title_preview(&draft_id);
+                        let request = self
+                            .drafts
+                            .prepare_streaming_write(&draft_id, snapshot, true);
+                        Some(DraftSavePart {
+                            draft_id,
+                            doc_generation,
+                            content_state_id,
+                            metrics,
+                            title_preview,
+                            request,
+                        })
+                    } else {
+                        None
+                    };
+                    let learning_snapshot =
+                        self.ime.kkc_engine.user_store.snapshot_learning_for_save();
+                    let learning_part = match learning_snapshot {
+                        LearningSaveSnapshot::Ready {
+                            path,
+                            revision,
+                            bytes,
+                        } => Some(LearningSavePart {
+                            path,
+                            revision,
+                            bytes,
+                        }),
+                        LearningSaveSnapshot::NoBackingFile => {
+                            self.ime
+                                .kkc_engine
+                                .user_store
+                                .clear_learning_dirty_without_file();
+                            self.sync_learning_dirty();
+                            None
+                        }
+                        LearningSaveSnapshot::Clean => None,
+                    };
+                    let config_part = if self.config_dirty {
+                        Some(ConfigSavePart {
+                            path: self.config_path.clone(),
+                            saved_config: self.config.clone(),
+                            bytes: self.config.to_conf_string().into_bytes(),
+                        })
+                    } else {
+                        None
+                    };
+                    if draft_part.is_some() || learning_part.is_some() || config_part.is_some() {
+                        let job = SaveJob {
+                            draft: draft_part,
+                            learning: learning_part,
+                            config: config_part,
+                        };
+                        if let Some(worker) = &mut self.save_worker {
+                            worker.submit(job);
+                            if let Some(document_id) = background_doc {
+                                if let Some(doc_idx) = self.document_index(document_id) {
+                                    self.documents[doc_idx].buffer.mark_save_point();
+                                }
+                                self.last_background_save_doc = Some(document_id);
+                            }
+                        }
+                    }
                 }
             } else {
                 let had_error = self.save_error_notice().is_some();
@@ -250,6 +306,19 @@ mod tests {
     use super::*;
     use crate::app::tests::{stop_test_app, test_app};
     use crate::display::EinkDisplay;
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    fn big_dirty_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox) {
+        let (mut app, root) = test_app(tag);
+        app.enable_async_autosave();
+        // 270,000 bytes: > 256 KiB (large-file idle trigger applies)
+        // and <= 1 MiB (60-second ceiling).
+        let big = "あ".repeat(90_000);
+        app.doc_buffer_mut().set_text(big, None, true);
+        app.mark_doc_dirty();
+        (app, root)
+    }
 
     #[test]
     fn intermediate_layout_refinement_never_requests_a_repaint() {
@@ -295,6 +364,160 @@ mod tests {
         app.doc_buffer_mut().set_text("短い", None, false);
         let _ = app.tick_timers();
         assert_eq!(app.layout_cache_mut().total_paras(), 1);
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn async_tick_flushes_only_config_and_learning_via_worker() {
+        let (mut app, root) = test_app("async_aux_only");
+        app.enable_async_autosave();
+        app.update_config(|config| config.font_size_px += 2);
+        app.ime
+            .kkc_engine
+            .user_store
+            .record_selection("かな", "仮名");
+        assert!(app.config_dirty);
+        assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+        assert!(!app.doc_dirty());
+
+        app.advance_virtual_time(Duration::from_secs(31));
+        app.tick_timers();
+        assert!(
+            app.save_worker_is_busy(),
+            "auxiliary-only flush must go through the background worker"
+        );
+        app.drain_in_flight_save();
+
+        assert!(
+            !app.config_dirty,
+            "config dirty cleared by worker completion"
+        );
+        assert!(
+            !app.ime.kkc_engine.user_store.is_learning_dirty(),
+            "learning dirty cleared by worker completion"
+        );
+        assert!(!app.has_dirty_since());
+        assert!(fs::read_to_string(&app.config_path)
+            .unwrap()
+            .contains(&format!("font_size_px={}", app.config.font_size_px)));
+        assert!(
+            fs::read_to_string(root.root().join("dict").join("learned_freq.tsv"))
+                .unwrap()
+                .contains("かな\t仮名")
+        );
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn big_document_idle_autosaves_ten_seconds_after_thirty_second_gate() {
+        let (mut app, root) = big_dirty_app("async_big_idle");
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
+        assert!(app.doc_buffer().byte_len() > 256 * 1024);
+
+        // Last edit at t=25s; at t=30s the 30s gate is met but the
+        // 10s idle condition is not (only 5s idle), so nothing submits.
+        app.advance_virtual_time(Duration::from_secs(25));
+        app.doc_buffer_mut().insert("x");
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(5));
+        app.tick_timers();
+        assert!(!app.save_worker_is_busy(), "5s idle must not trigger");
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
+
+        // Stopping for 10s triggers immediately (well before the 60s ceiling).
+        app.advance_virtual_time(Duration::from_secs(5));
+        app.tick_timers();
+        assert!(app.save_worker_is_busy(), "10s idle must trigger");
+        app.drain_in_flight_save();
+        assert!(!app.doc_dirty());
+        assert!(fs::read_to_string(&draft_path).unwrap().ends_with('x'));
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn big_document_continuous_typing_forces_save_at_sixty_second_ceiling() {
+        let (mut app, root) = big_dirty_app("async_big_ceiling");
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
+
+        for step in 1..=12 {
+            app.advance_virtual_time(Duration::from_secs(5));
+            app.doc_buffer_mut().insert("x");
+            app.mark_doc_dirty();
+            app.tick_timers();
+            if step < 12 {
+                assert!(
+                    !app.save_worker_is_busy(),
+                    "typing every 5s must not submit before the ceiling (step {step})"
+                );
+                assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
+            }
+        }
+        assert!(
+            app.save_worker_is_busy(),
+            "60s ceiling must force a save despite continuous typing"
+        );
+        app.drain_in_flight_save();
+        assert!(!app.doc_dirty());
+        assert_eq!(
+            fs::read_to_string(&draft_path).unwrap(),
+            app.doc_buffer().text().as_ref()
+        );
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn draft_tab_defers_index_refresh_while_save_in_flight() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root) = test_app("async_draft_tab_pending");
+        app.enable_async_autosave();
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
+        app.doc_buffer_mut().insert("version1");
+        app.mark_doc_dirty();
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.tick_timers();
+        assert!(app.save_worker_is_busy());
+
+        // A draft appearing on disk after the cached index was built.
+        fs::write(
+            root.root().join("drafts").join("other.txt"),
+            "外部標題\n本文",
+        )
+        .unwrap();
+        assert!(!app
+            .drafts
+            .summaries()
+            .iter()
+            .any(|summary| summary.id == "other.txt"));
+
+        app.menu_open = true;
+        let mut hw = KoboHardware::detect();
+        let refresh = app.apply_menu_action(MenuTouchAction::SelectTab(MenuTab::Draft), &mut hw);
+        assert_eq!(refresh, RefreshMode::QualityGc16);
+        assert_eq!(app.active_tab, MenuTab::Draft);
+        assert!(app.draft_index_refresh_pending);
+        assert!(
+            app.save_worker_is_busy(),
+            "opening the Draft tab must not drain/block on the save"
+        );
+        assert!(!app
+            .drafts
+            .summaries()
+            .iter()
+            .any(|summary| summary.id == "other.txt"));
+
+        app.drain_in_flight_save();
+        assert!(!app.draft_index_refresh_pending);
+        let other = app
+            .drafts
+            .summaries()
+            .iter()
+            .find(|summary| summary.id == "other.txt")
+            .expect("deferred refresh must pick up the new draft");
+        assert_eq!(other.title_preview, "外部標題");
+        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1");
+        assert!(!app.doc_dirty());
         stop_test_app(app, root);
     }
 

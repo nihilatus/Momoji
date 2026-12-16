@@ -132,7 +132,7 @@ impl WriterApp {
         // this draft's `.bak` right now, and reading it concurrently
         // would race the writer (review P1).
         self.drain_in_flight_save();
-        let Some(bak_record) = self.drafts.load_backup(&primary_draft_id) else {
+        let Some(bak_record) = self.drafts.load_backup_tree(&primary_draft_id) else {
             // Missing backup: keep the current mode (including an open
             // outline) exactly as-is and just show the notice.
             self.set_notice(NO_BACKUP_NOTICE);
@@ -185,7 +185,13 @@ impl WriterApp {
         let bak_draft_id = bak_record.summary.id.clone();
         let bak_doc_id = match self.document_by_draft_id(&bak_draft_id) {
             Some(existing) => existing.id,
-            None => self.create_document_state(bak_draft_id, bak_record.content, false, true, None),
+            None => self.create_document_state_from_tree(
+                bak_draft_id,
+                bak_record.tree,
+                false,
+                true,
+                None,
+            ),
         };
         debug_assert_ne!(bak_doc_id, primary_doc_id);
         self.assign_document_to_pane(PaneId::Secondary, bak_doc_id);

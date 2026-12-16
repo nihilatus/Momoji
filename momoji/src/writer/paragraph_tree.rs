@@ -366,6 +366,172 @@ fn wrap_children(nodes: Vec<Arc<TreeNode>>) -> Vec<Arc<TreeNode>> {
     out
 }
 
+/// Scratch state for [`stream_normalized_paragraphs`]: the paragraph
+/// currently being accumulated (without its terminator yet) plus the
+/// cross-chunk `\r\n` state.
+struct StreamParagraphState {
+    cur_para: String,
+    skip_leading_lf: bool,
+}
+
+impl StreamParagraphState {
+    fn clear_cur_para(&mut self) {
+        let was_large = self.cur_para.capacity() > 64 * 1024;
+        self.cur_para.clear();
+        if was_large {
+            // A single oversized paragraph can leave a multi-megabyte
+            // scratch buffer pinned for the rest of the load; release it.
+            self.cur_para.shrink_to_fit();
+        }
+    }
+
+    fn feed<F>(&mut self, mut text: &str, on_para: &mut F) -> io::Result<()>
+    where
+        F: FnMut(&str, u8) -> io::Result<()>,
+    {
+        if text.is_empty() {
+            // Only incomplete UTF-8 bytes were seen in this chunk; the
+            // `skip_leading_lf` state must survive untouched.
+            return Ok(());
+        }
+        if self.skip_leading_lf {
+            self.skip_leading_lf = false;
+            if text.as_bytes()[0] == b'\n' {
+                text = &text[1..];
+                if text.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        let bytes = text.as_bytes();
+        let mut start = 0usize;
+        while start < bytes.len() {
+            let Some(rel) = bytes[start..]
+                .iter()
+                .position(|&b| b == b'\n' || b == b'\r')
+            else {
+                self.cur_para.push_str(&text[start..]);
+                break;
+            };
+            let term = start + rel;
+            if bytes[term] == b'\n' {
+                if self.cur_para.is_empty() {
+                    // Zero-copy fast path for plain-LF chunks.
+                    on_para(&text[start..term + 1], 1)?;
+                } else {
+                    self.cur_para.push_str(&text[start..term]);
+                    self.cur_para.push('\n');
+                    on_para(&self.cur_para, 1)?;
+                    self.clear_cur_para();
+                }
+                start = term + 1;
+            } else {
+                // `\r` (alone or as the first half of `\r\n`) normalizes
+                // to a single `\n`; a following `\n` is dropped.
+                self.cur_para.push_str(&text[start..term]);
+                self.cur_para.push('\n');
+                on_para(&self.cur_para, 1)?;
+                self.clear_cur_para();
+                if term + 1 < text.len() {
+                    start = if bytes[term + 1] == b'\n' {
+                        term + 2
+                    } else {
+                        term + 1
+                    };
+                } else {
+                    self.skip_leading_lf = true;
+                    start = term + 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invalid_utf8_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in draft")
+}
+
+/// Streams `reader` paragraph by paragraph, invoking `on_para` with each
+/// normalized paragraph (including its `\n` when `nl_len == 1`) in order.
+///
+/// Line endings `\r\n` and lone `\r` are normalized to `\n`, including a
+/// `\r\n` pair split across chunk boundaries. UTF-8 is validated
+/// strictly: an incomplete multi-byte sequence at end-of-stream or an
+/// illegal byte sequence yields [`io::ErrorKind::InvalidData`]. The
+/// segmentation is exactly `split_span(&normalize_line_endings(all), true)`:
+/// an empty input or a trailing newline synthesizes the trailing empty
+/// paragraph `("", 0)`.
+///
+/// Peak scratch memory is one 64 KiB read buffer plus the longest single
+/// paragraph, never the whole document.
+pub(crate) fn stream_normalized_paragraphs<R: io::Read, F>(
+    mut reader: R,
+    mut on_para: F,
+) -> io::Result<()>
+where
+    F: FnMut(&str, u8) -> io::Result<()>,
+{
+    let mut state = StreamParagraphState {
+        cur_para: String::new(),
+        skip_leading_lf: false,
+    };
+    let mut read_buf = vec![0u8; 64 * 1024];
+    let mut carry: Vec<u8> = Vec::new();
+    loop {
+        let n = match reader.read(&mut read_buf) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if n == 0 {
+            break;
+        }
+        if carry.is_empty() {
+            match std::str::from_utf8(&read_buf[..n]) {
+                Ok(text) => state.feed(text, &mut on_para)?,
+                Err(err) => {
+                    if err.error_len().is_some() {
+                        return Err(invalid_utf8_error());
+                    }
+                    let valid_up_to = err.valid_up_to();
+                    let text = std::str::from_utf8(&read_buf[..valid_up_to])
+                        .expect("valid_up_to prefix is valid UTF-8");
+                    state.feed(text, &mut on_para)?;
+                    carry.extend_from_slice(&read_buf[valid_up_to..n]);
+                }
+            }
+        } else {
+            let mut combined = Vec::with_capacity(carry.len() + n);
+            combined.extend_from_slice(&carry);
+            carry.clear();
+            combined.extend_from_slice(&read_buf[..n]);
+            match std::str::from_utf8(&combined) {
+                Ok(text) => state.feed(text, &mut on_para)?,
+                Err(err) => {
+                    if err.error_len().is_some() {
+                        return Err(invalid_utf8_error());
+                    }
+                    let valid_up_to = err.valid_up_to();
+                    let mut remainder = [0u8; 4];
+                    let remainder_len = combined.len() - valid_up_to;
+                    remainder[..remainder_len].copy_from_slice(&combined[valid_up_to..]);
+                    let text = std::str::from_utf8(&combined[..valid_up_to])
+                        .expect("valid_up_to prefix is valid UTF-8");
+                    state.feed(text, &mut on_para)?;
+                    carry.extend_from_slice(&remainder[..remainder_len]);
+                }
+            }
+        }
+    }
+    if !carry.is_empty() {
+        return Err(invalid_utf8_error());
+    }
+    // Final paragraph: the accumulated tail, or the synthesized empty
+    // paragraph when the stream is empty or ends with a newline.
+    on_para(&state.cur_para, 0)
+}
+
 fn build_root(mut nodes: Vec<Arc<TreeNode>>) -> Arc<TreeNode> {
     if nodes.is_empty() {
         return TreeNode::leaf(&[("", make_meta("", 0))]);
@@ -648,6 +814,63 @@ impl ParagraphTree {
         Self {
             root: build_root(leaves),
         }
+    }
+
+    /// Streaming counterpart of `from_str` over already-read bytes:
+    /// validates UTF-8, normalizes `\r\n`/`\r` to `\n`, and packs leaves
+    /// with the same `LEAF_MAX_PARAS` / `LEAF_MAX_BYTES` conditions as
+    /// [`pack_paras`] without ever holding the whole document (or a
+    /// second normalized copy) in memory.
+    pub fn from_reader_normalized<R: io::Read>(reader: R) -> io::Result<Self> {
+        fn flush_leaf(
+            leaves: &mut Vec<Arc<TreeNode>>,
+            text: &mut String,
+            metas: &mut Vec<ParaMeta>,
+        ) {
+            let taken_text = std::mem::take(text);
+            let taken_metas = std::mem::take(metas);
+            let summary = TreeSummary::from_metas(&taken_metas);
+            leaves.push(Arc::new(TreeNode::Leaf(LeafNode {
+                text: taken_text,
+                metas: taken_metas,
+                summary,
+            })));
+        }
+
+        let mut leaves: Vec<Arc<TreeNode>> = Vec::new();
+        let mut cur_text = String::new();
+        let mut cur_metas: Vec<ParaMeta> = Vec::new();
+        let mut cur_bytes: usize = 0;
+        let mut total_bytes: usize = 0;
+        stream_normalized_paragraphs(reader, |raw, nl_len| {
+            if u32::try_from(raw.len()).is_err() {
+                return Err(invalid_utf8_error());
+            }
+            total_bytes = total_bytes
+                .checked_add(raw.len())
+                .filter(|&total| total <= isize::MAX as usize)
+                .ok_or_else(invalid_utf8_error)?;
+            if !cur_metas.is_empty()
+                && (cur_metas.len() >= LEAF_MAX_PARAS
+                    || cur_bytes
+                        .checked_add(raw.len())
+                        .is_none_or(|next| next > LEAF_MAX_BYTES))
+            {
+                flush_leaf(&mut leaves, &mut cur_text, &mut cur_metas);
+                cur_bytes = 0;
+            }
+            let meta = make_meta(raw, nl_len);
+            cur_text.push_str(raw);
+            cur_metas.push(meta);
+            cur_bytes += raw.len();
+            Ok(())
+        })?;
+        if !cur_metas.is_empty() {
+            flush_leaf(&mut leaves, &mut cur_text, &mut cur_metas);
+        }
+        Ok(Self {
+            root: build_root(leaves),
+        })
     }
 
     pub fn summary(&self) -> TreeSummary {
@@ -1595,6 +1818,113 @@ mod tests {
         assert_eq!(outline[0].para_idx, 0);
         assert_eq!(outline[1].para_idx, 250);
         assert_eq!(outline[79].section_end_para, tree.para_count());
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        chunk: usize,
+        pos: usize,
+    }
+
+    impl io::Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remaining = &self.data[self.pos..];
+            let n = remaining.len().min(self.chunk).min(buf.len());
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn from_reader_normalized_matches_from_str_for_tiny_chunks() {
+        use crate::writer::drafts::normalize_line_endings;
+
+        let mut many = String::new();
+        for i in 0..200 {
+            match i % 4 {
+                0 => many.push_str(&format!("# 見出し{i}\r\n")),
+                1 => many.push_str(&format!("本文{i} か\u{3099} 葛\u{E0100}\n")),
+                2 => many.push_str(&format!("孤立CR{i}\r本文{i}\r")),
+                _ => many.push_str(&format!("行{i} 👨\u{200D}👩\n")),
+            }
+        }
+        let cases: Vec<String> = vec![
+            String::new(),
+            "a".to_string(),
+            "a\n".to_string(),
+            "\n".to_string(),
+            "\n\n".to_string(),
+            "a\r\nb\r\n".to_string(),
+            "a\rb\nc\r".to_string(),
+            "\r".to_string(),
+            "\r\n\r\n".to_string(),
+            "葛\u{E0100}か\u{3099}🇯🇵\r\n次\u{3099}\r三\n".to_string(),
+            "# 題\n本文".to_string(),
+            many,
+        ];
+        for raw in &cases {
+            let normalized = normalize_line_endings(raw).into_owned();
+            let expected = ParagraphTree::from_str(&normalized);
+            for chunk in [1usize, 2, 3, 7] {
+                let reader = ChunkedReader {
+                    data: raw.as_bytes(),
+                    chunk,
+                    pos: 0,
+                };
+                let tree = ParagraphTree::from_reader_normalized(reader)
+                    .unwrap_or_else(|err| panic!("chunk={chunk} raw={raw:?}: {err}"));
+                assert_eq!(
+                    tree.to_string_full(),
+                    normalized,
+                    "chunk={chunk} raw={raw:?}"
+                );
+                assert_eq!(
+                    tree.summary(),
+                    expected.summary(),
+                    "chunk={chunk} raw={raw:?}"
+                );
+                assert_eq!(tree.para_count(), expected.para_count());
+                assert_eq!(tree.byte_len(), expected.byte_len());
+                for idx in 0..expected.para_count() {
+                    assert_eq!(
+                        tree.paragraph_meta(idx),
+                        expected.paragraph_meta(idx),
+                        "chunk={chunk} raw={raw:?} para={idx}"
+                    );
+                    assert_eq!(tree.paragraph_body(idx), expected.paragraph_body(idx));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_reader_normalized_rejects_invalid_and_truncated_utf8() {
+        let invalid_cases: Vec<Vec<u8>> = vec![
+            vec![0xFF],
+            b"a\xFFb".to_vec(),
+            vec![0xE3, 0x81],       // truncated 'あ' at EOF
+            vec![0xE3, 0x81, 0x41], // invalid continuation byte
+            "あ".as_bytes()[..2].to_vec(),
+        ];
+        for data in &invalid_cases {
+            for chunk in [1usize, 2, 3, 7] {
+                let reader = ChunkedReader {
+                    data,
+                    chunk,
+                    pos: 0,
+                };
+                let err = ParagraphTree::from_reader_normalized(reader)
+                    .expect_err("invalid UTF-8 must fail");
+                assert_eq!(err.kind(), io::ErrorKind::InvalidData, "data={data:?}");
+            }
+        }
+        // A valid prefix ending mid-sequence is truncated, not valid.
+        let mut truncated = "あい".as_bytes().to_vec();
+        truncated.truncate(4);
+        let err = ParagraphTree::from_reader_normalized(io::Cursor::new(truncated))
+            .expect_err("truncated trailing sequence must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

@@ -323,8 +323,15 @@ impl WriterApp {
                 if tab == MenuTab::Bluetooth {
                     self.bt.send(BtCommand::Refresh);
                 } else if tab == MenuTab::Draft {
-                    self.drain_in_flight_save();
-                    self.drafts.refresh_index();
+                    if self.save_worker_is_busy() {
+                        // Never block the menu on the in-flight write:
+                        // show the cached summaries now and refresh the
+                        // index when the save completes.
+                        self.draft_index_refresh_pending = true;
+                    } else {
+                        self.draft_index_refresh_pending = false;
+                        self.drafts.refresh_index();
+                    }
                 }
                 RefreshMode::QualityGc16
             }

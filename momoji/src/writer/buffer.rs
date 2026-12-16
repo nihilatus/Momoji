@@ -149,6 +149,46 @@ impl WriterDocumentBuffer {
         }
     }
 
+    /// Builds a buffer directly from a streamed [`ParagraphTree`] (no
+    /// intermediate full-text `String`); the cursor starts at the end,
+    /// exactly like [`Self::new`], and every other field matches `new`.
+    pub fn from_tree(tree: ParagraphTree) -> Self {
+        let cursor = tree.byte_len();
+        Self {
+            tree,
+            cursor,
+            selection_anchor: None,
+            undo_stack: VecDeque::with_capacity(64),
+            redo_stack: VecDeque::with_capacity(32),
+            undo_bytes: 0,
+            doc_generation: 1,
+            edit_version: 0,
+            recent_edits: VecDeque::with_capacity(MAX_RECENT_EDITS),
+            content_state_id: 1,
+            next_state_id: 2,
+            coalesce_barrier_state: None,
+        }
+    }
+
+    /// Replaces the whole document with `tree`, equivalent to
+    /// `set_text(..., clear_history: true)`: the cursor is snapped to a
+    /// grapheme boundary, selection/history/recent edits are cleared,
+    /// `doc_generation` advances and a fresh save-point state is minted.
+    pub fn set_tree(&mut self, tree: ParagraphTree, new_cursor: Option<usize>) {
+        let target_cursor = new_cursor.unwrap_or_else(|| tree.byte_len());
+        self.tree = tree;
+        self.cursor = self.snap_to_cluster_boundary_at(target_cursor);
+        self.selection_anchor = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.undo_bytes = 0;
+        self.recent_edits.clear();
+        self.doc_generation = self.doc_generation.wrapping_add(1);
+        self.edit_version = 0;
+        self.content_state_id = self.alloc_state_id();
+        self.coalesce_barrier_state = Some(self.content_state_id);
+    }
+
     /// Full text as `Cow`: borrowed when the document lives in a single leaf,
     /// owned (assembled) otherwise. Hot paths should prefer `slice_cow`.
     pub fn text(&self) -> Cow<'_, str> {

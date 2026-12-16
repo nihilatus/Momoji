@@ -67,7 +67,23 @@ pub fn normalize_reading_to_hiragana(raw: &str) -> String {
     normalize_reading_cow(raw).into_owned()
 }
 
+/// Point-in-time snapshot of the learned-frequency state, taken on the
+/// main thread and written by the background save worker. `Ready`
+/// captures the exact bytes `flush_learning_now` would write plus the
+/// [`UserDictionaryStore`] revision they belong to.
+#[derive(Debug)]
+pub enum LearningSaveSnapshot {
+    Clean,
+    NoBackingFile,
+    Ready {
+        path: PathBuf,
+        revision: u64,
+        bytes: Vec<u8>,
+    },
+}
+
 pub struct UserDictionaryStore {
+    learning_revision: u64,
     learning_file: Option<PathBuf>,
     user_dict_file: Option<PathBuf>,
     sequence_counter: u64,
@@ -87,6 +103,7 @@ impl UserDictionaryStore {
     #[cfg(test)]
     pub fn in_memory() -> Self {
         Self {
+            learning_revision: 0,
             learning_file: None,
             user_dict_file: None,
             sequence_counter: 0,
@@ -109,6 +126,7 @@ impl UserDictionaryStore {
         }
         let learning_file = dict_dir.join("learned_freq.tsv");
         let mut store = Self {
+            learning_revision: 0,
             learning_file: Some(learning_file),
             user_dict_file: Some(user_dict_file),
             sequence_counter: 0,
@@ -135,6 +153,10 @@ impl UserDictionaryStore {
         self.learning_dirty_at
     }
 
+    pub fn learning_revision(&self) -> u64 {
+        self.learning_revision
+    }
+
     pub fn reload_user_dict(&mut self) -> usize {
         let Some(path) = self.user_dict_file.clone() else {
             return self.total_user_words;
@@ -146,6 +168,7 @@ impl UserDictionaryStore {
     }
 
     pub fn reload_from_disk(&mut self) {
+        self.learning_revision = self.learning_revision.wrapping_add(1);
         if let Some(ref path) = self.user_dict_file.clone() {
             if let Ok(content) = fs::read_to_string(path) {
                 self.import_user_tsv(&content, true);
@@ -227,6 +250,7 @@ impl UserDictionaryStore {
         }
 
         self.learning_dirty = true;
+        self.learning_revision = self.learning_revision.wrapping_add(1);
         if self.learning_dirty_at.is_none() {
             self.learning_dirty_at = Some(Instant::now());
         }
@@ -259,6 +283,53 @@ impl UserDictionaryStore {
 
         self.clear_learning_dirty();
         Ok(())
+    }
+
+    /// Captures the learned-frequency bytes for a background write
+    /// without touching the dirty flags. The format is identical to
+    /// [`Self::flush_learning_now`]: `{yomi}\t{surface}\t{count}\t{last_seq}\n`.
+    pub fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot {
+        if !self.learning_dirty {
+            return LearningSaveSnapshot::Clean;
+        }
+        let Some(path) = self.learning_file.clone() else {
+            return LearningSaveSnapshot::NoBackingFile;
+        };
+        let mut bytes = Vec::new();
+        for (yomi, entries) in &self.learned {
+            for entry in entries {
+                let _ = writeln!(
+                    bytes,
+                    "{}\t{}\t{}\t{}",
+                    yomi, entry.surface, entry.count, entry.last_seq
+                );
+            }
+        }
+        LearningSaveSnapshot::Ready {
+            path,
+            revision: self.learning_revision(),
+            bytes,
+        }
+    }
+
+    /// Completes a background save taken by
+    /// [`Self::snapshot_learning_for_save`]. The dirty flag is cleared
+    /// only when no selection was recorded (and no reload happened)
+    /// while the write was in flight; otherwise the store stays dirty
+    /// and the quiet period restarts from now.
+    pub fn complete_learning_save(&mut self, saved_revision: u64) {
+        if self.learning_revision == saved_revision {
+            self.clear_learning_dirty();
+        } else {
+            self.learning_dirty = true;
+            self.learning_dirty_at = Some(Instant::now());
+        }
+    }
+
+    /// Marks learning clean when there is no backing file to write to
+    /// (the [`LearningSaveSnapshot::NoBackingFile`] case).
+    pub fn clear_learning_dirty_without_file(&mut self) {
+        self.clear_learning_dirty();
     }
 
     pub fn learning_cost_delta(&self, yomi: &str, surface: &str) -> i32 {
@@ -582,6 +653,83 @@ mod tests {
         let noun = store.lookup_user_exact("まどうしょ");
         assert_eq!((person[0].lid, person[0].rid), (1921, 1921));
         assert_eq!((noun[0].lid, noun[0].rid), (1851, 1851));
+    }
+
+    #[test]
+    fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
+        use super::LearningSaveSnapshot;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "momoji_user_dict_snapshot_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+
+        let mut store = UserDictionaryStore::open(&root);
+        assert!(matches!(
+            store.snapshot_learning_for_save(),
+            LearningSaveSnapshot::Clean
+        ));
+
+        store.record_selection("かたかな", "片仮名");
+        let (path, revision, bytes) = match store.snapshot_learning_for_save() {
+            LearningSaveSnapshot::Ready {
+                path,
+                revision,
+                bytes,
+            } => (path, revision, bytes),
+            other => panic!("expected Ready snapshot, got {other:?}"),
+        };
+        assert_eq!(path, root.join("learned_freq.tsv"));
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("かたかな\t片仮名\t1\t"),
+            "snapshot bytes={:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+
+        // A selection recorded after the snapshot must survive completion
+        // of the older revision.
+        store.record_selection("かたかな", "言葉");
+        store.complete_learning_save(revision);
+        assert!(store.is_learning_dirty());
+        assert!(store.learning_dirty_since().is_some());
+
+        // Completing the newest revision clears the flag.
+        let revision2 = match store.snapshot_learning_for_save() {
+            LearningSaveSnapshot::Ready { revision, .. } => revision,
+            other => panic!("expected Ready snapshot, got {other:?}"),
+        };
+        assert_ne!(revision2, revision);
+        store.complete_learning_save(revision2);
+        assert!(!store.is_learning_dirty());
+        assert!(store.learning_dirty_since().is_none());
+
+        // Completing with no intervening selection also clears cleanly.
+        store.record_selection("かたかな", "片仮名");
+        let revision3 = match store.snapshot_learning_for_save() {
+            LearningSaveSnapshot::Ready { revision, .. } => revision,
+            other => panic!("expected Ready snapshot, got {other:?}"),
+        };
+        store.complete_learning_save(revision3);
+        assert!(!store.is_learning_dirty());
+
+        // In-memory stores report NoBackingFile and clear explicitly.
+        let mut memory_store = UserDictionaryStore::in_memory();
+        memory_store.record_selection("かたかな", "片仮名");
+        assert!(matches!(
+            memory_store.snapshot_learning_for_save(),
+            LearningSaveSnapshot::NoBackingFile
+        ));
+        memory_store.clear_learning_dirty_without_file();
+        assert!(!memory_store.is_learning_dirty());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

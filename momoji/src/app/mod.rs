@@ -15,8 +15,8 @@ use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, SplitGeometry, WriterViewport};
 use crate::writer::save_worker::{BackgroundSaveWorker, SaveJobDone};
 use crate::writer::{
-    translate_position_through_edit, DraftRepository, PaneLayoutCache, PhantomDeletionGap,
-    RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
+    translate_position_through_edit, DraftRepository, PaneLayoutCache, ParagraphTree,
+    PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
 };
 
 pub use workspace::{
@@ -113,6 +113,44 @@ impl FlushResult {
     }
 }
 
+/// Adaptive autosave ceiling by manuscript size: larger files wait
+/// longer between whole-file background writes (their rewrite cost on
+/// FAT32 grows with size), capped at 120 seconds.
+pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
+    const KIB: usize = 1024;
+    if byte_len <= 256 * KIB {
+        Duration::from_secs(30)
+    } else if byte_len <= 1024 * KIB {
+        Duration::from_secs(60)
+    } else if byte_len <= 4 * 1024 * KIB {
+        Duration::from_secs(90)
+    } else {
+        Duration::from_secs(120)
+    }
+}
+
+/// Whether `doc` is due for a background autosave at `now`: the shared
+/// 30-second quiet period must have elapsed since the first dirty
+/// marking, and then either the size-adaptive ceiling is reached or —
+/// for large files (> 256 KiB) — the user has been idle for 10 seconds
+/// since the last edit.
+pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
+    let Some(dirty_since) = doc.dirty_since else {
+        return false;
+    };
+    if now.duration_since(dirty_since) < AUTOSAVE_INTERVAL {
+        return false;
+    }
+    let byte_len = doc.buffer.byte_len();
+    if now.duration_since(dirty_since) >= WriterApp::autosave_ceiling_for_bytes(byte_len) {
+        return true;
+    }
+    byte_len > 256 * 1024
+        && doc
+            .last_edit_at
+            .is_some_and(|last_edit| now.duration_since(last_edit) >= Duration::from_secs(10))
+}
+
 pub struct WriterApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -145,6 +183,9 @@ pub struct WriterApp {
     last_saved_config: AppConfig,
     async_autosave: bool,
     save_worker: Option<BackgroundSaveWorker>,
+    /// A Draft-tab visit deferred its index refresh because a
+    /// background save was in flight; honored on save completion.
+    pub(super) draft_index_refresh_pending: bool,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
@@ -214,9 +255,9 @@ impl WriterApp {
             );
         }
 
-        let (initial_id, initial_content, initial_dirty, initial_save_err) =
-            match drafts.load_or_create_initial(config.last_draft_id.as_deref()) {
-                Ok(rec) => (rec.summary.id, rec.content, false, None),
+        let (initial_id, initial_tree, initial_dirty, initial_save_err) =
+            match drafts.load_or_create_initial_tree(config.last_draft_id.as_deref()) {
+                Ok(rec) => (rec.summary.id, rec.tree, false, None),
                 Err(err) => {
                     eprintln!("[app] Failed to load or create initial draft: {}", err);
                     let now_secs = SystemTime::now()
@@ -225,14 +266,14 @@ impl WriterApp {
                         .unwrap_or(0);
                     (
                         format!("draft_{}_01.txt", now_secs),
-                        String::new(),
+                        ParagraphTree::from_str(""),
                         true,
                         Some(format!("原稿作成失敗(未保存): {}", err)),
                     )
                 }
             };
 
-        let mut doc_buffer = WriterDocumentBuffer::new(initial_content);
+        let mut doc_buffer = WriterDocumentBuffer::from_tree(initial_tree);
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
         doc_buffer.mark_save_point();
         let last_saved_config = config.clone();
@@ -271,6 +312,7 @@ impl WriterApp {
             last_saved_config,
             async_autosave: false,
             save_worker: None,
+            draft_index_refresh_pending: false,
             fonts,
             bt,
             clipboard: String::new(),
@@ -418,20 +460,25 @@ impl WriterApp {
     }
 
     pub fn set_active_doc_dirty(&mut self, dirty: bool) {
-        let now = self.now();
-        let doc = self.active_document_mut();
-        doc.dirty = dirty;
-        if dirty && doc.dirty_since.is_none() {
-            doc.dirty_since = Some(now);
-        }
+        let document_id = self.active_document_id();
+        self.set_document_dirty(document_id, dirty);
     }
 
     pub(super) fn set_document_dirty(&mut self, document_id: DocumentId, dirty: bool) {
         let now = self.now();
         if let Some(doc) = self.document_mut(document_id) {
             doc.dirty = dirty;
-            if dirty && doc.dirty_since.is_none() {
-                doc.dirty_since = Some(now);
+            if dirty {
+                // `last_edit_at` tracks the most recent edit (large-file
+                // idle autosave), while `dirty_since` keeps the start of
+                // the quiet period and is only set once.
+                doc.last_edit_at = Some(now);
+                if doc.dirty_since.is_none() {
+                    doc.dirty_since = Some(now);
+                }
+            } else {
+                doc.dirty_since = None;
+                doc.last_edit_at = None;
             }
         }
     }
@@ -500,14 +547,19 @@ impl WriterApp {
         if self.config_dirty {
             consider(self.config_dirty_since);
         }
-        if let Some(learning_since) = self.ime.kkc_engine.user_store.learning_dirty_since() {
-            let adjusted = match self.learning_dirty_cache {
-                Some((source, adjusted)) if source == learning_since => adjusted,
-                _ => learning_since + self.sim_time_offset,
-            };
-            consider(Some(adjusted));
-        }
+        consider(self.learning_dirty_since_adjusted());
         earliest
+    }
+
+    /// Learning dirty-since in `now()` coordinates (virtual-time frozen
+    /// cache aware), shared by `effective_dirty_since` and the timer's
+    /// learning-due check so `advance_virtual_time` semantics agree.
+    pub(super) fn learning_dirty_since_adjusted(&self) -> Option<Instant> {
+        let learning_since = self.ime.kkc_engine.user_store.learning_dirty_since()?;
+        Some(match self.learning_dirty_cache {
+            Some((source, adjusted)) if source == learning_since => adjusted,
+            _ => learning_since + self.sim_time_offset,
+        })
     }
 
     fn allocate_document_id(&mut self) -> DocumentId {
@@ -527,8 +579,27 @@ impl WriterApp {
         read_only: bool,
         save_error_notice: Option<String>,
     ) -> DocumentId {
+        self.create_document_state_from_tree(
+            draft_id,
+            ParagraphTree::from_str(&content),
+            dirty,
+            read_only,
+            save_error_notice,
+        )
+    }
+
+    /// [`Self::create_document_state`] for an already-streamed tree:
+    /// no full-text `String` is materialized on the way in.
+    pub(super) fn create_document_state_from_tree(
+        &mut self,
+        draft_id: String,
+        tree: ParagraphTree,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+    ) -> DocumentId {
         let id = self.allocate_document_id();
-        let mut buffer = WriterDocumentBuffer::new(content);
+        let mut buffer = WriterDocumentBuffer::from_tree(tree);
         buffer.mark_save_point();
         let dirty_since = dirty.then(|| self.now());
         self.documents.push(DocumentState::new(
@@ -557,8 +628,8 @@ impl WriterApp {
         if let Some(existing) = self.document_by_draft_id(draft_id) {
             return Some(existing.id);
         }
-        let rec = self.drafts.load_draft(draft_id)?;
-        Some(self.create_document_state(rec.summary.id, rec.content, false, read_only, None))
+        let rec = self.drafts.load_draft_tree(draft_id)?;
+        Some(self.create_document_state_from_tree(rec.summary.id, rec.tree, false, read_only, None))
     }
 
     pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
@@ -890,6 +961,14 @@ impl WriterApp {
         true
     }
 
+    pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
+        crate::app::autosave_ceiling_for_bytes(byte_len)
+    }
+
+    pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
+        crate::app::is_doc_autosave_due(doc, now)
+    }
+
     /// Next dirty, writable, non-saved document for the background worker,
     /// rotating after the last submitted document.
     pub(super) fn next_background_save_document(&self) -> Option<DocumentId> {
@@ -907,9 +986,7 @@ impl WriterApp {
             if doc.dirty
                 && !doc.read_only
                 && !doc.is_saved_state()
-                && doc
-                    .dirty_since
-                    .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL)
+                && Self::is_doc_autosave_due(doc, now)
             {
                 return Some(doc.id);
             }
@@ -1092,6 +1169,7 @@ impl WriterApp {
             for doc in &mut self.documents {
                 if !doc.dirty {
                     doc.dirty_since = None;
+                    doc.last_edit_at = None;
                 }
             }
         }
@@ -1174,83 +1252,144 @@ impl WriterApp {
             .iter()
             .map(|d| d.save_error_notice.clone())
             .collect();
-        match done.result {
-            Ok(outcome) => {
-                self.drafts.commit_streaming_write_result(
-                    &done.draft_id,
-                    done.metrics,
-                    done.title_preview,
-                    &outcome,
-                );
-                let done_draft_id = done.draft_id.clone();
-                let doc_id = self
-                    .documents
-                    .iter()
-                    .find(|d| d.draft_id == done_draft_id)
-                    .map(|d| d.id);
-                let now = self.now();
-                if let Some(doc_id) = doc_id {
-                    if let Some(doc) = self.document_mut(doc_id) {
-                        if doc.buffer.doc_generation() == done.doc_generation {
-                            doc.last_saved_state = (done.doc_generation, done.content_state_id);
-                            if doc.buffer.content_state_id() == done.content_state_id {
-                                doc.buffer.mark_save_point();
-                                doc.dirty = false;
-                                doc.dirty_since = None;
-                                doc.save_error_notice = None;
-                                self.clear_exit_save_failure_if_no_errors();
-                            } else {
-                                // The user kept typing while the snapshot was
-                                // being written: stay dirty and restart this
-                                // document's quiet period (other documents'
-                                // timers are unaffected, so rotation proceeds).
-                                doc.dirty = true;
-                                doc.dirty_since = Some(now);
+        let now = self.now();
+        let mut any_failed = false;
+
+        if let Some(draft_done) = done.draft {
+            match draft_done.result {
+                Ok(outcome) => {
+                    self.drafts.commit_streaming_write_result(
+                        &draft_done.draft_id,
+                        draft_done.metrics,
+                        draft_done.title_preview,
+                        &outcome,
+                    );
+                    let doc_id = self
+                        .documents
+                        .iter()
+                        .find(|d| d.draft_id == draft_done.draft_id)
+                        .map(|d| d.id);
+                    if let Some(doc_id) = doc_id {
+                        if let Some(doc) = self.document_mut(doc_id) {
+                            if doc.buffer.doc_generation() == draft_done.doc_generation {
+                                doc.last_saved_state =
+                                    (draft_done.doc_generation, draft_done.content_state_id);
+                                if doc.buffer.content_state_id() == draft_done.content_state_id {
+                                    doc.buffer.mark_save_point();
+                                    doc.dirty = false;
+                                    doc.dirty_since = None;
+                                    doc.last_edit_at = None;
+                                    doc.save_error_notice = None;
+                                    self.clear_exit_save_failure_if_no_errors();
+                                } else {
+                                    // The user kept typing while the snapshot was
+                                    // being written: stay dirty and restart this
+                                    // document's quiet period (other documents'
+                                    // timers are unaffected, so rotation proceeds).
+                                    doc.dirty = true;
+                                    doc.dirty_since = Some(now);
+                                    doc.last_edit_at = Some(now);
+                                }
                             }
                         }
                     }
                 }
-                if self.ime.kkc_engine.user_store.is_learning_dirty() {
-                    if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
-                        eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+                Err(err) => {
+                    any_failed = true;
+                    eprintln!(
+                        "[save] Background save failed for {}: {}",
+                        draft_done.draft_id, err
+                    );
+                    let msg = format!("保存失敗(未保存): {}", err);
+                    let doc_id = self
+                        .documents
+                        .iter()
+                        .find(|d| d.draft_id == draft_done.draft_id)
+                        .map(|d| d.id);
+                    if let Some(doc_id) = doc_id {
+                        if let Some(doc) = self.document_mut(doc_id) {
+                            doc.dirty = true;
+                            doc.save_error_notice = Some(msg.clone());
+                        }
                     }
+                    self.set_notice(msg);
                 }
-                let _ = self.save_config();
-                self.sync_learning_dirty();
-                self.clear_dirty_since_if_clean();
-            }
-            Err(err) => {
-                eprintln!(
-                    "[save] Background save failed for {}: {}",
-                    done.draft_id, err
-                );
-                self.flush_retry_after = Some(self.now() + FLUSH_RETRY_BACKOFF);
-                let msg = format!("保存失敗(未保存): {}", err);
-                let doc_id = self
-                    .documents
-                    .iter()
-                    .find(|d| d.draft_id == done.draft_id)
-                    .map(|d| d.id);
-                if let Some(doc_id) = doc_id {
-                    if let Some(doc) = self.document_mut(doc_id) {
-                        doc.dirty = true;
-                        doc.save_error_notice = Some(msg.clone());
-                    }
-                }
-                self.set_notice(msg);
             }
         }
+
+        if let Some(learning_done) = done.learning {
+            match learning_done.result {
+                Ok(()) => {
+                    self.ime
+                        .kkc_engine
+                        .user_store
+                        .complete_learning_save(learning_done.revision);
+                }
+                Err(err) => {
+                    any_failed = true;
+                    eprintln!(
+                        "[user_dict] Failed to flush {}: {}",
+                        learning_done.path.display(),
+                        err
+                    );
+                }
+            }
+        }
+
+        if let Some(config_done) = done.config {
+            match config_done.result {
+                Ok(()) => {
+                    self.last_saved_config = config_done.saved_config;
+                    if self.config == self.last_saved_config {
+                        self.config_dirty = false;
+                        self.config_dirty_since = None;
+                    } else {
+                        // Config changed again while the write was in
+                        // flight: stay dirty and restart its quiet period.
+                        self.config_dirty = true;
+                        self.config_dirty_since = Some(now);
+                    }
+                }
+                Err(err) => {
+                    any_failed = true;
+                    eprintln!(
+                        "[config] Failed to save {}: {}",
+                        config_done.path.display(),
+                        err
+                    );
+                }
+            }
+        }
+
+        if any_failed {
+            self.flush_retry_after = Some(now + FLUSH_RETRY_BACKOFF);
+        }
+        self.sync_learning_dirty();
+        self.clear_dirty_since_if_clean();
+
         let next_error: Vec<Option<String>> = self
             .documents
             .iter()
             .map(|d| d.save_error_notice.clone())
             .collect();
-        if (self.any_document_dirty() != prev_dirty || next_error != prev_error) && !self.menu_open
+        let mut refresh = if (self.any_document_dirty() != prev_dirty || next_error != prev_error)
+            && !self.menu_open
         {
             RefreshMode::QualityGc16
         } else {
             RefreshMode::None
+        };
+
+        if self.draft_index_refresh_pending {
+            self.draft_index_refresh_pending = false;
+            if self.menu_open && self.active_tab == MenuTab::Draft {
+                // The in-flight save has landed, so the cached summaries
+                // are coherent again: refresh the deferred Draft tab.
+                self.drafts.refresh_index();
+                refresh = refresh.merge(RefreshMode::QualityGc16);
+            }
         }
+        refresh
     }
 
     pub(super) fn flush_all_dirty(&mut self, options: FlushOptions) -> bool {
@@ -1455,7 +1594,7 @@ impl WriterApp {
             return false;
         }
         self.log_auxiliary_flush_failure("AcceptRecovery", &flush);
-        match self.drafts.apply_recovery(&candidate) {
+        match self.drafts.apply_recovery_tree(&candidate) {
             Ok(rec) => {
                 self.pending_recoveries.remove(0);
                 // 正式ファイル復旧済みとなった同原稿の BackupForMissingMain 候補は重複させない
@@ -1471,17 +1610,18 @@ impl WriterApp {
                     self.document_by_draft_id(&recovered_id).map(|d| d.id)
                 {
                     if let Some(doc) = self.document_mut(existing_id) {
-                        doc.buffer.set_text(rec.content, None, true);
+                        doc.buffer.set_tree(rec.tree, None);
                         doc.sync_last_saved_state();
                         doc.dirty = false;
                         doc.dirty_since = None;
+                        doc.last_edit_at = None;
                         doc.save_error_notice = None;
                     }
                     existing_id
                 } else {
-                    self.create_document_state(
+                    self.create_document_state_from_tree(
                         recovered_id.clone(),
-                        rec.content,
+                        rec.tree,
                         false,
                         false,
                         None,

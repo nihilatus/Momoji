@@ -66,6 +66,10 @@ pub struct DocumentState {
     pub save_error_notice: Option<String>,
     /// Start of this document's 30-second silent-flush quiet period.
     pub dirty_since: Option<Instant>,
+    /// Most recent edit moment while dirty (large-document autosave
+    /// idle trigger). Initialized from `dirty_since` in
+    /// [`DocumentState::new`] and refreshed on every dirty marking.
+    pub last_edit_at: Option<Instant>,
     /// `(doc_generation, content_state_id)` of the last persisted state;
     /// `(0, 0)` means nothing was ever persisted for this buffer.
     pub(crate) last_saved_state: (u64, u64),
@@ -93,6 +97,7 @@ impl DocumentState {
             dirty,
             read_only,
             save_error_notice,
+            last_edit_at: dirty_since,
             dirty_since,
             last_saved_state,
         }

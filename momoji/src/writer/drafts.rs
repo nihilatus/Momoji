@@ -1,11 +1,13 @@
 use crate::sys_util::{sync_dir, write_atomic_with};
-use crate::writer::cjk_rules::TextMetrics;
-use crate::writer::paragraph_tree::DocumentSnapshot;
+use crate::writer::cjk_rules::{measure_single_paragraph, TextMetrics};
+use crate::writer::paragraph_tree::{
+    stream_normalized_paragraphs, DocumentSnapshot, ParagraphTree,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -90,6 +92,15 @@ pub struct DraftRecord {
     pub content: String,
 }
 
+/// Streaming-load counterpart of [`DraftRecord`]: the summary is derived
+/// from the tree's O(1) metrics, and `tree` replaces the fully
+/// materialized `content: String`.
+#[derive(Debug, Clone)]
+pub struct DraftTreeRecord {
+    pub summary: DraftSummary,
+    pub tree: ParagraphTree,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryKind {
     /// 正式ファイルが存在しない（または読込不能／異常に空）が、有効な .bak バックアップが存在する
@@ -136,6 +147,259 @@ pub fn extract_title_preview(file_name: &str, content: &str) -> String {
         let mut s: String = chars[..MAX_TITLE_CHARS - 1].iter().collect();
         s.push('…');
         s
+    }
+}
+
+fn truncate_title_preview_text(s: &str) -> String {
+    let mut chars = s.chars();
+    let mut head = String::new();
+    for _ in 0..MAX_TITLE_CHARS {
+        match chars.next() {
+            Some(ch) => head.push(ch),
+            None => return head,
+        }
+    }
+    if chars.next().is_some() {
+        let truncated: String = head.chars().take(MAX_TITLE_CHARS - 1).collect();
+        format!("{truncated}…")
+    } else {
+        head
+    }
+}
+
+/// Streaming `(metrics, title_preview)` for one draft file in O(1)
+/// memory beyond a single paragraph. The results match
+/// `measure_text(&normalize_line_endings(content))` and
+/// `extract_title_preview(file_name, &normalized)` exactly.
+pub(crate) fn measure_file_summary(
+    path: &Path,
+    file_name: &str,
+) -> io::Result<(TextMetrics, String)> {
+    let file = File::open(path)?;
+    let mut metrics = TextMetrics::default();
+    let mut title_preview: Option<String> = None;
+    stream_normalized_paragraphs(file, |raw, nl_len| {
+        metrics.utf8_bytes = metrics
+            .utf8_bytes
+            .checked_add(raw.len())
+            .filter(|&total| total <= isize::MAX as usize)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "draft byte length exceeds platform limits",
+                )
+            })?;
+        let single = measure_single_paragraph(raw, nl_len);
+        metrics.grapheme_count = metrics.grapheme_count.saturating_add(single.grapheme_count);
+        metrics.visible_grapheme_count = metrics
+            .visible_grapheme_count
+            .saturating_add(single.visible_grapheme_count);
+        metrics.genko_cells = metrics.genko_cells.saturating_add(single.genko_cells);
+        metrics.genko_lines = metrics.genko_lines.saturating_add(single.genko_lines);
+        if title_preview.is_none() {
+            let body_len = raw.len() - nl_len as usize;
+            let candidate = raw[..body_len]
+                .trim_start_matches(['#', ' ', '\t', '\u{3000}'])
+                .trim();
+            if !candidate.is_empty() {
+                title_preview = Some(truncate_title_preview_text(candidate));
+            }
+        }
+        Ok(())
+    })?;
+    let title_preview = title_preview.unwrap_or_else(|| extract_title_preview(file_name, ""));
+    Ok((metrics, title_preview))
+}
+
+/// Streaming UTF-8 validation + line-ending normalization reader in
+/// O(chunk) memory. Yields the normalized byte stream (`\r\n` and lone
+/// `\r` become `\n`); illegal UTF-8 or a truncated trailing sequence is
+/// reported as [`io::ErrorKind::InvalidData`].
+pub(crate) struct NormalizedUtf8Stream<R: Read> {
+    reader: R,
+    read_buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    out_pos: usize,
+    carry: Vec<u8>,
+    skip_leading_lf: bool,
+    underlying_eof: bool,
+}
+
+impl<R: Read> NormalizedUtf8Stream<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader,
+            read_buf: vec![0u8; 8192],
+            out_buf: Vec::new(),
+            out_pos: 0,
+            carry: Vec::new(),
+            skip_leading_lf: false,
+            underlying_eof: false,
+        }
+    }
+
+    fn normalize_segment(&mut self, segment: &[u8]) {
+        self.out_buf.clear();
+        self.out_pos = 0;
+        for &byte in segment {
+            if self.skip_leading_lf {
+                self.skip_leading_lf = false;
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            if byte == b'\r' {
+                self.out_buf.push(b'\n');
+                self.skip_leading_lf = true;
+            } else {
+                self.out_buf.push(byte);
+            }
+        }
+    }
+
+    /// Refills `out_buf`; returns `false` only at true end-of-stream.
+    /// A chunk that normalizes to nothing (e.g. a lone skipped `\n`, or
+    /// bytes that are only the start of a multi-byte sequence) keeps the
+    /// loop reading instead of being mistaken for EOF.
+    fn fill(&mut self) -> io::Result<bool> {
+        loop {
+            if self.out_pos < self.out_buf.len() {
+                return Ok(true);
+            }
+            if self.underlying_eof {
+                return Ok(false);
+            }
+            let n = match self.reader.read(&mut self.read_buf) {
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if n == 0 {
+                if !self.carry.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "truncated UTF-8 sequence at end of draft",
+                    ));
+                }
+                self.underlying_eof = true;
+                return Ok(false);
+            }
+            if self.carry.is_empty() {
+                match std::str::from_utf8(&self.read_buf[..n]) {
+                    Ok(_) => {
+                        let segment: Vec<u8> = self.read_buf[..n].to_vec();
+                        self.normalize_segment(&segment);
+                    }
+                    Err(err) => {
+                        if err.error_len().is_some() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid UTF-8 in draft",
+                            ));
+                        }
+                        let valid_up_to = err.valid_up_to();
+                        let segment: Vec<u8> = self.read_buf[..valid_up_to].to_vec();
+                        self.carry.extend_from_slice(&self.read_buf[valid_up_to..n]);
+                        self.normalize_segment(&segment);
+                    }
+                }
+            } else {
+                let mut combined = Vec::with_capacity(self.carry.len() + n);
+                combined.extend_from_slice(&self.carry);
+                self.carry.clear();
+                combined.extend_from_slice(&self.read_buf[..n]);
+                match std::str::from_utf8(&combined) {
+                    Ok(_) => self.normalize_segment(&combined),
+                    Err(err) => {
+                        if err.error_len().is_some() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid UTF-8 in draft",
+                            ));
+                        }
+                        let valid_up_to = err.valid_up_to();
+                        let mut remainder = [0u8; 4];
+                        let remainder_len = combined.len() - valid_up_to;
+                        remainder[..remainder_len].copy_from_slice(&combined[valid_up_to..]);
+                        self.normalize_segment(&combined[..valid_up_to]);
+                        self.carry.extend_from_slice(&remainder[..remainder_len]);
+                    }
+                }
+            }
+            if !self.out_buf.is_empty() {
+                return Ok(true);
+            }
+            // Normalized to nothing (skipped LF / incomplete sequence):
+            // keep reading the next chunk.
+        }
+    }
+}
+
+impl<R: Read> Read for NormalizedUtf8Stream<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.fill()? {
+            return Ok(0);
+        }
+        let available = &self.out_buf[self.out_pos..];
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.out_pos += n;
+        if self.out_pos >= self.out_buf.len() {
+            self.out_buf.clear();
+            self.out_pos = 0;
+        }
+        Ok(n)
+    }
+}
+
+fn read_filled<R: Read>(stream: &mut NormalizedUtf8Stream<R>, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
+/// Whether two files have identical normalized (`\r\n`/`\r` → `\n`,
+/// UTF-8 validated) contents, compared in O(chunk) memory.
+pub(crate) fn normalized_files_equal(path_a: &Path, path_b: &Path) -> io::Result<bool> {
+    let mut stream_a = NormalizedUtf8Stream::new(File::open(path_a)?);
+    let mut stream_b = NormalizedUtf8Stream::new(File::open(path_b)?);
+    let mut buf_a = [0u8; 8192];
+    let mut buf_b = [0u8; 8192];
+    loop {
+        let n_a = read_filled(&mut stream_a, &mut buf_a)?;
+        let n_b = read_filled(&mut stream_b, &mut buf_b)?;
+        if n_a != n_b || buf_a[..n_a] != buf_b[..n_b] {
+            return Ok(false);
+        }
+        if n_a == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// Whether `path` exists and is strictly valid UTF-8.
+pub(crate) fn validate_utf8_file(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut stream = NormalizedUtf8Stream::new(file);
+    let mut sink = [0u8; 8192];
+    loop {
+        match stream.read(&mut sink) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
     }
 }
 
@@ -411,19 +675,17 @@ impl DraftRepository {
                     continue;
                 }
 
-                let Ok(raw_content) = fs::read_to_string(&path) else {
+                let Ok((metrics, title_preview)) = measure_file_summary(&path, name) else {
                     index_changed = true;
                     continue;
                 };
-                let content = normalize_line_endings(&raw_content);
-                let metrics = crate::writer::cjk_rules::measure_text(&content);
                 let index_entry = IndexEntry {
                     file_size,
                     mtime_secs,
                     mtime_nanos,
                     char_count: metrics.visible_grapheme_count,
                     genko_cells: metrics.genko_cells,
-                    title_preview: extract_title_preview(name, &content),
+                    title_preview,
                 };
                 list.push(index_entry.summary(name));
                 next_entries.insert(name.to_string(), index_entry);
@@ -565,6 +827,64 @@ impl DraftRepository {
                 last_modified_secs: mtime,
             },
             content,
+        })
+    }
+
+    fn load_tree_from_path(&self, path: &Path, summary_id: &str) -> Option<DraftTreeRecord> {
+        if !path.is_file() {
+            return None;
+        }
+        let file = File::open(path).ok()?;
+        let tree = ParagraphTree::from_reader_normalized(file).ok()?;
+        let metrics = tree.text_metrics();
+        let title_preview = tree.snapshot().first_title_preview(summary_id);
+        Some(DraftTreeRecord {
+            summary: DraftSummary {
+                id: summary_id.to_string(),
+                file_name: summary_id.to_string(),
+                title_preview,
+                char_count: metrics.visible_grapheme_count,
+                genko_cells: metrics.genko_cells,
+                last_modified_secs: file_mtime_secs(path),
+            },
+            tree,
+        })
+    }
+
+    /// Streaming counterpart of [`Self::load_draft`]: identical summary,
+    /// `tree.to_string_full()` equals the legacy normalized `content`.
+    pub fn load_draft_tree(&self, id: &str) -> Option<DraftTreeRecord> {
+        let path = self.drafts_dir.join(id);
+        self.load_tree_from_path(&path, id)
+    }
+
+    /// Streaming counterpart of [`Self::load_backup`]; the summary id is
+    /// `<id>.bak` exactly like the legacy record.
+    pub fn load_backup_tree(&self, id: &str) -> Option<DraftTreeRecord> {
+        let bak_id = format!("{id}.bak");
+        let path = self.backup_path(id);
+        self.load_tree_from_path(&path, &bak_id)
+    }
+
+    /// Streaming counterpart of [`Self::load_or_create_initial`].
+    pub fn load_or_create_initial_tree(
+        &mut self,
+        preferred_id: Option<&str>,
+    ) -> io::Result<DraftTreeRecord> {
+        if let Some(id) = preferred_id {
+            if let Some(rec) = self.load_draft_tree(id) {
+                return Ok(rec);
+            }
+        }
+        if let Some(first_id) = self.cached_summaries.first().map(|s| s.id.clone()) {
+            if let Some(rec) = self.load_draft_tree(&first_id) {
+                return Ok(rec);
+            }
+        }
+        let rec = self.create_new_draft()?;
+        Ok(DraftTreeRecord {
+            summary: rec.summary,
+            tree: ParagraphTree::from_reader_normalized(io::Cursor::new(rec.content.as_bytes()))?,
         })
     }
 
@@ -710,33 +1030,44 @@ impl DraftRepository {
 
         let mut candidates = Vec::new();
 
-        // 1. 残留した .tmp 暫定ファイルを検査
+        // 1. 残留した .tmp 暫定ファイルを検査 (streaming, O(1) RAM)
         for id in tmp_ids {
             let tmp_path = self.drafts_dir.join(format!("{}.tmp", id));
-            let Ok(raw_tmp_content) = fs::read_to_string(&tmp_path) else {
+            let Ok((tmp_metrics, tmp_title)) = measure_file_summary(&tmp_path, &id) else {
                 continue;
             };
-            let tmp_content = normalize_line_endings(&raw_tmp_content);
-            let main_record = self.load_draft(&id);
-            if let Some(ref main) = main_record {
-                if main.content == tmp_content {
-                    // 正式ファイルと完全一致する残留 .tmp は静かに削除する
-                    let _ = fs::remove_file(&tmp_path);
-                    continue;
-                }
+            let main_path = self.drafts_dir.join(&id);
+            // A main file that is missing or not valid UTF-8 has no summary.
+            let main_summary = if main_path.is_file() {
+                measure_file_summary(&main_path, &id)
+                    .ok()
+                    .map(|(metrics, title_preview)| DraftSummary {
+                        id: id.clone(),
+                        file_name: id.clone(),
+                        title_preview,
+                        char_count: metrics.visible_grapheme_count,
+                        genko_cells: metrics.genko_cells,
+                        last_modified_secs: file_mtime_secs(&main_path),
+                    })
+            } else {
+                None
+            };
+            if main_summary.is_some()
+                && matches!(normalized_files_equal(&main_path, &tmp_path), Ok(true))
+            {
+                // 正式ファイルと完全一致する残留 .tmp は静かに削除する
+                let _ = fs::remove_file(&tmp_path);
+                continue;
             }
 
-            let tmp_mtime = file_mtime_secs(&tmp_path);
-            let metrics = crate::writer::cjk_rules::measure_text(&tmp_content);
             let recovery_summary = DraftSummary {
                 id: id.clone(),
                 file_name: id.clone(),
-                title_preview: extract_title_preview(&id, &tmp_content),
-                char_count: metrics.visible_grapheme_count,
-                genko_cells: metrics.genko_cells,
-                last_modified_secs: tmp_mtime,
+                title_preview: tmp_title,
+                char_count: tmp_metrics.visible_grapheme_count,
+                genko_cells: tmp_metrics.genko_cells,
+                last_modified_secs: file_mtime_secs(&tmp_path),
             };
-            let main_summary = main_record.map(|r| r.summary);
 
             candidates.push(RecoveryCandidate {
                 draft_id: id,
@@ -750,34 +1081,26 @@ impl DraftRepository {
         // 2. 正式ファイル欠損、または読込不能かつ .bak が存在するケースを検査。
         // 空の正式ファイルは、ユーザーが意図的に原稿を空にした有効な保存状態として扱う。
         for id in bak_ids {
-            let bak_path = self.drafts_dir.join(format!("{}.bak", id));
-            let Ok(raw_bak_content) = fs::read_to_string(&bak_path) else {
-                continue;
-            };
-            let bak_content = normalize_line_endings(&raw_bak_content);
             let main_path = self.drafts_dir.join(&id);
-            let (main_broken, main_summary) = if !main_path.is_file() {
-                (true, None)
-            } else {
-                match fs::read_to_string(&main_path) {
-                    Ok(_) => (false, None),
-                    Err(_) => (true, None),
-                }
-            };
-
+            // Check the main file first: only when it is missing or
+            // corrupt is the .bak opened at all (in the normal healthy
+            // main case the .bak is never read).
+            let main_broken = !main_path.is_file() || !validate_utf8_file(&main_path);
             if !main_broken {
                 continue;
             }
+            let bak_path = self.drafts_dir.join(format!("{}.bak", id));
+            let Ok((bak_metrics, bak_title)) = measure_file_summary(&bak_path, &id) else {
+                continue;
+            };
 
-            let bak_mtime = file_mtime_secs(&bak_path);
-            let metrics = crate::writer::cjk_rules::measure_text(&bak_content);
             let recovery_summary = DraftSummary {
                 id: id.clone(),
                 file_name: id.clone(),
-                title_preview: extract_title_preview(&id, &bak_content),
-                char_count: metrics.visible_grapheme_count,
-                genko_cells: metrics.genko_cells,
-                last_modified_secs: bak_mtime,
+                title_preview: bak_title,
+                char_count: bak_metrics.visible_grapheme_count,
+                genko_cells: bak_metrics.genko_cells,
+                last_modified_secs: file_mtime_secs(&bak_path),
             };
 
             candidates.push(RecoveryCandidate {
@@ -785,7 +1108,7 @@ impl DraftRepository {
                 kind: RecoveryKind::BackupForMissingMain,
                 recovery_path: bak_path,
                 recovery_summary,
-                main_summary,
+                main_summary: None,
             });
         }
 
@@ -835,6 +1158,64 @@ impl DraftRepository {
                 let summary =
                     self.write_and_replace_target(&candidate.draft_id, &content, false, metrics)?;
                 Ok(DraftRecord { summary, content })
+            }
+        }
+    }
+
+    /// Streaming counterpart of [`Self::apply_recovery`]: the recovery
+    /// file is loaded as a [`ParagraphTree`] without materializing its
+    /// full text, then persisted with the same atomic protocol.
+    pub fn apply_recovery_tree(
+        &mut self,
+        candidate: &RecoveryCandidate,
+    ) -> io::Result<DraftTreeRecord> {
+        fs::create_dir_all(&self.drafts_dir)?;
+        let tree = ParagraphTree::from_reader_normalized(File::open(&candidate.recovery_path)?)?;
+        let target = self.drafts_dir.join(&candidate.draft_id);
+
+        match candidate.kind {
+            RecoveryKind::TempFile => {
+                if target.is_file() && validate_utf8_file(&target) {
+                    let backup = self.drafts_dir.join(format!("{}.bak", candidate.draft_id));
+                    if write_backup_best_effort(&target, &backup) {
+                        self.last_backup_at
+                            .insert(candidate.draft_id.clone(), Instant::now());
+                    }
+                }
+                {
+                    let f = OpenOptions::new()
+                        .write(true)
+                        .open(&candidate.recovery_path)?;
+                    f.sync_all()?;
+                }
+                fs::rename(&candidate.recovery_path, &target)?;
+                self.deferred_temp_ids.remove(&candidate.draft_id);
+                sync_dir(&self.drafts_dir)?;
+
+                let metrics = tree.text_metrics();
+                let title_preview = tree.snapshot().first_title_preview(&candidate.draft_id);
+                let summary = self.update_cached_summary_with_title(
+                    &candidate.draft_id,
+                    title_preview,
+                    &target,
+                    metrics,
+                );
+                Ok(DraftTreeRecord { summary, tree })
+            }
+            RecoveryKind::BackupForMissingMain => {
+                // 唯一の有効バックアップである .bak を壊れた正式ファイルで上書きしない
+                let snapshot = tree.snapshot();
+                let metrics = tree.text_metrics();
+                let title_preview = snapshot.first_title_preview(&candidate.draft_id);
+                let req = self.prepare_streaming_write(&candidate.draft_id, snapshot, false);
+                let outcome = write_snapshot_to_disk(&req)?;
+                let summary = self.commit_streaming_write_result(
+                    &candidate.draft_id,
+                    metrics,
+                    title_preview,
+                    &outcome,
+                );
+                Ok(DraftTreeRecord { summary, tree })
             }
         }
     }
@@ -924,6 +1305,17 @@ impl DraftRepository {
         target: &Path,
         metrics: TextMetrics,
     ) -> DraftSummary {
+        let title_preview = extract_title_preview(id, content);
+        self.update_cached_summary_with_title(id, title_preview, target, metrics)
+    }
+
+    fn update_cached_summary_with_title(
+        &mut self,
+        id: &str,
+        title_preview: String,
+        target: &Path,
+        metrics: TextMetrics,
+    ) -> DraftSummary {
         let (file_size, mtime_secs, mtime_nanos) = fs::metadata(target)
             .map(|metadata| file_index_metadata(&metadata))
             .unwrap_or((0, 0, 0));
@@ -933,7 +1325,7 @@ impl DraftRepository {
             mtime_nanos,
             char_count: metrics.visible_grapheme_count,
             genko_cells: metrics.genko_cells,
-            title_preview: extract_title_preview(id, content),
+            title_preview,
         };
         let summary = index_entry.summary(id);
 
@@ -1348,6 +1740,151 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].draft_id, "doc.txt");
         assert_eq!(candidates[0].kind, RecoveryKind::TempFile);
+    }
+
+    #[test]
+    fn load_draft_tree_and_streaming_refresh_match_legacy_load() {
+        let sandbox = TestSandbox::new("drafts_tree_load");
+        let dir = sandbox.root();
+        fs::write(dir.join("note.txt"), "標題行\r\n本文か\u{3099}\r第三行").unwrap();
+
+        let repo = DraftRepository::open(dir);
+        let legacy = repo.load_draft("note.txt").unwrap();
+        let streamed = repo.load_draft_tree("note.txt").unwrap();
+        assert_eq!(streamed.summary, legacy.summary);
+        assert_eq!(streamed.tree.to_string_full(), legacy.content);
+        assert_eq!(
+            streamed.tree.text_metrics(),
+            crate::writer::cjk_rules::measure_text(&legacy.content)
+        );
+
+        // Streaming refresh_index rebuilt the same summary from disk.
+        let indexed = repo
+            .summaries()
+            .iter()
+            .find(|summary| summary.id == "note.txt")
+            .unwrap();
+        assert_eq!(indexed.title_preview, legacy.summary.title_preview);
+        assert_eq!(indexed.char_count, legacy.summary.char_count);
+        assert_eq!(indexed.genko_cells, legacy.summary.genko_cells);
+        assert_eq!(
+            indexed.last_modified_secs,
+            legacy.summary.last_modified_secs
+        );
+
+        // Backup streaming load keeps the `<id>.bak` summary identity.
+        fs::write(dir.join("note.txt.bak"), "備份標題\r\n備份本文").unwrap();
+        let legacy_bak = repo.load_backup("note.txt").unwrap();
+        let streamed_bak = repo.load_backup_tree("note.txt").unwrap();
+        assert_eq!(streamed_bak.summary, legacy_bak.summary);
+        assert_eq!(streamed_bak.tree.to_string_full(), legacy_bak.content);
+
+        // Initial-tree load prefers the requested draft, like the legacy API.
+        let mut repo = repo;
+        let initial = repo.load_or_create_initial_tree(Some("note.txt")).unwrap();
+        assert_eq!(initial.summary.id, "note.txt");
+        assert_eq!(initial.tree.to_string_full(), legacy.content);
+    }
+
+    #[test]
+    fn streaming_scan_removes_equal_tmp_and_reports_differing_tmp() {
+        let sandbox = TestSandbox::new("drafts_streaming_tmp_scan");
+        let dir = sandbox.root();
+        // Main is LF, .tmp is CRLF with identical normalized content.
+        fs::write(dir.join("same.txt"), "甲\n乙\n丙").unwrap();
+        fs::write(dir.join("same.txt.tmp"), "甲\r\n乙\r丙").unwrap();
+        // Differing by one character.
+        fs::write(dir.join("diff.txt"), "正式版原稿").unwrap();
+        fs::write(dir.join("diff.txt.tmp"), "正式版原稿X").unwrap();
+        // Invalid UTF-8 .tmp must be ignored safely.
+        fs::write(dir.join("bad.txt"), "正常原稿").unwrap();
+        fs::write(dir.join("bad.txt.tmp"), [0xE6, 0xAD, 0xFF]).unwrap();
+
+        let mut repo = DraftRepository::open(dir);
+        // Invalid main/tmp handling in refresh must not break indexing.
+        let candidates = repo.scan_recovery_candidates();
+        assert_eq!(candidates.len(), 1, "candidates={candidates:?}");
+        let candidate = &candidates[0];
+        assert_eq!(candidate.draft_id, "diff.txt");
+        assert_eq!(candidate.kind, RecoveryKind::TempFile);
+        let main_expected = crate::writer::cjk_rules::measure_text("正式版原稿");
+        let tmp_expected = crate::writer::cjk_rules::measure_text("正式版原稿X");
+        let main_summary = candidate.main_summary.as_ref().unwrap();
+        assert_eq!(
+            main_summary.char_count,
+            main_expected.visible_grapheme_count
+        );
+        assert_eq!(main_summary.genko_cells, main_expected.genko_cells);
+        assert_eq!(
+            candidate.recovery_summary.char_count,
+            tmp_expected.visible_grapheme_count
+        );
+        assert_eq!(
+            candidate.recovery_summary.genko_cells,
+            tmp_expected.genko_cells
+        );
+        assert!(!dir.join("same.txt.tmp").exists(), "equal .tmp removed");
+        assert!(
+            dir.join("bad.txt.tmp").exists(),
+            "invalid .tmp ignored, kept"
+        );
+
+        // Streaming recovery applies the .tmp and backs up the old main.
+        let recovered = repo.apply_recovery_tree(candidate).unwrap();
+        assert_eq!(recovered.tree.to_string_full(), "正式版原稿X");
+        assert_eq!(
+            fs::read_to_string(dir.join("diff.txt")).unwrap(),
+            "正式版原稿X"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("diff.txt.bak")).unwrap(),
+            "正式版原稿"
+        );
+        assert!(!dir.join("diff.txt.tmp").exists());
+    }
+
+    #[test]
+    fn streaming_scan_recovers_corrupt_main_from_backup_without_touching_bak() {
+        let sandbox = TestSandbox::new("drafts_streaming_bak_scan");
+        let dir = sandbox.root();
+        fs::write(dir.join("lost.txt"), [0xFF, 0xFE, 0x41]).unwrap();
+        fs::write(dir.join("lost.txt.bak"), "失われた原稿\r\nバックアップ").unwrap();
+        let bak_before = fs::read(dir.join("lost.txt.bak")).unwrap();
+
+        let mut repo = DraftRepository::open(dir);
+        let candidates = repo.scan_recovery_candidates();
+        assert_eq!(candidates.len(), 1, "candidates={candidates:?}");
+        assert_eq!(candidates[0].kind, RecoveryKind::BackupForMissingMain);
+        assert!(candidates[0].main_summary.is_none());
+        let expected = crate::writer::cjk_rules::measure_text("失われた原稿\nバックアップ");
+        assert_eq!(
+            candidates[0].recovery_summary.char_count,
+            expected.visible_grapheme_count
+        );
+        assert_eq!(
+            candidates[0].recovery_summary.genko_cells,
+            expected.genko_cells
+        );
+
+        let recovered = repo.apply_recovery_tree(&candidates[0]).unwrap();
+        assert_eq!(
+            recovered.tree.to_string_full(),
+            "失われた原稿\nバックアップ"
+        );
+        assert_eq!(
+            recovered.summary.char_count,
+            expected.visible_grapheme_count
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("lost.txt")).unwrap(),
+            "失われた原稿\nバックアップ"
+        );
+        assert_eq!(
+            fs::read(dir.join("lost.txt.bak")).unwrap(),
+            bak_before,
+            ".bak must never be overwritten by backup recovery"
+        );
+        assert!(repo.scan_recovery_candidates().is_empty());
     }
 
     #[test]
