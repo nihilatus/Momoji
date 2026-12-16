@@ -1,6 +1,6 @@
 use super::dbus_cli::{dbus_call, is_mtk_bus_running_bounded, ADAPTER_PATH, MTK_DBUS_DEST};
 use super::diag::{bt_debug_enabled, log_introspection};
-use super::parser::{is_mac_like_name, parse_managed_objects};
+use super::parser::parse_managed_objects;
 use super::radio::{
     ensure_wmt_loaded, is_wmt_ready, stop_mtk_processes, MTK_PROCESSES, MTK_STATE_DIR,
 };
@@ -197,16 +197,14 @@ impl MtkBluedroidBackend {
             .into_iter()
             .map(|mut d| {
                 let key = d.mac.to_ascii_uppercase();
-                if !is_mac_like_name(&d.name, &d.mac) && !d.name.trim().is_empty() {
+                if !d.has_mac_like_name() && !d.name.trim().is_empty() {
                     self.known_names.insert(key, d.name.clone());
                 } else if let Some(cached) = self.known_names.get(&key) {
                     d.name = cached.clone();
                 }
                 d
             })
-            .filter(|d| {
-                d.paired || d.connected || d.is_hid_candidate || !is_mac_like_name(&d.name, &d.mac)
-            })
+            .filter(|d| d.paired || d.connected || d.is_hid_candidate || !d.has_mac_like_name())
             .collect()
     }
 

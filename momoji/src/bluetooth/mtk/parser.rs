@@ -130,12 +130,6 @@ pub(super) fn find_newly_paired_candidate<'a>(
     candidates.next().is_none().then_some(candidate)
 }
 
-pub(super) fn is_mac_like_name(name: &str, mac: &str) -> bool {
-    let norm_name = name.trim().replace('-', ":");
-    let norm_mac = mac.trim().replace('-', ":");
-    norm_name.eq_ignore_ascii_case(&norm_mac)
-}
-
 /// Parses `dbus-send --system --print-reply ... GetManagedObjects` output into `BtDeviceRow`s.
 pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
     let mut devices = Vec::new();
@@ -360,8 +354,8 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
 
     // Sort: connected first, then paired, then HID (0x1812/0x1124), then named devices, then alphabetical.
     devices.sort_by(|a, b| {
-        let a_named = !is_mac_like_name(&a.name, &a.mac);
-        let b_named = !is_mac_like_name(&b.name, &b.mac);
+        let a_named = !a.has_mac_like_name();
+        let b_named = !b.has_mac_like_name();
         b.connected
             .cmp(&a.connected)
             .then_with(|| b.paired.cmp(&a.paired))

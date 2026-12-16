@@ -1,6 +1,6 @@
 use super::layout::{draw_button, pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
-use crate::bluetooth::BtDeviceRow;
+use crate::bluetooth::{BtDeviceRow, BT_STATUS_IDLE};
 use crate::config::WriterFontFamily;
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
 use std::collections::HashMap;
@@ -11,12 +11,6 @@ const DEVICE_ROW_STRIDE: f32 = 74.0;
 const DEVICE_ROW_HEIGHT: f32 = 64.0;
 const REMOVE_BTN_WIDTH: f32 = 116.0;
 const REMOVE_BTN_GAP: f32 = 10.0;
-
-fn is_mac_like_name(name: &str, mac: &str) -> bool {
-    let norm_name = name.trim().replace('-', ":");
-    let norm_mac = mac.trim().replace('-', ":");
-    norm_name.eq_ignore_ascii_case(&norm_mac)
-}
 
 fn duplicate_name_counts(devices: &[BtDeviceRow]) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
@@ -32,7 +26,7 @@ fn device_display_name(dev: &BtDeviceRow, name_counts: &HashMap<String, usize>) 
         .copied()
         .unwrap_or(0)
         > 1;
-    if is_duplicate && !is_mac_like_name(&dev.name, &dev.mac) {
+    if is_duplicate && !dev.has_mac_like_name() {
         let mut tail_chars: Vec<char> = dev.mac.trim().chars().rev().take(5).collect();
         tail_chars.reverse();
         let tail: String = tail_chars.into_iter().collect();
@@ -156,13 +150,12 @@ pub(super) fn render(
         None,
     );
 
-    let effective_status = if state.bt_active_keyboard_name.is_some()
-        && state.bt_status_text == "Bluetooth 待機中"
-    {
-        "HIDキーボード稼働中（既存接続を利用中）"
-    } else {
-        state.bt_status_text.as_str()
-    };
+    let effective_status =
+        if state.bt_active_keyboard_name.is_some() && state.bt_status_text == BT_STATUS_IDLE {
+            "HIDキーボード稼働中（既存接続を利用中）"
+        } else {
+            state.bt_status_text.as_str()
+        };
     let status_line = if state.bt_devices.is_empty() {
         effective_status.to_string()
     } else {

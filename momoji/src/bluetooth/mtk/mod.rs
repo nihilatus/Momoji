@@ -12,7 +12,7 @@ pub use parser::parse_managed_objects;
 use crate::bluetooth::agent::PairingAgent;
 use crate::bluetooth::{
     AutoReconnectOutcome, BluetoothBackend, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
-    PairingSink, WakeHealthReport,
+    PairingSink, WakeHealthReport, BT_STATUS_IDLE,
 };
 use dbus_cli::{dbus_call_cancellable, ADAPTER_PATH};
 use diag::log_device_introspection_once;
@@ -86,7 +86,7 @@ impl MtkBluedroidBackend {
         Self {
             powered: false,
             scanning: false,
-            status_text: "Bluetooth 待機中".to_string(),
+            status_text: BT_STATUS_IDLE.to_string(),
             devices: Vec::new(),
             known_names: HashMap::new(),
             was_activated: false,
