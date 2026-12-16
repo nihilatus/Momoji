@@ -6,7 +6,7 @@ use crate::writer::compute_page_numbers;
 use crate::writer::save_worker::{
     ConfigSavePart, DraftSavePart, DraftWriteMode, LearningSavePart, SaveJob,
 };
-use crate::writer::wal::{wal_compact_budget, WAL_COMPACT_MAX_FRAMES, WAL_MIN_FILE_BYTES};
+use crate::writer::wal::{wal_slab_capacity_for_base, WAL_COMPACT_MAX_FRAMES, WAL_MIN_FILE_BYTES};
 use std::time::Duration;
 
 impl WriterApp {
@@ -179,19 +179,20 @@ impl WriterApp {
                         let request =
                             self.drafts
                                 .prepare_streaming_write(&draft_id, snapshot.clone(), true);
-                        // WAL route only while the WAL is still small and
-                        // short; anything else compacts the whole file.
-                        let wal_route = doc
-                            .base_disk_fingerprint
-                            .filter(|_| {
-                                doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
-                                    && doc.last_persisted_snapshot.is_some()
-                                    && doc.wal_lsn < WAL_COMPACT_MAX_FRAMES
-                            })
-                            .filter(|(base_len, _)| {
-                                doc.wal_bytes_written < wal_compact_budget(*base_len)
-                            });
+                        // WAL route while the slab still has frame slots;
+                        // at the frame ceiling the background compaction
+                        // below still keeps (and epoch-flips) the slab.
+                        let wal_route = doc.base_disk_fingerprint.filter(|_| {
+                            doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
+                                && doc.last_persisted_snapshot.is_some()
+                                && doc.wal_lsn < WAL_COMPACT_MAX_FRAMES
+                        });
                         let mode = if let Some((base_byte_len, base_doc_hash)) = wal_route {
+                            let slab_capacity = if doc.wal_slab_capacity > 0 {
+                                doc.wal_slab_capacity
+                            } else {
+                                wal_slab_capacity_for_base(base_byte_len)
+                            };
                             DraftWriteMode::WalOrCompact {
                                 prev_snapshot: doc
                                     .last_persisted_snapshot
@@ -200,12 +201,20 @@ impl WriterApp {
                                 base_byte_len,
                                 base_doc_hash,
                                 next_lsn: doc.wal_lsn + 1,
-                                wal_bytes_so_far: doc.wal_bytes_written,
-                                max_wal_bytes: wal_compact_budget(base_byte_len),
+                                wal_epoch: doc.wal_epoch,
+                                write_offset: doc.wal_write_offset,
+                                slab_capacity,
+                                pending_swaps: doc.buffer.pending_swaps_snapshot(),
+                                keep_slab_on_compact: true,
                                 fallback_request: request,
                             }
                         } else {
-                            DraftWriteMode::FullCompact { request }
+                            DraftWriteMode::FullCompact {
+                                request,
+                                keep_slab_on_compact: doc.wal_epoch >= 1,
+                                wal_epoch: doc.wal_epoch,
+                                slab_capacity: doc.wal_slab_capacity,
+                            }
                         };
                         Some(DraftSavePart {
                             draft_id,
@@ -696,6 +705,150 @@ mod tests {
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
 
         fs::remove_dir(&blocker).unwrap();
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_move_section_on_large_doc_uses_compact_swap_blocks_wal_and_replays() {
+        let (mut app, root) = test_app("wal_swap_e2e");
+        app.enable_async_autosave();
+        let chapter_a_body = "甲の本文です。\n".repeat(6000);
+        let chapter_b_body = "乙の本文です。\n".repeat(6000);
+        let big = format!("# 第一章\n{chapter_a_body}# 第二章\n{chapter_b_body}");
+        assert!(big.len() > 256 * 1024, "big.len={}", big.len());
+        app.doc_buffer_mut().set_text(big.clone(), None, true);
+        app.mark_doc_dirty();
+        assert!(app.flush_and_save_draft_result(false).manuscript_saved());
+
+        let draft_id = app.current_draft_id().to_string();
+        let draft_path = root.root().join("drafts").join(&draft_id);
+        let wal_path = root
+            .root()
+            .join("drafts")
+            .join(".wal")
+            .join(format!("{draft_id}.wal"));
+        let drafts_dir = root.root().join("drafts");
+
+        // Move the whole second chapter above the first (paragraph
+        // 6001 is "# 第二章": heading A + 6000 body paras precede it),
+        // then make a one-character edit after the swap.
+        assert_eq!(app.doc_buffer_mut().move_section(6001, -1), Some(0));
+        app.doc_buffer_mut().insert("!");
+        app.mark_doc_dirty();
+        let expected_text = app.doc_buffer().to_string_full();
+        let expected_hash = app.doc_buffer().paragraph_tree().doc_hash();
+
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        assert!(app.save_worker_is_busy());
+        app.drain_in_flight_save();
+        assert!(!app.doc_dirty());
+        assert!(app.active_document().has_uncompacted_wal());
+        assert_eq!(app.active_document().wal_epoch, 1);
+        assert_eq!(app.active_document().wal_lsn, 1);
+        let wal_frame_bytes = app.active_document().wal_write_offset - 1024;
+        assert!(
+            wal_frame_bytes < 512,
+            "swap WAL frame must stay tiny, got {wal_frame_bytes} bytes"
+        );
+        assert!(app.doc_buffer().pending_swaps_snapshot().is_empty());
+        assert!(wal_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&draft_path).unwrap(),
+            big,
+            "main file must not be compacted by the WAL append"
+        );
+
+        // Simulate power loss: drop the app without any lifecycle
+        // flush, then reopen the repository — startup reconciliation
+        // must replay SwapBlocks + the edit and compact the main file.
+        app.bt.shutdown(Duration::from_secs(2));
+        drop(app);
+        let mut repo = crate::writer::DraftRepository::open(&drafts_dir);
+        let events = repo.take_wal_reconcile_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                crate::writer::WalReconcileEvent::Recovered {
+                    frames_replayed: 1,
+                    ..
+                }
+            )),
+            "events={events:?}"
+        );
+        let rec = repo.load_draft_tree(&draft_id).unwrap();
+        assert_eq!(rec.tree.to_string_full(), expected_text);
+        assert_eq!(rec.tree.doc_hash(), expected_hash);
+        assert!(!wal_path.exists());
+        drop(repo);
+        drop(root);
+    }
+
+    #[test]
+    fn slab_overflow_compacts_and_flips_epoch_in_place_reusing_same_slab() {
+        let (mut app, root, _big) = wal_ready_app("wal_slab_overflow");
+        let draft_id = app.current_draft_id().to_string();
+        let draft_path = root.root().join("drafts").join(&draft_id);
+        let wal_path = root
+            .root()
+            .join("drafts")
+            .join(".wal")
+            .join(format!("{draft_id}.wal"));
+
+        // 64 tiny edits fill epoch 1's frame allowance.
+        for i in 0..64 {
+            app.doc_buffer_mut().insert("x");
+            app.mark_doc_dirty();
+            app.advance_virtual_time(Duration::from_secs(30));
+            app.tick_timers();
+            app.drain_in_flight_save();
+            assert_eq!(app.active_document().wal_epoch, 1, "iter {i}");
+            assert_eq!(app.active_document().wal_lsn, i + 1, "iter {i}");
+            assert!(!app.doc_dirty(), "iter {i}");
+        }
+        let slab_capacity = app.active_document().wal_slab_capacity;
+        assert!(slab_capacity >= 128 * 1024);
+        assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
+
+        // The 65th edit hits the frame ceiling: background compaction
+        // rewrites the main file and flips the SAME slab to epoch 2.
+        app.doc_buffer_mut().insert("y");
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert_eq!(app.active_document().wal_epoch, 2);
+        assert_eq!(app.active_document().wal_lsn, 0);
+        assert_eq!(app.active_document().wal_write_offset, 1024);
+        assert_eq!(app.active_document().wal_slab_capacity, slab_capacity);
+        assert!(wal_path.is_file(), "slab must be reused, not deleted");
+        assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
+        assert_eq!(
+            fs::read_to_string(&draft_path).unwrap(),
+            app.doc_buffer().text().as_ref()
+        );
+
+        // The next edit writes epoch-2 LSN 1 into the same slab.
+        app.doc_buffer_mut().insert("z");
+        app.mark_doc_dirty();
+        app.advance_virtual_time(Duration::from_secs(30));
+        app.tick_timers();
+        app.drain_in_flight_save();
+        assert_eq!(app.active_document().wal_epoch, 2);
+        assert_eq!(app.active_document().wal_lsn, 1);
+        assert!(app.active_document().wal_write_offset > 1024);
+        assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
+
+        // Lifecycle flush removes the slab entirely.
+        let result = app.flush_and_save_draft_result(false);
+        assert!(result.manuscript_saved());
+        assert!(!app.active_document().has_uncompacted_wal());
+        assert_eq!(app.active_document().wal_epoch, 0);
+        assert!(!wal_path.exists());
+        assert_eq!(
+            fs::read_to_string(&draft_path).unwrap(),
+            app.doc_buffer().text().as_ref()
+        );
         stop_test_app(app, root);
     }
 

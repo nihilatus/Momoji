@@ -6,7 +6,7 @@ pub mod layout;
 pub mod layout_cache;
 pub mod paragraph_tree;
 pub(crate) mod save_worker;
-pub(crate) mod wal;
+pub mod wal;
 
 pub use buffer::{
     translate_position_through_edit, AbsoluteClauseSpan, BufferEdit, WriterDocumentBuffer,

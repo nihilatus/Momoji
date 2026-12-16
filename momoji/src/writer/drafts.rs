@@ -2,7 +2,6 @@ use crate::sys_util::{sync_dir, write_atomic_with};
 use crate::writer::cjk_rules::{measure_single_paragraph, TextMetrics};
 use crate::writer::paragraph_tree::{
     hash_normalized_reader, stream_normalized_paragraphs, DocHash, DocumentSnapshot, ParagraphTree,
-    SnapshotDiff,
 };
 use crate::writer::wal;
 use std::borrow::Cow;
@@ -757,6 +756,12 @@ impl DraftRepository {
                     continue;
                 }
             };
+            if parsed.uninitialized_slab {
+                // Slab zero-fill interrupted by power loss: nothing was
+                // ever committed into it, discard silently (not corrupt).
+                let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
+                continue;
+            }
             if parsed.frames.is_empty() {
                 let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
                 continue;
@@ -865,11 +870,13 @@ impl DraftRepository {
         wal::remove_wal_file(&self.drafts_dir, id)
     }
 
-    /// Best-effort emergency WAL append used when a synchronous
-    /// compaction fails (e.g. disk full): diffs `snapshot` against the
-    /// last persisted snapshot and appends one frame at `lsn`,
-    /// returning the new total WAL length (`None` when the content is
-    /// already exactly the last persisted state).
+    /// Best-effort emergency slab append used when a synchronous
+    /// compaction fails (e.g. disk full): builds ops (including any
+    /// pending whole-section swaps) from the last persisted snapshot
+    /// to `snapshot` and writes one frame into the pre-allocated
+    /// slab. Returns `(active_epoch, new_write_offset, slab_capacity)`
+    /// used, or `None` when the content is already exactly the last
+    /// persisted state. `wal_epoch == 0` initializes a new slab.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn append_snapshot_to_wal(
         &self,
@@ -880,23 +887,37 @@ impl DraftRepository {
         base_doc_hash: DocHash,
         lsn: u64,
         metrics: TextMetrics,
-    ) -> io::Result<Option<u64>> {
-        let ops = match prev_snapshot.diff_to(snapshot, usize::MAX) {
-            SnapshotDiff::Identical => return Ok(None),
-            SnapshotDiff::TooLarge => {
+        wal_epoch: u64,
+        write_offset: u64,
+        slab_capacity: u64,
+        pending_swaps: &[crate::writer::buffer::PendingBlockSwap],
+    ) -> io::Result<Option<(u64, u64, u64)>> {
+        let initialize_slab = wal_epoch == 0;
+        let active_epoch = if initialize_slab { 1 } else { wal_epoch };
+        let slab_capacity_used = if slab_capacity > 0 {
+            slab_capacity
+        } else {
+            wal::wal_slab_capacity_for_base(base_byte_len)
+        };
+        let max_inserted =
+            usize::try_from(slab_capacity_used.saturating_sub(write_offset)).unwrap_or(usize::MAX);
+        let ops = match crate::writer::save_worker::build_ops_with_swaps(
+            prev_snapshot,
+            snapshot,
+            pending_swaps,
+            max_inserted,
+        ) {
+            crate::writer::save_worker::BuildOpsResult::Identical => return Ok(None),
+            crate::writer::save_worker::BuildOpsResult::TooLarge => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "snapshot diff too large for emergency WAL append",
                 ));
             }
-            SnapshotDiff::Ops(ops) => ops,
+            crate::writer::save_worker::BuildOpsResult::Ops(ops) => ops,
         };
-        let total = wal::append_wal_frame(
-            &self.drafts_dir,
-            id,
-            wal::WAL_EPOCH,
-            base_byte_len,
-            base_doc_hash,
+        let encoded = wal::encode_wal_frame(
+            active_epoch,
             lsn,
             &ops,
             snapshot.byte_len() as u64,
@@ -904,7 +925,27 @@ impl DraftRepository {
             u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),
             u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX),
         )?;
-        Ok(Some(total))
+        if !write_offset
+            .checked_add(encoded.len() as u64)
+            .is_some_and(|end| end <= slab_capacity_used)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "emergency WAL frame does not fit in slab",
+            ));
+        }
+        let new_write_offset = wal::write_slab_frame(
+            &self.drafts_dir,
+            id,
+            active_epoch,
+            slab_capacity_used,
+            base_byte_len,
+            base_doc_hash,
+            &encoded,
+            write_offset,
+            initialize_slab,
+        )?;
+        Ok(Some((active_epoch, new_write_offset, slab_capacity_used)))
     }
 
     pub fn refresh_index(&mut self) {
@@ -2173,6 +2214,7 @@ mod tests {
             inserted: inserted.as_bytes().to_vec(),
         }];
         let metrics = after_tree.text_metrics();
+        let wal_ops: Vec<wal::WalOp> = ops.into_iter().map(wal::WalOp::Replace).collect();
         wal::append_wal_frame(
             dir,
             id,
@@ -2180,7 +2222,7 @@ mod tests {
             base_tree.byte_len() as u64,
             base_tree.doc_hash(),
             1,
-            &ops,
+            &wal_ops,
             after_tree.byte_len() as u64,
             after_tree.doc_hash(),
             u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),

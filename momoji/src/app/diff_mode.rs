@@ -144,9 +144,10 @@ impl WriterApp {
         // enabling split screen).
         let secondary_doc_id = self.pane(PaneId::Secondary).document_id;
         if secondary_doc_id != primary_doc_id {
-            let secondary_dirty = self
-                .document(secondary_doc_id)
-                .is_some_and(|doc| doc.dirty && !doc.read_only && !doc.is_saved_state());
+            let secondary_dirty = self.document(secondary_doc_id).is_some_and(|doc| {
+                !doc.read_only
+                    && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
+            });
             if secondary_dirty {
                 let flush = self.flush_and_save_draft_result(false);
                 if !flush.manuscript_saved() {

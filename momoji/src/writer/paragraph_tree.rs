@@ -1556,6 +1556,9 @@ fn snapshot_anchor_pairs(old: &[Arc<TreeNode>], new: &[Arc<TreeNode>]) -> Vec<(u
 
 impl SnapshotDiffer {
     fn add_span(&mut self, span: RawSpan) {
+        if span.old_start == span.old_end && span.new_start == span.new_end {
+            return;
+        }
         if self.aborted {
             return;
         }

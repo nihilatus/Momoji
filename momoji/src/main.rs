@@ -305,6 +305,10 @@ fn schedule_startup_bluetooth(
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--probe-wal") {
+        momoji::writer::wal::run_wal_io_probe(&resolve_base_dir().join("drafts"));
+        return;
+    }
     let probe_only = args.iter().any(|a| a == "--probe-hw");
 
     let fb = match EinkDisplay::open() {

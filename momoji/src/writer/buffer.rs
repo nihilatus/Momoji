@@ -3,6 +3,7 @@ use crate::writer::cjk_rules::{
     self, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary, TextMetrics,
 };
 use crate::writer::paragraph_tree::{DocumentSnapshot, ParagraphTree};
+use crate::writer::wal::SwapBlocksOp;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -12,6 +13,21 @@ pub(crate) const MAX_UNDO_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MIN_GUARANTEED_UNDO_STEPS: usize = 4;
 const MAX_COALESCED_CHARS: usize = 32;
 const MAX_RECENT_EDITS: usize = 64;
+pub(crate) const MAX_PENDING_SWAPS: usize = 8;
+
+/// A captured whole-section block swap (outline `move_section`),
+/// recorded so the background saver can emit an O(1) `SwapBlocks`
+/// WAL op instead of a paragraph diff over two huge chapters. The
+/// snapshots are O(1) CoW `Arc` clones bracketing the swap edit; the
+/// chain `prev -> before -> [swap] -> after -> current` stays valid
+/// across intervening edits because every other step is diffed.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingBlockSwap {
+    pub before_snapshot: DocumentSnapshot,
+    pub op: SwapBlocksOp,
+    pub after_snapshot: DocumentSnapshot,
+    pub after_state_id: u64,
+}
 
 /// A replacement in old-document coordinates, paired with its new-document end.
 ///
@@ -127,6 +143,7 @@ pub struct WriterDocumentBuffer {
     content_state_id: u64,
     next_state_id: u64,
     coalesce_barrier_state: Option<u64>,
+    pending_swaps: Vec<PendingBlockSwap>,
 }
 
 impl WriterDocumentBuffer {
@@ -146,6 +163,7 @@ impl WriterDocumentBuffer {
             content_state_id: 1,
             next_state_id: 2,
             coalesce_barrier_state: None,
+            pending_swaps: Vec::new(),
         }
     }
 
@@ -167,6 +185,7 @@ impl WriterDocumentBuffer {
             content_state_id: 1,
             next_state_id: 2,
             coalesce_barrier_state: None,
+            pending_swaps: Vec::new(),
         }
     }
 
@@ -183,6 +202,7 @@ impl WriterDocumentBuffer {
         self.redo_stack.clear();
         self.undo_bytes = 0;
         self.recent_edits.clear();
+        self.pending_swaps.clear();
         self.doc_generation = self.doc_generation.wrapping_add(1);
         self.edit_version = 0;
         self.content_state_id = self.alloc_state_id();
@@ -220,6 +240,25 @@ impl WriterDocumentBuffer {
 
     pub fn paragraph_tree(&self) -> &ParagraphTree {
         &self.tree
+    }
+
+    /// Clones the recorded block swaps (O(1) `Arc` clones inside)
+    /// without removing them, so a failed background save never loses
+    /// the ability to emit compact `SwapBlocks` WAL ops next tick.
+    pub(crate) fn pending_swaps_snapshot(&self) -> Vec<PendingBlockSwap> {
+        self.pending_swaps.clone()
+    }
+
+    /// Drops swaps already covered by a persisted state (spec: keep
+    /// only `after_state_id > persisted_state_id` so swaps recorded
+    /// while a background write was in flight survive its completion).
+    pub(crate) fn retain_swaps_after_state(&mut self, persisted_state_id: u64) {
+        self.pending_swaps
+            .retain(|swap| swap.after_state_id > persisted_state_id);
+    }
+
+    pub(crate) fn clear_pending_swaps(&mut self) {
+        self.pending_swaps.clear();
     }
 
     pub fn doc_generation(&self) -> u64 {
@@ -369,6 +408,7 @@ impl WriterDocumentBuffer {
         new_cursor: Option<usize>,
         clear_history: bool,
     ) {
+        self.pending_swaps.clear();
         let new_text = new_text.into();
         let target_cursor =
             snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
@@ -537,6 +577,7 @@ impl WriterDocumentBuffer {
         let Some(rec) = self.undo_stack.pop_back() else {
             return false;
         };
+        self.pending_swaps.clear();
         self.undo_bytes -= edit_record_bytes(&rec);
         let end = (rec.start + rec.inserted_text.len()).min(self.byte_len());
         self.tree
@@ -559,6 +600,7 @@ impl WriterDocumentBuffer {
         let Some(rec) = self.redo_stack.pop_back() else {
             return false;
         };
+        self.pending_swaps.clear();
         let end = (rec.start + rec.removed_text.len()).min(self.byte_len());
         self.tree
             .replace_byte_range(rec.start, end, &rec.inserted_text);
@@ -963,14 +1005,30 @@ impl WriterDocumentBuffer {
         };
         let new_cursor = map_pos(self.cursor);
         let new_anchor = self.selection_anchor.map(map_pos);
-        self.replace_range(
+        let before_snapshot = self.tree.snapshot();
+        let changed = self.replace_range(
             seg_start,
             seg_end,
             &replacement,
             Some(new_cursor),
             new_anchor,
             DocumentEditKind::Atomic,
-        )
+        );
+        if changed && self.pending_swaps.len() < MAX_PENDING_SWAPS {
+            self.pending_swaps.push(PendingBlockSwap {
+                before_snapshot,
+                op: SwapBlocksOp {
+                    seg_start: u64::try_from(seg_start).unwrap_or(u64::MAX),
+                    x_core_end: u64::try_from(x_core_end).unwrap_or(u64::MAX),
+                    y_start: u64::try_from(y_start).unwrap_or(u64::MAX),
+                    y_core_end: u64::try_from(y_core_end).unwrap_or(u64::MAX),
+                    seg_end: u64::try_from(seg_end).unwrap_or(u64::MAX),
+                },
+                after_snapshot: self.tree.snapshot(),
+                after_state_id: self.content_state_id,
+            });
+        }
+        changed
     }
 
     /// Moves the whole section headed by paragraph `para_idx`

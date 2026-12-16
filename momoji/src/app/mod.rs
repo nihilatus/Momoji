@@ -14,7 +14,7 @@ use crate::input::KeyboardLifecycle;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::{CandidateBarLayout, MenuTab, SplitGeometry, WriterViewport};
 use crate::writer::save_worker::{BackgroundSaveWorker, DraftWriteOutcome, SaveJobDone};
-use crate::writer::wal::WAL_MIN_FILE_BYTES;
+use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{
     translate_position_through_edit, DraftRepository, PaneLayoutCache, ParagraphTree,
     PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WalReconcileEvent, WriterDocumentBuffer,
@@ -917,9 +917,10 @@ impl WriterApp {
             let primary_doc = self.pane(PaneId::Primary).document_id;
             let secondary_doc = self.pane(PaneId::Secondary).document_id;
             if secondary_doc != primary_doc {
-                let secondary_dirty = self
-                    .document(secondary_doc)
-                    .is_some_and(|doc| doc.dirty && !doc.read_only && !doc.is_saved_state());
+                let secondary_dirty = self.document(secondary_doc).is_some_and(|doc| {
+                    !doc.read_only
+                        && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
+                });
                 if secondary_dirty {
                     let flush = self.flush_and_save_draft_result(false);
                     if !flush.manuscript_saved() {
@@ -1293,7 +1294,7 @@ impl WriterApp {
         if let Some(draft_done) = done.draft {
             match draft_done.result {
                 Ok(write_outcome) => {
-                    if let DraftWriteOutcome::Compacted(outcome) = &write_outcome {
+                    if let DraftWriteOutcome::Compacted { outcome, .. } = &write_outcome {
                         self.drafts.commit_streaming_write_result(
                             &draft_done.draft_id,
                             draft_done.metrics,
@@ -1315,9 +1316,20 @@ impl WriterApp {
                                 doc.last_saved_state =
                                     (draft_done.doc_generation, draft_done.content_state_id);
                                 match &write_outcome {
-                                    DraftWriteOutcome::Compacted(_) => {
+                                    DraftWriteOutcome::Compacted { slab_state, .. } => {
                                         if state_matches {
-                                            doc.mark_compacted(draft_done.snapshot.clone());
+                                            match slab_state {
+                                                Some((next_epoch, slab_capacity)) => {
+                                                    doc.mark_compacted_in_place_slab(
+                                                        draft_done.snapshot.clone(),
+                                                        *next_epoch,
+                                                        *slab_capacity,
+                                                    );
+                                                }
+                                                None => {
+                                                    doc.mark_compacted(draft_done.snapshot.clone());
+                                                }
+                                            }
                                         } else {
                                             // Typed-during-flight: the disk now holds
                                             // the done snapshot, but the buffer has
@@ -1331,24 +1343,40 @@ impl WriterApp {
                                             ));
                                             doc.last_persisted_snapshot =
                                                 Some(draft_done.snapshot.clone());
+                                            match slab_state {
+                                                Some((next_epoch, slab_capacity)) => {
+                                                    doc.wal_epoch = *next_epoch;
+                                                    doc.wal_slab_capacity = *slab_capacity;
+                                                }
+                                                None => {
+                                                    doc.wal_epoch = 0;
+                                                    doc.wal_slab_capacity = 0;
+                                                }
+                                            }
                                             doc.wal_lsn = 0;
-                                            doc.wal_bytes_written = 0;
+                                            doc.wal_write_offset = WAL_DATA_OFFSET;
                                         }
                                     }
                                     DraftWriteOutcome::WalAppended {
+                                        wal_epoch,
                                         new_lsn,
-                                        new_wal_bytes,
+                                        new_write_offset,
+                                        slab_capacity,
                                     } => {
                                         doc.last_persisted_snapshot =
                                             Some(draft_done.snapshot.clone());
+                                        doc.wal_epoch = *wal_epoch;
                                         doc.wal_lsn = *new_lsn;
-                                        doc.wal_bytes_written = *new_wal_bytes;
+                                        doc.wal_write_offset = *new_write_offset;
+                                        doc.wal_slab_capacity = *slab_capacity;
                                     }
                                     DraftWriteOutcome::ClearedToBase => {
                                         doc.last_persisted_snapshot =
                                             Some(draft_done.snapshot.clone());
+                                        doc.wal_epoch = 0;
                                         doc.wal_lsn = 0;
-                                        doc.wal_bytes_written = 0;
+                                        doc.wal_write_offset = WAL_DATA_OFFSET;
+                                        doc.wal_slab_capacity = 0;
                                     }
                                     DraftWriteOutcome::NoChange => {
                                         doc.last_persisted_snapshot =
@@ -1357,6 +1385,7 @@ impl WriterApp {
                                 }
                                 if state_matches {
                                     doc.buffer.mark_save_point();
+                                    doc.buffer.clear_pending_swaps();
                                     doc.dirty = false;
                                     doc.dirty_since = None;
                                     doc.last_edit_at = None;
@@ -1367,6 +1396,10 @@ impl WriterApp {
                                     // being written: stay dirty and restart this
                                     // document's quiet period (other documents'
                                     // timers are unaffected, so rotation proceeds).
+                                    // Swaps recorded during flight have later
+                                    // state ids and must survive.
+                                    doc.buffer
+                                        .retain_swaps_after_state(draft_done.content_state_id);
                                     doc.dirty = true;
                                     doc.dirty_since = Some(now);
                                     doc.last_edit_at = Some(now);
@@ -1565,6 +1598,7 @@ impl WriterApp {
                 }
                 let doc = &mut self.documents[doc_idx];
                 doc.mark_compacted(snapshot.clone());
+                doc.buffer.clear_pending_swaps();
                 doc.dirty = false;
                 doc.dirty_since = None;
                 doc.last_edit_at = None;
@@ -1581,6 +1615,7 @@ impl WriterApp {
                 Ok(_) => {
                     let doc = &mut self.documents[doc_idx];
                     doc.mark_compacted(snapshot);
+                    doc.buffer.clear_pending_swaps();
                     doc.dirty = false;
                     doc.dirty_since = None;
                     doc.last_edit_at = None;
@@ -1607,13 +1642,27 @@ impl WriterApp {
                                     doc.base_disk_fingerprint.expect("checked above").0,
                                     doc.base_disk_fingerprint.expect("checked above").1,
                                     doc.wal_lsn + 1,
+                                    doc.wal_epoch,
+                                    doc.wal_write_offset,
+                                    doc.wal_slab_capacity,
+                                    doc.buffer.pending_swaps_snapshot(),
                                 )
                             })
                         } else {
                             None
                         }
                     };
-                    if let Some((prev_snapshot, base_len, base_hash, next_lsn)) = emergency {
+                    if let Some((
+                        prev_snapshot,
+                        base_len,
+                        base_hash,
+                        next_lsn,
+                        wal_epoch,
+                        write_offset,
+                        slab_capacity,
+                        pending_swaps,
+                    )) = emergency
+                    {
                         match self.drafts.append_snapshot_to_wal(
                             &draft_id,
                             &prev_snapshot,
@@ -1622,12 +1671,20 @@ impl WriterApp {
                             base_hash,
                             next_lsn,
                             metrics,
+                            wal_epoch,
+                            write_offset,
+                            slab_capacity,
+                            &pending_swaps,
                         ) {
-                            Ok(Some(new_wal_bytes)) => {
+                            Ok(Some((active_epoch, new_write_offset, slab_capacity_used))) => {
                                 let doc = &mut self.documents[doc_idx];
                                 doc.last_persisted_snapshot = Some(snapshot.clone());
+                                doc.wal_epoch = active_epoch;
                                 doc.wal_lsn = next_lsn;
-                                doc.wal_bytes_written = new_wal_bytes;
+                                doc.wal_write_offset = new_write_offset;
+                                doc.wal_slab_capacity = slab_capacity_used;
+                                let persisted_state = doc.buffer.content_state_id();
+                                doc.buffer.retain_swaps_after_state(persisted_state);
                                 eprintln!(
                                     "[wal] Emergency WAL append preserved {} at LSN {}",
                                     draft_id, next_lsn

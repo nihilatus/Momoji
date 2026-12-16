@@ -16,6 +16,7 @@
 
 use crate::render::RectF;
 use crate::ui::WriterViewport;
+use crate::writer::wal::WAL_DATA_OFFSET;
 use crate::writer::{
     DiffHunk, DocHash, DocumentSnapshot, OutlineEntry, PaneLayoutCache, PhantomDeletionGap,
     WriterDocumentBuffer,
@@ -81,10 +82,14 @@ pub struct DocumentState {
     /// `(byte_len, DocHash)` of the compacted main file (the WAL base
     /// fingerprint). `None` until a clean on-disk base exists.
     pub(crate) base_disk_fingerprint: Option<(u64, DocHash)>,
-    /// Number of frames appended to the current WAL (0 = none).
+    /// Active slab epoch (0 = no slab on disk yet, >= 1 = pre-allocated slab).
+    pub(crate) wal_epoch: u64,
+    /// Frames written in the current epoch (0 = no uncompacted frame).
     pub(crate) wal_lsn: u64,
-    /// Total bytes of the current WAL file (0 when none).
-    pub(crate) wal_bytes_written: u64,
+    /// Next frame write offset within the current slab.
+    pub(crate) wal_write_offset: u64,
+    /// Pre-allocated slab capacity (0 = no slab yet).
+    pub(crate) wal_slab_capacity: u64,
 }
 
 impl DocumentState {
@@ -123,8 +128,10 @@ impl DocumentState {
             last_saved_state,
             last_persisted_snapshot,
             base_disk_fingerprint,
+            wal_epoch: 0,
             wal_lsn: 0,
-            wal_bytes_written: 0,
+            wal_write_offset: WAL_DATA_OFFSET,
+            wal_slab_capacity: 0,
         }
     }
 
@@ -157,8 +164,33 @@ impl DocumentState {
         );
         self.last_persisted_snapshot = Some(snapshot);
         self.base_disk_fingerprint = Some(fingerprint);
+        self.wal_epoch = 0;
         self.wal_lsn = 0;
-        self.wal_bytes_written = 0;
+        self.wal_write_offset = WAL_DATA_OFFSET;
+        self.wal_slab_capacity = 0;
+        self.sync_last_saved_state();
+    }
+
+    /// Like [`Self::mark_compacted`] but the pre-allocated slab stays
+    /// on disk for reuse: the superblock was already flipped in place
+    /// to `next_wal_epoch` by the background worker, so the epoch and
+    /// capacity carry over and only the frame counters reset.
+    pub(crate) fn mark_compacted_in_place_slab(
+        &mut self,
+        snapshot: DocumentSnapshot,
+        next_wal_epoch: u64,
+        slab_capacity: u64,
+    ) {
+        let fingerprint = (
+            u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
+            snapshot.doc_hash(),
+        );
+        self.last_persisted_snapshot = Some(snapshot);
+        self.base_disk_fingerprint = Some(fingerprint);
+        self.wal_epoch = next_wal_epoch;
+        self.wal_lsn = 0;
+        self.wal_write_offset = WAL_DATA_OFFSET;
+        self.wal_slab_capacity = slab_capacity;
         self.sync_last_saved_state();
     }
 }
