@@ -814,6 +814,192 @@ impl WriterDocumentBuffer {
         }
     }
 
+    /// `(block_start_byte, core_end_byte, block_end_byte)` for the
+    /// paragraph block `start_para..end_para`. The "core" runs from the
+    /// block start to the end of its last paragraph *body* (excluding
+    /// that paragraph's terminator). When the block includes the
+    /// terminal empty paragraph of a `\n`-terminated document, the
+    /// effective last paragraph is the one before it, so the trailing
+    /// terminator lands in the `core_end..block_end` span instead.
+    /// Exclusive paragraph end with the terminal empty paragraph of a
+    /// `\n`-terminated document excluded (it carries no bytes and must
+    /// not count as content when measuring a trailing block).
+    fn effective_block_end_para(&self, end_para: usize) -> usize {
+        let total = self.tree.para_count();
+        if end_para == total && total > 1 {
+            let (_, meta) = self.tree.paragraph_meta(total - 1);
+            if meta.byte_len == 0 && meta.nl_len == 0 {
+                return total - 1;
+            }
+        }
+        end_para
+    }
+
+    fn block_core_bounds(
+        &self,
+        start_para: usize,
+        end_para: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let total = self.tree.para_count();
+        if start_para >= end_para || end_para > total {
+            return None;
+        }
+        let (start_byte, _) = self.tree.paragraph_meta(start_para);
+        let block_end = if end_para < total {
+            self.tree.paragraph_meta(end_para).0
+        } else {
+            self.tree.byte_len()
+        };
+        let effective_end = self.effective_block_end_para(end_para);
+        if effective_end <= start_para {
+            return None;
+        }
+        let effective_last = effective_end - 1;
+        let (eff_start, eff_meta) = self.tree.paragraph_meta(effective_last);
+        let core_end = eff_start + eff_meta.byte_len as usize - eff_meta.nl_len as usize;
+        Some((start_byte, core_end, block_end))
+    }
+
+    /// Swaps the adjacent paragraph blocks `x_start..x_end` and
+    /// `x_end..y_end` as a single `Atomic` edit. The segment is
+    /// re-emitted as `[Y core][X/Y separator][X core][trailing
+    /// terminator]`, which keeps the two blocks on separate lines
+    /// whether or not the document ends with `\n`, never invents an
+    /// extra empty line, and preserves the trailing-newline status of
+    /// the segment exactly.
+    fn swap_adjacent_paragraph_blocks(
+        &mut self,
+        x_start_para: usize,
+        x_end_para: usize,
+        y_end_para: usize,
+    ) -> bool {
+        let Some((seg_start, x_core_end, _)) = self.block_core_bounds(x_start_para, x_end_para)
+        else {
+            return false;
+        };
+        let Some((y_start, y_core_end, seg_end)) = self.block_core_bounds(x_end_para, y_end_para)
+        else {
+            return false;
+        };
+        debug_assert_eq!(y_start, {
+            // Y starts exactly where X's raw block ended.
+            match self.block_core_bounds(x_start_para, x_end_para) {
+                Some((_, _, block_end)) => block_end,
+                None => usize::MAX,
+            }
+        });
+        let core_x = self.slice_cow(seg_start..x_core_end).into_owned();
+        let smid = self.slice_cow(x_core_end..y_start).into_owned();
+        let core_y = self.slice_cow(y_start..y_core_end).into_owned();
+        let send = self.slice_cow(y_core_end..seg_end).into_owned();
+        let mut replacement = String::with_capacity(seg_end - seg_start);
+        replacement.push_str(&core_y);
+        replacement.push_str(&smid);
+        replacement.push_str(&core_x);
+        replacement.push_str(&send);
+
+        let map_pos = |pos: usize| -> usize {
+            if pos < seg_start {
+                pos
+            } else if pos <= x_core_end {
+                // Inside X's core: follows X to its new home.
+                seg_start + core_y.len() + smid.len() + (pos - seg_start)
+            } else if pos < y_start {
+                // Inside the X/Y separator (only reachable between
+                // '\r' and '\n'): keep the same offset in the separator.
+                seg_start + core_y.len() + (pos - x_core_end)
+            } else if pos <= y_core_end {
+                // Inside Y's core: follows Y to the segment head.
+                seg_start + (pos - y_start)
+            } else {
+                // Inside the trailing terminator: its absolute offset
+                // is unchanged because the segment length is preserved.
+                pos
+            }
+        };
+        let new_cursor = map_pos(self.cursor);
+        let new_anchor = self.selection_anchor.map(map_pos);
+        self.replace_range(
+            seg_start,
+            seg_end,
+            &replacement,
+            Some(new_cursor),
+            new_anchor,
+            DocumentEditKind::Atomic,
+        )
+    }
+
+    /// Moves the whole section headed by paragraph `para_idx`
+    /// (including all sub-headings) up (`direction < 0`) or down
+    /// (`direction > 0`), swapping it with the previous/next sibling
+    /// section (the nearest heading of the same level with no
+    /// lower-level heading in between). Returns the heading's new
+    /// paragraph index, or `None` when there is no sibling to swap
+    /// with (already first/last) or `para_idx` is not a heading.
+    /// The swap is a single `Atomic` edit: one `undo()` restores the
+    /// exact original text, including trailing-newline status.
+    pub fn move_section(&mut self, para_idx: usize, direction: isize) -> Option<usize> {
+        if direction == 0 || self.byte_len() == 0 {
+            return None;
+        }
+        let outline = self.tree.collect_outline();
+        let idx = outline.iter().position(|e| e.para_idx == para_idx)?;
+        let cur = &outline[idx];
+        if direction < 0 {
+            let mut prev = None;
+            for entry in outline[..idx].iter().rev() {
+                if entry.level == cur.level {
+                    prev = Some(entry);
+                    break;
+                }
+                if entry.level < cur.level {
+                    break;
+                }
+            }
+            let prev = prev?;
+            if prev.section_end_para != cur.para_idx {
+                return None;
+            }
+            let (prev_para, cur_end) = (prev.para_idx, cur.section_end_para);
+            if self.swap_adjacent_paragraph_blocks(prev_para, cur.para_idx, cur_end) {
+                Some(prev_para)
+            } else {
+                None
+            }
+        } else {
+            let mut next = None;
+            for entry in &outline[idx + 1..] {
+                if entry.level == cur.level {
+                    next = Some(entry);
+                    break;
+                }
+                if entry.level < cur.level {
+                    break;
+                }
+            }
+            let next = next?;
+            if cur.section_end_para != next.para_idx {
+                return None;
+            }
+            // The next section's length excludes the terminal empty
+            // paragraph (see `effective_block_end_para`): when the
+            // last chapter of a '\n'-terminated document is the swap
+            // partner, counting it would report a heading position
+            // one paragraph too far (inside the moved body text).
+            let (cur_para, cur_end, next_end, next_len) = (
+                cur.para_idx,
+                cur.section_end_para,
+                next.section_end_para,
+                self.effective_block_end_para(next.section_end_para) - next.para_idx,
+            );
+            if self.swap_adjacent_paragraph_blocks(cur_para, cur_end, next_end) {
+                Some(cur_para + next_len)
+            } else {
+                None
+            }
+        }
+    }
+
     pub fn build_display_snapshot(&self, ime: &ImeRenderState) -> ComposedDisplaySnapshot<'_> {
         if !ime.is_composing() {
             let (sel_s, sel_e) = match self.selection_range() {
@@ -1197,5 +1383,172 @@ mod tests {
         let cut = buf.cut_selection_or_paragraph().unwrap();
         assert!(cut.is_whole_paragraph);
         assert_eq!(buf.text().as_ref(), "甲\n乙");
+    }
+
+    /// Paragraph index of the heading line `marker` in `text`.
+    fn heading_para(text: &str, marker: &str) -> usize {
+        text.split('\n')
+            .position(|line| line.trim_end_matches('\r') == marker)
+            .expect("heading line must exist")
+    }
+
+    #[test]
+    fn move_section_swaps_sibling_sections_with_subheadings_atomically() {
+        let original = "# 第一章\n本文一\n## 1-1\n本文1-1\n## 1-2\n本文1-2\n\
+                        # 第二章\n本文二\n# 第三章\n本文三";
+        // Middle chapter up: the whole first chapter (with its
+        // sub-headings) travels with it, still intact and in order.
+        let mut buf = WriterDocumentBuffer::new(original);
+        let second = heading_para(original, "# 第二章");
+        assert_eq!(buf.move_section(second, -1), Some(0));
+        let moved_up = "# 第二章\n本文二\n# 第一章\n本文一\n## 1-1\n本文1-1\n\
+                        ## 1-2\n本文1-2\n# 第三章\n本文三";
+        assert_eq!(buf.text().as_ref(), moved_up);
+        assert_metrics_match_text(&buf);
+        // One undo restores the exact original; no second record exists.
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), original);
+        assert!(!buf.undo(), "chapter move must be a single Atomic edit");
+        assert!(buf.redo());
+        assert_eq!(buf.text().as_ref(), moved_up);
+
+        // Middle chapter down (no trailing '\n' in the document).
+        let mut buf = WriterDocumentBuffer::new(original);
+        assert_eq!(buf.move_section(second, 1), Some(8));
+        let moved_down = "# 第一章\n本文一\n## 1-1\n本文1-1\n## 1-2\n本文1-2\n\
+                          # 第三章\n本文三\n# 第二章\n本文二";
+        assert_eq!(buf.text().as_ref(), moved_down);
+        assert!(!buf.text().as_ref().ends_with('\n'));
+        assert_metrics_match_text(&buf);
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), original);
+        assert!(!buf.undo());
+
+        // First chapter up / last chapter down are no-ops, as is a
+        // non-heading paragraph.
+        let mut buf = WriterDocumentBuffer::new(original);
+        assert_eq!(
+            buf.move_section(heading_para(original, "# 第一章"), -1),
+            None
+        );
+        assert_eq!(
+            buf.move_section(heading_para(original, "# 第三章"), 1),
+            None
+        );
+        assert_eq!(buf.move_section(1, -1), None);
+        assert_eq!(buf.text().as_ref(), original);
+        assert!(!buf.undo());
+
+        // Sub-sections swap among themselves only.
+        let mut buf = WriterDocumentBuffer::new(original);
+        let sub12 = heading_para(original, "## 1-2");
+        assert_eq!(buf.move_section(sub12, -1), Some(2));
+        assert_eq!(
+            buf.text().as_ref(),
+            "# 第一章\n本文一\n## 1-2\n本文1-2\n## 1-1\n本文1-1\n\
+             # 第二章\n本文二\n# 第三章\n本文三"
+        );
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), original);
+
+        let mut buf = WriterDocumentBuffer::new(original);
+        let sub11 = heading_para(original, "## 1-1");
+        assert_eq!(buf.move_section(sub11, 1), Some(4));
+        assert_eq!(
+            buf.text().as_ref(),
+            "# 第一章\n本文一\n## 1-2\n本文1-2\n## 1-1\n本文1-1\n\
+             # 第二章\n本文二\n# 第三章\n本文三"
+        );
+        // First sub-section cannot move up past its parent heading;
+        // last sub-section cannot move down past the next chapter.
+        let mut buf = WriterDocumentBuffer::new(original);
+        assert_eq!(buf.move_section(sub11, -1), None);
+        let sub12 = heading_para(original, "## 1-2");
+        assert_eq!(buf.move_section(sub12, 1), None);
+        assert_eq!(buf.text().as_ref(), original);
+    }
+
+    #[test]
+    fn move_section_down_to_last_chapter_excludes_terminal_empty_para() {
+        // Regression (Phase 4B review P0): with a trailing '\n', the
+        // last chapter's section range includes the terminal empty
+        // paragraph; the reported new heading position must exclude
+        // it, pointing at the heading paragraph itself.
+        let original = "# 第一章\n本文一\n# 第二章\n本文二\n";
+        let mut buf = WriterDocumentBuffer::new(original);
+        assert_eq!(buf.move_section(0, 1), Some(2));
+        assert_eq!(buf.text().as_ref(), "# 第二章\n本文二\n# 第一章\n本文一\n");
+        assert_eq!(buf.paragraph_tree().paragraph_body(2), "# 第一章");
+        assert_metrics_match_text(&buf);
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), original);
+        assert!(!buf.undo());
+
+        // Moving the last chapter up reports the prev sibling's
+        // heading position symmetrically.
+        let mut buf = WriterDocumentBuffer::new(original);
+        assert_eq!(buf.move_section(2, -1), Some(0));
+        assert_eq!(buf.text().as_ref(), "# 第二章\n本文二\n# 第一章\n本文一\n");
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), original);
+    }
+
+    #[test]
+    fn move_section_preserves_trailing_newline_status_and_cursor() {
+        let terminated = "# 第一章\n本文一\n# 第二章\n本文二\n# 第三章\n本文三\n";
+        // Last chapter (with '\n'-terminated document) up: the trailing
+        // '\n' stays at the very end, no extra empty line appears.
+        let mut buf = WriterDocumentBuffer::new(terminated);
+        let third = heading_para(terminated, "# 第三章");
+        // Park the cursor inside the third chapter's body.
+        let body_at = terminated.find("本文三").unwrap();
+        buf.move_cursor(body_at, false);
+        assert_eq!(buf.move_section(third, -1), Some(2));
+        let expected = "# 第一章\n本文一\n# 第三章\n本文三\n# 第二章\n本文二\n";
+        assert_eq!(buf.text().as_ref(), expected);
+        assert_eq!(buf.cursor(), expected.find("本文三").unwrap());
+        assert_metrics_match_text(&buf);
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), terminated);
+        assert_eq!(buf.cursor(), body_at);
+        assert!(!buf.undo());
+
+        // First chapter down onto the '\n'-terminated last chapter.
+        let mut buf = WriterDocumentBuffer::new(terminated);
+        assert_eq!(buf.move_section(0, 1), Some(2));
+        assert_eq!(
+            buf.text().as_ref(),
+            "# 第二章\n本文二\n# 第一章\n本文一\n# 第三章\n本文三\n"
+        );
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), terminated);
+
+        // Without trailing '\n': moving the first chapter after the
+        // unterminated last chapter keeps it on its own line and does
+        // not append a trailing '\n'.
+        let unterminated = "# 第一章\n本文一\n# 第二章\n本文二";
+        let mut buf = WriterDocumentBuffer::new(unterminated);
+        assert_eq!(buf.move_section(0, 1), Some(2));
+        let expected = "# 第二章\n本文二\n# 第一章\n本文一";
+        assert_eq!(buf.text().as_ref(), expected);
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), unterminated);
+        assert!(!buf.undo());
+
+        // Moving the unterminated last chapter to the front likewise.
+        let mut buf = WriterDocumentBuffer::new(unterminated);
+        assert_eq!(buf.move_section(2, -1), Some(0));
+        assert_eq!(buf.text().as_ref(), "# 第二章\n本文二\n# 第一章\n本文一");
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), unterminated);
+
+        // CRLF documents keep their terminators through the swap.
+        let crlf = "# 一\r\n本文一\r\n# 二\r\n本文二\r\n";
+        let mut buf = WriterDocumentBuffer::new(crlf);
+        assert_eq!(buf.move_section(2, -1), Some(0));
+        assert_eq!(buf.text().as_ref(), "# 二\r\n本文二\r\n# 一\r\n本文一\r\n");
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), crlf);
+        assert_metrics_match_text(&buf);
     }
 }

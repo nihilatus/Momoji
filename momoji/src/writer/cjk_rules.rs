@@ -111,6 +111,30 @@ fn is_newline_cluster(cluster: &str) -> bool {
     matches!(cluster, "\n" | "\r\n" | "\r")
 }
 
+/// Detects a Markdown ATX heading at the start of a paragraph body
+/// (the paragraph text without its `\n`/`\r\n` terminator).
+///
+/// Returns the heading level (`1..=6`) when the body starts with 1–6
+/// consecutive `'#'` characters immediately followed by an ASCII space,
+/// a tab, a full-width space (`U+3000`), or the end of the body;
+/// otherwise returns `0`. Seven or more `'#'`, or a `'#'` run glued to
+/// other text (e.g. `#見出し`), is not a heading.
+pub fn detect_heading_level(para_body: &str) -> u8 {
+    let bytes = para_body.as_bytes();
+    let mut level = 0usize;
+    while level < bytes.len() && bytes[level] == b'#' {
+        level += 1;
+    }
+    if level == 0 || level > 6 {
+        return 0;
+    }
+    match para_body[level..].chars().next() {
+        None => level as u8,
+        Some(' ' | '\t' | '\u{3000}') => level as u8,
+        Some(_) => 0,
+    }
+}
+
 pub fn is_breaking_space(text: &str, start: usize, end: usize) -> bool {
     end == start + 1 && matches!(text.as_bytes().get(start), Some(b' ' | b'\t'))
 }
@@ -833,5 +857,42 @@ mod tests {
             format_genko_sheets(measure_text(&"あ".repeat(400)).genko_cells),
             "1.0"
         );
+    }
+
+    #[test]
+    fn detect_heading_level_covers_all_atx_boundaries() {
+        for (body, expected) in [
+            ("# 一章", 1u8),
+            ("## 二章", 2),
+            ("### 三章", 3),
+            ("#### 四章", 4),
+            ("##### 五章", 5),
+            ("###### 六章", 6),
+            // Seven or more '#' is not a heading.
+            ("####### 七章", 0),
+            ("########", 0),
+            // '#' glued to text (no following whitespace) is not a heading.
+            ("#章", 0),
+            ("#空白なし", 0),
+            ("##x", 0),
+            // ASCII space, tab and full-width space (\u{3000}) all qualify.
+            ("# ", 1),
+            ("#\t本文", 1),
+            ("#\u{3000}本文", 1),
+            ("##\u{3000}", 2),
+            // A lone '#' (possibly followed only by whitespace) is a heading.
+            ("#", 1),
+            ("######", 6),
+            ("#####\t", 5),
+            // Non-headings.
+            ("", 0),
+            ("見出し", 0),
+            (" # 前空白", 0),
+            ("\u{3000}# 全形空白前", 0),
+            ("a# 中", 0),
+            ("##\r", 0),
+        ] {
+            assert_eq!(detect_heading_level(body), expected, "body={body:?}");
+        }
     }
 }

@@ -66,6 +66,14 @@ impl WriterApp {
             }
         }
 
+        // Phase 4B: while keyboard focus is in the outline list, its
+        // handler owns the stroke (Alt+Arrow chapter moves are taken
+        // before the editor paragraph move below, and general typing
+        // must never leak into the manuscript).
+        if self.outline_open() && self.outline_focused() {
+            return self.handle_outline_focused_stroke(stroke, was_menu_open);
+        }
+
         // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
         if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
             return mode;
@@ -211,8 +219,11 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             KeyCode::E => self.toggle_split_screen(),
+            KeyCode::G => self.toggle_outline(),
             KeyCode::W => {
-                if self.split_enabled {
+                if self.outline.open {
+                    self.focus_outline()
+                } else if self.split_enabled {
                     self.switch_active_pane(self.active_pane.other())
                 } else {
                     return None;

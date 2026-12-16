@@ -22,6 +22,10 @@ impl RectF {
         (self.right - self.left).max(0.0)
     }
 
+    pub fn height(self) -> f32 {
+        (self.bottom - self.top).max(0.0)
+    }
+
     pub fn center_x(self) -> f32 {
         (self.left + self.right) * 0.5
     }

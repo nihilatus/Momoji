@@ -4,10 +4,10 @@ use crate::hardware::HardwareBackend;
 use crate::ime::WritingDirection;
 use crate::render::native_touch_to_logical;
 use crate::ui::{
-    bt_badge_rect, compute_split_geometry, hit_test_overlay_menu, hit_test_pairing_dialog,
-    hit_test_recovery_dialog, menu_trigger_rect, CandidateTapAction, MenuTab, MenuTouchAction,
-    OverlayMenuState, PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT,
-    STATUS_BAR_HEIGHT,
+    bt_badge_rect, compute_outline_geometry, compute_split_geometry, hit_test_outline,
+    hit_test_overlay_menu, hit_test_pairing_dialog, hit_test_recovery_dialog, menu_trigger_rect,
+    CandidateTapAction, MenuTab, MenuTouchAction, OutlineTouchAction, OverlayMenuState,
+    PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
 };
 
 impl WriterApp {
@@ -121,6 +121,95 @@ impl WriterApp {
             self.exit_confirm_armed = false;
             self.bt.send(BtCommand::Refresh);
             return RefreshMode::QualityGc16;
+        }
+
+        // Phase 4B outline routing: panel taps act on the outline
+        // (close / page / jump-to-heading / focus); an editor tap
+        // while outline-focused only returns focus (never pages),
+        // and while editor-focused it pages within the editor rect.
+        if self.outline.open {
+            self.refresh_outline_cache();
+            let geometry = compute_outline_geometry(
+                lw,
+                lh,
+                self.outline.entries.len(),
+                self.outline.page_start,
+            );
+            if geometry.divider.contains(lx, ly) {
+                return RefreshMode::None;
+            }
+            if geometry.panel.contains(lx, ly) {
+                return match hit_test_outline(&geometry, lx, ly) {
+                    OutlineTouchAction::Close => self.close_outline(),
+                    OutlineTouchAction::PrevPage => {
+                        let new_start = self.outline.page_start.saturating_sub(geometry.per_page);
+                        if new_start == self.outline.page_start {
+                            RefreshMode::None
+                        } else {
+                            self.outline.page_start = new_start;
+                            RefreshMode::QualityGc16
+                        }
+                    }
+                    OutlineTouchAction::NextPage => {
+                        let per_page = geometry.per_page.max(1);
+                        let last_start = if self.outline.entries.is_empty() {
+                            0
+                        } else {
+                            ((self.outline.entries.len() - 1) / per_page) * per_page
+                        };
+                        let new_start = (self.outline.page_start + per_page).min(last_start);
+                        if new_start == self.outline.page_start {
+                            RefreshMode::None
+                        } else {
+                            self.outline.page_start = new_start;
+                            RefreshMode::QualityGc16
+                        }
+                    }
+                    OutlineTouchAction::SelectEntry(index) => self.jump_to_outline_entry(index),
+                    OutlineTouchAction::PanelBackground => {
+                        if self.outline.focused {
+                            RefreshMode::None
+                        } else {
+                            self.focus_outline()
+                        }
+                    }
+                    OutlineTouchAction::None => RefreshMode::None,
+                };
+            }
+            if geometry.editor.contains(lx, ly) {
+                if self.outline.focused {
+                    return self.focus_primary_editor();
+                }
+                let editor = geometry.editor;
+                let changed = match self.config.direction {
+                    WritingDirection::VerticalRl => {
+                        let ratio_x = (lx - editor.left) / editor.width().max(1.0);
+                        if ratio_x >= 0.72 {
+                            self.viewport_mut().page_prev()
+                        } else if ratio_x <= 0.28 {
+                            self.viewport_mut().page_next()
+                        } else {
+                            self.viewport_mut().reset_to_cursor()
+                        }
+                    }
+                    WritingDirection::Horizontal => {
+                        let ratio_y = (ly - editor.top) / editor.height().max(1.0);
+                        if ratio_y <= 0.28 {
+                            self.viewport_mut().page_prev()
+                        } else if ratio_y >= 0.72 {
+                            self.viewport_mut().page_next()
+                        } else {
+                            self.viewport_mut().reset_to_cursor()
+                        }
+                    }
+                };
+                return if changed {
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                };
+            }
+            return RefreshMode::None;
         }
 
         // Phase 4A split routing: a tap in the inactive pane only switches

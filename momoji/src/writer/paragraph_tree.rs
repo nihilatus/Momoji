@@ -7,7 +7,7 @@
 //! Leaves pack many paragraphs into one contiguous `String`; updates path-copy
 //! only the spine from the root to affected leaves, making snapshots O(1).
 
-use crate::writer::cjk_rules::{measure_single_paragraph, TextMetrics};
+use crate::writer::cjk_rules::{detect_heading_level, measure_single_paragraph, TextMetrics};
 use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
@@ -20,6 +20,11 @@ pub(crate) const INTERNAL_MAX_CHILDREN: usize = 32;
 pub(crate) const INTERNAL_MIN_CHILDREN: usize = 8;
 
 const TITLE_MAX_CHARS: usize = 15;
+/// Outline entry titles keep up to this many characters before the
+/// ellipsis truncation; the panel renderer additionally clips by
+/// measured pixel width, so wide screens show long chapter titles
+/// in full instead of the 15-char draft-preview limit.
+pub(crate) const OUTLINE_TITLE_MAX_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParaMeta {
@@ -93,19 +98,119 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn heading_level_of(body: &str) -> u8 {
-    let bytes = body.as_bytes();
-    let mut level = 0usize;
-    while level < bytes.len() && bytes[level] == b'#' {
-        level += 1;
+/// One Markdown heading of the document, as collected by
+/// [`ParagraphTree::collect_outline`] (Phase 4B outline mode).
+///
+/// `para_idx` indexes the `\n`-separated paragraphs of the
+/// [`ParagraphTree`] only; callers bridging into layout caches must go
+/// through `start_byte` (the paragraph's byte offset), never through
+/// `para_idx`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// Paragraph index (`ParagraphTree` space) of the heading paragraph.
+    pub para_idx: usize,
+    /// Byte offset of the heading paragraph start.
+    pub start_byte: usize,
+    /// Heading level (`1..=6`) per [`detect_heading_level`].
+    pub level: u8,
+    /// Heading text with the leading `#` run and following blanks
+    /// removed, truncated; `"（無題）"` for a bare `#` heading.
+    pub title: String,
+    /// Exclusive paragraph index where this section ends: the next
+    /// heading whose level is `<= level`, or the paragraph count.
+    /// The whole section (including sub-headings) is
+    /// `para_idx..section_end_para`.
+    pub section_end_para: usize,
+    /// Visible grapheme count of the whole section.
+    pub section_chars: usize,
+    /// Genkō-yōshi cells of the whole section.
+    pub section_genko_cells: usize,
+}
+
+/// Accumulates the summary of paragraphs `start..end` (at `base`..)
+/// pruning fully-covered subtrees via their stored summaries.
+fn summary_range_collect(
+    node: &TreeNode,
+    base: usize,
+    start: usize,
+    end: usize,
+    out: &mut TreeSummary,
+) {
+    let count = node.summary().para_count;
+    if count == 0 || end <= base || start >= base + count {
+        return;
     }
-    if level == 0 || level > 6 {
-        return 0;
+    if start <= base && base + count <= end {
+        out.add_summary(node.summary());
+        return;
     }
-    match bytes.get(level) {
-        None => level as u8,
-        Some(b' ' | b'\t') => level as u8,
-        Some(_) => 0,
+    match node {
+        TreeNode::Leaf(leaf) => {
+            let lo = start.saturating_sub(base);
+            let hi = (end - base).min(leaf.metas.len());
+            for meta in &leaf.metas[lo..hi] {
+                out.add_meta(meta);
+            }
+        }
+        TreeNode::Internal(internal) => {
+            let mut acc = base;
+            for child in &internal.children {
+                summary_range_collect(child, acc, start, end, out);
+                acc += child.summary().para_count;
+            }
+        }
+    }
+}
+
+/// Collects `(para_idx, start_byte, level, title)` for every heading,
+/// pruning subtrees whose stored summary reports no headings at all.
+fn collect_headings(
+    node: &TreeNode,
+    base_para: usize,
+    base_byte: usize,
+    out: &mut Vec<(usize, usize, u8, String)>,
+) {
+    if node.summary().heading_count == 0 {
+        return;
+    }
+    match node {
+        TreeNode::Leaf(leaf) => {
+            let mut byte = base_byte;
+            for (i, meta) in leaf.metas.iter().enumerate() {
+                let body_len = meta.byte_len as usize - meta.nl_len as usize;
+                if meta.heading_level > 0 {
+                    let local = byte - base_byte;
+                    let body = &leaf.text[local..local + body_len];
+                    out.push((
+                        base_para + i,
+                        byte,
+                        meta.heading_level,
+                        outline_title(body, meta.heading_level),
+                    ));
+                }
+                byte += meta.byte_len as usize;
+            }
+        }
+        TreeNode::Internal(internal) => {
+            let mut bp = base_para;
+            let mut bb = base_byte;
+            for child in &internal.children {
+                collect_headings(child, bp, bb, out);
+                bp += child.summary().para_count;
+                bb += child.summary().bytes;
+            }
+        }
+    }
+}
+
+fn outline_title(body: &str, level: u8) -> String {
+    // The leading '#' run is `level` ASCII bytes.
+    let rest = &body[level as usize..];
+    let title = rest.trim_start_matches([' ', '\t', '\u{3000}']).trim_end();
+    if title.is_empty() {
+        "（無題）".to_string()
+    } else {
+        truncate_title_to(title, OUTLINE_TITLE_MAX_CHARS)
     }
 }
 
@@ -116,7 +221,7 @@ fn make_meta(raw_para: &str, nl_len: u8) -> ParaMeta {
     ParaMeta {
         byte_len: u32::try_from(raw_para.len()).expect("paragraph exceeds 32-bit length"),
         nl_len,
-        heading_level: heading_level_of(body),
+        heading_level: detect_heading_level(body),
         grapheme_count: u32::try_from(m.grapheme_count).unwrap_or(u32::MAX),
         visible_grapheme_count: u32::try_from(m.visible_grapheme_count).unwrap_or(u32::MAX),
         genko_cells: u32::try_from(m.genko_cells).unwrap_or(u32::MAX),
@@ -542,6 +647,68 @@ impl ParagraphTree {
         *self.root.summary()
     }
 
+    /// Summary of the paragraph range `para_range` computed from the
+    /// B-tree's stored node summaries (only the boundary paths are
+    /// descended; fully-covered subtrees are accounted in O(1) each).
+    /// The range is clamped to the paragraph count, and empty ranges
+    /// yield a zero summary. The result matches `measure_text` of the
+    /// corresponding paragraph slice field-for-field.
+    pub fn summary_range_paras(&self, para_range: Range<usize>) -> TreeSummary {
+        let total = self.para_count();
+        let start = para_range.start.min(total);
+        let end = para_range.end.min(total).max(start);
+        if start >= end {
+            return TreeSummary::default();
+        }
+        let mut out = TreeSummary::default();
+        summary_range_collect(&self.root, 0, start, end, &mut out);
+        out
+    }
+
+    /// Collects every Markdown heading in document order, pruning
+    /// subtrees whose summary reports `heading_count == 0` without
+    /// descending into them. Per-entry section statistics come from
+    /// [`Self::summary_range_paras`].
+    pub fn collect_outline(&self) -> Vec<OutlineEntry> {
+        let mut headings: Vec<(usize, usize, u8, String)> = Vec::new();
+        if self.root.summary().heading_count > 0 {
+            collect_headings(&self.root, 0, 0, &mut headings);
+        }
+        let total_paras = self.para_count();
+        // `section_ends[i]` = para index of the next heading whose
+        // level is <= heading i's level (or the document end).
+        // Reverse scan with a monotone stack of (level, para_idx):
+        // popping every stricter (deeper) candidate leaves the nearest
+        // level-<= entry on top.
+        let mut section_ends = vec![total_paras; headings.len()];
+        let mut stack: Vec<(u8, usize)> = Vec::with_capacity(headings.len());
+        for i in (0..headings.len()).rev() {
+            let level = headings[i].2;
+            while stack.last().is_some_and(|&(l, _)| l > level) {
+                stack.pop();
+            }
+            if let Some(&(_, para_idx)) = stack.last() {
+                section_ends[i] = para_idx;
+            }
+            stack.push((level, headings[i].0));
+        }
+        let mut entries = Vec::with_capacity(headings.len());
+        for (i, (para_idx, start_byte, level, title)) in headings.into_iter().enumerate() {
+            let section_end_para = section_ends[i];
+            let section = self.summary_range_paras(para_idx..section_end_para);
+            entries.push(OutlineEntry {
+                para_idx,
+                start_byte,
+                level,
+                title,
+                section_end_para,
+                section_chars: section.visible_grapheme_count,
+                section_genko_cells: section.genko_cells,
+            });
+        }
+        entries
+    }
+
     pub fn text_metrics(&self) -> TextMetrics {
         let s = self.root.summary();
         TextMetrics {
@@ -778,11 +945,15 @@ impl DocumentSnapshot {
 }
 
 fn truncate_title(s: &str) -> String {
+    truncate_title_to(s, TITLE_MAX_CHARS)
+}
+
+fn truncate_title_to(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= TITLE_MAX_CHARS {
+    if chars.len() <= max_chars {
         s.to_string()
     } else {
-        let mut out: String = chars[..TITLE_MAX_CHARS - 1].iter().collect();
+        let mut out: String = chars[..max_chars - 1].iter().collect();
         out.push('…');
         out
     }
@@ -816,7 +987,7 @@ mod tests {
     use crate::writer::cjk_rules::measure_text;
 
     fn heading_of(body: &str) -> u8 {
-        heading_level_of(body)
+        detect_heading_level(body)
     }
 
     fn assert_tree_matches(tree: &ParagraphTree, reference: &str) {
@@ -1086,6 +1257,248 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<DocumentSnapshot>();
         assert_send_sync::<ParagraphTree>();
+    }
+
+    #[test]
+    fn summary_range_paras_matches_measure_text_of_slice() {
+        // Multi-leaf / multi-level tree (3,000 paragraphs).
+        let mut text = String::new();
+        for i in 0..3_000 {
+            match i % 7 {
+                0 => text.push_str(&format!("# 章{i}\n")),
+                1 => text.push_str(&format!("本文{i} あいうえお\r\n")),
+                2 => text.push_str(&format!("孤立CR{i}\r本文\n")),
+                _ => text.push_str(&format!("行{i}\n")),
+            }
+        }
+        // Leave the document unterminated (no trailing '\n').
+        text.pop();
+        let tree = ParagraphTree::from_str(&text);
+        assert!(tree.as_contiguous_str().is_none());
+        let total = tree.para_count();
+
+        let slice_metrics = |range: Range<usize>| -> crate::writer::cjk_rules::TextMetrics {
+            let start = if range.start == 0 {
+                0
+            } else {
+                tree.paragraph_meta(range.start).0
+            };
+            let end = if range.end >= total {
+                tree.byte_len()
+            } else {
+                tree.paragraph_meta(range.end).0
+            };
+            measure_text(&text[start..end])
+        };
+
+        for range in [
+            0..total,
+            0..1,
+            0..2,
+            1..2,
+            5..5,
+            63..65,
+            64..128,
+            100..2_900,
+            total - 1..total,
+            total - 10..total,
+            2_999..3_000,
+            0..0,
+        ] {
+            let summary = tree.summary_range_paras(range.clone());
+            let expected = slice_metrics(range.clone());
+            assert_eq!(summary.bytes, expected.utf8_bytes, "bytes {range:?}");
+            assert_eq!(
+                summary.grapheme_count, expected.grapheme_count,
+                "graphemes {range:?}"
+            );
+            assert_eq!(
+                summary.visible_grapheme_count, expected.visible_grapheme_count,
+                "visible {range:?}"
+            );
+            assert_eq!(
+                summary.genko_cells, expected.genko_cells,
+                "genko cells {range:?}"
+            );
+            assert_eq!(
+                summary.genko_lines, expected.genko_lines,
+                "genko lines {range:?}"
+            );
+            assert_eq!(
+                summary.para_count,
+                range.end - range.start,
+                "paras {range:?}"
+            );
+        }
+
+        // Out-of-range clamping.
+        assert_eq!(
+            tree.summary_range_paras(0..usize::MAX),
+            tree.summary_range_paras(0..total)
+        );
+        assert_eq!(
+            tree.summary_range_paras(total + 5..total + 9),
+            TreeSummary::default()
+        );
+
+        // The same ranges on a '\n'-terminated document (terminal empty
+        // paragraph included) must agree as well.
+        let text2 = format!("{text}\n");
+        let tree2 = ParagraphTree::from_str(&text2);
+        let total2 = tree2.para_count();
+        for range in [0..total2, total2 - 2..total2, 10..11] {
+            let summary = tree2.summary_range_paras(range.clone());
+            let start = if range.start == 0 {
+                0
+            } else {
+                tree2.paragraph_meta(range.start).0
+            };
+            let end = if range.end >= total2 {
+                tree2.byte_len()
+            } else {
+                tree2.paragraph_meta(range.end).0
+            };
+            let expected = measure_text(&text2[start..end]);
+            assert_eq!(summary.genko_cells, expected.genko_cells, "term {range:?}");
+            assert_eq!(
+                summary.visible_grapheme_count, expected.visible_grapheme_count,
+                "term visible {range:?}"
+            );
+            assert_eq!(summary.bytes, expected.utf8_bytes, "term bytes {range:?}");
+        }
+    }
+
+    #[test]
+    fn collect_outline_nested_sections_titles_and_stats() {
+        let text = "前置き本文\n\
+                    # 第一章\n\
+                    本文一\n\
+                    ## 1-1\n\
+                    本文1-1\n\
+                    ## 1-2\n\
+                    本文1-2\n\
+                    # 第二章\n\
+                    本文二\n\
+                    ### 3-1 深い見出し\n\
+                    ## 2-1\n\
+                    本文2-1";
+        let tree = ParagraphTree::from_str(text);
+        let outline = tree.collect_outline();
+        let got: Vec<(usize, u8, &str, usize)> = outline
+            .iter()
+            .map(|e| (e.para_idx, e.level, e.title.as_str(), e.section_end_para))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, 1, "第一章", 7),
+                (3, 2, "1-1", 5),
+                (5, 2, "1-2", 7),
+                (7, 1, "第二章", 12),
+                (9, 3, "3-1 深い見出し", 10),
+                (10, 2, "2-1", 12),
+            ]
+        );
+        // start_byte bridges to the actual heading paragraph.
+        for entry in &outline {
+            assert_eq!(entry.start_byte, tree.paragraph_meta(entry.para_idx).0);
+            let body = tree.paragraph_body(entry.para_idx);
+            assert_eq!(detect_heading_level(body), entry.level);
+        }
+        // Section stats equal measure_text of the section slice.
+        for entry in &outline {
+            let start = entry.start_byte;
+            let end = if entry.section_end_para >= tree.para_count() {
+                tree.byte_len()
+            } else {
+                tree.paragraph_meta(entry.section_end_para).0
+            };
+            let m = measure_text(&text[start..end]);
+            assert_eq!(entry.section_chars, m.visible_grapheme_count, "{entry:?}");
+            assert_eq!(entry.section_genko_cells, m.genko_cells, "{entry:?}");
+        }
+
+        // Bare headings get the untitled label; full-width space and
+        // tab separators are stripped.
+        let tree = ParagraphTree::from_str("#\n## \n###\u{3000}表題\n####\tタイトル\n");
+        let outline = tree.collect_outline();
+        let titles: Vec<&str> = outline.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, vec!["（無題）", "（無題）", "表題", "タイトル"]);
+
+        // No headings at all.
+        assert!(ParagraphTree::from_str("本文のみ\n第二行")
+            .collect_outline()
+            .is_empty());
+        assert!(ParagraphTree::from_str("").collect_outline().is_empty());
+        // '#'-glued and 7-hash lines are not headings.
+        assert!(ParagraphTree::from_str("#空白なし\n####### 深い\n本文")
+            .collect_outline()
+            .is_empty());
+    }
+
+    #[test]
+    fn collect_outline_titles_use_independent_64_char_limit() {
+        // Regression (Phase 4B review P1): outline titles must not
+        // share the 15-char draft-preview cap; titles up to
+        // OUTLINE_TITLE_MAX_CHARS survive intact for wide panels.
+        let medium = "あ".repeat(40);
+        let long = "い".repeat(80);
+        let text = format!("# {medium}\n本文\n# {long}\n本文");
+        let tree = ParagraphTree::from_str(&text);
+        let outline = tree.collect_outline();
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].title, medium);
+        assert_eq!(outline[0].title.chars().count(), 40);
+        assert_eq!(outline[1].title.chars().count(), OUTLINE_TITLE_MAX_CHARS);
+        assert!(outline[1].title.ends_with('…'));
+        assert_eq!(
+            outline[1]
+                .title
+                .chars()
+                .take(OUTLINE_TITLE_MAX_CHARS - 1)
+                .collect::<String>(),
+            "い".repeat(OUTLINE_TITLE_MAX_CHARS - 1)
+        );
+        // The draft-preview truncation keeps its own 15-char limit.
+        assert_eq!(truncate_title(&medium).chars().count(), TITLE_MAX_CHARS);
+    }
+
+    #[test]
+    fn collect_outline_million_char_document_is_fast() {
+        use std::time::Instant;
+        // ~1M characters, 20,000 paragraphs, ~80 headings.
+        let mut text = String::new();
+        let mut headings = 0usize;
+        for i in 0..20_000 {
+            if i % 250 == 0 {
+                text.push_str(&format!("# 第{i}章\n"));
+                headings += 1;
+            } else {
+                text.push_str(&format!(
+                    "本文{i} {}\n",
+                    "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ".repeat(2)
+                ));
+            }
+        }
+        assert!(
+            text.chars().count() >= 900_000,
+            "chars={}",
+            text.chars().count()
+        );
+        let tree = ParagraphTree::from_str(&text);
+        let started = Instant::now();
+        let outline = tree.collect_outline();
+        let elapsed = started.elapsed();
+        assert_eq!(outline.len(), headings);
+        assert_eq!(outline.len(), 80);
+        // Pruned traversal must stay far below any full-document scan.
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "collect_outline took {elapsed:?}"
+        );
+        assert_eq!(outline[0].para_idx, 0);
+        assert_eq!(outline[1].para_idx, 250);
+        assert_eq!(outline[79].section_end_para, tree.para_count());
     }
 
     #[test]

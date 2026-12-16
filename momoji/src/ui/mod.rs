@@ -1,7 +1,13 @@
+pub mod outline_view;
 pub mod overlay_menu;
 pub mod pairing_dialog;
 pub mod writer_view;
 
+pub use outline_view::{
+    compute_outline_geometry, hit_test_outline, render_outline_panel, OutlineGeometry,
+    OutlineTouchAction, OUTLINE_DIVIDER_THICKNESS, OUTLINE_PAGINATION_HEIGHT, OUTLINE_ROW_HEIGHT,
+    OUTLINE_TITLE_HEIGHT,
+};
 pub use overlay_menu::{
     compute_menu_layout, hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuLayout,
     MenuTab, MenuTouchAction, OverlayMenuState,
@@ -298,6 +304,9 @@ mod tests {
             '▶', '◀', '−', '＋', '°', '・', '、', '。', '「', '」', '！', '（', '）', '／', '：',
             '？', '\u{3000}', // Phase 4A review: read-only notice/tag glyphs
             '読', '専', '取', '編', '集', '同', '稿', '割',
+            // Phase 4B outline panel: 見出しなし（行頭に # を入力）,
+            // （無題）, ◀ 前へ / 次へ ▶, ×, … and the "{}字" counter.
+            '見', '出', '行', '頭', '入', '力', '無', '題', '前', '次', '字', '×', '…',
         ] {
             assert_ne!(
                 charmap.map(ch),
@@ -480,6 +489,49 @@ mod tests {
                 confirmed_by_user: false,
             };
             render_pairing_dialog(&mut canvas, &mut fonts, &prompt);
+        }
+
+        // Phase 4B outline panels: focused/unfocused title bars,
+        // selected inversion, an untitled heading, the empty state,
+        // and a paginated long-title list in both screen shapes.
+        {
+            use crate::writer::OutlineEntry;
+            let make_entry = |para_idx: usize, level: u8, title: &str, chars: usize| OutlineEntry {
+                para_idx,
+                start_byte: para_idx * 16,
+                level,
+                title: title.to_string(),
+                section_end_para: para_idx + 1,
+                section_chars: chars,
+                section_genko_cells: chars,
+            };
+            let outline_entries = vec![
+                make_entry(0, 1, "第一章", 1234),
+                make_entry(4, 2, "（無題）", 56),
+                make_entry(9, 6, "深いところの見出しです", 7),
+            ];
+            for &(w, h) in &[(1448usize, 1072usize), (1072, 1448)] {
+                for focused in [true, false] {
+                    let geometry = compute_outline_geometry(w, h, outline_entries.len(), 0);
+                    render_outline_panel(
+                        &mut canvas,
+                        &mut fonts,
+                        &geometry,
+                        &outline_entries,
+                        1,
+                        focused,
+                    );
+                    let empty_geometry = compute_outline_geometry(w, h, 0, 0);
+                    render_outline_panel(&mut canvas, &mut fonts, &empty_geometry, &[], 0, focused);
+                }
+            }
+            let many: Vec<OutlineEntry> = (0..30)
+                .map(|i| make_entry(i * 2, 1, &format!("第{}章の見出し", i + 1), i * 37))
+                .collect();
+            for &(w, h) in &[(1448usize, 1072usize), (1072, 1448)] {
+                let geometry = compute_outline_geometry(w, h, many.len(), 0);
+                render_outline_panel(&mut canvas, &mut fonts, &geometry, &many, 3, true);
+            }
         }
 
         for glyph in fonts.cached_glyphs() {

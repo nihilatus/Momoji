@@ -1,6 +1,7 @@
 mod display;
 mod keyboard;
 mod menu;
+mod outline;
 mod timers;
 mod workspace;
 
@@ -17,7 +18,7 @@ use crate::writer::{
     RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
 };
 
-pub use workspace::{DocumentId, DocumentState, PaneDrawStamp, PaneId, PaneState};
+pub use workspace::{DocumentId, DocumentState, OutlineState, PaneDrawStamp, PaneId, PaneState};
 
 /// Short status-bar notice shown when an edit is blocked on a read-only
 /// document (Phase 4A).
@@ -121,6 +122,8 @@ pub struct WriterApp {
     pub panes: [PaneState; 2],
     pub active_pane: PaneId,
     pub split_enabled: bool,
+    /// Phase 4B outline-mode state (mutually exclusive with split).
+    pub outline: OutlineState,
     next_document_id: DocumentId,
     last_background_save_doc: Option<DocumentId>,
     pub config_dirty: bool,
@@ -242,6 +245,7 @@ impl WriterApp {
             panes: [primary_pane, secondary_pane],
             active_pane: PaneId::Primary,
             split_enabled: false,
+            outline: OutlineState::new(),
             next_document_id: 2,
             last_background_save_doc: None,
             config_dirty: false,
@@ -312,6 +316,31 @@ impl WriterApp {
 
     pub fn is_split_enabled(&self) -> bool {
         self.split_enabled
+    }
+
+    /// Phase 4B: whether the outline panel is open.
+    pub fn outline_open(&self) -> bool {
+        self.outline.open
+    }
+
+    /// Phase 4B: whether keyboard focus is in the outline list.
+    pub fn outline_focused(&self) -> bool {
+        self.outline.open && self.outline.focused
+    }
+
+    /// Phase 4B: cached outline entries of the primary document.
+    pub fn outline_entries(&self) -> &[crate::writer::OutlineEntry] {
+        &self.outline.entries
+    }
+
+    /// Phase 4B: absolute index of the selected outline entry.
+    pub fn outline_selected_index(&self) -> usize {
+        self.outline.selected
+    }
+
+    /// Phase 4B: absolute entry index at the top of the shown page.
+    pub fn outline_page_start(&self) -> usize {
+        self.outline.page_start
     }
 
     fn document_index(&self, document_id: DocumentId) -> Option<usize> {
@@ -768,6 +797,10 @@ impl WriterApp {
                     }
                 }
             }
+            // Phase 4B mutual exclusion: enabling split closes the
+            // outline (the primary document is unchanged).
+            self.outline.open = false;
+            self.outline.focused = false;
             self.split_enabled = true;
             self.active_pane = PaneId::Primary;
             // Always open same-draft dual view on the Primary pane's
@@ -778,41 +811,57 @@ impl WriterApp {
             self.close_unreferenced_documents();
             self.set_notice("分割画面 ON");
             RefreshMode::ForceFull
-        } else {
-            let primary_doc = self.pane(PaneId::Primary).document_id;
-            let secondary_doc = self.pane(PaneId::Secondary).document_id;
-            let distinct_secondary = secondary_doc != primary_doc;
-            let flush = self.flush_and_save_draft_result(false);
-            if distinct_secondary && !flush.manuscript_saved() {
-                self.ensure_manuscript_save_failure_notice(&flush);
-                return RefreshMode::QualityGc16;
-            }
-            if flush.manuscript_saved() {
-                self.log_auxiliary_flush_failure("ToggleSplitOff", &flush);
-            }
-            // Primary becomes the sole active pane; restore its cursor.
-            self.clear_phantom_gap();
-            self.save_pane_cursor_from_buffer(self.active_pane);
-            self.active_pane = PaneId::Primary;
-            self.pane_mut(PaneId::Primary).clear_phantom();
-            self.sync_pane_with_document(PaneId::Primary);
-            let (cursor, anchor) = {
-                let pane = self.pane(PaneId::Primary);
-                (pane.cursor, pane.selection_anchor)
-            };
-            if let Some(doc_idx) = self.document_index(primary_doc) {
-                self.documents[doc_idx]
-                    .buffer
-                    .set_cursor_and_selection(cursor, anchor);
-            }
-            self.split_enabled = false;
-            if distinct_secondary {
-                self.assign_document_to_pane(PaneId::Secondary, primary_doc);
-            }
-            self.close_unreferenced_documents();
+        } else if self.disable_split_screen() {
+            // `disable_split_screen` already restored the primary
+            // pane, rebound/closed documents and cleared split state.
             self.set_notice("分割画面 OFF");
             RefreshMode::ForceFull
+        } else {
+            // Distinct dirty secondary failed to save: stay split.
+            RefreshMode::QualityGc16
         }
+    }
+
+    /// Closes split screen with exactly the Phase 4A Ctrl+E-off safety
+    /// protocol (flush first; a distinct dirty secondary document that
+    /// fails to save blocks the close and nothing is dropped). Shared
+    /// by Ctrl+E and by Phase 4B outline opening. Returns true when
+    /// split screen is now disabled.
+    pub(super) fn disable_split_screen(&mut self) -> bool {
+        if !self.split_enabled {
+            return true;
+        }
+        let primary_doc = self.pane(PaneId::Primary).document_id;
+        let secondary_doc = self.pane(PaneId::Secondary).document_id;
+        let distinct_secondary = secondary_doc != primary_doc;
+        let flush = self.flush_and_save_draft_result(false);
+        if distinct_secondary && !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            return false;
+        }
+        if flush.manuscript_saved() {
+            self.log_auxiliary_flush_failure("ToggleSplitOff", &flush);
+        }
+        self.clear_phantom_gap();
+        self.save_pane_cursor_from_buffer(self.active_pane);
+        self.active_pane = PaneId::Primary;
+        self.pane_mut(PaneId::Primary).clear_phantom();
+        self.sync_pane_with_document(PaneId::Primary);
+        let (cursor, anchor) = {
+            let pane = self.pane(PaneId::Primary);
+            (pane.cursor, pane.selection_anchor)
+        };
+        if let Some(doc_idx) = self.document_index(primary_doc) {
+            self.documents[doc_idx]
+                .buffer
+                .set_cursor_and_selection(cursor, anchor);
+        }
+        self.split_enabled = false;
+        if distinct_secondary {
+            self.assign_document_to_pane(PaneId::Secondary, primary_doc);
+        }
+        self.close_unreferenced_documents();
+        true
     }
 
     /// Next dirty, writable, non-saved document for the background worker,
@@ -2215,6 +2264,474 @@ mod tests {
             "active-pane zone tap leaves the primary alone"
         );
         let _ = KeyCode::A;
+
+        stop_test_app(app, root);
+    }
+
+    fn ctrl_g() -> crate::ime::HardwareKeyStroke {
+        ctrl_stroke(crate::ime::KeyCode::G)
+    }
+
+    fn alt_stroke(key: crate::ime::KeyCode) -> crate::ime::HardwareKeyStroke {
+        crate::ime::HardwareKeyStroke::with_mods(key, false, false, true)
+    }
+
+    #[test]
+    fn ctrl_g_outline_lifecycle_and_focus_rules() {
+        use crate::ime::{HardwareKeyStroke, ImePhase, KeyCode};
+
+        let (mut app, root) = test_app("outline_lifecycle");
+        let doc = "# 一\n本文一\n# 二\n本文二\n# 三\n本文三";
+        app.doc_buffer_mut().set_text(doc, None, true);
+        app.update_config(|config| config.ime.japanese_mode = false);
+
+        // Closed -> open + focused, selecting the cursor's chapter (# 三).
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        assert!(app.outline_open());
+        assert!(app.outline_focused());
+        assert_eq!(app.outline_entries().len(), 3);
+        assert_eq!(app.outline_selected_index(), 2);
+
+        // Navigation moves only the selection; typing is swallowed.
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Up)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.outline_selected_index(), 1);
+        for key in [KeyCode::A, KeyCode::X, KeyCode::Tab, KeyCode::Backspace] {
+            assert_eq!(
+                app.handle_key_stroke(HardwareKeyStroke::simple(key)),
+                RefreshMode::None,
+                "outline-focused {key:?} must not leak into the editor"
+            );
+            assert_eq!(app.doc_buffer().to_string_full(), doc);
+            assert_eq!(app.ime.phase(), ImePhase::Idle);
+        }
+
+        // Enter jumps the editor cursor to the heading's start_byte
+        // and returns focus to the editor (outline stays open).
+        let heading_two_at = doc.find("# 二").unwrap();
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Enter)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.outline_open());
+        assert!(!app.outline_focused());
+        assert_eq!(app.doc_buffer().cursor(), heading_two_at);
+        assert!(app.viewport().manual_start_unit.is_none());
+
+        // Editor typing works again while the outline stays open
+        // (move to the heading line end first so the '#' survives).
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::End)),
+            RefreshMode::FastDu
+        );
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.doc_buffer().to_string_full().contains("# 二a"));
+
+        // Ctrl+G from the editor refocuses the outline and re-syncs
+        // the selection to the cursor's heading.
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::QualityGc16);
+        assert!(app.outline_focused());
+        assert_eq!(app.outline_selected_index(), 1);
+
+        // Escape returns focus to the editor without closing.
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.outline_open());
+        assert!(!app.outline_focused());
+
+        // Ctrl+W toggles Outline <-> Primary editor focus.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.outline_focused());
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert!(!app.outline_focused());
+        assert!(app.outline_open());
+
+        // Ctrl+G from the editor focuses; again from the outline closes.
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::QualityGc16);
+        assert!(app.outline_focused());
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        assert!(!app.outline_open());
+        assert!(!app.outline_focused());
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_enter_jump_uses_start_byte_across_lone_cr() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+
+        let (mut app, root) = test_app("outline_cr_bridge");
+        // Lone '\r' inside a paragraph: ParagraphTree keeps one
+        // paragraph (split at '\n' only) while layout caches split
+        // further; the jump must bridge via start_byte, not para_idx.
+        let doc = "# 一\r本文一は\r本文です\n# 二\n本文二\n# 三\n本文三";
+        app.doc_buffer_mut().set_text(doc, None, true);
+        // Park the cursor inside the first (CR-laden) paragraph.
+        let inside = doc.find("本文一は").unwrap();
+        app.doc_buffer_mut().move_cursor(inside, false);
+
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        assert_eq!(app.outline_selected_index(), 0);
+        assert_eq!(app.outline_entries().len(), 3);
+        assert_eq!(
+            app.outline_entries()[1].start_byte,
+            doc.find("# 二").unwrap()
+        );
+        assert_eq!(app.outline_entries()[1].para_idx, 1);
+
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Down)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Enter)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), doc.find("# 二").unwrap());
+        assert_eq!(app.doc_buffer().to_string_full(), doc);
+        assert!(!app.outline_focused());
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_alt_arrows_move_sections_and_respect_guards() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+
+        let (mut app, root) = test_app("outline_alt_move");
+        let original = "# 第一章\n本文一\n## 1-1\n本文1-1\n## 1-2\n本文1-2\n\
+                        # 第二章\n本文二\n# 第三章\n本文三";
+        app.doc_buffer_mut().set_text(original, None, true);
+        app.update_config(|config| config.ime.japanese_mode = false);
+
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        // Cursor starts in # 第三章; its section moves up twice by
+        // Alt+Up with the selection following it (never degenerating
+        // into the editor's single-paragraph move).
+        assert_eq!(app.outline_selected_index(), 4);
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Up)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.doc_buffer().to_string_full().starts_with("# 第一章"));
+        assert_eq!(app.outline_selected_index(), 3);
+        assert!(app.doc_dirty());
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Up)),
+            RefreshMode::QualityGc16
+        );
+        let after_two_ups = "# 第三章\n本文三\n# 第一章\n本文一\n## 1-1\n本文1-1\n\
+                             ## 1-2\n本文1-2\n# 第二章\n本文二";
+        assert_eq!(app.doc_buffer().to_string_full(), after_two_ups);
+        assert_eq!(app.outline_selected_index(), 0);
+        // Already first: no-op.
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Up)),
+            RefreshMode::None
+        );
+        assert_eq!(app.doc_buffer().to_string_full(), after_two_ups);
+        // Alt+Down swaps back below the first chapter's whole subtree.
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Down)),
+            RefreshMode::QualityGc16
+        );
+        // # 第三章 now sits below # 第一章's whole subtree (its
+        // sub-headings occupy outline indices 1 and 2).
+        assert_eq!(app.outline_selected_index(), 3);
+
+        // Draft-focus mode blocks chapter moves.
+        app.update_config(|config| config.draft_focus_mode = true);
+        let before = app.doc_buffer().to_string_full();
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Down)),
+            RefreshMode::None
+        );
+        assert_eq!(app.doc_buffer().to_string_full(), before);
+        app.update_config(|config| config.draft_focus_mode = false);
+
+        // Read-only blocks with the shared notice.
+        app.set_active_document_read_only(true);
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Down)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().to_string_full(), before);
+        assert_eq!(app.status_notice(), Some(READ_ONLY_NOTICE));
+        app.set_active_document_read_only(false);
+
+        // One Ctrl+Z in the editor undoes exactly one chapter move.
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::Z)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().to_string_full(), after_two_ups);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_alt_down_to_trailing_newline_last_chapter_follows_selection() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+
+        // Regression (Phase 4B review P0): the document ends with
+        // '\n', so the last chapter's section includes the terminal
+        // empty paragraph; Alt+Down onto it must keep the outline
+        // selection on the moved heading.
+        let (mut app, root) = test_app("outline_alt_down_last");
+        let original = "# 第一章\n本文一\n# 第二章\n本文二\n";
+        app.doc_buffer_mut().set_text(original, None, true);
+
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        // Cursor ends in # 第二章; go up to # 第一章, then move it down.
+        assert_eq!(app.outline_selected_index(), 1);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Up)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.outline_selected_index(), 0);
+        assert_eq!(
+            app.handle_key_stroke(alt_stroke(KeyCode::Down)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(
+            app.doc_buffer().to_string_full(),
+            "# 第二章\n本文二\n# 第一章\n本文一\n"
+        );
+        assert_eq!(app.outline_entries()[1].title, "第一章");
+        assert_eq!(
+            app.outline_selected_index(),
+            1,
+            "selection must follow the moved # 第一章 heading"
+        );
+        assert!(app.outline_focused());
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_focused_ctrl_o_and_ctrl_l_still_switch_screen() {
+        use crate::config::ScreenOrientation;
+        use crate::ime::WritingDirection;
+
+        let (mut app, root) = test_app("outline_ctrl_ol");
+        app.doc_buffer_mut()
+            .set_text("# 一\n本文一\n# 二\n本文二", None, true);
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        assert!(app.outline_focused());
+
+        // Ctrl+O rotated while the outline is focused: screen
+        // orientation changes and the outline stays open + focused.
+        let before_orientation: ScreenOrientation = app.config.orientation;
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(crate::ime::KeyCode::O)),
+            RefreshMode::ForceFull
+        );
+        assert_ne!(app.config.orientation, before_orientation);
+        assert!(app.outline_open());
+        assert!(app.outline_focused());
+
+        // Ctrl+L toggles writing direction the same way.
+        let before_direction = app.config.direction;
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(crate::ime::KeyCode::L)),
+            RefreshMode::ForceFull
+        );
+        assert_ne!(app.config.direction, before_direction);
+        assert_eq!(
+            app.config.direction,
+            match before_direction {
+                WritingDirection::VerticalRl => WritingDirection::Horizontal,
+                WritingDirection::Horizontal => WritingDirection::VerticalRl,
+            }
+        );
+        assert!(app.outline_open());
+        assert!(app.outline_focused());
+        // The manuscript is untouched by either shortcut.
+        assert_eq!(
+            app.doc_buffer().to_string_full(),
+            "# 一\n本文一\n# 二\n本文二"
+        );
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_and_split_are_mutually_exclusive_with_save_guard() {
+        use crate::ime::KeyCode;
+
+        let (mut app, root, _primary_id, other_id) = open_dual_dirty_app("outline_mutex");
+        let blocker = root
+            .root()
+            .join("drafts")
+            .join(format!("{other_id}.tmp.save"));
+        fs::create_dir(&blocker).unwrap();
+        // Distinct dirty secondary cannot save: opening the outline
+        // must not close the split or drop that document.
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::QualityGc16);
+        assert!(app.split_enabled);
+        assert!(!app.outline_open());
+        assert!(app.document_by_draft_id(&other_id).is_some_and(|d| d.dirty));
+
+        fs::remove_dir(&blocker).unwrap();
+        assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
+        assert!(app.outline_open());
+        assert!(!app.split_enabled);
+        assert_eq!(app.active_pane, PaneId::Primary);
+        assert_eq!(app.documents.len(), 1);
+
+        // Ctrl+E auto-closes the outline with same-draft dual view.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.split_enabled);
+        assert!(!app.outline_open());
+        assert!(!app.outline_focused());
+        assert_eq!(app.active_pane, PaneId::Primary);
+        assert_eq!(
+            app.pane(PaneId::Secondary).document_id,
+            app.pane(PaneId::Primary).document_id
+        );
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_touch_routing_close_paging_jump_and_editor_focus() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::{compute_outline_geometry, OutlineGeometry};
+
+        use crate::config::ScreenOrientation;
+        let (mut app, root) = test_app_with_native(
+            "outline_touch",
+            AppConfig {
+                orientation: ScreenOrientation::Portrait0,
+                ..AppConfig::default()
+            },
+            1072,
+            1448,
+        );
+        let mut doc = String::new();
+        for i in 1..=12 {
+            doc.push_str(&format!("# 第{i}章\n本文{i}です\n"));
+        }
+        app.doc_buffer_mut().set_text(doc.clone(), None, true);
+        assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
+        assert!(app.outline_focused());
+        let mut hw = KoboHardware::detect();
+        let tap = |app: &mut WriterApp, hw: &mut KoboHardware, x: f32, y: f32| {
+            let (nx, ny) =
+                logical_to_native_tap(app.config.orientation, app.native_w, app.native_h, x, y);
+            app.handle_touch_tap(nx, ny, hw)
+        };
+        let geometry = |app: &WriterApp| -> OutlineGeometry {
+            compute_outline_geometry(
+                1072,
+                1448,
+                app.outline_entries().len(),
+                app.outline_page_start(),
+            )
+        };
+
+        // Pagination: 12 entries over 8 rows/page. The cursor sits in
+        // the last chapter, so the outline opens on page 2; prev/next
+        // buttons page in both directions.
+        let g = geometry(&app);
+        assert_eq!(app.outline_entries().len(), 12);
+        assert!(g.pagination_rect.is_some());
+        assert_eq!(app.outline_page_start(), g.per_page);
+        let prev = g.prev_rect.unwrap();
+        assert_eq!(
+            tap(&mut app, &mut hw, prev.center_x(), prev.center_y()),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.outline_page_start(), 0);
+        let g = geometry(&app);
+        let next = g.next_rect.unwrap();
+        assert_eq!(
+            tap(&mut app, &mut hw, next.center_x(), next.center_y()),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.outline_page_start(), g.per_page);
+
+        // Tapping the first row of page 2 jumps to that heading.
+        let g = geometry(&app);
+        let row = g.row_rect(0);
+        let target_start = app.outline_entries()[g.page_start].start_byte;
+        assert_eq!(
+            tap(&mut app, &mut hw, row.center_x(), row.center_y()),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), target_start);
+        assert!(!app.outline_focused());
+        assert!(app.outline_open());
+
+        // Editor-focused tap in the page-next zone (left 28% in
+        // vertical-RL) pages the primary viewport.
+        let g = geometry(&app);
+        let zone_x = g.editor.left + g.editor.width() * 0.1;
+        assert_eq!(
+            tap(&mut app, &mut hw, zone_x, g.editor.center_y()),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.viewport().manual_start_unit.is_some());
+
+        // Refocus the outline, then an editor tap only returns focus
+        // (the manual page position must not change).
+        assert_eq!(app.toggle_outline(), RefreshMode::QualityGc16);
+        assert!(app.outline_focused());
+        let manual_before = app.viewport().manual_start_unit;
+        let g = geometry(&app);
+        assert_eq!(
+            tap(&mut app, &mut hw, g.editor.center_x(), g.editor.center_y()),
+            RefreshMode::QualityGc16
+        );
+        assert!(!app.outline_focused());
+        assert_eq!(app.viewport().manual_start_unit, manual_before);
+
+        // Panel background (title bar away from ×) focuses the outline.
+        let g = geometry(&app);
+        assert_eq!(
+            tap(
+                &mut app,
+                &mut hw,
+                g.title_rect.left + 30.0,
+                g.title_rect.center_y()
+            ),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.outline_focused());
+
+        // × closes the outline with a full refresh.
+        let g = geometry(&app);
+        assert_eq!(
+            tap(
+                &mut app,
+                &mut hw,
+                g.close_rect.center_x(),
+                g.close_rect.center_y()
+            ),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.outline_open());
+        assert!(!app.outline_focused());
 
         stop_test_app(app, root);
     }

@@ -16,7 +16,7 @@
 
 use crate::render::RectF;
 use crate::ui::WriterViewport;
-use crate::writer::{PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer};
+use crate::writer::{OutlineEntry, PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer};
 use std::time::Instant;
 
 /// Stable identity of an open document within a workspace session.
@@ -188,5 +188,34 @@ impl PaneState {
     pub fn clear_phantom(&mut self) {
         self.phantom_gap = None;
         self.phantom_deadline = None;
+    }
+}
+
+/// Phase 4B outline-mode state: visibility, keyboard focus (outline
+/// list vs. the primary editor), the cached heading list, and the
+/// list selection / paging.
+///
+/// The cached `entries` are keyed by
+/// `(DocumentId, doc_generation, edit_version)` in `cache_key`;
+/// scrolling or refocusing never recomputes them.
+#[derive(Debug, Default)]
+pub struct OutlineState {
+    pub open: bool,
+    /// True when keyboard focus is in the outline list (meaningful
+    /// only while `open`); false means focus is in the primary editor.
+    pub focused: bool,
+    pub entries: Vec<OutlineEntry>,
+    /// `(DocumentId, doc_generation, edit_version)` the cache was
+    /// built for; `None` means never built.
+    pub cache_key: Option<(DocumentId, u64, u64)>,
+    /// Absolute index into `entries` of the selected heading.
+    pub selected: usize,
+    /// Absolute entry index at the top of the currently shown page.
+    pub page_start: usize,
+}
+
+impl OutlineState {
+    pub fn new() -> Self {
+        Self::default()
     }
 }

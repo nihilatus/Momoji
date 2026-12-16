@@ -6,9 +6,10 @@ use crate::ui::writer_view::{
     compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
 };
 use crate::ui::{
-    compute_split_geometry, render_overlay_menu, render_pairing_dialog, render_recovery_dialog,
-    render_sleep_screen_native, render_split_title_bar, render_writer_screen_cached,
-    WriterRenderModel, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
+    compute_outline_geometry, compute_split_geometry, render_outline_panel, render_overlay_menu,
+    render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
+    render_split_title_bar, render_writer_screen_cached, WriterRenderModel, SPLIT_TITLE_HEIGHT,
+    STATUS_BAR_HEIGHT,
 };
 use crate::writer::compute_page_numbers;
 use std::time::Duration;
@@ -32,6 +33,10 @@ impl WriterApp {
         }
         if self.split_enabled {
             self.render_and_flush_split(fb, mode);
+            return;
+        }
+        if self.outline.open {
+            self.render_and_flush_outline(fb, mode);
             return;
         }
         // Single-pane path (Phase 3 behaviour, unchanged): invalidate any
@@ -276,6 +281,16 @@ impl WriterApp {
     /// drawn once by the caller. On completion the pane's draw stamp is
     /// refreshed to reflect exactly what was drawn.
     fn render_split_pane(&mut self, pane_id: PaneId, pane_rect: RectF) {
+        let body_rect = split_body_rect(pane_rect);
+        self.render_pane_into_body(pane_id, body_rect, true);
+    }
+
+    /// Renders one pane's body into exactly `body_rect` via the reused
+    /// scratch canvas (Phase 4A mechanism), blitting the top rows and
+    /// discarding the scratch status strip. Split rendering passes
+    /// `update_stamp = true`; outline rendering leaves draw stamps
+    /// untouched.
+    fn render_pane_into_body(&mut self, pane_id: PaneId, body_rect: RectF, update_stamp: bool) {
         let pane_idx = pane_id.index();
         let doc_id = self.panes[pane_idx].document_id;
         let Some(doc_idx) = self.document_index(doc_id) else {
@@ -328,7 +343,6 @@ impl WriterApp {
                 selected_candidate_index: 0,
             }
         };
-        let body_rect = split_body_rect(pane_rect);
         let body_w = body_rect.width() as usize;
         let body_h = (body_rect.bottom - body_rect.top) as usize;
         self.split_scratch_canvas.resize_and_clear(
@@ -382,10 +396,13 @@ impl WriterApp {
                 .set_cursor_and_selection(cursor, anchor);
         }
         self.panes[pane_idx].layout_refinement_dirty = false;
-        // Record what was actually drawn (post-render viewport state) so
-        // the next frame can tell "unchanged" from "edited since".
-        if let Some(stamp) = self.pane_draw_stamp(pane_id, body_rect) {
-            self.panes[pane_idx].last_drawn_stamp = Some(stamp);
+        if update_stamp {
+            // Record what was actually drawn (post-render viewport
+            // state) so the next frame can tell "unchanged" from
+            // "edited since".
+            if let Some(stamp) = self.pane_draw_stamp(pane_id, body_rect) {
+                self.panes[pane_idx].last_drawn_stamp = Some(stamp);
+            }
         }
 
         // Blit the top `body_h` rows (the scratch status strip below them
@@ -609,6 +626,132 @@ impl WriterApp {
         self.split_last_font_key = Some(font_key);
         self.split_last_config_epoch = self.split_config_epoch;
         self.split_overlay_was_active = overlay_now;
+
+        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+    }
+
+    /// Phase 4B outline rendering: the primary editor pane is drawn
+    /// into the Phase 4A scratch canvas at the outline geometry's
+    /// editor rect, beside the outline panel and 2px divider. The
+    /// whole frame is composed fresh onto the cleared logical canvas,
+    /// so menu/dialog/candidate overlays can never leave ghosts.
+    fn render_and_flush_outline<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
+        self.split_last_geometry = None;
+        self.split_last_font_key = None;
+        self.split_overlay_was_active = false;
+        for pane in &mut self.panes {
+            pane.last_drawn_stamp = None;
+        }
+        let (lw, lh) = self
+            .config
+            .orientation
+            .logical_size(self.native_w, self.native_h);
+        self.refresh_outline_cache();
+        let geometry =
+            compute_outline_geometry(lw, lh, self.outline.entries.len(), self.outline.page_start);
+        self.outline.page_start = geometry.page_start;
+
+        self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
+        self.render_pane_into_body(PaneId::Primary, geometry.editor, false);
+        self.logical_canvas.fill_rect(geometry.divider, 0x00);
+        render_outline_panel(
+            &mut self.logical_canvas,
+            &mut self.fonts,
+            &geometry,
+            &self.outline.entries,
+            self.outline.selected,
+            self.outline.focused,
+        );
+
+        // Single global status bar (primary pane) + candidate bar.
+        let ime_state = self.ime.render_state();
+        let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
+        let show_candidate = !self.outline.focused
+            && !self.menu_open
+            && !self.has_pending_recovery()
+            && active_pairing_prompt.is_none()
+            && ime_state.show_candidate_bar();
+        let notice_owned: Option<String> = self
+            .status_notice
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .or_else(|| self.save_error_notice().map(str::to_string));
+        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_doc_idx = self
+            .document_index(primary_doc_id)
+            .expect("primary pane document must be open");
+        let metrics = self.documents[primary_doc_idx].buffer.text_metrics();
+        let (sel_start, sel_end) = self.documents[primary_doc_idx]
+            .buffer
+            .selection_range()
+            .map_or((None, None), |(s, e)| (Some(s), Some(e)));
+        let file_name = self.documents[primary_doc_idx].draft_id.clone();
+        let phantom_owned = self.panes[PaneId::Primary.index()].phantom_gap.clone();
+        let global_model = WriterRenderModel {
+            content: "",
+            cursor_byte: self.documents[primary_doc_idx].buffer.cursor(),
+            clause_spans: &[],
+            selection_start_byte: sel_start,
+            selection_end_byte: sel_end,
+            file_name: &file_name,
+            doc_dirty: self.documents[primary_doc_idx].dirty,
+            committed_char_count: metrics.visible_grapheme_count,
+            committed_genko_cells: metrics.genko_cells,
+            ime_mode_badge: self.config.ime.mode_badge(),
+            draft_focus_mode: self.config.draft_focus_mode,
+            battery_pct: self.device_state.battery_pct,
+            is_charging: self.device_state.is_charging,
+            bt_keyboard_connected: self.active_keyboard_name.is_some(),
+            status_notice: notice_owned.as_deref(),
+            phantom_gap: phantom_owned.as_ref(),
+            show_candidate_bar: show_candidate,
+            candidates: &ime_state.active_candidates,
+            selected_candidate_index: ime_state.selected_candidate_index,
+        };
+        render_status_bar(
+            &mut self.logical_canvas,
+            &mut self.fonts,
+            &self.panes[PaneId::Primary.index()].viewport,
+            self.config.direction,
+            &global_model,
+        );
+        if show_candidate && !ime_state.active_candidates.is_empty() {
+            let layout = compute_candidate_bar_layout(
+                lw,
+                lh,
+                &ime_state.active_candidates,
+                ime_state.selected_candidate_index,
+                self.config.font_size_px as f32,
+                &mut self.fonts,
+            );
+            if let Some(layout) = layout {
+                render_candidate_bar(&mut self.logical_canvas, &mut self.fonts, &layout);
+                self.last_candidate_bar = Some(layout);
+            } else {
+                self.last_candidate_bar = None;
+            }
+        } else {
+            self.last_candidate_bar = None;
+        }
+
+        if self.menu_open {
+            let menu_state = self.build_menu_state();
+            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
+        } else if let Some(candidate) = self.current_recovery().cloned() {
+            render_recovery_dialog(
+                &mut self.logical_canvas,
+                &mut self.fonts,
+                &candidate,
+                self.pending_recoveries.len(),
+            );
+        }
+        if let Some(ref prompt) = active_pairing_prompt {
+            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
+        }
+        let newly_rendered_prompt_id = active_pairing_prompt
+            .as_ref()
+            .map(|p| p.id)
+            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
 
         self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
     }
@@ -1440,6 +1583,190 @@ mod tests {
         app.render_and_flush(&fb, RefreshMode::FastDu);
 
         assert_eq!(fb.wait_calls(), 0);
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_render_portrait_selection_focus_and_menu_no_ghost() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::hardware::KoboHardware;
+        use crate::ime::WritingDirection;
+        use crate::ui::{compute_outline_geometry, MenuTouchAction};
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::Horizontal,
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("outline_portrait", config, 1072, 1448);
+        let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+        let doc =
+            "# 第一章\n本文一です\n## 小節\n本文です\n# 第二章\n本文二です\n# 第三章\n本文三です";
+        app.doc_buffer_mut().set_text(doc, None, true);
+        assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
+        assert!(app.outline_focused());
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        fb.take_calls();
+        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+
+        let panel_w = 1072usize;
+        let panel = fb.panel_pixels();
+        let geometry = compute_outline_geometry(1072, 1448, app.outline_entries().len(), 0);
+        // 2px pure-black horizontal divider under the panel.
+        let divider_y = geometry.divider.center_y() as usize;
+        for x in (0..1072).step_by(37) {
+            assert_eq!(panel[divider_y * panel_w + x], 0x00, "divider x={x}");
+        }
+        // Focused title bar is black at its right side (away from ×).
+        let title_y = (geometry.title_rect.top + 17.0) as usize;
+        assert_eq!(panel[title_y * panel_w + 900], 0x00, "focused title black");
+        // Selected row (cursor is in # 第三章, entry 3) is inverted;
+        // the first row's left edge stays white.
+        let sel_y = geometry.row_rect(3).center_y() as usize;
+        assert_eq!(
+            panel[sel_y * panel_w + 2],
+            0x00,
+            "selected row inverted (selected={}, start={})",
+            app.outline_selected_index(),
+            app.outline_page_start()
+        );
+        let row0_y = geometry.row_rect(0).center_y() as usize;
+        assert_eq!(panel[row0_y * panel_w + 2], 0xFF, "unselected row white");
+        // The editor below the divider shows the manuscript.
+        let editor_top = geometry.editor.top as usize;
+        assert!(
+            panel[editor_top * panel_w..(editor_top + 400) * panel_w]
+                .iter()
+                .any(|&p| p != 0xFF),
+            "editor pane must render text under the outline"
+        );
+
+        // Escape: focus returns to the editor, title bar goes white.
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape)),
+            RefreshMode::QualityGc16
+        );
+        assert!(!app.outline_focused());
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        // Settle any layout refinement, then snapshot the baseline.
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+        let panel = fb.panel_pixels();
+        assert_eq!(
+            panel[title_y * panel_w + 900],
+            0xFF,
+            "unfocused title white"
+        );
+        let baseline = panel.clone();
+
+        // Menu open then close: the ForceFull repaint of the outline
+        // layout must leave the panel byte-identical to the baseline
+        // (no menu ghost anywhere).
+        app.menu_open = true;
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+        let mut hw = KoboHardware::detect();
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::CloseMenu, &mut hw),
+            RefreshMode::ForceFull
+        );
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), baseline, "menu close left a ghost");
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn outline_render_all_screen_shapes_directions_and_empty_state() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::ime::WritingDirection;
+        use crate::ui::compute_outline_geometry;
+
+        let mut doc = String::new();
+        for i in 1..=30 {
+            doc.push_str(&format!("# 第{i}章\n本文{i}です\n"));
+        }
+        for (index, (w, h, direction)) in [
+            (1072usize, 1448usize, WritingDirection::Horizontal),
+            (1072, 1448, WritingDirection::VerticalRl),
+            (1448, 1072, WritingDirection::Horizontal),
+            (1448, 1072, WritingDirection::VerticalRl),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let config = AppConfig {
+                orientation: ScreenOrientation::Portrait0,
+                direction,
+                ..AppConfig::default()
+            };
+            let (mut app, root) =
+                test_app_with_native(&format!("outline_shape_{index}"), config, w, h);
+            let fb = RecordingDisplay::new(w, h, 0xAA);
+            app.doc_buffer_mut().set_text(doc.clone(), None, true);
+            assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
+            app.render_and_flush(&fb, RefreshMode::ForceFull);
+            fb.take_calls();
+            assert_eq!(fb.panel_pixels(), app.rendered_native_gray, "shape {index}");
+
+            let panel = fb.panel_pixels();
+            let geometry = compute_outline_geometry(
+                w,
+                h,
+                app.outline_entries().len(),
+                app.outline_page_start(),
+            );
+            // 2px divider is pure black along its centre line.
+            if geometry.vertical_divider {
+                let x = geometry.divider.center_x() as usize;
+                for y in (0..500).step_by(37) {
+                    assert_eq!(panel[y * w + x], 0x00, "shape {index} divider y={y}");
+                }
+                assert_eq!(geometry.panel.width(), 480.0, "shape {index} panel clamp");
+            } else {
+                let y = geometry.divider.center_y() as usize;
+                for x in (0..w).step_by(37) {
+                    assert_eq!(panel[y * w + x], 0x00, "shape {index} divider x={x}");
+                }
+            }
+            // With 30 chapters every shape paginates; the prev
+            // button's black frame is visible at the panel bottom.
+            let prev = geometry.prev_rect.expect("pagination expected");
+            let corner_y = prev.top as usize;
+            let corner_x = prev.left as usize;
+            assert_eq!(
+                panel[corner_y * w + corner_x],
+                0x00,
+                "shape {index} pagination frame"
+            );
+            // Focused title bar black away from the × glyph.
+            let title_y = (geometry.title_rect.top + 17.0) as usize;
+            let title_x = (geometry.panel.left + geometry.panel.width() * 0.8) as usize;
+            assert_eq!(panel[title_y * w + title_x], 0x00, "shape {index} title");
+
+            stop_test_app(app, root);
+        }
+
+        // Empty outline (no headings) renders cleanly.
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::VerticalRl,
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("outline_empty", config, 1072, 1448);
+        let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+        app.doc_buffer_mut()
+            .set_text("本文のみです\n第二行です", None, true);
+        assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
+        assert!(app.outline_entries().is_empty());
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        // Closing returns to the single-pane layout cleanly.
+        assert_eq!(app.close_outline(), RefreshMode::ForceFull);
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+
         stop_test_app(app, root);
     }
 }
