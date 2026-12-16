@@ -2,6 +2,8 @@
 
 > 將封閉式 **Kobo Clara BW** 化身為**免手機、免 Wi-Fi、零分心**的純 Rust 日文電子紙 Writer Deck。
 
+> **目前版本：v0.7.0** — 百萬字長篇架構與持久化引擎升級
+
 https://github.com/nihilatus/Momoji
 
 <!-- TODO: 建議放一張 Kobo Clara BW（顯示直排原稿＋底欄選字列）搭配實體藍牙鍵盤的實拍照
