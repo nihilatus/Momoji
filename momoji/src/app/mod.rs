@@ -2,19 +2,26 @@ mod display;
 mod keyboard;
 mod menu;
 mod timers;
+mod workspace;
 
 use crate::bluetooth::{BluetoothService, BtCommand};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, WriterFontFamily};
 use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
 use crate::input::KeyboardLifecycle;
 use crate::render::{GrayCanvas, SwashFontEngine};
-use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
+use crate::ui::{CandidateBarLayout, MenuTab, SplitGeometry, WriterViewport};
 use crate::writer::save_worker::{BackgroundSaveWorker, SaveJobDone};
 use crate::writer::{
-    DraftRepository, PaneLayoutCache, PhantomDeletionGap, RecoveryCandidate, RecoveryKind,
-    WriterDocumentBuffer,
+    translate_position_through_edit, DraftRepository, PaneLayoutCache, PhantomDeletionGap,
+    RecoveryCandidate, RecoveryKind, WriterDocumentBuffer,
 };
+
+pub use workspace::{DocumentId, DocumentState, PaneDrawStamp, PaneId, PaneState};
+
+/// Short status-bar notice shown when an edit is blocked on a read-only
+/// document (Phase 4A).
+pub(super) const READ_ONLY_NOTICE: &str = "読み取り専用のため編集できません";
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -105,20 +112,22 @@ impl FlushResult {
 pub struct WriterApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
-    pub doc_buffer: WriterDocumentBuffer,
     pub ime: JapaneseImeController,
     pub drafts: DraftRepository,
-    pub current_draft_id: String,
-    pub doc_dirty: bool,
+    /// Phase 4A: open documents (at most one per pane in practice; both
+    /// panes may reference the same entry for same-draft dual view).
+    pub documents: Vec<DocumentState>,
+    /// Phase 4A: [Primary, Secondary] window states.
+    pub panes: [PaneState; 2],
+    pub active_pane: PaneId,
+    pub split_enabled: bool,
+    next_document_id: DocumentId,
+    last_background_save_doc: Option<DocumentId>,
     pub config_dirty: bool,
-    /// `(doc_generation, content_state_id)` of the last persisted manuscript
-    /// state; `(0, 0)` means nothing was ever persisted for this buffer.
-    last_saved_state: (u64, u64),
+    config_dirty_since: Option<Instant>,
     last_saved_config: AppConfig,
     async_autosave: bool,
     save_worker: Option<BackgroundSaveWorker>,
-    pub viewport: WriterViewport,
-    pub(super) layout_cache: PaneLayoutCache,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
@@ -133,13 +142,9 @@ pub struct WriterApp {
     pub exit_requested: bool,
     pub exit_reason: Option<ExitReason>,
     pub(super) last_candidate_bar: Option<CandidateBarLayout>,
-    pub(super) phantom_gap: Option<PhantomDeletionGap>,
-    pub(super) phantom_deadline: Option<Instant>,
     pub(super) status_notice: Option<(String, Instant)>,
-    pub(super) save_error_notice: Option<String>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
     pub(super) last_rendered_pairing_prompt_id: Option<u64>,
-    pub(super) dirty_since: Option<Instant>,
     pub(super) flush_retry_after: Option<Instant>,
     pub(super) logical_canvas: GrayCanvas,
     pub(super) submitted_native_gray: Vec<u8>,
@@ -151,6 +156,20 @@ pub struct WriterApp {
     pub(super) display_retry_at: Option<Instant>,
     pub(super) display_retry_attempts: usize,
     pub(super) sim_time_offset: Duration,
+    // Split-render incremental tracking (Phase 4A): the inactive pane's
+    // pixels are preserved across frames only when geometry, font key,
+    // config epoch, overlay state and the inactive document are unchanged.
+    /// Frozen `(user-store learning instant, offset-adjusted instant)` so
+    /// virtual-time advances preserve the original shared-flush semantics.
+    learning_dirty_cache: Option<(Instant, Instant)>,
+    pub(super) split_config_epoch: u64,
+    pub(super) split_last_geometry: Option<SplitGeometry>,
+    pub(super) split_last_font_key: Option<(u16, WriterFontFamily, i8)>,
+    pub(super) split_last_config_epoch: u64,
+    pub(super) split_overlay_was_active: bool,
+    /// Reused scratch canvas for split-pane rendering (review P0-3: the
+    /// per-keystroke ~1.5 MB allocation is gone).
+    pub(super) split_scratch_canvas: GrayCanvas,
 }
 
 impl WriterApp {
@@ -198,29 +217,38 @@ impl WriterApp {
 
         let mut doc_buffer = WriterDocumentBuffer::new(initial_content);
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
-        let last_saved_state = if initial_dirty {
-            (0, 0)
-        } else {
-            (doc_buffer.doc_generation(), doc_buffer.content_state_id())
-        };
         doc_buffer.mark_save_point();
         let last_saved_config = config.clone();
+        let initial_dirty_since = initial_dirty.then(Instant::now);
+        let document = DocumentState::new(
+            1,
+            initial_id,
+            doc_buffer,
+            initial_dirty,
+            false,
+            initial_save_err,
+            initial_dirty_since,
+        );
+        let primary_pane = PaneState::new(1, &document.buffer);
+        let secondary_pane = PaneState::new(1, &document.buffer);
+        let documents = vec![document];
 
         Self {
             config,
             config_path,
-            doc_buffer,
             ime,
             drafts,
-            current_draft_id: initial_id,
-            doc_dirty: initial_dirty,
+            documents,
+            panes: [primary_pane, secondary_pane],
+            active_pane: PaneId::Primary,
+            split_enabled: false,
+            next_document_id: 2,
+            last_background_save_doc: None,
             config_dirty: false,
-            last_saved_state,
+            config_dirty_since: None,
             last_saved_config,
             async_autosave: false,
             save_worker: None,
-            viewport: WriterViewport::default(),
-            layout_cache: PaneLayoutCache::new(),
             fonts,
             bt,
             clipboard: String::new(),
@@ -235,13 +263,9 @@ impl WriterApp {
             exit_requested: false,
             exit_reason: None,
             last_candidate_bar: None,
-            phantom_gap: None,
-            phantom_deadline: None,
             status_notice: None,
-            save_error_notice: initial_save_err,
             pending_recoveries,
             last_rendered_pairing_prompt_id: None,
-            dirty_since: initial_dirty.then(Instant::now),
             flush_retry_after: None,
             logical_canvas: GrayCanvas::new(lw, lh),
             submitted_native_gray: vec![0xFFu8; native_w * native_h],
@@ -253,7 +277,569 @@ impl WriterApp {
             display_retry_at: None,
             display_retry_attempts: 0,
             sim_time_offset: Duration::ZERO,
+            learning_dirty_cache: None,
+            split_config_epoch: 0,
+            split_last_geometry: None,
+            split_last_font_key: None,
+            split_last_config_epoch: 0,
+            split_overlay_was_active: false,
+            split_scratch_canvas: GrayCanvas::new(0, 0),
         }
+    }
+
+    // ---- Phase 4A workspace accessors (active pane/document views) ----
+
+    pub fn pane(&self, pane_id: PaneId) -> &PaneState {
+        &self.panes[pane_id.index()]
+    }
+
+    pub fn pane_mut(&mut self, pane_id: PaneId) -> &mut PaneState {
+        &mut self.panes[pane_id.index()]
+    }
+
+    pub fn active_pane(&self) -> &PaneState {
+        self.pane(self.active_pane)
+    }
+
+    pub fn active_pane_mut(&mut self) -> &mut PaneState {
+        let id = self.active_pane;
+        self.pane_mut(id)
+    }
+
+    pub fn active_pane_id(&self) -> PaneId {
+        self.active_pane
+    }
+
+    pub fn is_split_enabled(&self) -> bool {
+        self.split_enabled
+    }
+
+    fn document_index(&self, document_id: DocumentId) -> Option<usize> {
+        self.documents.iter().position(|d| d.id == document_id)
+    }
+
+    pub fn document(&self, document_id: DocumentId) -> Option<&DocumentState> {
+        self.documents.iter().find(|d| d.id == document_id)
+    }
+
+    pub fn document_mut(&mut self, document_id: DocumentId) -> Option<&mut DocumentState> {
+        self.documents.iter_mut().find(|d| d.id == document_id)
+    }
+
+    pub fn document_by_draft_id(&self, draft_id: &str) -> Option<&DocumentState> {
+        self.documents.iter().find(|d| d.draft_id == draft_id)
+    }
+
+    pub fn active_document_id(&self) -> DocumentId {
+        self.active_pane().document_id
+    }
+
+    pub fn active_document(&self) -> &DocumentState {
+        let id = self.active_document_id();
+        self.document(id)
+            .expect("active pane document must be open")
+    }
+
+    pub fn active_document_mut(&mut self) -> &mut DocumentState {
+        let id = self.active_document_id();
+        self.document_mut(id)
+            .expect("active pane document must be open")
+    }
+
+    pub fn primary_document(&self) -> &DocumentState {
+        let id = self.pane(PaneId::Primary).document_id;
+        self.document(id)
+            .expect("primary pane document must be open")
+    }
+
+    /// Buffer of the active pane's document. For same-draft dual panes the
+    /// buffer cursor/selection mirror the active pane.
+    pub fn doc_buffer(&self) -> &WriterDocumentBuffer {
+        &self.active_document().buffer
+    }
+
+    pub fn doc_buffer_mut(&mut self) -> &mut WriterDocumentBuffer {
+        &mut self.active_document_mut().buffer
+    }
+
+    pub fn current_draft_id(&self) -> &str {
+        &self.active_document().draft_id
+    }
+
+    pub fn doc_dirty(&self) -> bool {
+        self.active_document().dirty
+    }
+
+    pub fn set_active_doc_dirty(&mut self, dirty: bool) {
+        let now = self.now();
+        let doc = self.active_document_mut();
+        doc.dirty = dirty;
+        if dirty && doc.dirty_since.is_none() {
+            doc.dirty_since = Some(now);
+        }
+    }
+
+    pub(super) fn set_document_dirty(&mut self, document_id: DocumentId, dirty: bool) {
+        let now = self.now();
+        if let Some(doc) = self.document_mut(document_id) {
+            doc.dirty = dirty;
+            if dirty && doc.dirty_since.is_none() {
+                doc.dirty_since = Some(now);
+            }
+        }
+    }
+
+    pub fn viewport(&self) -> &WriterViewport {
+        &self.active_pane().viewport
+    }
+
+    pub fn viewport_mut(&mut self) -> &mut WriterViewport {
+        &mut self.active_pane_mut().viewport
+    }
+
+    pub fn layout_cache(&self) -> &PaneLayoutCache {
+        &self.active_pane().layout_cache
+    }
+
+    pub fn layout_cache_mut(&mut self) -> &mut PaneLayoutCache {
+        &mut self.active_pane_mut().layout_cache
+    }
+
+    pub fn phantom_gap(&self) -> Option<&PhantomDeletionGap> {
+        self.active_pane().phantom_gap.as_ref()
+    }
+
+    pub fn active_document_read_only(&self) -> bool {
+        self.active_document().read_only
+    }
+
+    /// Flags a document read-only (or clears the flag). Turning read-only
+    /// on discards any IME composition and phantom gap in the active pane
+    /// when the document is the active one.
+    pub fn set_document_read_only(&mut self, document_id: DocumentId, read_only: bool) {
+        if read_only && document_id == self.active_document_id() {
+            let _ = self.ime.flush_and_commit_all();
+            self.last_candidate_bar = None;
+            self.clear_phantom_gap();
+        }
+        if let Some(doc) = self.document_mut(document_id) {
+            doc.read_only = read_only;
+        }
+    }
+
+    pub fn set_active_document_read_only(&mut self, read_only: bool) {
+        let id = self.active_document_id();
+        self.set_document_read_only(id, read_only);
+    }
+
+    pub fn any_document_dirty(&self) -> bool {
+        self.documents.iter().any(|d| d.dirty && !d.read_only)
+    }
+
+    /// Earliest quiet-period start across dirty documents, config and IME
+    /// learning — the shared 30-second silent flush trigger.
+    pub(super) fn effective_dirty_since(&self) -> Option<Instant> {
+        let mut earliest: Option<Instant> = None;
+        let mut consider = |candidate: Option<Instant>| {
+            if let Some(c) = candidate {
+                earliest = Some(earliest.map_or(c, |e| e.min(c)));
+            }
+        };
+        for doc in &self.documents {
+            if doc.dirty && !doc.read_only {
+                consider(doc.dirty_since);
+            }
+        }
+        if self.config_dirty {
+            consider(self.config_dirty_since);
+        }
+        if let Some(learning_since) = self.ime.kkc_engine.user_store.learning_dirty_since() {
+            let adjusted = match self.learning_dirty_cache {
+                Some((source, adjusted)) if source == learning_since => adjusted,
+                _ => learning_since + self.sim_time_offset,
+            };
+            consider(Some(adjusted));
+        }
+        earliest
+    }
+
+    fn allocate_document_id(&mut self) -> DocumentId {
+        let id = self.next_document_id;
+        self.next_document_id = self.next_document_id.wrapping_add(1).max(1);
+        id
+    }
+
+    /// Creates and registers a fresh `DocumentState`. Mirrors the initial
+    /// document construction in `new`: clean documents start at their
+    /// persisted save point.
+    pub(super) fn create_document_state(
+        &mut self,
+        draft_id: String,
+        content: String,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+    ) -> DocumentId {
+        let id = self.allocate_document_id();
+        let mut buffer = WriterDocumentBuffer::new(content);
+        buffer.mark_save_point();
+        let dirty_since = dirty.then(|| self.now());
+        self.documents.push(DocumentState::new(
+            id,
+            draft_id,
+            buffer,
+            dirty,
+            read_only,
+            save_error_notice,
+            dirty_since,
+        ));
+        id
+    }
+
+    /// Anti-split-brain open: returns the existing `DocumentId` when the
+    /// draft is already open in any pane, otherwise loads it from disk and
+    /// registers a new document. An already-open document is reused
+    /// as-is: the `read_only` request must never silently lock a writable
+    /// document the user may already be editing (review P1-5); the flag
+    /// only applies to freshly loaded documents.
+    pub(super) fn load_or_open_document(
+        &mut self,
+        draft_id: &str,
+        read_only: bool,
+    ) -> Option<DocumentId> {
+        if let Some(existing) = self.document_by_draft_id(draft_id) {
+            return Some(existing.id);
+        }
+        let rec = self.drafts.load_draft(draft_id)?;
+        Some(self.create_document_state(rec.summary.id, rec.content, false, read_only, None))
+    }
+
+    pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
+        let idx = match self.document_index(document_id) {
+            Some(idx) => idx,
+            None => return,
+        };
+        let buffer = &self.documents[idx].buffer;
+        self.panes[pane_id.index()].reset_to_document(document_id, buffer);
+    }
+
+    /// Removes documents no pane references (post-flush cleanup after a
+    /// pane switched documents or split mode was turned off). In single
+    /// mode only the active pane's document survives: the hidden
+    /// Secondary pane is rebound to it so it can never pin (or later
+    /// resurrect) the boot draft after a switch/new/recovery (review P0-2).
+    pub(super) fn close_unreferenced_documents(&mut self) {
+        if !self.split_enabled {
+            let active_id = self.active_document_id();
+            if self.pane(PaneId::Secondary).document_id != active_id {
+                if let Some(idx) = self.document_index(active_id) {
+                    let buffer = &self.documents[idx].buffer;
+                    self.panes[PaneId::Secondary.index()].reset_to_document(active_id, buffer);
+                } else {
+                    self.panes[PaneId::Secondary.index()].document_id = active_id;
+                }
+            }
+            self.documents.retain(|d| d.id == active_id);
+            return;
+        }
+        let referenced: Vec<DocumentId> = self.panes.iter().map(|p| p.document_id).collect();
+        self.documents.retain(|d| referenced.contains(&d.id));
+    }
+
+    fn update_last_draft_config(&mut self) {
+        let primary_id = self.primary_document().draft_id.clone();
+        self.update_config(|config| config.last_draft_id = Some(primary_id));
+    }
+
+    /// Opens `draft_id` in the given pane (flushing all dirty documents
+    /// first). Reuses the shared document instance when the draft is
+    /// already open in the other pane. Returns false when the pre-switch
+    /// flush or the load fails.
+    pub fn set_pane_document(&mut self, pane_id: PaneId, draft_id: &str, read_only: bool) -> bool {
+        self.clear_phantom_gap();
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            return false;
+        }
+        self.log_auxiliary_flush_failure("SetPaneDocument", &flush);
+        let Some(document_id) = self.load_or_open_document(draft_id, read_only) else {
+            self.set_notice(format!("原稿の読込失敗: {}", draft_id));
+            return false;
+        };
+        self.assign_document_to_pane(pane_id, document_id);
+        self.close_unreferenced_documents();
+        if pane_id == self.active_pane {
+            self.viewport_mut().reset_to_cursor();
+        }
+        self.update_last_draft_config();
+        true
+    }
+
+    /// Saves the pane's cursor/selection from its document buffer. For the
+    /// active pane this is the authoritative direction (buffer -> pane);
+    /// `seen_*` is advanced to the buffer's current version.
+    pub(super) fn save_pane_cursor_from_buffer(&mut self, pane_id: PaneId) {
+        let doc_id = self.pane(pane_id).document_id;
+        let Some(doc_idx) = self.document_index(doc_id) else {
+            return;
+        };
+        let (cursor, anchor, generation, version) = {
+            let buffer = &self.documents[doc_idx].buffer;
+            (
+                buffer.cursor(),
+                buffer.selection_anchor(),
+                buffer.doc_generation(),
+                buffer.edit_version(),
+            )
+        };
+        let pane = self.pane_mut(pane_id);
+        pane.cursor = cursor;
+        pane.selection_anchor = anchor;
+        pane.seen_generation = generation;
+        pane.seen_edit_version = version;
+    }
+
+    pub(super) fn sync_active_pane_from_buffer(&mut self) {
+        let id = self.active_pane;
+        self.save_pane_cursor_from_buffer(id);
+    }
+
+    /// Translates a pane's saved cursor/selection through edits made to its
+    /// document since the pane was last synchronized (the other pane's
+    /// edits in same-draft dual view). Falls back to clamp+snap when the
+    /// edit history window has moved past the pane or the document was
+    /// wholesale replaced (generation change).
+    pub(super) fn sync_pane_with_document(&mut self, pane_id: PaneId) {
+        let doc_id = self.pane(pane_id).document_id;
+        let Some(doc_idx) = self.document_index(doc_id) else {
+            return;
+        };
+        let (mut cursor, mut anchor, seen_generation, seen_version) = {
+            let pane = self.pane(pane_id);
+            (
+                pane.cursor,
+                pane.selection_anchor,
+                pane.seen_generation,
+                pane.seen_edit_version,
+            )
+        };
+        let (generation, version, len) = {
+            let buffer = &self.documents[doc_idx].buffer;
+            (
+                buffer.doc_generation(),
+                buffer.edit_version(),
+                buffer.byte_len(),
+            )
+        };
+        if seen_generation != generation {
+            if doc_id != self.active_document_id() {
+                // A different document than the active one was wholesale
+                // replaced while inactive: its buffer cursor is the only
+                // sensible starting point.
+                cursor = self.documents[doc_idx].buffer.cursor();
+                anchor = self.documents[doc_idx].buffer.selection_anchor();
+            } else {
+                cursor = self.documents[doc_idx]
+                    .buffer
+                    .snap_position_to_cluster_boundary(cursor.min(len));
+                anchor = anchor.map(|a| {
+                    self.documents[doc_idx]
+                        .buffer
+                        .snap_position_to_cluster_boundary(a.min(len))
+                });
+            }
+        } else if seen_version != version {
+            match self.documents[doc_idx]
+                .buffer
+                .merged_edit_since(seen_version)
+            {
+                Ok(Some(edit)) => {
+                    cursor = self.documents[doc_idx]
+                        .buffer
+                        .snap_position_to_cluster_boundary(translate_position_through_edit(
+                            cursor, edit,
+                        ));
+                    anchor = anchor.map(|a| {
+                        self.documents[doc_idx]
+                            .buffer
+                            .snap_position_to_cluster_boundary(translate_position_through_edit(
+                                a, edit,
+                            ))
+                    });
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    cursor = self.documents[doc_idx]
+                        .buffer
+                        .snap_position_to_cluster_boundary(cursor.min(len));
+                    anchor = anchor.map(|a| {
+                        self.documents[doc_idx]
+                            .buffer
+                            .snap_position_to_cluster_boundary(a.min(len))
+                    });
+                }
+            }
+        }
+        if anchor == Some(cursor) {
+            anchor = None;
+        }
+        let pane = self.pane_mut(pane_id);
+        pane.cursor = cursor;
+        pane.selection_anchor = anchor;
+        pane.seen_generation = generation;
+        pane.seen_edit_version = version;
+    }
+
+    pub(super) fn sync_inactive_pane_with_document(&mut self) {
+        let other = self.active_pane.other();
+        self.sync_pane_with_document(other);
+    }
+
+    /// Commits any IME composition into the active document (discarding it
+    /// for read-only documents). Returns true when text was inserted.
+    pub(super) fn commit_ime_into_active_document(&mut self) -> bool {
+        let flushed = self.ime.flush_and_commit_all();
+        // Committing clauses records selections in the learning store.
+        self.sync_learning_dirty();
+        if flushed.is_empty() {
+            return false;
+        }
+        if self.active_document().read_only {
+            self.set_notice(READ_ONLY_NOTICE);
+            return false;
+        }
+        self.doc_buffer_mut().insert(&flushed);
+        self.mark_doc_dirty();
+        self.viewport_mut().reset_to_cursor();
+        true
+    }
+
+    /// Phase 4A focus switch: commits IME composition, clears the phantom
+    /// gap, saves the leaving pane's cursor/selection, then restores the
+    /// entering pane's (translated through any intervening edits).
+    pub fn switch_active_pane(&mut self, target: PaneId) -> RefreshMode {
+        if !self.split_enabled || target == self.active_pane {
+            return RefreshMode::None;
+        }
+        let _ = self.commit_ime_into_active_document();
+        self.clear_phantom_gap();
+        self.save_pane_cursor_from_buffer(self.active_pane);
+        self.last_candidate_bar = None;
+        self.active_pane = target;
+        self.pane_mut(target).clear_phantom();
+        self.sync_pane_with_document(target);
+        let (cursor, anchor) = {
+            let pane = self.pane(target);
+            (pane.cursor, pane.selection_anchor)
+        };
+        let doc_id = self.pane(target).document_id;
+        if let Some(doc_idx) = self.document_index(doc_id) {
+            self.documents[doc_idx]
+                .buffer
+                .set_cursor_and_selection(cursor, anchor);
+        }
+        RefreshMode::QualityGc16
+    }
+
+    /// Phase 4A Ctrl+E: toggles split screen. Enabling defaults the
+    /// secondary pane to the same draft as the primary (same-draft dual
+    /// view). Disabling first flushes every dirty document; a distinct
+    /// dirty secondary document that fails to save blocks the toggle.
+    pub fn toggle_split_screen(&mut self) -> RefreshMode {
+        if !self.split_enabled {
+            let _ = self.commit_ime_into_active_document();
+            self.clear_phantom_gap();
+            self.sync_active_pane_from_buffer();
+            // Safety: a distinct dirty document lingering in the hidden
+            // secondary pane (should not occur in single mode) must be
+            // flushed before it is dropped below.
+            let primary_doc = self.pane(PaneId::Primary).document_id;
+            let secondary_doc = self.pane(PaneId::Secondary).document_id;
+            if secondary_doc != primary_doc {
+                let secondary_dirty = self
+                    .document(secondary_doc)
+                    .is_some_and(|doc| doc.dirty && !doc.read_only && !doc.is_saved_state());
+                if secondary_dirty {
+                    let flush = self.flush_and_save_draft_result(false);
+                    if !flush.manuscript_saved() {
+                        self.ensure_manuscript_save_failure_notice(&flush);
+                        return RefreshMode::QualityGc16;
+                    }
+                }
+            }
+            self.split_enabled = true;
+            self.active_pane = PaneId::Primary;
+            // Always open same-draft dual view on the Primary pane's
+            // current document (review P0-2): the fresh secondary view
+            // starts at the shared buffer cursor with a reset viewport,
+            // layout cache and draw stamp (via `reset_to_document`).
+            self.assign_document_to_pane(PaneId::Secondary, primary_doc);
+            self.close_unreferenced_documents();
+            self.set_notice("分割画面 ON");
+            RefreshMode::ForceFull
+        } else {
+            let primary_doc = self.pane(PaneId::Primary).document_id;
+            let secondary_doc = self.pane(PaneId::Secondary).document_id;
+            let distinct_secondary = secondary_doc != primary_doc;
+            let flush = self.flush_and_save_draft_result(false);
+            if distinct_secondary && !flush.manuscript_saved() {
+                self.ensure_manuscript_save_failure_notice(&flush);
+                return RefreshMode::QualityGc16;
+            }
+            if flush.manuscript_saved() {
+                self.log_auxiliary_flush_failure("ToggleSplitOff", &flush);
+            }
+            // Primary becomes the sole active pane; restore its cursor.
+            self.clear_phantom_gap();
+            self.save_pane_cursor_from_buffer(self.active_pane);
+            self.active_pane = PaneId::Primary;
+            self.pane_mut(PaneId::Primary).clear_phantom();
+            self.sync_pane_with_document(PaneId::Primary);
+            let (cursor, anchor) = {
+                let pane = self.pane(PaneId::Primary);
+                (pane.cursor, pane.selection_anchor)
+            };
+            if let Some(doc_idx) = self.document_index(primary_doc) {
+                self.documents[doc_idx]
+                    .buffer
+                    .set_cursor_and_selection(cursor, anchor);
+            }
+            self.split_enabled = false;
+            if distinct_secondary {
+                self.assign_document_to_pane(PaneId::Secondary, primary_doc);
+            }
+            self.close_unreferenced_documents();
+            self.set_notice("分割画面 OFF");
+            RefreshMode::ForceFull
+        }
+    }
+
+    /// Next dirty, writable, non-saved document for the background worker,
+    /// rotating after the last submitted document.
+    pub(super) fn next_background_save_document(&self) -> Option<DocumentId> {
+        if self.documents.is_empty() {
+            return None;
+        }
+        let start = self
+            .last_background_save_doc
+            .and_then(|id| self.documents.iter().position(|d| d.id == id))
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        let now = self.now();
+        for offset in 0..self.documents.len() {
+            let doc = &self.documents[(start + offset) % self.documents.len()];
+            if doc.dirty
+                && !doc.read_only
+                && !doc.is_saved_state()
+                && doc
+                    .dirty_since
+                    .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL)
+            {
+                return Some(doc.id);
+            }
+        }
+        None
     }
 
     pub fn invalidate_display_state(&mut self) {
@@ -261,6 +847,14 @@ impl WriterApp {
         self.pending_retry_mode = RefreshMode::None;
         self.display_retry_at = None;
         self.display_retry_attempts = 0;
+        // Any preserved split pixels are void after sleep/wake-style
+        // invalidation; force both panes to redraw on the next frame.
+        self.split_last_geometry = None;
+        self.split_last_font_key = None;
+        self.split_overlay_was_active = false;
+        for pane in &mut self.panes {
+            pane.last_drawn_stamp = None;
+        }
     }
 
     pub fn has_active_pairing_prompt(&self) -> bool {
@@ -300,7 +894,7 @@ impl WriterApp {
     }
 
     pub fn has_dirty_since(&self) -> bool {
-        self.dirty_since.is_some()
+        self.effective_dirty_since().is_some()
     }
 
     pub fn exit_save_failure_confirmed(&self) -> bool {
@@ -322,20 +916,27 @@ impl WriterApp {
 
     pub fn mark_config_dirty(&mut self) {
         self.config_dirty = true;
-        self.ensure_dirty_since();
+        if self.config_dirty_since.is_none() {
+            self.config_dirty_since = Some(self.now());
+        }
     }
 
     pub fn mark_doc_dirty(&mut self) {
-        self.doc_dirty = true;
-        self.ensure_dirty_since();
+        let id = self.active_document_id();
+        self.set_document_dirty(id, true);
     }
 
     pub(super) fn update_config(&mut self, update: impl FnOnce(&mut AppConfig)) {
+        let before = self.config.clone();
         update(&mut self.config);
+        if self.config != before {
+            self.split_config_epoch = self.split_config_epoch.wrapping_add(1);
+        }
         if self.config != self.last_saved_config {
             self.mark_config_dirty();
         } else {
             self.config_dirty = false;
+            self.config_dirty_since = None;
             self.clear_dirty_since_if_clean();
         }
     }
@@ -350,7 +951,7 @@ impl WriterApp {
     }
 
     pub fn has_phantom_gap(&self) -> bool {
-        self.phantom_gap.is_some()
+        self.active_pane().phantom_gap.is_some()
     }
 
     pub fn last_candidate_bar(&self) -> Option<&CandidateBarLayout> {
@@ -362,36 +963,62 @@ impl WriterApp {
     }
 
     pub fn save_error_notice(&self) -> Option<&str> {
-        self.save_error_notice.as_deref()
+        if let Some(notice) = self.active_document().save_error_notice.as_deref() {
+            return Some(notice);
+        }
+        // Fall back to any other open document's error so a failure in the
+        // inactive pane stays visible in the shared status bar.
+        self.documents
+            .iter()
+            .find_map(|doc| doc.save_error_notice.as_deref())
+    }
+
+    /// Clears the exit-save-failure latch only once no open document
+    /// carries a save error any more (review P1-6).
+    pub(super) fn clear_exit_save_failure_if_no_errors(&mut self) {
+        if self
+            .documents
+            .iter()
+            .all(|doc| doc.save_error_notice.is_none())
+        {
+            self.exit_save_failure_confirmed = false;
+        }
     }
 
     pub fn native_size(&self) -> (usize, usize) {
         (self.native_w, self.native_h)
     }
 
-    fn ensure_dirty_since(&mut self) {
-        if self.dirty_since.is_none() {
-            self.dirty_since = Some(self.now());
-        }
-    }
-
+    /// Freezes the user-store learning instant into sim-time coordinates
+    /// the first time it is observed dirty (called from
+    /// `advance_virtual_time` before the offset moves, preserving the
+    /// original shared dirty-since semantics under virtual time).
     fn sync_learning_dirty(&mut self) {
-        if let Some(learning_since) = self.ime.kkc_engine.user_store.learning_dirty_since() {
-            let adjusted = learning_since + self.sim_time_offset;
-            self.dirty_since = Some(
-                self.dirty_since
-                    .map_or(adjusted, |dirty_since| dirty_since.min(adjusted)),
-            );
+        match self.ime.kkc_engine.user_store.learning_dirty_since() {
+            None => self.learning_dirty_cache = None,
+            Some(source) => {
+                let stale = self
+                    .learning_dirty_cache
+                    .is_none_or(|(cached_source, _)| cached_source != source);
+                if stale {
+                    self.learning_dirty_cache = Some((source, source + self.sim_time_offset));
+                }
+            }
         }
     }
 
     fn clear_dirty_since_if_clean(&mut self) {
-        if !self.doc_dirty
+        if !self.any_document_dirty()
             && !self.config_dirty
             && !self.ime.kkc_engine.user_store.is_learning_dirty()
         {
-            self.dirty_since = None;
+            self.config_dirty_since = None;
             self.flush_retry_after = None;
+            for doc in &mut self.documents {
+                if !doc.dirty {
+                    doc.dirty_since = None;
+                }
+            }
         }
     }
 
@@ -402,6 +1029,7 @@ impl WriterApp {
         match self.config.save_file(&self.config_path) {
             Ok(()) => {
                 self.config_dirty = false;
+                self.config_dirty_since = None;
                 self.last_saved_config = self.config.clone();
                 true
             }
@@ -434,19 +1062,14 @@ impl WriterApp {
         self.save_worker.as_ref().is_some_and(|w| w.is_busy())
     }
 
-    /// O(1) "current content == last persisted content" check.
-    pub(super) fn is_saved_state(&self) -> bool {
-        self.doc_buffer.doc_generation() == self.last_saved_state.0
-            && self.doc_buffer.content_state_id() == self.last_saved_state.1
+    /// O(1) "current content == last persisted content" check (active doc).
+    pub fn is_saved_state(&self) -> bool {
+        self.active_document().is_saved_state()
     }
 
-    /// Records the current buffer state as the persisted save point.
-    pub(super) fn sync_last_saved_state(&mut self) {
-        self.last_saved_state = (
-            self.doc_buffer.doc_generation(),
-            self.doc_buffer.content_state_id(),
-        );
-        self.doc_buffer.mark_save_point();
+    /// Records the active document's current state as its save point.
+    pub fn sync_last_saved_state(&mut self) {
+        self.active_document_mut().sync_last_saved_state();
     }
 
     /// Synchronization fence: blocks until any in-flight background save
@@ -470,8 +1093,12 @@ impl WriterApp {
     }
 
     pub(super) fn apply_async_save_done(&mut self, done: SaveJobDone) -> RefreshMode {
-        let prev_dirty = self.doc_dirty;
-        let prev_error = self.save_error_notice.clone();
+        let prev_dirty = self.any_document_dirty();
+        let prev_error: Vec<Option<String>> = self
+            .documents
+            .iter()
+            .map(|d| d.save_error_notice.clone())
+            .collect();
         match done.result {
             Ok(outcome) => {
                 self.drafts.commit_streaming_write_result(
@@ -480,20 +1107,32 @@ impl WriterApp {
                     done.title_preview,
                     &outcome,
                 );
-                if self.current_draft_id == done.draft_id
-                    && self.doc_buffer.doc_generation() == done.doc_generation
-                {
-                    self.last_saved_state = (done.doc_generation, done.content_state_id);
-                    if self.doc_buffer.content_state_id() == done.content_state_id {
-                        self.doc_buffer.mark_save_point();
-                        self.doc_dirty = false;
-                        self.save_error_notice = None;
-                        self.exit_save_failure_confirmed = false;
-                    } else {
-                        // The user kept typing while the snapshot was being
-                        // written: stay dirty and restart the quiet period.
-                        self.doc_dirty = true;
-                        self.dirty_since = Some(self.now());
+                let done_draft_id = done.draft_id.clone();
+                let doc_id = self
+                    .documents
+                    .iter()
+                    .find(|d| d.draft_id == done_draft_id)
+                    .map(|d| d.id);
+                let now = self.now();
+                if let Some(doc_id) = doc_id {
+                    if let Some(doc) = self.document_mut(doc_id) {
+                        if doc.buffer.doc_generation() == done.doc_generation {
+                            doc.last_saved_state = (done.doc_generation, done.content_state_id);
+                            if doc.buffer.content_state_id() == done.content_state_id {
+                                doc.buffer.mark_save_point();
+                                doc.dirty = false;
+                                doc.dirty_since = None;
+                                doc.save_error_notice = None;
+                                self.clear_exit_save_failure_if_no_errors();
+                            } else {
+                                // The user kept typing while the snapshot was
+                                // being written: stay dirty and restart this
+                                // document's quiet period (other documents'
+                                // timers are unaffected, so rotation proceeds).
+                                doc.dirty = true;
+                                doc.dirty_since = Some(now);
+                            }
+                        }
                     }
                 }
                 if self.ime.kkc_engine.user_store.is_learning_dirty() {
@@ -510,14 +1149,28 @@ impl WriterApp {
                     "[save] Background save failed for {}: {}",
                     done.draft_id, err
                 );
-                self.doc_dirty = true;
                 self.flush_retry_after = Some(self.now() + FLUSH_RETRY_BACKOFF);
                 let msg = format!("保存失敗(未保存): {}", err);
-                self.save_error_notice = Some(msg.clone());
+                let doc_id = self
+                    .documents
+                    .iter()
+                    .find(|d| d.draft_id == done.draft_id)
+                    .map(|d| d.id);
+                if let Some(doc_id) = doc_id {
+                    if let Some(doc) = self.document_mut(doc_id) {
+                        doc.dirty = true;
+                        doc.save_error_notice = Some(msg.clone());
+                    }
+                }
                 self.set_notice(msg);
             }
         }
-        if (self.doc_dirty != prev_dirty || self.save_error_notice != prev_error) && !self.menu_open
+        let next_error: Vec<Option<String>> = self
+            .documents
+            .iter()
+            .map(|d| d.save_error_notice.clone())
+            .collect();
+        if (self.any_document_dirty() != prev_dirty || next_error != prev_error) && !self.menu_open
         {
             RefreshMode::QualityGc16
         } else {
@@ -569,9 +1222,10 @@ impl WriterApp {
 
         if options.commit_ime {
             let flushed = self.ime.flush_and_commit_all();
-            if !flushed.is_empty() {
-                self.doc_buffer.insert(&flushed);
+            if !flushed.is_empty() && !self.active_document().read_only {
+                self.doc_buffer_mut().insert(&flushed);
                 self.mark_doc_dirty();
+                self.sync_inactive_pane_with_document();
             }
         }
         self.sync_learning_dirty();
@@ -579,40 +1233,60 @@ impl WriterApp {
         let mut manuscript = PersistenceOutcome::Saved;
         let mut configuration = PersistenceOutcome::Saved;
         let mut ime_learning = PersistenceOutcome::Saved;
-        if self.doc_dirty {
-            if self.is_saved_state() {
-                self.doc_dirty = false;
-            } else {
-                let snapshot = self.doc_buffer.snapshot();
-                let metrics = self.doc_buffer.text_metrics();
-                match self
-                    .drafts
-                    .save_snapshot(&self.current_draft_id, &snapshot, metrics)
-                {
-                    Ok(_) => {
-                        self.sync_last_saved_state();
-                        self.doc_dirty = false;
-                        self.save_error_notice = None;
-                        self.exit_save_failure_confirmed = false;
-                        eprintln!("[save] Persisted {}", self.current_draft_id);
-                    }
-                    Err(err) => {
-                        eprintln!("[save] Failed to save {}: {}", self.current_draft_id, err);
-                        self.doc_dirty = true;
-                        let msg = format!("保存失敗(未保存): {}", err);
-                        self.save_error_notice = Some(msg.clone());
-                        self.set_notice(msg.clone());
+        // Phase 4A: flush every writable dirty open document; one
+        // document's failure does not stop the others from being saved.
+        let document_ids: Vec<DocumentId> = self.documents.iter().map(|d| d.id).collect();
+        for document_id in document_ids {
+            let Some(doc_idx) = self.document_index(document_id) else {
+                continue;
+            };
+            let (draft_id, dirty, read_only) = {
+                let doc = &self.documents[doc_idx];
+                (doc.draft_id.clone(), doc.dirty, doc.read_only)
+            };
+            if !dirty || read_only {
+                continue;
+            }
+            if self.documents[doc_idx].is_saved_state() {
+                let doc = &mut self.documents[doc_idx];
+                doc.dirty = false;
+                doc.dirty_since = None;
+                continue;
+            }
+            let snapshot = self.documents[doc_idx].buffer.snapshot();
+            let metrics = self.documents[doc_idx].buffer.text_metrics();
+            match self.drafts.save_snapshot(&draft_id, &snapshot, metrics) {
+                Ok(_) => {
+                    let doc = &mut self.documents[doc_idx];
+                    doc.sync_last_saved_state();
+                    doc.dirty = false;
+                    doc.dirty_since = None;
+                    doc.save_error_notice = None;
+                    self.clear_exit_save_failure_if_no_errors();
+                    eprintln!("[save] Persisted {}", draft_id);
+                }
+                Err(err) => {
+                    eprintln!("[save] Failed to save {}: {}", draft_id, err);
+                    let msg = format!("保存失敗(未保存): {}", err);
+                    let doc = &mut self.documents[doc_idx];
+                    doc.dirty = true;
+                    doc.save_error_notice = Some(msg.clone());
+                    self.set_notice(msg.clone());
+                    if manuscript == PersistenceOutcome::Saved {
                         manuscript = PersistenceOutcome::Failed(msg);
                     }
                 }
             }
         }
 
-        if self.is_saved_state() {
-            self.doc_dirty = false;
+        // Documents undone back to their saved content need no disk write.
+        for doc in &mut self.documents {
+            if doc.is_saved_state() && !doc.read_only {
+                doc.dirty = false;
+                doc.dirty_since = None;
+            }
         }
-        let current_draft_id = self.current_draft_id.clone();
-        self.update_config(|config| config.last_draft_id = Some(current_draft_id));
+        self.update_last_draft_config();
 
         if self.ime.kkc_engine.user_store.is_learning_dirty() {
             if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
@@ -634,7 +1308,7 @@ impl WriterApp {
         };
         if result.all_saved() {
             if options.show_notice {
-                self.set_notice(format!("保存しました: {}", self.current_draft_id));
+                self.set_notice(format!("保存しました: {}", self.current_draft_id()));
             }
         } else {
             self.flush_retry_after = Some(self.now() + FLUSH_RETRY_BACKOFF);
@@ -642,10 +1316,11 @@ impl WriterApp {
                 if let Some(aux_label) = result.auxiliary_failure_label() {
                     self.set_notice(format!(
                         "保存しました: {}（{}）",
-                        self.current_draft_id, aux_label
+                        self.current_draft_id(),
+                        aux_label
                     ));
                 }
-            } else if options.show_notice && self.save_error_notice.is_none() {
+            } else if options.show_notice && self.save_error_notice().is_none() {
                 self.set_notice("保存に失敗しました。次回の再試行まで変更を保持します");
             }
         }
@@ -662,19 +1337,16 @@ impl WriterApp {
         self.log_auxiliary_flush_failure("CreateNewDraft", &flush);
         match self.drafts.create_new_draft() {
             Ok(rec) => {
-                self.current_draft_id = rec.summary.id;
-                self.doc_buffer.set_text("", Some(0), true);
-                self.sync_last_saved_state();
-                self.doc_dirty = false;
-                self.save_error_notice = None;
-                self.viewport.reset_to_cursor();
-                let current_draft_id = self.current_draft_id.clone();
-                self.update_config(|config| config.last_draft_id = Some(current_draft_id));
+                let new_id = rec.summary.id.clone();
+                let document_id =
+                    self.create_document_state(new_id.clone(), String::new(), false, false, None);
+                let active = self.active_pane;
+                self.assign_document_to_pane(active, document_id);
+                self.close_unreferenced_documents();
+                self.update_last_draft_config();
                 let notice = match flush.auxiliary_failure_label() {
-                    Some(aux_label) => {
-                        format!("新規原稿: {}（{}）", self.current_draft_id, aux_label)
-                    }
-                    None => format!("新規原稿: {}", self.current_draft_id),
+                    Some(aux_label) => format!("新規原稿: {}（{}）", new_id, aux_label),
+                    None => format!("新規原稿: {}", new_id),
                 };
                 self.set_notice(notice);
                 true
@@ -682,7 +1354,7 @@ impl WriterApp {
             Err(err) => {
                 eprintln!("[draft] Failed to create new draft: {}", err);
                 let msg = format!("新規原稿の作成失敗: {}", err);
-                self.save_error_notice = Some(msg.clone());
+                self.active_document_mut().save_error_notice = Some(msg.clone());
                 self.set_notice(msg);
                 false
             }
@@ -716,19 +1388,40 @@ impl WriterApp {
                     !(c.draft_id == candidate.draft_id
                         && c.kind == RecoveryKind::BackupForMissingMain)
                 });
-                self.current_draft_id = rec.summary.id;
-                self.doc_buffer.set_text(rec.content, None, true);
-                self.sync_last_saved_state();
-                self.doc_dirty = false;
-                self.save_error_notice = None;
-                self.viewport.reset_to_cursor();
-                let current_draft_id = self.current_draft_id.clone();
-                self.update_config(|config| config.last_draft_id = Some(current_draft_id));
-                let notice = match flush.auxiliary_failure_label() {
-                    Some(aux_label) => {
-                        format!("復旧しました: {}（{}）", self.current_draft_id, aux_label)
+                let recovered_id = rec.summary.id.clone();
+                // If the recovered draft is already open in the other pane,
+                // replace its buffer in place (still one shared instance);
+                // otherwise register a fresh document for it.
+                let document_id = if let Some(existing_id) =
+                    self.document_by_draft_id(&recovered_id).map(|d| d.id)
+                {
+                    if let Some(doc) = self.document_mut(existing_id) {
+                        doc.buffer.set_text(rec.content, None, true);
+                        doc.sync_last_saved_state();
+                        doc.dirty = false;
+                        doc.dirty_since = None;
+                        doc.save_error_notice = None;
                     }
-                    None => format!("復旧しました: {}", self.current_draft_id),
+                    existing_id
+                } else {
+                    self.create_document_state(
+                        recovered_id.clone(),
+                        rec.content,
+                        false,
+                        false,
+                        None,
+                    )
+                };
+                let active = self.active_pane;
+                self.assign_document_to_pane(active, document_id);
+                // assign resets cursor from buffer (end of recovered text),
+                // matching the legacy set_text(None) behaviour.
+                self.viewport_mut().reset_to_cursor();
+                self.close_unreferenced_documents();
+                self.update_last_draft_config();
+                let notice = match flush.auxiliary_failure_label() {
+                    Some(aux_label) => format!("復旧しました: {}（{}）", recovered_id, aux_label),
+                    None => format!("復旧しました: {}", recovered_id),
                 };
                 self.set_notice(notice);
                 true
@@ -736,7 +1429,7 @@ impl WriterApp {
             Err(err) => {
                 eprintln!("[recovery] Failed to apply {}: {}", candidate.draft_id, err);
                 let msg = format!("復旧失敗: {}", err);
-                self.save_error_notice = Some(msg.clone());
+                self.active_document_mut().save_error_notice = Some(msg.clone());
                 self.set_notice(msg);
                 false
             }
@@ -843,7 +1536,8 @@ impl WriterApp {
             self.clear_phantom_gap();
             return;
         }
-        match self.phantom_gap.as_mut() {
+        let pane = self.active_pane_mut();
+        match pane.phantom_gap.as_mut() {
             Some(existing) if !forward && existing.anchor_byte == anchor_byte + deleted.len() => {
                 existing.anchor_byte = anchor_byte;
                 existing.hidden_text.insert_str(0, deleted);
@@ -854,19 +1548,19 @@ impl WriterApp {
                 existing.cursor_at_gap_end = true;
             }
             _ => {
-                self.phantom_gap = Some(PhantomDeletionGap {
+                pane.phantom_gap = Some(PhantomDeletionGap {
                     anchor_byte,
                     hidden_text: deleted.to_string(),
                     cursor_at_gap_end: forward,
                 });
             }
         }
-        self.phantom_deadline = Some(self.now() + DELETE_REFLOW_DELAY);
+        let deadline = self.now() + DELETE_REFLOW_DELAY;
+        self.active_pane_mut().phantom_deadline = Some(deadline);
     }
 
     pub(super) fn clear_phantom_gap(&mut self) {
-        self.phantom_gap = None;
-        self.phantom_deadline = None;
+        self.active_pane_mut().clear_phantom();
     }
 }
 
@@ -921,6 +1615,15 @@ mod tests {
     }
 
     pub(super) fn test_app_with_config(tag: &str, config: AppConfig) -> (WriterApp, TestSandbox) {
+        test_app_with_native(tag, config, 600, 800)
+    }
+
+    pub(super) fn test_app_with_native(
+        tag: &str,
+        config: AppConfig,
+        native_w: usize,
+        native_h: usize,
+    ) -> (WriterApp, TestSandbox) {
         let sandbox = TestSandbox::new(&format!("app_{tag}"));
         let root = sandbox.root();
         let user_store = UserDictionaryStore::open(&root.join("dict"));
@@ -943,8 +1646,8 @@ mod tests {
                 has_warmth: false,
                 is_charging: true,
             },
-            600,
-            800,
+            native_w,
+            native_h,
         );
         (app, sandbox)
     }
@@ -953,6 +1656,567 @@ mod tests {
         app.bt.shutdown(Duration::from_secs(2));
         drop(app);
         drop(sandbox);
+    }
+
+    fn ctrl_stroke(key: crate::ime::KeyCode) -> crate::ime::HardwareKeyStroke {
+        crate::ime::HardwareKeyStroke::with_mods(key, false, true, false)
+    }
+
+    #[test]
+    fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
+        use crate::ime::{HardwareKeyStroke, KeyCode};
+
+        let (mut app, root) = test_app("split_same_doc_cursors");
+        // NFD kana cluster must survive translation at grapheme boundaries.
+        let initial = "あか\u{3099}うえおかきくけこ";
+        app.doc_buffer_mut().set_text(initial, None, true);
+        app.update_config(|config| config.ime.japanese_mode = false);
+
+        // Ctrl+E opens split in same-draft dual view.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.split_enabled);
+        assert_eq!(app.active_pane, PaneId::Primary);
+        assert_eq!(
+            app.pane(PaneId::Secondary).document_id,
+            app.pane(PaneId::Primary).document_id
+        );
+        assert_eq!(app.documents.len(), 1);
+
+        // Secondary: cursor after the NFD cluster, selection over "う".
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_pane, PaneId::Secondary);
+        let after_nfd = "あか\u{3099}".len();
+        let after_u = "あか\u{3099}う".len();
+        app.doc_buffer_mut().move_cursor(after_nfd, false);
+        app.doc_buffer_mut().move_cursor(after_u, true);
+        assert_eq!(
+            app.doc_buffer().selection_range(),
+            Some((after_nfd, after_u))
+        );
+
+        // Back to primary: primary cursor restored at document end.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_pane, PaneId::Primary);
+        assert_eq!(app.doc_buffer().cursor(), initial.len());
+
+        // Primary inserts "a" at the head via a real keystroke: the
+        // secondary pane's saved cursor/selection shift right by one byte
+        // eagerly (wrapper sync), staying on grapheme boundaries.
+        app.doc_buffer_mut().move_cursor(0, false);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().text(), format!("a{initial}"));
+        let secondary = app.pane(PaneId::Secondary);
+        assert_eq!(
+            secondary.cursor,
+            after_u + 1,
+            "secondary cursor shifted by insert"
+        );
+        assert_eq!(secondary.selection_anchor, Some(after_nfd + 1));
+
+        // Primary deletes "あ" forward: secondary positions shift back.
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
+            RefreshMode::QualityGc16
+        );
+        let expected_text = "aか\u{3099}うえおかきくけこ";
+        assert_eq!(app.doc_buffer().text(), expected_text);
+        let secondary = app.pane(PaneId::Secondary);
+        let expected_cursor = "aか\u{3099}う".len();
+        let expected_anchor = "aか\u{3099}".len();
+        assert_eq!(secondary.cursor, expected_cursor);
+        assert_eq!(secondary.selection_anchor, Some(expected_anchor));
+        // No non-boundary drift: snap is identity at both positions.
+        assert_eq!(
+            app.doc_buffer()
+                .snap_position_to_cluster_boundary(secondary.cursor),
+            secondary.cursor
+        );
+
+        // Switching back restores the translated cursor AND selection.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), expected_cursor);
+        assert_eq!(
+            app.doc_buffer().selection_range(),
+            Some((expected_anchor, expected_cursor))
+        );
+
+        // Editing in secondary at the head now translates primary's cursor:
+        // primary was left at byte 1 (after "a"); insertion at 0 pushes it to 2.
+        app.doc_buffer_mut().move_cursor(0, false);
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::B));
+        assert_eq!(app.pane(PaneId::Primary).cursor, 2);
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().cursor(), 2);
+        assert!(app.doc_buffer().text().starts_with("b"));
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn secondary_opening_same_draft_id_shares_one_document_instance() {
+        let (mut app, root) = test_app("split_brain_guard");
+        let primary_id = app.current_draft_id().to_string();
+        let primary_doc = app.active_document_id();
+        app.drafts.save_draft("other.txt", "別の原稿").unwrap();
+
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        // Re-opening the primary draft in the secondary pane must not load
+        // a second buffer for the same draft_id.
+        assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
+        assert_eq!(app.documents.len(), 1);
+        assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
+
+        // A distinct draft gets its own document...
+        assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
+        assert_eq!(app.documents.len(), 2);
+        assert_ne!(app.pane(PaneId::Secondary).document_id, primary_doc);
+
+        // ...and switching back shares (and closes) instead of duplicating.
+        assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
+        assert_eq!(app.documents.len(), 1);
+        assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
+
+        // An edit made through the secondary pane is the primary's text.
+        assert_eq!(
+            app.switch_active_pane(PaneId::Secondary),
+            RefreshMode::QualityGc16
+        );
+        app.doc_buffer_mut().insert("共有確認");
+        app.mark_doc_dirty();
+        assert_eq!(
+            app.switch_active_pane(PaneId::Primary),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.doc_buffer().text().contains("共有確認"));
+        assert_eq!(
+            app.documents
+                .iter()
+                .filter(|d| d.draft_id == primary_id)
+                .count(),
+            1
+        );
+
+        stop_test_app(app, root);
+    }
+
+    fn open_dual_dirty_app(tag: &str) -> (WriterApp, TestSandbox, String, String) {
+        let (mut app, root) = test_app(tag);
+        let primary_id = app.current_draft_id().to_string();
+        app.drafts.save_draft("other.txt", "other-base").unwrap();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
+        // Edit both documents (primary first, then secondary, then back).
+        app.doc_buffer_mut().insert("P");
+        app.mark_doc_dirty();
+        assert_eq!(
+            app.switch_active_pane(PaneId::Secondary),
+            RefreshMode::QualityGc16
+        );
+        app.doc_buffer_mut().insert("S");
+        app.mark_doc_dirty();
+        assert_eq!(
+            app.switch_active_pane(PaneId::Primary),
+            RefreshMode::QualityGc16
+        );
+        (app, root, primary_id, "other.txt".to_string())
+    }
+
+    #[test]
+    fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
+        use crate::ime::KeyCode;
+
+        let (mut app, root, primary_id, other_id) = open_dual_dirty_app("dual_ctrl_s");
+        let primary_path = root.root().join("drafts").join(&primary_id);
+        let other_path = root.root().join("drafts").join(&other_id);
+        assert!(app.document_by_draft_id(&primary_id).unwrap().dirty);
+        assert!(app.document_by_draft_id(&other_id).unwrap().dirty);
+
+        // Ctrl+S flushes ALL dirty open documents.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::S)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(fs::read_to_string(&primary_path).unwrap(), "P");
+        assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-baseS");
+        assert!(!app.document_by_draft_id(&primary_id).unwrap().dirty);
+        assert!(!app.document_by_draft_id(&other_id).unwrap().dirty);
+
+        // Background autosave: single in-flight job, then rotation.
+        app.enable_async_autosave();
+        app.doc_buffer_mut().insert("2");
+        app.mark_doc_dirty();
+        assert_eq!(
+            app.switch_active_pane(PaneId::Secondary),
+            RefreshMode::QualityGc16
+        );
+        app.doc_buffer_mut().insert("2");
+        app.mark_doc_dirty();
+        let past = Instant::now() - AUTOSAVE_INTERVAL;
+        for doc in &mut app.documents {
+            doc.dirty_since = Some(past);
+        }
+        app.tick_timers(); // submits the first dirty document
+        app.drain_in_flight_save();
+        let primary_saved = fs::read_to_string(&primary_path).unwrap() == "P2";
+        let other_saved = fs::read_to_string(&other_path).unwrap() == "other-baseS2";
+        assert!(
+            primary_saved ^ other_saved,
+            "exactly one document per background job (primary={primary_saved}, other={other_saved})"
+        );
+
+        app.tick_timers(); // rotates to the remaining dirty document
+        app.drain_in_flight_save();
+        assert_eq!(fs::read_to_string(&primary_path).unwrap(), "P2");
+        assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-baseS2");
+        assert!(!app.any_document_dirty());
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits() {
+        use crate::hardware::KoboHardware;
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root, primary_id, other_id) = open_dual_dirty_app("dual_confirm_exit");
+        let mut hw = KoboHardware::detect();
+        let primary_path = root.root().join("drafts").join(&primary_id);
+        let other_path = root.root().join("drafts").join(&other_id);
+        let blocker = root
+            .root()
+            .join("drafts")
+            .join(format!("{other_id}.tmp.save"));
+        fs::create_dir(&blocker).unwrap();
+
+        app.menu_open = true;
+        let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
+        assert_eq!(refresh, RefreshMode::ForceFull);
+        assert!(!app.exit_requested);
+        assert!(app.exit_save_failure_confirmed());
+        // The healthy document was still saved; the blocked one stays dirty.
+        assert_eq!(fs::read_to_string(&primary_path).unwrap(), "P");
+        assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-base");
+        let other = app.document_by_draft_id(&other_id).unwrap();
+        assert!(other.dirty);
+        assert!(other.save_error_notice.is_some());
+
+        fs::remove_dir(&blocker).unwrap();
+        app.menu_open = true;
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
+            RefreshMode::None
+        );
+        assert!(app.exit_requested);
+        assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-baseS");
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
+        use crate::hardware::KoboHardware;
+        use crate::ime::KeyCode;
+        use crate::ui::MenuTouchAction;
+
+        let (mut app, root) = test_app("single_mode_evict_boot");
+        let boot_id = app.current_draft_id().to_string();
+        app.drafts.save_draft("other.txt", "別原稿").unwrap();
+        let mut hw = KoboHardware::detect();
+
+        app.menu_open = true;
+        assert_eq!(
+            app.apply_menu_action(
+                MenuTouchAction::SelectDraft("other.txt".to_string()),
+                &mut hw,
+            ),
+            RefreshMode::ForceFull
+        );
+        // Review P0-2: the hidden secondary pane must not pin the boot
+        // draft in single mode.
+        assert_eq!(app.documents.len(), 1, "boot draft must be evicted");
+        assert_eq!(app.current_draft_id(), "other.txt");
+        assert!(app.document_by_draft_id(&boot_id).is_none());
+
+        // Ctrl+E opens same-draft dual view on the *current* draft.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
+            RefreshMode::ForceFull
+        );
+        assert!(app.split_enabled);
+        assert_eq!(app.documents.len(), 1);
+        assert_eq!(
+            app.pane(PaneId::Secondary).document_id,
+            app.pane(PaneId::Primary).document_id
+        );
+        assert_eq!(
+            app.document(app.pane(PaneId::Secondary).document_id)
+                .unwrap()
+                .draft_id,
+            "other.txt"
+        );
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn saved_state_dirty_doc_does_not_block_background_rotation() {
+        let (mut app, root) = test_app("bg_saved_state_clear");
+        app.drafts.save_draft("other.txt", "other-base").unwrap();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
+
+        // Primary undone back to its saved content: dirty but saved-state.
+        app.doc_buffer_mut().insert("tmp");
+        app.mark_doc_dirty();
+        assert!(app.doc_buffer_mut().undo());
+        app.mark_doc_dirty();
+        let primary_doc = app.active_document_id();
+        assert!(app.document(primary_doc).unwrap().is_saved_state());
+        assert!(app.document(primary_doc).unwrap().dirty);
+
+        // Secondary genuinely modified.
+        assert_eq!(
+            app.switch_active_pane(PaneId::Secondary),
+            RefreshMode::QualityGc16
+        );
+        app.doc_buffer_mut().insert("S");
+        app.mark_doc_dirty();
+
+        app.enable_async_autosave();
+        let past = Instant::now() - AUTOSAVE_INTERVAL;
+        for doc in &mut app.documents {
+            doc.dirty_since = Some(past);
+        }
+        app.tick_timers();
+        assert!(
+            app.save_worker_is_busy(),
+            "genuinely edited document must go to the background worker"
+        );
+        app.drain_in_flight_save();
+        assert_eq!(
+            fs::read_to_string(root.root().join("drafts").join("other.txt")).unwrap(),
+            "other-baseS"
+        );
+        assert!(!app.document(primary_doc).unwrap().dirty);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn toggling_split_off_blocks_when_distinct_secondary_save_fails() {
+        let (mut app, root, _primary_id, other_id) = open_dual_dirty_app("dual_toggle_block");
+        let blocker = root
+            .root()
+            .join("drafts")
+            .join(format!("{other_id}.tmp.save"));
+        fs::create_dir(&blocker).unwrap();
+
+        // Active pane is Primary; secondary is distinct+dirty and its save
+        // fails, so Ctrl+E must not close the split (no data loss).
+        assert_eq!(app.toggle_split_screen(), RefreshMode::QualityGc16);
+        assert!(app.split_enabled);
+
+        fs::remove_dir(&blocker).unwrap();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(!app.split_enabled);
+        assert_eq!(app.active_pane, PaneId::Primary);
+        assert_eq!(app.documents.len(), 1);
+        assert!(app.document_by_draft_id(&other_id).is_none_or(|d| !d.dirty));
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
+        use crate::ime::{HardwareKeyStroke, ImePhase, KeyCode};
+
+        let (mut app, root) = test_app("read_only_pane");
+        app.drafts
+            .save_draft("other.txt", "読専本文です\n第二行です")
+            .unwrap();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
+        let secondary_doc = app.pane(PaneId::Secondary).document_id;
+        app.set_document_read_only(secondary_doc, true);
+        assert_eq!(
+            app.switch_active_pane(PaneId::Secondary),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.active_document().read_only);
+        let original = app.doc_buffer().to_string_full();
+        app.clipboard = "貼付".to_string();
+
+        // IME romaji start is discarded, no composition lingers.
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+        assert_eq!(app.doc_buffer().to_string_full(), original);
+        assert_eq!(app.ime.phase(), ImePhase::Idle);
+        assert!(app
+            .status_notice()
+            .is_some_and(|n| n.contains("読み取り専用")));
+
+        // Enter (IME commit), Backspace and Tab are all blocked.
+        for key in [KeyCode::Enter, KeyCode::Backspace, KeyCode::Tab] {
+            app.handle_key_stroke(HardwareKeyStroke::simple(key));
+            assert_eq!(app.doc_buffer().to_string_full(), original, "{key:?}");
+            assert!(app
+                .status_notice()
+                .is_some_and(|n| n.contains("読み取り専用")));
+        }
+
+        // Direct english-mode commit is blocked too.
+        app.update_config(|config| config.ime.japanese_mode = false);
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::B));
+        assert_eq!(app.doc_buffer().to_string_full(), original);
+
+        // Cut / paste / undo / redo are blocked; clipboard untouched.
+        for key in [KeyCode::X, KeyCode::V, KeyCode::Z, KeyCode::Y] {
+            app.handle_key_stroke(ctrl_stroke(key));
+            assert_eq!(app.doc_buffer().to_string_full(), original, "{key:?}");
+            assert_eq!(app.clipboard, "貼付");
+            assert!(app
+                .status_notice()
+                .is_some_and(|n| n.contains("読み取り専用")));
+        }
+
+        // Cursor movement, paging keys and copy remain available.
+        let end = original.len();
+        assert_eq!(app.doc_buffer().cursor(), end);
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Home));
+        assert_eq!(app.doc_buffer().cursor(), "読専本文です\n".len());
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::C)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.clipboard, "第二行です");
+        assert_eq!(app.doc_buffer().to_string_full(), original);
+        assert!(!app.active_document().dirty);
+
+        // The writable primary pane still edits normally.
+        assert_eq!(
+            app.switch_active_pane(PaneId::Primary),
+            RefreshMode::QualityGc16
+        );
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::B));
+        assert!(app.doc_buffer().text().contains('b'));
+        assert!(app.doc_dirty());
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
+        use crate::hardware::KoboHardware;
+        use crate::ime::{KeyCode, WritingDirection};
+
+        let (mut app, root) = test_app("split_touch_routing");
+        let long_primary = "primary ".repeat(400);
+        let long_other = "secondary ".repeat(400);
+        app.doc_buffer_mut()
+            .set_text(long_primary.clone(), None, true);
+        app.drafts.save_draft("other.txt", &long_other).unwrap();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
+
+        // Render once so both pane viewports have real page metrics.
+        let fb = crate::display::EinkDisplay::open().unwrap();
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+
+        let (lw, lh) = app
+            .config
+            .orientation
+            .logical_size(app.native_w, app.native_h);
+        let geometry = crate::ui::compute_split_geometry(lw, lh, WritingDirection::VerticalRl);
+        let mut hw = KoboHardware::detect();
+
+        // Tap the inactive (secondary, left in vertical-RL) pane centre:
+        // focus switches, neither pane pages.
+        let secondary_before = (
+            app.pane(PaneId::Secondary)
+                .viewport
+                .last_displayed_start_unit,
+            app.pane(PaneId::Secondary).viewport.manual_start_unit,
+        );
+        let primary_before = (
+            app.pane(PaneId::Primary).viewport.last_displayed_start_unit,
+            app.pane(PaneId::Primary).viewport.manual_start_unit,
+        );
+        let (nx, ny) = logical_to_native_tap(
+            app.config.orientation,
+            app.native_w,
+            app.native_h,
+            geometry.secondary.center_x(),
+            geometry.secondary.center_y(),
+        );
+        assert_eq!(
+            app.handle_touch_tap(nx, ny, &mut hw),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_pane, PaneId::Secondary);
+        assert_eq!(
+            (
+                app.pane(PaneId::Secondary)
+                    .viewport
+                    .last_displayed_start_unit,
+                app.pane(PaneId::Secondary).viewport.manual_start_unit,
+            ),
+            secondary_before,
+            "focus tap must not page the secondary"
+        );
+        assert_eq!(
+            (
+                app.pane(PaneId::Primary).viewport.last_displayed_start_unit,
+                app.pane(PaneId::Primary).viewport.manual_start_unit,
+            ),
+            primary_before,
+            "focus tap must not page the primary"
+        );
+
+        // Tap the active secondary's page-next zone (left 28% in vertical):
+        // only the secondary pages.
+        let zone_x = geometry.secondary.left + geometry.secondary.width() * 0.1;
+        let zone_y = geometry.secondary.center_y();
+        let (nx, ny) = logical_to_native_tap(
+            app.config.orientation,
+            app.native_w,
+            app.native_h,
+            zone_x,
+            zone_y,
+        );
+        assert_eq!(
+            app.handle_touch_tap(nx, ny, &mut hw),
+            RefreshMode::QualityGc16
+        );
+        assert_ne!(
+            app.pane(PaneId::Secondary).viewport.manual_start_unit,
+            secondary_before.1,
+            "active-pane zone tap pages the secondary"
+        );
+        assert_eq!(
+            app.pane(PaneId::Primary).viewport.manual_start_unit,
+            primary_before.1,
+            "active-pane zone tap leaves the primary alone"
+        );
+        let _ = KeyCode::A;
+
+        stop_test_app(app, root);
     }
 
     #[test]
@@ -990,7 +2254,7 @@ mod tests {
             config.ime.japanese_mode = true;
         });
         assert!(!app.config_dirty);
-        assert!(app.dirty_since.is_none());
+        assert!(!app.has_dirty_since());
 
         app.update_config(|config| config.font_size_px = saved_font_size);
         assert!(!app.config_dirty);
@@ -1001,34 +2265,34 @@ mod tests {
     #[test]
     fn first_edit_after_idle_waits_for_a_full_autosave_period() {
         let (mut app, root) = test_app("autosave_period");
-        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
-        app.dirty_since = None;
-        app.doc_buffer.insert("first");
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
+        app.active_document_mut().dirty_since = None;
+        app.doc_buffer_mut().insert("first");
         app.mark_doc_dirty();
 
         app.tick_timers();
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
-        assert!(app.doc_dirty);
+        assert!(app.doc_dirty());
 
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers();
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "first");
-        assert!(!app.doc_dirty);
+        assert!(!app.doc_dirty());
         stop_test_app(app, root);
     }
 
     #[test]
     fn flushing_an_edit_undone_to_the_saved_content_skips_disk_write() {
         let (mut app, root) = test_app("undo_to_saved");
-        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
         let modified = fs::metadata(&draft_path).unwrap().modified().unwrap();
-        app.doc_buffer.insert("temporary");
+        app.doc_buffer_mut().insert("temporary");
         app.mark_doc_dirty();
-        assert!(app.doc_buffer.undo());
+        assert!(app.doc_buffer_mut().undo());
         app.mark_doc_dirty();
 
         assert!(app.flush_all_dirty(FlushOptions::forced(false)));
-        assert!(!app.doc_dirty);
+        assert!(!app.doc_dirty());
         assert_eq!(
             fs::metadata(&draft_path).unwrap().modified().unwrap(),
             modified
@@ -1041,26 +2305,26 @@ mod tests {
     fn async_autosave_preserves_dirty_when_user_edits_during_inflight_save() {
         let (mut app, root) = test_app("async_inflight_edit");
         app.enable_async_autosave();
-        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
 
-        app.doc_buffer.insert("version1");
+        app.doc_buffer_mut().insert("version1");
         app.mark_doc_dirty();
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers(); // submits snapshot "version1" to the worker
 
         // Type while the background write is (or may be) in flight.
-        app.doc_buffer.insert("X");
+        app.doc_buffer_mut().insert("X");
         app.mark_doc_dirty();
         app.drain_in_flight_save();
 
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1");
-        assert!(app.doc_dirty, "in-flight edit must not be swallowed");
+        assert!(app.doc_dirty(), "in-flight edit must not be swallowed");
 
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers();
         app.drain_in_flight_save();
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1X");
-        assert!(!app.doc_dirty);
+        assert!(!app.doc_dirty());
         stop_test_app(app, root);
     }
 
@@ -1071,13 +2335,13 @@ mod tests {
 
         let (mut app, root) = test_app("async_drain_switch");
         app.enable_async_autosave();
-        let first_id = app.current_draft_id.clone();
+        let first_id = app.current_draft_id().to_string();
         let first_path = root.root().join("drafts").join(&first_id);
         app.drafts.save_draft("other.txt", "other-content").unwrap();
 
-        app.doc_buffer.insert("draft-one");
+        app.doc_buffer_mut().insert("draft-one");
         app.mark_doc_dirty();
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers(); // background job in flight for draft-one
 
         // Ctrl+S-style synchronous flush must fence the background writer.
@@ -1086,17 +2350,17 @@ mod tests {
         assert_eq!(fs::read_to_string(&first_path).unwrap(), "draft-one");
 
         // SelectDraft must also drain before switching buffers.
-        app.doc_buffer.insert("-more");
+        app.doc_buffer_mut().insert("-more");
         app.mark_doc_dirty();
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers();
         let mut hw = KoboHardware::detect();
         app.apply_menu_action(
             MenuTouchAction::SelectDraft("other.txt".to_string()),
             &mut hw,
         );
-        assert_eq!(app.current_draft_id, "other.txt");
-        assert_eq!(app.doc_buffer.text().as_ref(), "other-content");
+        assert_eq!(app.current_draft_id(), "other.txt");
+        assert_eq!(app.doc_buffer().text().as_ref(), "other-content");
         assert_eq!(fs::read_to_string(&first_path).unwrap(), "draft-one-more");
         stop_test_app(app, root);
     }
@@ -1105,37 +2369,37 @@ mod tests {
     fn async_autosave_failure_sets_error_notice_and_recovers_on_retry() {
         let (mut app, root) = test_app("async_failure_retry");
         app.enable_async_autosave();
-        let draft_path = root.root().join("drafts").join(&app.current_draft_id);
+        let draft_path = root.root().join("drafts").join(app.current_draft_id());
         let staging_blocker = root
             .root()
             .join("drafts")
-            .join(format!("{}.tmp.save", app.current_draft_id));
+            .join(format!("{}.tmp.save", app.current_draft_id()));
         fs::create_dir(&staging_blocker).unwrap();
 
-        app.doc_buffer.insert("will fail");
+        app.doc_buffer_mut().insert("will fail");
         app.mark_doc_dirty();
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers();
         app.drain_in_flight_save();
-        assert!(app.doc_dirty);
-        assert!(app.save_error_notice.is_some());
+        assert!(app.doc_dirty());
+        assert!(app.save_error_notice().is_some());
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
 
         fs::remove_dir(&staging_blocker).unwrap();
         app.flush_retry_after = None;
-        app.dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
         app.tick_timers();
         app.drain_in_flight_save();
         assert_eq!(fs::read_to_string(&draft_path).unwrap(), "will fail");
-        assert!(!app.doc_dirty);
-        assert!(app.save_error_notice.is_none());
+        assert!(!app.doc_dirty());
+        assert!(app.save_error_notice().is_none());
         stop_test_app(app, root);
     }
 
     #[test]
     fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
         let (mut app, root) = test_app("flush_all");
-        app.doc_buffer.insert("manuscript");
+        app.doc_buffer_mut().insert("manuscript");
         app.mark_doc_dirty();
         app.update_config(|config| config.font_size_px += 2);
         app.ime
@@ -1145,7 +2409,7 @@ mod tests {
 
         assert!(app.flush_all_dirty(FlushOptions::forced(false)));
         assert_eq!(
-            fs::read_to_string(root.root().join("drafts").join(&app.current_draft_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(app.current_draft_id())).unwrap(),
             "manuscript"
         );
         assert!(
@@ -1156,10 +2420,10 @@ mod tests {
         assert!(fs::read_to_string(&app.config_path)
             .unwrap()
             .contains(&format!("font_size_px={}", app.config.font_size_px)));
-        assert!(!app.doc_dirty);
+        assert!(!app.doc_dirty());
         assert!(!app.config_dirty);
         assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
-        assert!(app.dirty_since.is_none());
+        assert!(!app.has_dirty_since());
         stop_test_app(app, root);
     }
 
@@ -1194,16 +2458,16 @@ mod tests {
     fn unified_flush_retains_only_the_failed_config_dirty_flag() {
         let (mut app, root) = test_app("flush_failure");
         fs::create_dir(&app.config_path).unwrap();
-        app.doc_buffer.insert("saved despite config error");
+        app.doc_buffer_mut().insert("saved despite config error");
         app.mark_doc_dirty();
         app.update_config(|config| config.font_size_px += 2);
 
         assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
-        assert!(!app.doc_dirty);
+        assert!(!app.doc_dirty());
         assert!(app.config_dirty);
-        assert!(app.dirty_since.is_some());
+        assert!(app.has_dirty_since());
         assert_eq!(
-            fs::read_to_string(root.root().join("drafts").join(&app.current_draft_id)).unwrap(),
+            fs::read_to_string(root.root().join("drafts").join(app.current_draft_id())).unwrap(),
             "saved despite config error"
         );
         stop_test_app(app, root);
@@ -1221,7 +2485,7 @@ mod tests {
 
         assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
         assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
-        assert!(app.dirty_since.is_some());
+        assert!(app.has_dirty_since());
 
         fs::remove_dir(&learning_path).unwrap();
         assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
@@ -1309,7 +2573,7 @@ mod tests {
         let escape_mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape));
         assert_eq!(escape_mode, RefreshMode::ForceFull);
         assert!(!app.has_active_pairing_prompt());
-        assert_eq!(app.doc_buffer.text(), "");
+        assert_eq!(app.doc_buffer().text(), "");
         assert_eq!(
             actions.lock().unwrap().as_slice(),
             &[
@@ -1360,7 +2624,7 @@ mod tests {
         let key_mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
         assert_eq!(key_mode, RefreshMode::None);
         assert!(app.menu_open);
-        assert_eq!(app.doc_buffer.text(), "");
+        assert_eq!(app.doc_buffer().text(), "");
 
         // Tapping outside the modal must NOT close the underlying overlay menu.
         let (out_nx, out_ny) =
@@ -1446,12 +2710,12 @@ mod tests {
 
         let (mut app, root) = test_app_with_config("non_default_ime_startup", config);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::LeftBracket));
-        assert_eq!(app.doc_buffer.text(), "@");
+        assert_eq!(app.doc_buffer().text(), "@");
 
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Kana));
         assert!(app.config.ime.japanese_mode);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
-        assert_eq!(app.doc_buffer.text(), "@ ");
+        assert_eq!(app.doc_buffer().text(), "@ ");
 
         stop_test_app(app, root);
     }
@@ -1473,7 +2737,7 @@ mod tests {
         assert!(!app.config.ime.japanese_mode);
         assert_eq!(app.config.ime.mode_badge(), "A");
         assert!(app.config_dirty);
-        assert!(app.dirty_since.is_some());
+        assert!(app.has_dirty_since());
 
         app.handle_key_stroke(HardwareKeyStroke::with_mods(
             KeyCode::Space,
@@ -1484,7 +2748,7 @@ mod tests {
         assert!(app.config.ime.japanese_mode);
         assert_eq!(app.config.ime.mode_badge(), "あ");
         assert!(!app.config_dirty);
-        assert!(app.dirty_since.is_none());
+        assert!(!app.has_dirty_since());
 
         stop_test_app(app, root);
     }
@@ -1504,14 +2768,14 @@ mod tests {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::K));
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
         assert_eq!(app.ime.phase(), ImePhase::PreEdit);
-        assert_eq!(app.doc_buffer.text(), "");
-        assert!(!app.doc_dirty);
+        assert_eq!(app.doc_buffer().text(), "");
+        assert!(!app.doc_dirty());
 
         let refresh = app.apply_menu_action(MenuTouchAction::SetJapaneseMode(false), &mut hw);
         assert_eq!(refresh, RefreshMode::QualityGc16);
         assert_eq!(app.ime.phase(), ImePhase::Idle);
-        assert_eq!(app.doc_buffer.text(), "か");
-        assert!(app.doc_dirty);
+        assert_eq!(app.doc_buffer().text(), "か");
+        assert!(app.doc_dirty());
         assert!(!app.config.ime.japanese_mode);
         assert!(!app.build_menu_state().ime.japanese_mode);
 
@@ -1525,7 +2789,7 @@ mod tests {
             PhysicalKeyboardLayout::Jis
         );
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::LeftBracket));
-        assert_eq!(app.doc_buffer.text(), "か@");
+        assert_eq!(app.doc_buffer().text(), "か@");
 
         app.apply_menu_action(MenuTouchAction::SetJapaneseMode(true), &mut hw);
         app.apply_menu_action(
@@ -1541,7 +2805,7 @@ mod tests {
             SpaceWidthMode::MarkdownHalfWidth
         );
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
-        assert_eq!(app.doc_buffer.text(), "か@ ");
+        assert_eq!(app.doc_buffer().text(), "か@ ");
 
         app.apply_menu_action(
             MenuTouchAction::SetVerticalArrowMode(VerticalImeArrowMode::VisualDirection),
@@ -1928,11 +3192,11 @@ mod tests {
         // 1. momoji.conf 書き込み不能時: 原稿保存は成功扱いとなり、切替・新規・手動保存・終了を阻まない
         let (mut app, root) = test_app("aux_failure_config");
         let mut hw = KoboHardware::detect();
-        let original_id = app.current_draft_id.clone();
+        let original_id = app.current_draft_id().to_string();
         app.drafts.save_draft("other.txt", "別原稿").unwrap();
         fs::create_dir(&app.config_path).unwrap();
 
-        app.doc_buffer.insert("第一原稿の本文");
+        app.doc_buffer_mut().insert("第一原稿の本文");
         app.mark_doc_dirty();
         app.menu_open = true;
         let refresh = app.apply_menu_action(
@@ -1941,10 +3205,10 @@ mod tests {
         );
         assert_eq!(refresh, RefreshMode::ForceFull);
         assert!(!app.menu_open);
-        assert_eq!(app.current_draft_id, "other.txt");
-        assert_eq!(app.doc_buffer.text(), "別原稿");
-        assert!(!app.doc_dirty);
-        assert!(app.save_error_notice.is_none());
+        assert_eq!(app.current_draft_id(), "other.txt");
+        assert_eq!(app.doc_buffer().text(), "別原稿");
+        assert!(!app.doc_dirty());
+        assert!(app.save_error_notice().is_none());
         assert_eq!(
             fs::read_to_string(root.root().join("drafts").join(&original_id)).unwrap(),
             "第一原稿の本文"
@@ -1953,14 +3217,14 @@ mod tests {
         assert!(select_notice.contains("設定の保存失敗"));
         assert!(select_notice.contains("原稿は保存済"));
 
-        app.doc_buffer.insert("追記");
+        app.doc_buffer_mut().insert("追記");
         app.mark_doc_dirty();
         app.menu_open = true;
         let refresh = app.apply_menu_action(MenuTouchAction::SaveCurrentDraft, &mut hw);
         assert_eq!(refresh, RefreshMode::ForceFull);
         assert!(!app.menu_open);
-        assert!(!app.doc_dirty);
-        assert!(app.save_error_notice.is_none());
+        assert!(!app.doc_dirty());
+        assert!(app.save_error_notice().is_none());
         assert_eq!(
             fs::read_to_string(root.root().join("drafts").join("other.txt")).unwrap(),
             "別原稿追記"
@@ -1970,17 +3234,17 @@ mod tests {
         assert!(save_notice.contains("設定の保存失敗"));
         assert!(!save_notice.contains("保存に失敗しました"));
 
-        app.doc_buffer.insert("さらに追記");
+        app.doc_buffer_mut().insert("さらに追記");
         app.mark_doc_dirty();
         app.menu_open = true;
-        let prev_id = app.current_draft_id.clone();
+        let prev_id = app.current_draft_id().to_string();
         let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
         assert_eq!(refresh, RefreshMode::ForceFull);
         assert!(!app.menu_open);
-        assert_ne!(app.current_draft_id, prev_id);
-        assert_eq!(app.doc_buffer.text(), "");
-        assert!(!app.doc_dirty);
-        assert!(app.save_error_notice.is_none());
+        assert_ne!(app.current_draft_id(), prev_id);
+        assert_eq!(app.doc_buffer().text(), "");
+        assert!(!app.doc_dirty());
+        assert!(app.save_error_notice().is_none());
         assert_eq!(
             fs::read_to_string(root.root().join("drafts").join(&prev_id)).unwrap(),
             "別原稿追記さらに追記"
@@ -1989,16 +3253,16 @@ mod tests {
         assert!(new_notice.starts_with("新規原稿:"));
         assert!(new_notice.contains("設定の保存失敗"));
 
-        app.doc_buffer.insert("終了前保存");
+        app.doc_buffer_mut().insert("終了前保存");
         app.mark_doc_dirty();
         app.menu_open = true;
-        let new_id = app.current_draft_id.clone();
+        let new_id = app.current_draft_id().to_string();
         let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
         assert_eq!(refresh, RefreshMode::None);
         assert!(app.exit_requested);
         assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
         assert!(!app.exit_save_failure_confirmed);
-        assert!(app.save_error_notice.is_none());
+        assert!(app.save_error_notice().is_none());
         assert_eq!(
             fs::read_to_string(root.root().join("drafts").join(&new_id)).unwrap(),
             "終了前保存"
@@ -2008,7 +3272,7 @@ mod tests {
         // 2. learned_freq.tsv 書き込み不能時: 同様に原稿切替・新規作成・終了を阻まない
         let (mut app, root) = test_app("aux_failure_learning");
         let mut hw = KoboHardware::detect();
-        let first_id = app.current_draft_id.clone();
+        let first_id = app.current_draft_id().to_string();
         app.drafts.save_draft("other.txt", "別原稿").unwrap();
         fs::create_dir(root.root().join("dict").join("learned_freq.tsv")).unwrap();
 
@@ -2016,7 +3280,7 @@ mod tests {
             .kkc_engine
             .user_store
             .record_selection("かな", "仮名");
-        app.doc_buffer.insert("学習失敗時保存");
+        app.doc_buffer_mut().insert("学習失敗時保存");
         app.mark_doc_dirty();
         app.menu_open = true;
         let refresh = app.apply_menu_action(
@@ -2024,8 +3288,8 @@ mod tests {
             &mut hw,
         );
         assert_eq!(refresh, RefreshMode::ForceFull);
-        assert_eq!(app.current_draft_id, "other.txt");
-        assert!(app.save_error_notice.is_none());
+        assert_eq!(app.current_draft_id(), "other.txt");
+        assert!(app.save_error_notice().is_none());
         assert_eq!(
             fs::read_to_string(root.root().join("drafts").join(&first_id)).unwrap(),
             "学習失敗時保存"
@@ -2034,22 +3298,22 @@ mod tests {
         assert!(notice.contains("学習辞書の保存失敗"));
         assert!(notice.contains("原稿は保存済"));
 
-        app.doc_buffer.insert("追記");
+        app.doc_buffer_mut().insert("追記");
         app.mark_doc_dirty();
         app.menu_open = true;
         assert_eq!(
             app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw),
             RefreshMode::ForceFull
         );
-        assert_ne!(app.current_draft_id, "other.txt");
+        assert_ne!(app.current_draft_id(), "other.txt");
         assert_eq!(
             fs::read_to_string(root.root().join("drafts").join("other.txt")).unwrap(),
             "別原稿追記"
         );
 
-        app.doc_buffer.insert("終了");
+        app.doc_buffer_mut().insert("終了");
         app.mark_doc_dirty();
-        let third_id = app.current_draft_id.clone();
+        let third_id = app.current_draft_id().to_string();
         app.menu_open = true;
         assert_eq!(
             app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
@@ -2097,19 +3361,19 @@ mod tests {
             600,
             800,
         );
-        rec_app.doc_buffer.insert("追記");
+        rec_app.doc_buffer_mut().insert("追記");
         rec_app.mark_doc_dirty();
         rec_app.update_config(|config| config.font_size_px += 2);
         assert!(rec_app.has_pending_recovery());
         assert!(rec_app.accept_current_recovery());
         assert!(!rec_app.has_pending_recovery());
-        assert_eq!(rec_app.current_draft_id, "note.txt");
-        assert_eq!(rec_app.doc_buffer.text(), "復旧版");
+        assert_eq!(rec_app.current_draft_id(), "note.txt");
+        assert_eq!(rec_app.doc_buffer().text(), "復旧版");
         assert_eq!(
             fs::read_to_string(drafts_dir.join("current.txt")).unwrap(),
             "現原稿追記"
         );
-        assert!(rec_app.save_error_notice.is_none());
+        assert!(rec_app.save_error_notice().is_none());
         let rec_notice = rec_app
             .status_notice
             .as_ref()
@@ -2127,10 +3391,10 @@ mod tests {
 
         let (mut app, root) = test_app("manuscript_failure_blocks");
         let mut hw = KoboHardware::detect();
-        let original_id = app.current_draft_id.clone();
+        let original_id = app.current_draft_id().to_string();
         app.drafts.save_draft("other.txt", "別原稿").unwrap();
 
-        app.doc_buffer.insert("unsaved work");
+        app.doc_buffer_mut().insert("unsaved work");
         app.mark_doc_dirty();
         fs::create_dir(
             root.root()
@@ -2146,12 +3410,11 @@ mod tests {
         );
         assert_eq!(refresh, RefreshMode::QualityGc16);
         assert!(!app.menu_open);
-        assert_eq!(app.current_draft_id, original_id);
-        assert_eq!(app.doc_buffer.text(), "unsaved work");
-        assert!(app.doc_dirty);
+        assert_eq!(app.current_draft_id(), original_id);
+        assert_eq!(app.doc_buffer().text(), "unsaved work");
+        assert!(app.doc_dirty());
         assert!(app
-            .save_error_notice
-            .as_deref()
+            .save_error_notice()
             .is_some_and(|s| s.contains("保存失敗(未保存)")));
         assert!(app
             .status_notice
@@ -2162,9 +3425,9 @@ mod tests {
         let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
         assert_eq!(refresh, RefreshMode::QualityGc16);
         assert!(!app.menu_open);
-        assert_eq!(app.current_draft_id, original_id);
-        assert_eq!(app.doc_buffer.text(), "unsaved work");
-        assert!(app.doc_dirty);
+        assert_eq!(app.current_draft_id(), original_id);
+        assert_eq!(app.doc_buffer().text(), "unsaved work");
+        assert!(app.doc_dirty());
         assert!(app
             .status_notice
             .as_ref()
@@ -2222,15 +3485,15 @@ mod tests {
             800,
         );
         assert!(rec_app.has_pending_recovery());
-        rec_app.doc_buffer.insert("未保存編集");
+        rec_app.doc_buffer_mut().insert("未保存編集");
         rec_app.mark_doc_dirty();
         fs::create_dir(drafts_dir.join("current.txt.tmp.save")).unwrap();
 
         assert!(!rec_app.accept_current_recovery());
         assert!(rec_app.has_pending_recovery());
-        assert_eq!(rec_app.current_draft_id, "current.txt");
-        assert_eq!(rec_app.doc_buffer.text(), "元原稿未保存編集");
-        assert!(rec_app.doc_dirty);
+        assert_eq!(rec_app.current_draft_id(), "current.txt");
+        assert_eq!(rec_app.doc_buffer().text(), "元原稿未保存編集");
+        assert!(rec_app.doc_dirty());
         assert!(rec_app
             .status_notice
             .as_ref()
@@ -2274,12 +3537,12 @@ mod tests {
         );
 
         assert!(app.has_pending_recovery());
-        assert_eq!(app.current_draft_id, "note.txt");
+        assert_eq!(app.current_draft_id(), "note.txt");
 
         app.defer_current_recovery();
         assert!(!app.has_pending_recovery());
 
-        app.doc_buffer.insert("追記");
+        app.doc_buffer_mut().insert("追記");
         app.mark_doc_dirty();
         let res1 = app.flush_and_save_draft_result(false);
         assert!(res1.manuscript_saved());
@@ -2292,7 +3555,7 @@ mod tests {
             "保留された暫定版"
         );
 
-        app.doc_buffer.insert("さらに追記");
+        app.doc_buffer_mut().insert("さらに追記");
         app.mark_doc_dirty();
         let res2 = app.flush_and_save_draft_result(false);
         assert!(res2.manuscript_saved());

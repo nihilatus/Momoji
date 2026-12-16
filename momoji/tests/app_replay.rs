@@ -611,13 +611,17 @@ fn run_app_replay(relative_path: &str) {
                         );
                     }
                     AppReplayOp::InsertText { text, mark_dirty } => {
-                        s.app.doc_buffer.insert(&text);
+                        s.app.doc_buffer_mut().insert(&text);
                         if mark_dirty {
                             s.app.mark_doc_dirty();
                         }
                     }
                     AppReplayOp::UndoDoc { mark_dirty } => {
-                        assert!(s.app.doc_buffer.undo(), "seq {}: undo failed", step.seq);
+                        assert!(
+                            s.app.doc_buffer_mut().undo(),
+                            "seq {}: undo failed",
+                            step.seq
+                        );
                         if mark_dirty {
                             s.app.mark_doc_dirty();
                         }
@@ -647,7 +651,7 @@ fn run_app_replay(relative_path: &str) {
                             "learned_freq" => s.sandbox.path("dict/learned_freq.tsv"),
                             "current_draft_tmp_save" => s
                                 .sandbox
-                                .path(&format!("drafts/{}.tmp.save", s.app.current_draft_id)),
+                                .path(&format!("drafts/{}.tmp.save", s.app.current_draft_id())),
                             other => panic!("unknown block target {other:?}"),
                         };
                         fs::create_dir_all(&path).unwrap();
@@ -919,7 +923,11 @@ fn assert_app_state(
             assert_eq!(s.app.menu_open, expected_bool.unwrap(), "seq {seq}");
         }
         "doc_text" => {
-            assert_eq!(s.app.doc_buffer.text(), expected_str.unwrap(), "seq {seq}");
+            assert_eq!(
+                s.app.doc_buffer().text(),
+                expected_str.unwrap(),
+                "seq {seq}"
+            );
         }
         "has_active_pairing_prompt" => {
             assert_eq!(
@@ -942,7 +950,7 @@ fn assert_app_state(
             assert_eq!(s.app.config_dirty(), expected_bool.unwrap(), "seq {seq}");
         }
         "doc_dirty" => {
-            assert_eq!(s.app.doc_dirty, expected_bool.unwrap(), "seq {seq}");
+            assert_eq!(s.app.doc_dirty(), expected_bool.unwrap(), "seq {seq}");
         }
         "learning_dirty" => {
             assert_eq!(
@@ -974,7 +982,7 @@ fn assert_app_state(
         "current_draft_disk_text" => {
             let path = s
                 .sandbox
-                .path(&format!("drafts/{}", s.app.current_draft_id));
+                .path(&format!("drafts/{}", s.app.current_draft_id()));
             assert_eq!(
                 fs::read_to_string(path).unwrap(),
                 expected_str.unwrap(),
@@ -984,7 +992,7 @@ fn assert_app_state(
         "current_draft_bak_exists" => {
             let bak = s
                 .sandbox
-                .path(&format!("drafts/{}.bak", s.app.current_draft_id));
+                .path(&format!("drafts/{}.bak", s.app.current_draft_id()));
             assert_eq!(bak.exists(), expected_bool.unwrap(), "seq {seq}");
         }
         "draft_disk_text" => {
@@ -1000,7 +1008,7 @@ fn assert_app_state(
             );
         }
         "current_draft_id" => {
-            assert_eq!(s.app.current_draft_id, expected_str.unwrap(), "seq {seq}");
+            assert_eq!(s.app.current_draft_id(), expected_str.unwrap(), "seq {seq}");
         }
         "exit_requested" => {
             assert_eq!(s.app.exit_requested, expected_bool.unwrap(), "seq {seq}");

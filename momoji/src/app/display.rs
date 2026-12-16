@@ -1,16 +1,46 @@
-use super::{RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
+use super::{PaneDrawStamp, PaneId, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
 use crate::display::{DisplayBackend, Waveform};
-use crate::render::plan_dirty_rects;
-use crate::ui::{
-    render_overlay_menu, render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
-    render_writer_screen_cached, WriterRenderModel,
+use crate::ime::{ImePhase, ImeRenderState};
+use crate::render::{plan_dirty_rects, RectF};
+use crate::ui::writer_view::{
+    compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
 };
+use crate::ui::{
+    compute_split_geometry, render_overlay_menu, render_pairing_dialog, render_recovery_dialog,
+    render_sleep_screen_native, render_split_title_bar, render_writer_screen_cached,
+    WriterRenderModel, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
+};
+use crate::writer::compute_page_numbers;
 use std::time::Duration;
+
+/// Body rect of a split pane: the pane rect minus its top title bar
+/// (review P0-3 — the renderer must neither draw under the title bar nor
+/// count the title strip as text rows).
+fn split_body_rect(pane_rect: RectF) -> RectF {
+    RectF::new(
+        pane_rect.left,
+        pane_rect.top + SPLIT_TITLE_HEIGHT,
+        pane_rect.right,
+        pane_rect.bottom,
+    )
+}
 
 impl WriterApp {
     pub fn render_and_flush<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
         if mode == RefreshMode::None {
             return;
+        }
+        if self.split_enabled {
+            self.render_and_flush_split(fb, mode);
+            return;
+        }
+        // Single-pane path (Phase 3 behaviour, unchanged): invalidate any
+        // split-preservation tracking so re-enabling split redraws fully.
+        self.split_last_geometry = None;
+        self.split_last_font_key = None;
+        self.split_overlay_was_active = false;
+        for pane in &mut self.panes {
+            pane.last_drawn_stamp = None;
         }
         let (lw, lh) = self
             .config
@@ -19,28 +49,35 @@ impl WriterApp {
         self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
 
         let ime_state = self.ime.render_state();
-        let metrics = self.doc_buffer.text_metrics();
-        let notice_str = self
+        let metrics = self.doc_buffer().text_metrics();
+        let notice_owned: Option<String> = self
             .status_notice
             .as_ref()
-            .map(|(s, _)| s.as_str())
-            .or(self.save_error_notice.as_deref());
+            .map(|(s, _)| s.clone())
+            .or_else(|| self.save_error_notice().map(str::to_string));
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
 
         let (selection_start, selection_end) = self
-            .doc_buffer
+            .doc_buffer()
             .selection_range()
             .map_or((None, None), |(start, end)| (Some(start), Some(end)));
+        let file_name = self.current_draft_id().to_string();
+        let phantom_owned = self.active_pane().phantom_gap.clone();
+        let active_pane_idx = self.active_pane.index();
+        let active_doc_id = self.panes[active_pane_idx].document_id;
+        let active_doc_idx = self
+            .document_index(active_doc_id)
+            .expect("active pane document must be open");
         let model = WriterRenderModel {
             // The cached renderer reads visible paragraphs via slice_cow on
             // the buffer; the legacy fallback overrides `content` itself.
             content: "",
-            cursor_byte: self.doc_buffer.cursor(),
+            cursor_byte: self.documents[active_doc_idx].buffer.cursor(),
             clause_spans: &[],
             selection_start_byte: selection_start,
             selection_end_byte: selection_end,
-            file_name: &self.current_draft_id,
-            doc_dirty: self.doc_dirty,
+            file_name: &file_name,
+            doc_dirty: self.documents[active_doc_idx].dirty,
             committed_char_count: metrics.visible_grapheme_count,
             committed_genko_cells: metrics.genko_cells,
             ime_mode_badge: self.config.ime.mode_badge(),
@@ -48,8 +85,8 @@ impl WriterApp {
             battery_pct: self.device_state.battery_pct,
             is_charging: self.device_state.is_charging,
             bt_keyboard_connected: self.active_keyboard_name.is_some(),
-            status_notice: notice_str,
-            phantom_gap: self.phantom_gap.as_ref(),
+            status_notice: notice_owned.as_deref(),
+            phantom_gap: phantom_owned.as_ref(),
             show_candidate_bar: !self.menu_open
                 && !self.has_pending_recovery()
                 && active_pairing_prompt.is_none()
@@ -61,16 +98,16 @@ impl WriterApp {
         self.last_candidate_bar = render_writer_screen_cached(
             &mut self.logical_canvas,
             &mut self.fonts,
-            &mut self.viewport,
+            &mut self.panes[active_pane_idx].viewport,
             self.config.direction,
             self.config.font_family,
             self.config.font_size_px as f32,
             self.config.font_weight,
             &model,
-            &self.doc_buffer,
+            &self.documents[active_doc_idx].buffer,
             &ime_state,
-            self.phantom_gap.as_ref(),
-            &mut self.layout_cache,
+            phantom_owned.as_ref(),
+            &mut self.panes[active_pane_idx].layout_cache,
         );
 
         if self.menu_open {
@@ -93,6 +130,17 @@ impl WriterApp {
             .map(|p| p.id)
             .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
 
+        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+    }
+
+    /// Projects the logical canvas and submits it (full or dirty-rect
+    /// partial) exactly as the single-pane path always has.
+    fn flush_rendered_to_display<D: DisplayBackend>(
+        &mut self,
+        fb: &D,
+        mode: RefreshMode,
+        newly_rendered_prompt_id: Option<u64>,
+    ) {
         self.logical_canvas.project_to_native(
             self.config.orientation,
             self.native_w,
@@ -197,6 +245,374 @@ impl WriterApp {
         }
     }
 
+    /// Current draw stamp for a pane (see [`PaneDrawStamp`]): everything
+    /// that determines its split body pixels right now.
+    fn pane_draw_stamp(&self, pane_id: PaneId, body_rect: RectF) -> Option<PaneDrawStamp> {
+        let pane = self.pane(pane_id);
+        let doc = self.document(pane.document_id)?;
+        let is_active = pane_id == self.active_pane;
+        let has_ime_or_phantom =
+            pane.phantom_gap.is_some() || (is_active && self.ime.render_state().is_composing());
+        Some(PaneDrawStamp {
+            document_id: pane.document_id,
+            doc_generation: doc.buffer.doc_generation(),
+            edit_version: doc.buffer.edit_version(),
+            cursor: pane.cursor,
+            selection_anchor: pane.selection_anchor,
+            manual_start_unit: pane.viewport.manual_start_unit,
+            displayed_start_unit: pane.viewport.last_displayed_start_unit,
+            is_active,
+            has_ime_or_phantom,
+            body_rect,
+        })
+    }
+
+    /// Renders one split pane's body (the pane rect below its title bar)
+    /// into the reused scratch canvas — sized to the body plus one
+    /// status-bar strip that is discarded on blit, so the pane body keeps
+    /// the single-mode 48px bottom margin — then blits it into the
+    /// logical canvas at the body origin. The discarded strip contained
+    /// the scratch canvas's own status bar; the global status bar is
+    /// drawn once by the caller. On completion the pane's draw stamp is
+    /// refreshed to reflect exactly what was drawn.
+    fn render_split_pane(&mut self, pane_id: PaneId, pane_rect: RectF) {
+        let pane_idx = pane_id.index();
+        let doc_id = self.panes[pane_idx].document_id;
+        let Some(doc_idx) = self.document_index(doc_id) else {
+            return;
+        };
+        let is_active = pane_id == self.active_pane;
+        let active_doc_id = self.active_document_id();
+        let pane_cursor = self.panes[pane_idx].cursor;
+        let pane_anchor = self.panes[pane_idx].selection_anchor;
+
+        // Point an inactive pane's buffer cursor at the pane's own cursor
+        // so the cached renderer pages/draws the cursor correctly. For a
+        // shared document this temporarily displaces the active pane's
+        // buffer cursor, which is restored right after rendering.
+        let restore: Option<(usize, Option<usize>)> = if !is_active {
+            let buffer = &mut self.documents[doc_idx].buffer;
+            let saved = (buffer.cursor(), buffer.selection_anchor());
+            buffer.set_cursor_and_selection(pane_cursor, pane_anchor);
+            if doc_id == active_doc_id {
+                Some(saved)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let file_name = self.documents[doc_idx].draft_id.clone();
+        let metrics = self.documents[doc_idx].buffer.text_metrics();
+        let (sel_start, sel_end) = match pane_anchor {
+            Some(anchor) if anchor != pane_cursor => {
+                (Some(anchor.min(pane_cursor)), Some(anchor.max(pane_cursor)))
+            }
+            _ => (None, None),
+        };
+        let phantom_owned = if is_active {
+            self.panes[pane_idx].phantom_gap.clone()
+        } else {
+            None
+        };
+        let ime_pane = if is_active {
+            self.ime.render_state()
+        } else {
+            ImeRenderState {
+                phase: ImePhase::Idle,
+                inline_text: String::new(),
+                inline_cursor_byte: 0,
+                clause_spans: Vec::new(),
+                active_candidates: Vec::new(),
+                selected_candidate_index: 0,
+            }
+        };
+        let body_rect = split_body_rect(pane_rect);
+        let body_w = body_rect.width() as usize;
+        let body_h = (body_rect.bottom - body_rect.top) as usize;
+        self.split_scratch_canvas.resize_and_clear(
+            body_w,
+            body_h + STATUS_BAR_HEIGHT as usize,
+            0xFF,
+        );
+        let model = WriterRenderModel {
+            content: "",
+            cursor_byte: pane_cursor,
+            clause_spans: &[],
+            selection_start_byte: sel_start,
+            selection_end_byte: sel_end,
+            file_name: &file_name,
+            doc_dirty: self.documents[doc_idx].dirty,
+            committed_char_count: metrics.visible_grapheme_count,
+            committed_genko_cells: metrics.genko_cells,
+            ime_mode_badge: self.config.ime.mode_badge(),
+            draft_focus_mode: self.config.draft_focus_mode,
+            battery_pct: self.device_state.battery_pct,
+            is_charging: self.device_state.is_charging,
+            bt_keyboard_connected: self.active_keyboard_name.is_some(),
+            status_notice: None,
+            phantom_gap: phantom_owned.as_ref(),
+            show_candidate_bar: false,
+            candidates: &[],
+            selected_candidate_index: 0,
+        };
+        let direction = self.config.direction;
+        let font_family = self.config.font_family;
+        let font_size_px = self.config.font_size_px as f32;
+        let font_weight = self.config.font_weight;
+        render_writer_screen_cached(
+            &mut self.split_scratch_canvas,
+            &mut self.fonts,
+            &mut self.panes[pane_idx].viewport,
+            direction,
+            font_family,
+            font_size_px,
+            font_weight,
+            &model,
+            &self.documents[doc_idx].buffer,
+            &ime_pane,
+            phantom_owned.as_ref(),
+            &mut self.panes[pane_idx].layout_cache,
+        );
+
+        if let Some((cursor, anchor)) = restore {
+            self.documents[doc_idx]
+                .buffer
+                .set_cursor_and_selection(cursor, anchor);
+        }
+        self.panes[pane_idx].layout_refinement_dirty = false;
+        // Record what was actually drawn (post-render viewport state) so
+        // the next frame can tell "unchanged" from "edited since".
+        if let Some(stamp) = self.pane_draw_stamp(pane_id, body_rect) {
+            self.panes[pane_idx].last_drawn_stamp = Some(stamp);
+        }
+
+        // Blit the top `body_h` rows (the scratch status strip below them
+        // is discarded) into the logical canvas at the body origin.
+        let dst_x = body_rect.left as usize;
+        let dst_y = body_rect.top as usize;
+        let canvas_w = self.logical_canvas.width;
+        for row in 0..body_h {
+            let src_start = row * body_w;
+            let dst_start = (dst_y + row) * canvas_w + dst_x;
+            self.logical_canvas.pixels[dst_start..dst_start + body_w]
+                .copy_from_slice(&self.split_scratch_canvas.pixels[src_start..src_start + body_w]);
+        }
+    }
+
+    /// Phase 4A split-screen rendering. Both panes, the 3px divider, both
+    /// title bars and the single global status/candidate bars are composed
+    /// fresh onto the cleared logical canvas. The one optimization: when
+    /// nothing structural changed and the inactive pane's document did not
+    /// change, its body pixels are preserved from the previous frame so
+    /// `plan_dirty_rects` skips that half entirely.
+    fn render_and_flush_split<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
+        let (lw, lh) = self
+            .config
+            .orientation
+            .logical_size(self.native_w, self.native_h);
+        let geometry = compute_split_geometry(lw, lh, self.config.direction);
+        let ime_state = self.ime.render_state();
+        let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
+        let show_candidate = !self.menu_open
+            && !self.has_pending_recovery()
+            && active_pairing_prompt.is_none()
+            && ime_state.show_candidate_bar();
+        let overlay_now = self.menu_open
+            || active_pairing_prompt.is_some()
+            || self.has_pending_recovery()
+            || show_candidate;
+        let font_key = (
+            self.config.font_size_px,
+            self.config.font_family,
+            self.config.font_weight,
+        );
+        let active_id = self.active_pane;
+        let inactive_id = active_id.other();
+        let active_doc_id = self.pane(active_id).document_id;
+
+        let inactive_rect = geometry.pane_rect(inactive_id == PaneId::Primary);
+        let active_rect = geometry.pane_rect(active_id == PaneId::Primary);
+        let inactive_body_rect = split_body_rect(inactive_rect);
+
+        // Synchronize pane cursors BEFORE the preservation decision so the
+        // inactive pane's current stamp reflects edits made through the
+        // active pane (same-draft dual view). The stored stamp is only
+        // refreshed inside `render_split_pane` after a real render, so a
+        // mismatch reliably means "this pane must redraw" (review P0-1) —
+        // covering same-draft typing, focus switches that commit IME or
+        // clear a phantom gap, and secondary document changes alike.
+        self.sync_active_pane_from_buffer();
+        self.sync_pane_with_document(inactive_id);
+
+        let current_inactive_stamp = self.pane_draw_stamp(inactive_id, inactive_body_rect);
+        let can_preserve = mode != RefreshMode::ForceFull
+            && !self.needs_full_refresh
+            && self.split_last_geometry == Some(geometry)
+            && self.split_last_font_key == Some(font_key)
+            && self.split_last_config_epoch == self.split_config_epoch
+            && !overlay_now
+            && !self.split_overlay_was_active
+            && !self.pane(inactive_id).layout_refinement_dirty
+            && current_inactive_stamp.is_some()
+            && self.pane(inactive_id).last_drawn_stamp == current_inactive_stamp;
+
+        // In-place path (review P0-3): when the inactive pane can be
+        // preserved and the logical canvas size is unchanged, keep its
+        // pixels exactly where they are — only whiten the active pane
+        // rect and the bottom status strip for repainting. No wholesale
+        // clear and no copy-out/copy-back of the inactive half.
+        let preserve_inactive =
+            can_preserve && self.logical_canvas.width == lw && self.logical_canvas.height == lh;
+        if preserve_inactive {
+            self.logical_canvas.fill_rect(active_rect, 0xFF);
+            self.logical_canvas.fill_rect(
+                RectF::new(0.0, lh as f32 - STATUS_BAR_HEIGHT, lw as f32, lh as f32),
+                0xFF,
+            );
+        } else {
+            self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
+        }
+
+        if !preserve_inactive {
+            self.render_split_pane(inactive_id, inactive_rect);
+        }
+        self.render_split_pane(active_id, active_rect);
+
+        // 3px pure-black divider, then both title bars.
+        self.logical_canvas.fill_rect(geometry.divider, 0x00);
+        let same_doc =
+            self.pane(PaneId::Primary).document_id == self.pane(PaneId::Secondary).document_id;
+        for pane_id in PaneId::ALL {
+            let rect = geometry.pane_rect(pane_id == PaneId::Primary);
+            let doc_id = self.pane(pane_id).document_id;
+            let (file_name, dirty, read_only) = {
+                let doc = self.document(doc_id).expect("pane document must be open");
+                (doc.draft_id.clone(), doc.dirty, doc.read_only)
+            };
+            let (cur_page, total_pages) = {
+                let viewport = &self.pane(pane_id).viewport;
+                compute_page_numbers(
+                    viewport.last_displayed_start_unit,
+                    viewport.last_units_per_page,
+                    viewport.last_total_units,
+                )
+            };
+            let mut tags = String::new();
+            if read_only {
+                tags.push_str(" [読専]");
+            }
+            if same_doc {
+                tags.push_str(" [同稿]");
+            }
+            let label = format!(
+                "{}{}{} {}/{}",
+                file_name,
+                if dirty { "*" } else { "" },
+                tags,
+                cur_page,
+                total_pages
+            );
+            render_split_title_bar(
+                &mut self.logical_canvas,
+                &mut self.fonts,
+                rect,
+                pane_id == active_id,
+                &label,
+            );
+        }
+
+        // Single global status bar (active pane) + candidate bar.
+        let notice_owned: Option<String> = self
+            .status_notice
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .or_else(|| self.save_error_notice().map(str::to_string));
+        let active_doc_idx = self
+            .document_index(active_doc_id)
+            .expect("active pane document must be open");
+        let metrics = self.documents[active_doc_idx].buffer.text_metrics();
+        let (sel_start, sel_end) = self.documents[active_doc_idx]
+            .buffer
+            .selection_range()
+            .map_or((None, None), |(s, e)| (Some(s), Some(e)));
+        let file_name = self.documents[active_doc_idx].draft_id.clone();
+        let phantom_owned = self.panes[active_id.index()].phantom_gap.clone();
+        let global_model = WriterRenderModel {
+            content: "",
+            cursor_byte: self.documents[active_doc_idx].buffer.cursor(),
+            clause_spans: &[],
+            selection_start_byte: sel_start,
+            selection_end_byte: sel_end,
+            file_name: &file_name,
+            doc_dirty: self.documents[active_doc_idx].dirty,
+            committed_char_count: metrics.visible_grapheme_count,
+            committed_genko_cells: metrics.genko_cells,
+            ime_mode_badge: self.config.ime.mode_badge(),
+            draft_focus_mode: self.config.draft_focus_mode,
+            battery_pct: self.device_state.battery_pct,
+            is_charging: self.device_state.is_charging,
+            bt_keyboard_connected: self.active_keyboard_name.is_some(),
+            status_notice: notice_owned.as_deref(),
+            phantom_gap: phantom_owned.as_ref(),
+            show_candidate_bar: show_candidate,
+            candidates: &ime_state.active_candidates,
+            selected_candidate_index: ime_state.selected_candidate_index,
+        };
+        render_status_bar(
+            &mut self.logical_canvas,
+            &mut self.fonts,
+            &self.panes[active_id.index()].viewport,
+            self.config.direction,
+            &global_model,
+        );
+        if show_candidate && !ime_state.active_candidates.is_empty() {
+            let layout = compute_candidate_bar_layout(
+                lw,
+                lh,
+                &ime_state.active_candidates,
+                ime_state.selected_candidate_index,
+                self.config.font_size_px as f32,
+                &mut self.fonts,
+            );
+            if let Some(layout) = layout {
+                render_candidate_bar(&mut self.logical_canvas, &mut self.fonts, &layout);
+                self.last_candidate_bar = Some(layout);
+            } else {
+                self.last_candidate_bar = None;
+            }
+        } else {
+            self.last_candidate_bar = None;
+        }
+
+        if self.menu_open {
+            let menu_state = self.build_menu_state();
+            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
+        } else if let Some(candidate) = self.current_recovery().cloned() {
+            render_recovery_dialog(
+                &mut self.logical_canvas,
+                &mut self.fonts,
+                &candidate,
+                self.pending_recoveries.len(),
+            );
+        }
+        if let Some(ref prompt) = active_pairing_prompt {
+            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
+        }
+        let newly_rendered_prompt_id = active_pairing_prompt
+            .as_ref()
+            .map(|p| p.id)
+            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
+
+        self.split_last_geometry = Some(geometry);
+        self.split_last_font_key = Some(font_key);
+        self.split_last_config_epoch = self.split_config_epoch;
+        self.split_overlay_was_active = overlay_now;
+
+        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+    }
+
     pub fn render_sleep_screen(&mut self) -> Vec<u8> {
         render_sleep_screen_native(
             self.native_w,
@@ -280,7 +696,7 @@ impl WriterApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{stop_test_app, test_app};
+    use crate::app::tests::{stop_test_app, test_app, test_app_with_native};
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
     use crate::display::DisplayError;
     use crate::ime::{HardwareKeyStroke, KeyCode};
@@ -684,6 +1100,329 @@ mod tests {
             &[PairingUiAction::Rendered { prompt_id }]
         );
         assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_portrait_render_skip_inactive_and_menu_close_leaves_no_ghost() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::hardware::KoboHardware;
+        use crate::ime::WritingDirection;
+        use crate::ui::{compute_split_geometry, MenuTouchAction};
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::Horizontal,
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("split_portrait", config, 1072, 1448);
+        let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+        app.drafts
+            .save_draft("other.txt", "副原稿の本文です")
+            .unwrap();
+        app.doc_buffer_mut().insert("主原稿");
+        app.mark_doc_dirty();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        assert!(app.set_pane_document(crate::app::PaneId::Secondary, "other.txt", false));
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        fb.take_calls();
+        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+
+        let geometry = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
+        let panel = fb.panel_pixels();
+        // 3px pure-black divider row across the width.
+        let divider_y = geometry.divider.center_y() as usize;
+        for x in (0..1072).step_by(37) {
+            assert_eq!(panel[divider_y * 1072 + x], 0x00, "divider at x={x}");
+        }
+        // Active primary title: solid black. Inactive secondary title:
+        // white interior with a black top border.
+        assert_eq!(panel[17 * 1072 + 100], 0x00);
+        let secondary_top = geometry.secondary.top as usize;
+        assert_eq!(panel[(secondary_top + 17) * 1072 + 100], 0xFF);
+        assert_eq!(panel[(secondary_top + 1) * 1072 + 50], 0x00);
+        let secondary_bottom = geometry.secondary.bottom as usize;
+        let baseline_secondary: Vec<u8> =
+            panel[secondary_top * 1072..secondary_bottom * 1072].to_vec();
+
+        // Typing in the primary only: no draw call may intersect the
+        // secondary pane, and its panel pixels stay byte-identical.
+        let mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+        assert_ne!(mode, RefreshMode::None);
+        app.render_and_flush(&fb, mode);
+        let calls = fb.take_calls();
+        for call in &calls {
+            let call_top = usize::from(call.y);
+            let call_bottom = call_top + usize::from(call.h);
+            assert!(
+                call_bottom <= secondary_top || call_top >= secondary_bottom,
+                "draw call {call:?} intersects inactive secondary pane"
+            );
+        }
+        let panel = fb.panel_pixels();
+        assert_eq!(
+            panel[secondary_top * 1072..secondary_bottom * 1072],
+            baseline_secondary[..],
+            "inactive pane pixels must be preserved across primary typing"
+        );
+
+        // Menu open then close: the close path ForceFull-repaints both
+        // panes, leaving no menu ghost anywhere on the panel.
+        app.menu_open = true;
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+        let mut hw = KoboHardware::detect();
+        assert_eq!(
+            app.apply_menu_action(MenuTouchAction::CloseMenu, &mut hw),
+            RefreshMode::ForceFull
+        );
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_landscape_and_vertical_render_primary_placement() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::ime::WritingDirection;
+        use crate::ui::compute_split_geometry;
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::Horizontal,
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("split_landscape", config, 1448, 1072);
+        let fb = RecordingDisplay::new(1448, 1072, 0xAA);
+
+        // Single mode draws no title bar: top margin stays white.
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        fb.take_calls();
+        assert_eq!(fb.panel_pixels()[17 * 1448 + 100], 0xFF);
+
+        // Landscape + horizontal: primary left (black title), secondary right.
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        fb.take_calls();
+        let panel = fb.panel_pixels();
+        let geometry = compute_split_geometry(1448, 1072, WritingDirection::Horizontal);
+        let divider_x = geometry.divider.center_x() as usize;
+        for y in (0..900).step_by(37) {
+            assert_eq!(panel[y * 1448 + divider_x], 0x00, "divider at y={y}");
+        }
+        assert_eq!(panel[17 * 1448 + 100], 0x00, "primary title black");
+        assert_eq!(panel[17 * 1448 + 1300], 0xFF, "secondary title white");
+
+        // Ctrl+L to vertical writing: primary moves to the RIGHT and the
+        // mode switch repaints fully (flashing full-screen call present).
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::with_mods(KeyCode::L, false, true, false,)),
+            RefreshMode::ForceFull
+        );
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        let calls = fb.take_calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.is_flashing && usize::from(c.w) == 1448),
+            "direction switch must fully repaint: {calls:?}"
+        );
+        let panel = fb.panel_pixels();
+        assert_eq!(panel, app.rendered_native_gray);
+        let geometry = compute_split_geometry(1448, 1072, WritingDirection::VerticalRl);
+        let divider_x = geometry.divider.center_x() as usize;
+        for y in (0..900).step_by(37) {
+            assert_eq!(panel[y * 1448 + divider_x], 0x00, "divider at y={y}");
+        }
+        assert_eq!(panel[17 * 1448 + 100], 0xFF, "secondary (left) title white");
+        assert_eq!(panel[17 * 1448 + 1300], 0x00, "primary (right) title black");
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_same_doc_primary_typing_redraws_inactive_pane() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::ime::{HardwareKeyStroke, KeyCode, WritingDirection};
+        use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::Horizontal,
+            ime: crate::ime::ImePrefs {
+                japanese_mode: false,
+                ..crate::ime::ImePrefs::default()
+            },
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("split_same_doc_redraw", config, 1072, 1448);
+        let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+        app.doc_buffer_mut()
+            .set_text("あいうえお\nかきくけこ\nさしすせそ", None, true);
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        fb.take_calls();
+
+        let geometry = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
+        let secondary_top = (geometry.secondary.top + SPLIT_TITLE_HEIGHT) as usize;
+        let secondary_bottom = geometry.secondary.bottom as usize;
+        let baseline = fb.panel_pixels()[secondary_top * 1072..secondary_bottom * 1072].to_vec();
+
+        // Type at the head of the shared document in the primary pane. The
+        // keyboard wrapper pre-syncs the secondary pane's seen version, so
+        // only the draw stamp can (and must) force its redraw.
+        app.doc_buffer_mut().move_cursor(0, false);
+        let mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+        assert_eq!(mode, RefreshMode::QualityGc16);
+        app.render_and_flush(&fb, mode);
+
+        let calls = fb.take_calls();
+        assert!(
+            calls.iter().any(|c| {
+                let top = usize::from(c.y);
+                let bottom = top + usize::from(c.h);
+                bottom > secondary_top && top < secondary_bottom
+            }),
+            "a draw call must update the secondary pane: {calls:?}"
+        );
+        let panel = fb.panel_pixels();
+        assert_ne!(
+            panel[secondary_top * 1072..secondary_bottom * 1072],
+            baseline[..],
+            "secondary pane must show the newly inserted text, not the stale frame"
+        );
+        assert_eq!(panel, app.rendered_native_gray);
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_focus_switch_leaves_no_phantom_or_ime_ghost() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::ime::{HardwareKeyStroke, KeyCode, WritingDirection};
+        use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::Horizontal,
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("split_focus_ghost", config, 1072, 1448);
+        let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+        app.doc_buffer_mut()
+            .set_text("あいうえおかきくけこ", None, true);
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+
+        // Backspace mid-document in the primary: phantom gap draws the
+        // hidden "あ" in place.
+        app.doc_buffer_mut().move_cursor("あ".len(), false);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
+            RefreshMode::QualityGc16
+        );
+        assert!(app.has_phantom_gap());
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+
+        let geometry = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
+        let primary_top = (geometry.primary.top + SPLIT_TITLE_HEIGHT) as usize;
+        let primary_bottom = geometry.primary.bottom as usize;
+        let with_phantom = fb.panel_pixels()[primary_top * 1072..primary_bottom * 1072].to_vec();
+
+        // Ctrl+W: phantom clears on focus switch; the leaving pane must be
+        // redrawn without the ghost (only the stamp's has_ime_or_phantom
+        // and is_active differ — edit_version is unchanged by the switch).
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::with_mods(KeyCode::W, false, true, false,)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_pane_id(), crate::app::PaneId::Secondary);
+        assert!(app.pane(crate::app::PaneId::Primary).phantom_gap.is_none());
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+        let without_phantom = fb.panel_pixels()[primary_top * 1072..primary_bottom * 1072].to_vec();
+        assert_ne!(
+            without_phantom, with_phantom,
+            "leaving pane must be repainted without the phantom gap"
+        );
+
+        // IME preedit in the secondary, then Ctrl+W back: the commit lands
+        // in the shared document and the leaving pane loses its underline.
+        app.update_config(|config| config.ime.japanese_mode = true);
+        let secondary_top2 = (geometry.secondary.top + SPLIT_TITLE_HEIGHT) as usize;
+        let secondary_bottom2 = geometry.secondary.bottom as usize;
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+        let with_preedit =
+            fb.panel_pixels()[secondary_top2 * 1072..secondary_bottom2 * 1072].to_vec();
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::with_mods(KeyCode::W, false, true, false,)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.active_pane_id(), crate::app::PaneId::Primary);
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        fb.take_calls();
+        let after_commit =
+            fb.panel_pixels()[secondary_top2 * 1072..secondary_bottom2 * 1072].to_vec();
+        assert_ne!(
+            after_commit, with_preedit,
+            "leaving pane must be repainted after IME commit on focus switch"
+        );
+        // The pending romaji "a" flushes to hiragana "あ" on commit.
+        assert!(app.doc_buffer().text().ends_with('あ'));
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn split_secondary_document_change_redraws_region() {
+        use crate::config::{AppConfig, ScreenOrientation};
+        use crate::ime::WritingDirection;
+        use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
+
+        let config = AppConfig {
+            orientation: ScreenOrientation::Portrait0,
+            direction: WritingDirection::Horizontal,
+            ..AppConfig::default()
+        };
+        let (mut app, root) = test_app_with_native("split_secondary_change", config, 1072, 1448);
+        let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+        app.doc_buffer_mut()
+            .set_text("主原稿の本文です", None, true);
+        app.drafts
+            .save_draft("other.txt", "副原稿の内容です\n第二行目です\n第三行目です")
+            .unwrap();
+        assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+        app.render_and_flush(&fb, RefreshMode::ForceFull);
+        fb.take_calls();
+
+        let geometry = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
+        let secondary_top = (geometry.secondary.top + SPLIT_TITLE_HEIGHT) as usize;
+        let secondary_bottom = geometry.secondary.bottom as usize;
+        let baseline = fb.panel_pixels()[secondary_top * 1072..secondary_bottom * 1072].to_vec();
+
+        assert!(app.set_pane_document(crate::app::PaneId::Secondary, "other.txt", false));
+        app.render_and_flush(&fb, RefreshMode::QualityGc16);
+        let calls = fb.take_calls();
+        assert!(
+            calls.iter().any(|c| {
+                let top = usize::from(c.y);
+                let bottom = top + usize::from(c.h);
+                bottom > secondary_top && top < secondary_bottom
+            }),
+            "a draw call must update the secondary pane: {calls:?}"
+        );
+        let panel = fb.panel_pixels();
+        // Boolean form: assert_ne! would dump both megabyte buffers.
+        assert!(
+            panel[secondary_top * 1072..secondary_bottom * 1072] != baseline[..],
+            "secondary region must show the newly opened document"
+        );
+        assert_eq!(panel, app.rendered_native_gray);
 
         stop_test_app(app, root);
     }

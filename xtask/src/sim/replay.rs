@@ -280,7 +280,7 @@ fn verify_checkpoint_semantics(
         )?;
     }
 
-    let doc_text = s.app.doc_buffer.text();
+    let doc_text = s.app.doc_buffer().text();
     for needle in &cp.expect_text_contains {
         check(
             doc_text.contains(needle),
@@ -409,7 +409,7 @@ fn verify_checkpoint_semantics(
 
     if let Some(dirty) = cp.expect_doc_dirty {
         check(
-            s.app.doc_dirty == dirty,
+            s.app.doc_dirty() == dirty,
             format!("[{}] expected doc_dirty={}", cp.checkpoint_id, dirty),
         )?;
     }
@@ -837,7 +837,7 @@ pub fn run_replay_scenario(
                     s.render_status_to_display(message)?;
                 }
                 ReplayOp::SnapshotText { name } => {
-                    snapshots.insert(name.clone(), s.app.doc_buffer.text().to_string());
+                    snapshots.insert(name.clone(), s.app.doc_buffer().text().to_string());
                 }
                 ReplayOp::AssertState {
                     check: check_name,
@@ -915,7 +915,7 @@ fn run_assert_state(
                 .get(key)
                 .ok_or_else(|| format!("unknown snapshot {key:?}"))?;
             check(
-                s.app.doc_buffer.text() != *snap,
+                s.app.doc_buffer().text() != *snap,
                 format!("expected doc text to differ from snapshot {key:?}"),
             )
         }
@@ -925,18 +925,21 @@ fn run_assert_state(
                 .get(key)
                 .ok_or_else(|| format!("unknown snapshot {key:?}"))?;
             check(
-                s.app.doc_buffer.text() == *snap,
+                s.app.doc_buffer().text() == *snap,
                 format!("expected doc text to match snapshot {key:?}"),
             )
         }
-        "doc_clean" => check(!s.app.doc_dirty, "expected doc_dirty == false"),
+        "doc_clean" => check(!s.app.doc_dirty(), "expected doc_dirty == false"),
         "saved_draft_matches_buffer" => {
-            let saved_path = s.sandbox_dir().join("drafts").join(&s.app.current_draft_id);
+            let saved_path = s
+                .sandbox_dir()
+                .join("drafts")
+                .join(&s.app.current_draft_id());
             let disk_text = fs::read_to_string(&saved_path).map_err(|e| {
                 format!("failed reading saved draft {}: {}", saved_path.display(), e)
             })?;
             check(
-                disk_text == s.app.doc_buffer.text(),
+                disk_text == s.app.doc_buffer().text(),
                 "saved draft content on disk must match doc_buffer",
             )
         }
@@ -954,10 +957,10 @@ fn run_assert_state(
         "text_contains" => {
             let needle = expected_str.ok_or("text_contains requires expected_str")?;
             check(
-                s.app.doc_buffer.text().contains(needle),
+                s.app.doc_buffer().text().contains(needle),
                 format!(
                     "doc_buffer {:?} missing {:?}",
-                    s.app.doc_buffer.text(),
+                    s.app.doc_buffer().text(),
                     needle
                 ),
             )
@@ -965,10 +968,10 @@ fn run_assert_state(
         "text_ends_with" => {
             let suffix = expected_str.ok_or("text_ends_with requires expected_str")?;
             check(
-                s.app.doc_buffer.text().ends_with(suffix),
+                s.app.doc_buffer().text().ends_with(suffix),
                 format!(
                     "doc_buffer {:?} expected to end with {:?}",
-                    s.app.doc_buffer.text(),
+                    s.app.doc_buffer().text(),
                     suffix
                 ),
             )
@@ -977,10 +980,10 @@ fn run_assert_state(
             let surface = last_tapped_candidate
                 .ok_or("no tapped candidate recorded for text_contains_last_tapped_candidate")?;
             check(
-                s.app.doc_buffer.text().contains(surface),
+                s.app.doc_buffer().text().contains(surface),
                 format!(
                     "doc_buffer {:?} missing tapped candidate {:?}",
-                    s.app.doc_buffer.text(),
+                    s.app.doc_buffer().text(),
                     surface
                 ),
             )

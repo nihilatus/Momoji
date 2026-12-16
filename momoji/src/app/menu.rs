@@ -1,12 +1,13 @@
-use super::{RefreshMode, WriterApp};
+use super::{PaneId, RefreshMode, WriterApp, READ_ONLY_NOTICE};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::ime::WritingDirection;
 use crate::render::native_touch_to_logical;
 use crate::ui::{
-    bt_badge_rect, hit_test_overlay_menu, hit_test_pairing_dialog, hit_test_recovery_dialog,
-    menu_trigger_rect, CandidateTapAction, MenuTab, MenuTouchAction, OverlayMenuState,
-    PairingDialogAction, RecoveryDialogAction, STATUS_BAR_HEIGHT,
+    bt_badge_rect, compute_split_geometry, hit_test_overlay_menu, hit_test_pairing_dialog,
+    hit_test_recovery_dialog, menu_trigger_rect, CandidateTapAction, MenuTab, MenuTouchAction,
+    OverlayMenuState, PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT,
+    STATUS_BAR_HEIGHT,
 };
 
 impl WriterApp {
@@ -91,12 +92,18 @@ impl WriterApp {
             {
                 match tap {
                     CandidateTapAction::PickCandidate(idx) => {
+                        if self.active_document().read_only {
+                            self.set_notice(READ_ONLY_NOTICE);
+                            return RefreshMode::QualityGc16;
+                        }
                         if let Some(committed) = self.ime.pick_candidate_by_index(idx) {
                             if !committed.is_empty() {
-                                self.doc_buffer.insert(&committed);
+                                self.doc_buffer_mut().insert(&committed);
                                 self.mark_doc_dirty();
                             }
-                            self.viewport.reset_to_cursor();
+                            self.sync_active_pane_from_buffer();
+                            self.sync_inactive_pane_with_document();
+                            self.viewport_mut().reset_to_cursor();
                             return RefreshMode::QualityGc16;
                         }
                     }
@@ -116,6 +123,58 @@ impl WriterApp {
             return RefreshMode::QualityGc16;
         }
 
+        // Phase 4A split routing: a tap in the inactive pane only switches
+        // focus (never pages); a tap in the active pane applies the usual
+        // page zones scoped to that pane's rect.
+        if self.split_enabled {
+            let geometry = compute_split_geometry(lw, lh, self.config.direction);
+            if geometry.divider.contains(lx, ly) {
+                return RefreshMode::None;
+            }
+            let (hit_pane, hit_rect) = if geometry.primary.contains(lx, ly) {
+                (PaneId::Primary, geometry.primary)
+            } else if geometry.secondary.contains(lx, ly) {
+                (PaneId::Secondary, geometry.secondary)
+            } else {
+                return RefreshMode::None;
+            };
+            if hit_pane != self.active_pane {
+                return self.switch_active_pane(hit_pane);
+            }
+            let body_top = hit_rect.top + SPLIT_TITLE_HEIGHT;
+            let body_bottom = hit_rect.bottom;
+            if ly < body_top || ly >= body_bottom {
+                return RefreshMode::None;
+            }
+            let changed = match self.config.direction {
+                WritingDirection::VerticalRl => {
+                    let ratio_x = (lx - hit_rect.left) / hit_rect.width().max(1.0);
+                    if ratio_x >= 0.72 {
+                        self.viewport_mut().page_prev()
+                    } else if ratio_x <= 0.28 {
+                        self.viewport_mut().page_next()
+                    } else {
+                        self.viewport_mut().reset_to_cursor()
+                    }
+                }
+                WritingDirection::Horizontal => {
+                    let ratio_y = (ly - body_top) / (body_bottom - body_top).max(1.0);
+                    if ratio_y <= 0.28 {
+                        self.viewport_mut().page_prev()
+                    } else if ratio_y >= 0.72 {
+                        self.viewport_mut().page_next()
+                    } else {
+                        self.viewport_mut().reset_to_cursor()
+                    }
+                }
+            };
+            return if changed {
+                RefreshMode::QualityGc16
+            } else {
+                RefreshMode::None
+            };
+        }
+
         // Body page turning zones (28% / 44% / 28%)
         let body_bottom = lh as f32 - STATUS_BAR_HEIGHT;
         if ly < body_bottom {
@@ -123,21 +182,21 @@ impl WriterApp {
                 WritingDirection::VerticalRl => {
                     let ratio_x = lx / (lw as f32);
                     if ratio_x >= 0.72 {
-                        self.viewport.page_prev()
+                        self.viewport_mut().page_prev()
                     } else if ratio_x <= 0.28 {
-                        self.viewport.page_next()
+                        self.viewport_mut().page_next()
                     } else {
-                        self.viewport.reset_to_cursor()
+                        self.viewport_mut().reset_to_cursor()
                     }
                 }
                 WritingDirection::Horizontal => {
                     let ratio_y = ly / body_bottom.max(1.0);
                     if ratio_y <= 0.28 {
-                        self.viewport.page_prev()
+                        self.viewport_mut().page_prev()
                     } else if ratio_y >= 0.72 {
-                        self.viewport.page_next()
+                        self.viewport_mut().page_next()
                     } else {
-                        self.viewport.reset_to_cursor()
+                        self.viewport_mut().reset_to_cursor()
                     }
                 }
             };
@@ -190,7 +249,13 @@ impl WriterApp {
             }
             MenuTouchAction::SetDirection(dir) => {
                 self.update_config(|config| config.direction = dir);
-                RefreshMode::QualityGc16
+                // In split mode a direction change rearranges the panes;
+                // force a clean full repaint to avoid ghost pixels.
+                if self.split_enabled {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                }
             }
             MenuTouchAction::SetOrientation(orient) => {
                 self.update_config(|config| config.orientation = orient);
@@ -211,11 +276,12 @@ impl WriterApp {
             MenuTouchAction::SetJapaneseMode(en) => {
                 if !en {
                     let flushed = self.ime.flush_and_commit_all();
-                    if !flushed.is_empty() {
+                    if !flushed.is_empty() && !self.active_document().read_only {
                         self.clear_phantom_gap();
-                        self.doc_buffer.insert(&flushed);
+                        self.doc_buffer_mut().insert(&flushed);
                         self.mark_doc_dirty();
-                        self.viewport.reset_to_cursor();
+                        self.sync_inactive_pane_with_document();
+                        self.viewport_mut().reset_to_cursor();
                     }
                     self.sync_learning_dirty();
                 }
@@ -261,7 +327,7 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SelectDraft(id) => {
-                if id != self.current_draft_id {
+                if id != self.current_draft_id() {
                     self.clear_phantom_gap();
                     let flush = self.flush_and_save_draft_result(false);
                     if !flush.manuscript_saved() {
@@ -270,18 +336,15 @@ impl WriterApp {
                         return RefreshMode::QualityGc16;
                     }
                     self.log_auxiliary_flush_failure("SelectDraft", &flush);
-                    match self.drafts.load_draft(&id) {
-                        Some(rec) => {
-                            self.current_draft_id = rec.summary.id;
-                            self.doc_buffer.set_text(rec.content, None, true);
-                            self.sync_last_saved_state();
-                            self.doc_dirty = false;
-                            self.save_error_notice = None;
-                            self.viewport.reset_to_cursor();
-                            let current_draft_id = self.current_draft_id.clone();
-                            self.update_config(|config| {
-                                config.last_draft_id = Some(current_draft_id);
-                            });
+                    // Active pane switches drafts; a draft already open in
+                    // the other pane is shared, never loaded twice.
+                    match self.load_or_open_document(&id, false) {
+                        Some(document_id) => {
+                            let active = self.active_pane;
+                            self.assign_document_to_pane(active, document_id);
+                            self.close_unreferenced_documents();
+                            self.viewport_mut().reset_to_cursor();
+                            self.update_last_draft_config();
                             if let Some(aux_label) = flush.auxiliary_failure_label() {
                                 self.set_notice(format!("{}（原稿は保存済）", aux_label));
                             }
@@ -386,7 +449,7 @@ impl WriterApp {
             ime: self.config.ime,
             draft_focus_mode: self.config.draft_focus_mode,
             drafts: self.drafts.summaries().to_vec(),
-            current_draft_id: self.current_draft_id.clone(),
+            current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.draft_page,
             user_dict_word_count: self.ime.kkc_engine.user_store.user_word_count(),
             bt_powered: bt_snap.powered,

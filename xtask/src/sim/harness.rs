@@ -705,7 +705,7 @@ impl SimSession {
             }
         }
 
-        let metrics = self.app.doc_buffer.text_metrics();
+        let metrics = self.app.doc_buffer().text_metrics();
         let ime_phase_label = match self.app.ime.phase() {
             ImePhase::Idle => "Idle",
             ImePhase::PreEdit => "PreEdit",
@@ -729,8 +729,8 @@ impl SimSession {
             ime_phase_label,
             char_count: metrics.visible_grapheme_count,
             genko_label: format!("{}枚", format_genko_sheets(metrics.genko_cells)),
-            draft_id: self.app.current_draft_id.clone(),
-            doc_dirty: self.app.doc_dirty,
+            draft_id: self.app.current_draft_id().to_string(),
+            doc_dirty: self.app.doc_dirty(),
             menu_open: self.app.menu_open,
             has_phantom_gap: self.app.has_phantom_gap(),
             draft_focus_mode: self.app.config.draft_focus_mode,

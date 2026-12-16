@@ -24,6 +24,22 @@ pub struct BufferEdit {
     pub new_end_byte: usize,
 }
 
+/// Maps a byte offset from old-document coordinates through `edit` into
+/// new-document coordinates (Phase 4A shared-document cursor translation).
+/// Offsets at or before the edit start keep left affinity (they stay before
+/// inserted text); offsets at or after the old end shift by the length
+/// delta; offsets inside a replaced range clamp to the edit start. The
+/// caller is responsible for grapheme snapping against the new buffer.
+pub fn translate_position_through_edit(pos: usize, edit: BufferEdit) -> usize {
+    if pos <= edit.start_byte {
+        pos
+    } else if pos >= edit.old_end_byte {
+        pos - edit.old_end_byte + edit.new_end_byte
+    } else {
+        edit.start_byte
+    }
+}
+
 impl BufferEdit {
     /// Composes two consecutive edits into one old-to-new replacement range.
     pub fn merge(self, next: Self) -> Self {
@@ -260,6 +276,30 @@ impl WriterDocumentBuffer {
         } else {
             Some((a.min(self.cursor), a.max(self.cursor)))
         }
+    }
+
+    /// Current selection anchor, if any (Phase 4A per-pane cursor state).
+    pub fn selection_anchor(&self) -> Option<usize> {
+        self.selection_anchor
+    }
+
+    /// Sets cursor and selection anchor together, snapping both to grapheme
+    /// cluster boundaries. Used to restore a pane's independent cursor when
+    /// two panes share one document buffer. An anchor equal to the cursor
+    /// is normalized away, matching `move_cursor` semantics.
+    pub fn set_cursor_and_selection(&mut self, cursor: usize, anchor: Option<usize>) {
+        let snapped_cursor = self.snap_to_cluster_boundary_at(cursor.min(self.byte_len()));
+        let snapped_anchor = anchor
+            .map(|a| self.snap_to_cluster_boundary_at(a.min(self.byte_len())))
+            .filter(|&a| a != snapped_cursor);
+        self.cursor = snapped_cursor;
+        self.selection_anchor = snapped_anchor;
+    }
+
+    /// Snaps an arbitrary byte offset to the nearest preceding grapheme
+    /// cluster boundary inside the containing leaf.
+    pub fn snap_position_to_cluster_boundary(&self, byte_idx: usize) -> usize {
+        self.snap_to_cluster_boundary_at(byte_idx.min(self.byte_len()))
     }
 
     pub fn clear_selection(&mut self) -> bool {

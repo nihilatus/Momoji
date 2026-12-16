@@ -3,6 +3,16 @@ use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDir
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
+        let mode = self.handle_key_stroke_inner(stroke);
+        // Keep pane cursor records authoritative after any routed edit:
+        // the active pane mirrors its buffer, and a same-draft inactive
+        // pane's cursor is translated through the intervening BufferEdits.
+        self.sync_active_pane_from_buffer();
+        self.sync_inactive_pane_with_document();
+        mode
+    }
+
+    fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
         if let Some(prompt) = self.bt.active_pairing_prompt().cloned() {
             if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {
                 return RefreshMode::ForceFull;
@@ -66,9 +76,9 @@ impl WriterApp {
 
         // 2. Route through Japanese IME
         let was_idle_with_sel =
-            self.ime.phase() == ImePhase::Idle && self.doc_buffer.has_selection();
+            self.ime.phase() == ImePhase::Idle && self.doc_buffer().has_selection();
         let mut ime_prefs = self.config.ime;
-        let preceding = self.doc_buffer.preceding_context(4);
+        let preceding = self.doc_buffer().preceding_context(4);
         let vis_range = self
             .last_candidate_bar
             .as_ref()
@@ -91,18 +101,38 @@ impl WriterApp {
                 commit_text,
                 delete_before_chars,
             } => {
+                // Read-only protection: never apply IME commits, selection
+                // deletion, or newly-started composition to the document.
+                // Discard any composition this stroke started/continued so
+                // no invisible preedit lingers in a read-only pane.
+                let would_edit = !commit_text.is_empty()
+                    || delete_before_chars > 0
+                    || self.ime.phase() != ImePhase::Idle;
+                if self.active_document().read_only && would_edit {
+                    if self.ime.phase() != ImePhase::Idle {
+                        let _ = self.ime.flush_and_commit_all();
+                    }
+                    self.last_candidate_bar = None;
+                    self.clear_phantom_gap();
+                    self.set_notice(super::READ_ONLY_NOTICE);
+                    return if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    };
+                }
                 self.clear_phantom_gap();
                 if !commit_text.is_empty() || delete_before_chars > 0 {
-                    self.doc_buffer
+                    self.doc_buffer_mut()
                         .apply_ime_commit(&commit_text, delete_before_chars);
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                 } else if was_idle_with_sel && self.ime.phase() != ImePhase::Idle {
-                    self.doc_buffer.delete_selection();
+                    self.doc_buffer_mut().delete_selection();
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                 } else {
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                 }
                 if was_menu_open {
                     RefreshMode::ForceFull
@@ -126,7 +156,10 @@ impl WriterApp {
             return None;
         }
         let is_idle = self.ime.phase() == ImePhase::Idle;
-        let allow_edit = is_idle && !self.config.draft_focus_mode;
+        let read_only = self.active_document().read_only;
+        let allow_selection = is_idle && !self.config.draft_focus_mode;
+        let allow_edit = allow_selection && !read_only;
+        let block_read_only = allow_selection && read_only;
 
         let mode = match stroke.key {
             KeyCode::R => {
@@ -177,15 +210,23 @@ impl WriterApp {
                 });
                 RefreshMode::QualityGc16
             }
-            KeyCode::A if allow_edit => {
-                if self.doc_buffer.select_all() {
+            KeyCode::E => self.toggle_split_screen(),
+            KeyCode::W => {
+                if self.split_enabled {
+                    self.switch_active_pane(self.active_pane.other())
+                } else {
+                    return None;
+                }
+            }
+            KeyCode::A if allow_selection => {
+                if self.doc_buffer_mut().select_all() {
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
             }
-            KeyCode::C if allow_edit => {
-                if let Some(res) = self.doc_buffer.copy_selection_or_paragraph() {
+            KeyCode::C if allow_selection => {
+                if let Some(res) = self.doc_buffer().copy_selection_or_paragraph() {
                     self.clipboard = res.text;
                     self.set_notice(if res.is_whole_paragraph {
                         "段落をコピーしました"
@@ -197,9 +238,13 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
+            KeyCode::X if block_read_only => {
+                self.set_notice(super::READ_ONLY_NOTICE);
+                RefreshMode::QualityGc16
+            }
             KeyCode::X if allow_edit => {
                 self.clear_phantom_gap();
-                if let Some(res) = self.doc_buffer.cut_selection_or_paragraph() {
+                if let Some(res) = self.doc_buffer_mut().cut_selection_or_paragraph() {
                     self.clipboard = res.text;
                     self.mark_doc_dirty();
                     self.set_notice(if res.is_whole_paragraph {
@@ -212,38 +257,50 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
+            KeyCode::V if block_read_only => {
+                self.set_notice(super::READ_ONLY_NOTICE);
+                RefreshMode::QualityGc16
+            }
             KeyCode::V if allow_edit => {
                 self.clear_phantom_gap();
                 if !self.clipboard.is_empty() {
                     let text = self.clipboard.clone();
-                    self.doc_buffer.insert(&text);
+                    self.doc_buffer_mut().insert(&text);
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
+            }
+            KeyCode::Z if block_read_only => {
+                self.set_notice(super::READ_ONLY_NOTICE);
+                RefreshMode::QualityGc16
             }
             KeyCode::Z if allow_edit => {
                 self.clear_phantom_gap();
                 let ok = if stroke.shift {
-                    self.doc_buffer.redo()
+                    self.doc_buffer_mut().redo()
                 } else {
-                    self.doc_buffer.undo()
+                    self.doc_buffer_mut().undo()
                 };
                 if ok {
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
             }
+            KeyCode::Y if block_read_only => {
+                self.set_notice(super::READ_ONLY_NOTICE);
+                RefreshMode::QualityGc16
+            }
             KeyCode::Y if allow_edit => {
                 self.clear_phantom_gap();
-                if self.doc_buffer.redo() {
+                if self.doc_buffer_mut().redo() {
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
@@ -277,10 +334,14 @@ impl WriterApp {
         if dir == 0 {
             return None;
         }
+        if self.active_document().read_only {
+            self.set_notice(super::READ_ONLY_NOTICE);
+            return Some(RefreshMode::QualityGc16);
+        }
         self.clear_phantom_gap();
-        if self.doc_buffer.move_selected_paragraphs(dir) {
+        if self.doc_buffer_mut().move_selected_paragraphs(dir) {
             self.mark_doc_dirty();
-            self.viewport.reset_to_cursor();
+            self.viewport_mut().reset_to_cursor();
             Some(RefreshMode::QualityGc16)
         } else {
             Some(RefreshMode::None)
@@ -311,10 +372,10 @@ impl WriterApp {
             };
         }
 
-        let had_sel = self.doc_buffer.has_selection();
+        let had_sel = self.doc_buffer().has_selection();
         match stroke.key {
             KeyCode::Escape => {
-                if self.doc_buffer.clear_selection() {
+                if self.doc_buffer_mut().clear_selection() {
                     if was_menu_open {
                         RefreshMode::ForceFull
                     } else {
@@ -325,19 +386,28 @@ impl WriterApp {
                 }
             }
             KeyCode::Backspace => {
-                let prev_cursor = self.doc_buffer.cursor();
+                if self.active_document().read_only {
+                    self.set_notice(super::READ_ONLY_NOTICE);
+                    return if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    };
+                }
+                let prev_cursor = self.doc_buffer().cursor();
                 let pending_deleted =
-                    if !had_sel && prev_cursor > 0 && prev_cursor < self.doc_buffer.byte_len() {
-                        self.doc_buffer.prev_cluster_before(prev_cursor)
+                    if !had_sel && prev_cursor > 0 && prev_cursor < self.doc_buffer().byte_len() {
+                        self.doc_buffer().prev_cluster_before(prev_cursor)
                     } else {
                         None
                     };
-                if self.doc_buffer.backspace() {
+                if self.doc_buffer_mut().backspace() {
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                     if let Some((expected_cursor, deleted)) = pending_deleted {
-                        let new_cursor = self.doc_buffer.cursor();
-                        if new_cursor == expected_cursor && new_cursor < self.doc_buffer.byte_len()
+                        let new_cursor = self.doc_buffer().cursor();
+                        if new_cursor == expected_cursor
+                            && new_cursor < self.doc_buffer().byte_len()
                         {
                             self.record_phantom_delete(new_cursor, &deleted, false);
                         } else {
@@ -356,22 +426,30 @@ impl WriterApp {
                 }
             }
             KeyCode::ForwardDelete => {
-                let prev_cursor = self.doc_buffer.cursor();
-                let old_len = self.doc_buffer.byte_len();
+                if self.active_document().read_only {
+                    self.set_notice(super::READ_ONLY_NOTICE);
+                    return if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    };
+                }
+                let prev_cursor = self.doc_buffer().cursor();
+                let old_len = self.doc_buffer().byte_len();
                 let pending_deleted = if !had_sel && prev_cursor < old_len {
-                    self.doc_buffer
+                    self.doc_buffer()
                         .next_cluster_at(prev_cursor)
                         .filter(|(next, _)| *next < old_len)
                 } else {
                     None
                 };
-                if self.doc_buffer.delete_forward() {
+                if self.doc_buffer_mut().delete_forward() {
                     self.mark_doc_dirty();
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                     if let Some((_next_end, deleted)) = pending_deleted {
-                        let del_len = old_len.saturating_sub(self.doc_buffer.byte_len());
-                        if self.doc_buffer.cursor() == prev_cursor
-                            && prev_cursor < self.doc_buffer.byte_len()
+                        let del_len = old_len.saturating_sub(self.doc_buffer().byte_len());
+                        if self.doc_buffer().cursor() == prev_cursor
+                            && prev_cursor < self.doc_buffer().byte_len()
                             && del_len == deleted.len()
                         {
                             self.record_phantom_delete(prev_cursor, &deleted, true);
@@ -391,40 +469,62 @@ impl WriterApp {
                 }
             }
             KeyCode::Tab => {
+                if self.active_document().read_only {
+                    self.set_notice(super::READ_ONLY_NOTICE);
+                    return if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::QualityGc16
+                    };
+                }
                 self.clear_phantom_gap();
-                self.doc_buffer.insert("\u{3000}");
+                self.doc_buffer_mut().insert("\u{3000}");
                 self.mark_doc_dirty();
-                self.viewport.reset_to_cursor();
+                self.viewport_mut().reset_to_cursor();
                 RefreshMode::QualityGc16
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
                 self.clear_phantom_gap();
                 let moved = if stroke.ctrl {
                     match stroke.key {
-                        KeyCode::Left | KeyCode::Up => self.doc_buffer.move_word_left(stroke.shift),
-                        _ => self.doc_buffer.move_word_right(stroke.shift),
+                        KeyCode::Left | KeyCode::Up => {
+                            self.doc_buffer_mut().move_word_left(stroke.shift)
+                        }
+                        _ => self.doc_buffer_mut().move_word_right(stroke.shift),
                     }
                 } else {
+                    let pane_idx = self.active_pane.index();
+                    let doc_id = self.panes[pane_idx].document_id;
+                    let doc_idx = self
+                        .document_index(doc_id)
+                        .expect("active pane document must be open");
+                    let rows_per_col = self.panes[pane_idx].viewport.last_rows_per_col;
+                    let horizontal_max_width =
+                        self.panes[pane_idx].viewport.last_horizontal_max_width;
                     let target = match self.config.direction {
-                        WritingDirection::VerticalRl => self.layout_cache.move_cursor_vertical_rl(
-                            &self.doc_buffer,
-                            self.viewport.last_rows_per_col,
-                            stroke.key,
-                        ),
-                        WritingDirection::Horizontal => self.layout_cache.move_cursor_horizontal(
-                            &self.doc_buffer,
-                            self.viewport.last_horizontal_max_width,
-                            self.config.font_family,
-                            self.config.font_size_px as f32,
-                            self.config.font_weight,
-                            &mut self.fonts,
-                            stroke.key,
-                        ),
+                        WritingDirection::VerticalRl => {
+                            self.panes[pane_idx].layout_cache.move_cursor_vertical_rl(
+                                &self.documents[doc_idx].buffer,
+                                rows_per_col,
+                                stroke.key,
+                            )
+                        }
+                        WritingDirection::Horizontal => {
+                            self.panes[pane_idx].layout_cache.move_cursor_horizontal(
+                                &self.documents[doc_idx].buffer,
+                                horizontal_max_width,
+                                self.config.font_family,
+                                self.config.font_size_px as f32,
+                                self.config.font_weight,
+                                &mut self.fonts,
+                                stroke.key,
+                            )
+                        }
                     };
-                    self.doc_buffer.move_cursor(target, stroke.shift)
+                    self.doc_buffer_mut().move_cursor(target, stroke.shift)
                 };
                 if moved {
-                    self.viewport.reset_to_cursor();
+                    self.viewport_mut().reset_to_cursor();
                     if stroke.shift || had_sel {
                         RefreshMode::QualityGc16
                     } else {
@@ -436,8 +536,8 @@ impl WriterApp {
             }
             KeyCode::Home => {
                 self.clear_phantom_gap();
-                if self.doc_buffer.move_line_start(stroke.shift) {
-                    self.viewport.reset_to_cursor();
+                if self.doc_buffer_mut().move_line_start(stroke.shift) {
+                    self.viewport_mut().reset_to_cursor();
                     if stroke.shift || had_sel {
                         RefreshMode::QualityGc16
                     } else {
@@ -449,8 +549,8 @@ impl WriterApp {
             }
             KeyCode::End => {
                 self.clear_phantom_gap();
-                if self.doc_buffer.move_line_end(stroke.shift) {
-                    self.viewport.reset_to_cursor();
+                if self.doc_buffer_mut().move_line_end(stroke.shift) {
+                    self.viewport_mut().reset_to_cursor();
                     if stroke.shift || had_sel {
                         RefreshMode::QualityGc16
                     } else {
@@ -461,14 +561,14 @@ impl WriterApp {
                 }
             }
             KeyCode::PageUp => {
-                if self.viewport.page_prev() {
+                if self.viewport_mut().page_prev() {
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
             }
             KeyCode::PageDown => {
-                if self.viewport.page_next() {
+                if self.viewport_mut().page_next() {
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
@@ -488,20 +588,17 @@ mod tests {
     fn backspace_and_forward_delete_capture_single_cluster_phantom_gap() {
         let (mut app, root) = test_app("phantom_delete_clusters");
         let initial = "あか\u{3099}🇯🇵い";
-        app.doc_buffer.set_text(initial, None, true);
+        app.doc_buffer_mut().set_text(initial, None, true);
         let after_nfd = "あか\u{3099}".len();
-        app.doc_buffer.move_cursor(after_nfd, false);
+        app.doc_buffer_mut().move_cursor(after_nfd, false);
 
         // Mid-document Backspace deletes NFD cluster "か\u{3099}" and keeps tail anchored
         assert_eq!(
             app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
             RefreshMode::QualityGc16
         );
-        assert_eq!(app.doc_buffer.to_string_full(), "あ🇯🇵い");
-        let gap = app
-            .phantom_gap
-            .as_ref()
-            .expect("phantom gap after backspace");
+        assert_eq!(app.doc_buffer().to_string_full(), "あ🇯🇵い");
+        let gap = app.phantom_gap().expect("phantom gap after backspace");
         assert_eq!(gap.anchor_byte, "あ".len());
         assert_eq!(gap.hidden_text, "か\u{3099}");
         assert!(!gap.cursor_at_gap_end);
@@ -511,11 +608,8 @@ mod tests {
             app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
             RefreshMode::QualityGc16
         );
-        assert_eq!(app.doc_buffer.to_string_full(), "あい");
-        let gap = app
-            .phantom_gap
-            .as_ref()
-            .expect("phantom gap after forward delete");
+        assert_eq!(app.doc_buffer().to_string_full(), "あい");
+        let gap = app.phantom_gap().expect("phantom gap after forward delete");
         assert_eq!(gap.anchor_byte, "あ".len());
         assert_eq!(gap.hidden_text, "か\u{3099}🇯🇵");
         assert!(gap.cursor_at_gap_end);
@@ -525,33 +619,33 @@ mod tests {
             app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
             RefreshMode::QualityGc16
         );
-        assert_eq!(app.doc_buffer.to_string_full(), "あ");
-        assert!(app.phantom_gap.is_none());
+        assert_eq!(app.doc_buffer().to_string_full(), "あ");
+        assert!(app.phantom_gap().is_none());
 
         // Backspace at document end also clears phantom gap
-        app.doc_buffer.set_text("あいう", None, true);
-        app.doc_buffer.move_cursor("あ".len(), false);
+        app.doc_buffer_mut().set_text("あいう", None, true);
+        app.doc_buffer_mut().move_cursor("あ".len(), false);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete));
-        assert!(app.phantom_gap.is_some());
-        app.doc_buffer
-            .move_cursor(app.doc_buffer.to_string_full().len(), false);
+        assert!(app.phantom_gap().is_some());
+        let end = app.doc_buffer().to_string_full().len();
+        app.doc_buffer_mut().move_cursor(end, false);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
-        assert!(app.phantom_gap.is_none());
+        assert!(app.phantom_gap().is_none());
 
         // Deleting a newline clears phantom gap
-        app.doc_buffer.set_text("あ\nい", None, true);
-        app.doc_buffer.move_cursor("あ\n".len(), false);
+        app.doc_buffer_mut().set_text("あ\nい", None, true);
+        app.doc_buffer_mut().move_cursor("あ\n".len(), false);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
-        assert_eq!(app.doc_buffer.to_string_full(), "あい");
-        assert!(app.phantom_gap.is_none());
+        assert_eq!(app.doc_buffer().to_string_full(), "あい");
+        assert!(app.phantom_gap().is_none());
 
         // Deleting an active selection clears phantom gap
-        app.doc_buffer.set_text("あいう", None, true);
-        app.doc_buffer.move_cursor("あ".len(), false);
-        app.doc_buffer.move_cursor("あい".len(), true);
+        app.doc_buffer_mut().set_text("あいう", None, true);
+        app.doc_buffer_mut().move_cursor("あ".len(), false);
+        app.doc_buffer_mut().move_cursor("あい".len(), true);
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
-        assert_eq!(app.doc_buffer.to_string_full(), "あう");
-        assert!(app.phantom_gap.is_none());
+        assert_eq!(app.doc_buffer().to_string_full(), "あう");
+        assert!(app.phantom_gap().is_none());
 
         stop_test_app(app, root);
     }

@@ -11,10 +11,12 @@ pub use pairing_dialog::{
     PairingDialogAction, PairingDialogLayout,
 };
 pub use writer_view::{
-    bt_badge_rect, compute_recovery_dialog_layout, hit_test_recovery_dialog, menu_trigger_rect,
-    render_recovery_dialog, render_sleep_screen_native, render_writer_screen,
+    bt_badge_rect, compute_recovery_dialog_layout, compute_split_geometry,
+    hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
+    render_sleep_screen_native, render_split_title_bar, render_writer_screen,
     render_writer_screen_cached, CandidateBarLayout, CandidateTapAction, RecoveryDialogAction,
-    RecoveryDialogLayout, WriterRenderModel, WriterViewport, STATUS_BAR_HEIGHT,
+    RecoveryDialogLayout, SplitGeometry, WriterRenderModel, WriterViewport,
+    SPLIT_DIVIDER_THICKNESS, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]
@@ -180,6 +182,46 @@ mod tests {
     }
 
     #[test]
+    fn split_geometry_matches_phase4a_rules_for_all_orientations() {
+        // Portrait logical + horizontal writing: stacked, primary on top.
+        let g = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
+        assert!(!g.vertical_divider);
+        assert_eq!(g.primary.top, 0.0);
+        assert!(g.primary.bottom < g.secondary.top);
+        assert_eq!(g.divider.bottom - g.divider.top, SPLIT_DIVIDER_THICKNESS);
+        assert_eq!(g.secondary.bottom, 1448.0 - STATUS_BAR_HEIGHT);
+
+        // Landscape logical + horizontal writing: side by side, primary left.
+        let g = compute_split_geometry(1448, 1072, WritingDirection::Horizontal);
+        assert!(g.vertical_divider);
+        assert_eq!(g.primary.left, 0.0);
+        assert!(g.primary.right < g.secondary.left);
+        assert_eq!(g.divider.right - g.divider.left, SPLIT_DIVIDER_THICKNESS);
+        assert_eq!(g.secondary.right, 1448.0);
+        assert_eq!(g.primary.bottom, 1072.0 - STATUS_BAR_HEIGHT);
+
+        // Portrait logical + vertical writing: side by side, primary RIGHT
+        // (right-to-left reading flow), secondary left.
+        let g = compute_split_geometry(1072, 1448, WritingDirection::VerticalRl);
+        assert!(g.vertical_divider);
+        assert_eq!(g.secondary.left, 0.0);
+        assert!(g.secondary.right < g.primary.left);
+        assert_eq!(g.primary.right, 1072.0);
+
+        // Landscape logical + vertical writing: primary right as well.
+        let g = compute_split_geometry(1448, 1072, WritingDirection::VerticalRl);
+        assert!(g.vertical_divider);
+        assert!(g.secondary.right < g.primary.left);
+        assert_eq!(g.primary.right, 1448.0);
+        assert_eq!(g.secondary.left, 0.0);
+
+        // Title rects sit at each pane's top with the fixed height.
+        let title = g.title_rect(true);
+        assert_eq!(title.top, g.primary.top);
+        assert_eq!(title.bottom - title.top, SPLIT_TITLE_HEIGHT);
+    }
+
+    #[test]
     fn recovery_dialog_renders_and_hit_tests_buttons() {
         let mut canvas = GrayCanvas::new(1448, 1072);
         let mut fonts = SwashFontEngine::empty();
@@ -254,7 +296,8 @@ mod tests {
 
         for ch in [
             '▶', '◀', '−', '＋', '°', '・', '、', '。', '「', '」', '！', '（', '）', '／', '：',
-            '？', '\u{3000}',
+            '？', '\u{3000}', // Phase 4A review: read-only notice/tag glyphs
+            '読', '専', '取', '編', '集', '同', '稿', '割',
         ] {
             assert_ne!(
                 charmap.map(ch),

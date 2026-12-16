@@ -6,7 +6,9 @@ pub mod layout_cache;
 pub mod paragraph_tree;
 pub(crate) mod save_worker;
 
-pub use buffer::{AbsoluteClauseSpan, BufferEdit, WriterDocumentBuffer};
+pub use buffer::{
+    translate_position_through_edit, AbsoluteClauseSpan, BufferEdit, WriterDocumentBuffer,
+};
 #[allow(unused_imports)]
 pub use cjk_rules::{
     compute_genko_grid, compute_page_numbers, format_genko_sheets, map_for_vertical, measure_text,

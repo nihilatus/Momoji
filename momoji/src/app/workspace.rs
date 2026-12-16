@@ -1,0 +1,192 @@
+//! Phase 4A multi-document / dual-pane state types.
+//!
+//! `DocumentState` owns everything tied to one manuscript file (buffer,
+//! draft id, dirty flag + quiet-period start, persisted-state marker,
+//! save-error notice, read-only flag). `PaneState` owns everything tied to
+//! one editor window (which document it shows, its independent cursor /
+//! selection, viewport, layout cache, phantom-deletion transient).
+//!
+//! Anti-split-brain invariant: panes reference documents by
+//! [`DocumentId`]; two panes opened on the same `draft_id` always resolve
+//! to the same `DocumentId` and therefore share one buffer instance.
+//! Same-document panes keep independent cursors: the shared buffer's
+//! cursor/selection always mirrors the *active* pane, while the inactive
+//! pane's cursor is translated through `BufferEdit`s (see
+//! `WriterApp::sync_pane_with_document`).
+
+use crate::render::RectF;
+use crate::ui::WriterViewport;
+use crate::writer::{PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer};
+use std::time::Instant;
+
+/// Stable identity of an open document within a workspace session.
+pub type DocumentId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaneId {
+    Primary,
+    Secondary,
+}
+
+impl PaneId {
+    pub const ALL: [Self; 2] = [Self::Primary, Self::Secondary];
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Primary => Self::Secondary,
+            Self::Secondary => Self::Primary,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Primary => 0,
+            Self::Secondary => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        if index == 0 {
+            Self::Primary
+        } else {
+            Self::Secondary
+        }
+    }
+}
+
+/// One open manuscript: file identity plus its edit/save state.
+pub struct DocumentState {
+    pub id: DocumentId,
+    pub draft_id: String,
+    pub buffer: WriterDocumentBuffer,
+    pub dirty: bool,
+    pub read_only: bool,
+    pub save_error_notice: Option<String>,
+    /// Start of this document's 30-second silent-flush quiet period.
+    pub dirty_since: Option<Instant>,
+    /// `(doc_generation, content_state_id)` of the last persisted state;
+    /// `(0, 0)` means nothing was ever persisted for this buffer.
+    pub(crate) last_saved_state: (u64, u64),
+}
+
+impl DocumentState {
+    pub fn new(
+        id: DocumentId,
+        draft_id: String,
+        buffer: WriterDocumentBuffer,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+        dirty_since: Option<Instant>,
+    ) -> Self {
+        let last_saved_state = if dirty {
+            (0, 0)
+        } else {
+            (buffer.doc_generation(), buffer.content_state_id())
+        };
+        Self {
+            id,
+            draft_id,
+            buffer,
+            dirty,
+            read_only,
+            save_error_notice,
+            dirty_since,
+            last_saved_state,
+        }
+    }
+
+    /// O(1) "current content == last persisted content" check.
+    pub fn is_saved_state(&self) -> bool {
+        self.buffer.doc_generation() == self.last_saved_state.0
+            && self.buffer.content_state_id() == self.last_saved_state.1
+    }
+
+    /// Records the current buffer state as the persisted save point.
+    pub fn sync_last_saved_state(&mut self) {
+        self.last_saved_state = (self.buffer.doc_generation(), self.buffer.content_state_id());
+        self.buffer.mark_save_point();
+    }
+}
+
+/// Snapshot of everything that determined one pane's last *actually
+/// rendered* body pixels (Phase 4A review P0-1). The inactive pane may
+/// only be skipped during split rendering when the pane's current stamp
+/// still equals this one. Updated exclusively at the end of a real
+/// `render_split_pane` call — never by cursor synchronization, which runs
+/// ahead of rendering and would otherwise mask intervening edits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneDrawStamp {
+    pub document_id: DocumentId,
+    pub doc_generation: u64,
+    pub edit_version: u64,
+    pub cursor: usize,
+    pub selection_anchor: Option<usize>,
+    pub manual_start_unit: Option<usize>,
+    pub displayed_start_unit: usize,
+    pub is_active: bool,
+    pub has_ime_or_phantom: bool,
+    pub body_rect: RectF,
+}
+
+/// One editor window (Primary or Secondary) onto a [`DocumentState`].
+pub struct PaneState {
+    pub document_id: DocumentId,
+    /// This pane's independent cursor (byte offset, grapheme-snapped).
+    pub cursor: usize,
+    pub selection_anchor: Option<usize>,
+    pub viewport: WriterViewport,
+    pub layout_cache: PaneLayoutCache,
+    pub phantom_gap: Option<PhantomDeletionGap>,
+    pub phantom_deadline: Option<Instant>,
+    /// Document generation/edit version this pane's cursor was last
+    /// synchronized against; edits past this point are translated through
+    /// `BufferEdit` on the next sync.
+    pub seen_generation: u64,
+    pub seen_edit_version: u64,
+    /// Set when layout refinement changed this pane's displayed page since
+    /// its last render; forces a redraw of this pane in split mode.
+    pub layout_refinement_dirty: bool,
+    /// Stamp of this pane's last actually-rendered split body (see
+    /// [`PaneDrawStamp`]); `None` until the pane is rendered in split mode.
+    pub last_drawn_stamp: Option<PaneDrawStamp>,
+}
+
+impl PaneState {
+    pub fn new(document_id: DocumentId, buffer: &WriterDocumentBuffer) -> Self {
+        Self {
+            document_id,
+            cursor: buffer.cursor(),
+            selection_anchor: buffer.selection_anchor(),
+            viewport: WriterViewport::default(),
+            layout_cache: PaneLayoutCache::new(),
+            phantom_gap: None,
+            phantom_deadline: None,
+            seen_generation: buffer.doc_generation(),
+            seen_edit_version: buffer.edit_version(),
+            layout_refinement_dirty: false,
+            last_drawn_stamp: None,
+        }
+    }
+
+    /// Rebinds this pane to another document with a fresh viewport/layout
+    /// cache and the document buffer's current cursor.
+    pub fn reset_to_document(&mut self, document_id: DocumentId, buffer: &WriterDocumentBuffer) {
+        self.document_id = document_id;
+        self.cursor = buffer.cursor();
+        self.selection_anchor = buffer.selection_anchor();
+        self.viewport = WriterViewport::default();
+        self.layout_cache = PaneLayoutCache::new();
+        self.phantom_gap = None;
+        self.phantom_deadline = None;
+        self.seen_generation = buffer.doc_generation();
+        self.seen_edit_version = buffer.edit_version();
+        self.layout_refinement_dirty = false;
+        self.last_drawn_stamp = None;
+    }
+
+    pub fn clear_phantom(&mut self) {
+        self.phantom_gap = None;
+        self.phantom_deadline = None;
+    }
+}
