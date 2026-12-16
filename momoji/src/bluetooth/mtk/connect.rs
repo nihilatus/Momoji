@@ -10,9 +10,8 @@ use super::{
     COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS,
 };
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
-use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
+use crate::bluetooth::{AutoReconnectOutcome, BtDeviceRow, ConnectOutcome};
 use crate::input::{has_uhid_keyboard, uhid_keyboard_nodes};
-use crate::ui::BtDeviceRow;
 use std::thread;
 use std::time::{Duration, Instant};
 

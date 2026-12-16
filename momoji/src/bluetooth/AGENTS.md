@@ -17,6 +17,7 @@
   - **You MUST set `Device1.Trusted = true` before calling `Pair()` or `Connect()`.**
   - Handle `Name` being cleared after `Pair()` and BLE RPA switching to an Identity Address (new MAC). Display-name resolution order is fixed: non-empty `Alias` -> non-empty `Name` -> cached known `Name` (`known_names`) -> `Address`.
 - **Single true readiness condition**: `Connected == true` **plus** a live corresponding `uhid`/`evdev` keyboard node (this module has a one-way dependency on `input/`; never introduce a reverse dependency).
+- **No dependency on `ui/`**: This module must not depend on `ui/` (`ui/` one-way consumes domain types from `bluetooth/` such as `BtDeviceRow` and `PairingPrompt`).
 
 ## 3. Pairing Agent & Thread Boundaries
 

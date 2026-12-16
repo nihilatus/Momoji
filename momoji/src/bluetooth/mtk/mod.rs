@@ -11,10 +11,9 @@ pub use parser::parse_managed_objects;
 
 use crate::bluetooth::agent::PairingAgent;
 use crate::bluetooth::{
-    AutoReconnectOutcome, BluetoothBackend, BtStatusSnapshot, ConnectOutcome, PairingSink,
-    WakeHealthReport,
+    AutoReconnectOutcome, BluetoothBackend, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
+    PairingSink, WakeHealthReport,
 };
-use crate::ui::BtDeviceRow;
 use dbus_cli::{dbus_call_cancellable, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;

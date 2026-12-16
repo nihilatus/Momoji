@@ -1,5 +1,6 @@
 use super::layout::{draw_button, pair_row_rects, MenuLayout};
-use super::{BtDeviceRow, MenuTouchAction, OverlayMenuState};
+use super::{MenuTouchAction, OverlayMenuState};
+use crate::bluetooth::BtDeviceRow;
 use crate::config::WriterFontFamily;
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
 use std::collections::HashMap;

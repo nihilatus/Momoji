@@ -9,6 +9,7 @@ use super::parser::{
 use super::{
     MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
 };
+use crate::bluetooth::BtDeviceRow;
 use crate::input::has_uhid_keyboard;
 use std::collections::HashSet;
 use std::path::Path;
@@ -31,7 +32,7 @@ enum PairCompletion {
 fn pair_completion(
     original_device_paired: bool,
     original_mac: &str,
-    managed: &[crate::ui::BtDeviceRow],
+    managed: &[BtDeviceRow],
     pre_pair_paired: &HashSet<String>,
 ) -> PairCompletion {
     if original_device_paired {
@@ -143,7 +144,7 @@ impl MtkBluedroidBackend {
             .map(|device| device.mac.clone())
     }
 
-    fn get_managed_devices(&self) -> Vec<crate::ui::BtDeviceRow> {
+    fn get_managed_devices(&self) -> Vec<BtDeviceRow> {
         match dbus_call_timeout(
             "/",
             "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
@@ -158,7 +159,7 @@ impl MtkBluedroidBackend {
         }
     }
 
-    fn log_post_pair_managed(&self, managed: &[crate::ui::BtDeviceRow], original_mac: &str) {
+    fn log_post_pair_managed(&self, managed: &[BtDeviceRow], original_mac: &str) {
         let summary: Vec<String> = managed
             .iter()
             .filter(|d| d.paired || d.connected || d.mac.eq_ignore_ascii_case(original_mac))
@@ -460,7 +461,7 @@ impl MtkBluedroidBackend {
 #[cfg(test)]
 mod tests {
     use super::{pair_completion, PairCompletion};
-    use crate::ui::BtDeviceRow;
+    use crate::bluetooth::BtDeviceRow;
     use std::collections::HashSet;
 
     fn device(mac: &str, paired: bool) -> BtDeviceRow {

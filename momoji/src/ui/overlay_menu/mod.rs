@@ -45,15 +45,8 @@ impl MenuTab {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BtDeviceRow {
-    pub mac: String,
-    pub name: String,
-    pub paired: bool,
-    pub connected: bool,
-    pub is_hid_candidate: bool,
-    pub is_keyboard_hint: bool,
-}
+// Transitional re-export: the canonical definition lives in `crate::bluetooth`.
+pub use crate::bluetooth::BtDeviceRow;
 
 #[derive(Debug, Clone)]
 pub struct OverlayMenuState {

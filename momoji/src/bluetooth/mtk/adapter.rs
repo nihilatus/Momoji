@@ -6,8 +6,7 @@ use super::radio::{
 };
 use super::{remaining_budget_ms, MtkBluedroidBackend, MTK_POWER_SETTLE};
 use crate::bluetooth::agent::PairingAgent;
-use crate::bluetooth::{BtStatusSnapshot, WakeHealthReport};
-use crate::ui::BtDeviceRow;
+use crate::bluetooth::{BtDeviceRow, BtStatusSnapshot, WakeHealthReport};
 use std::fs;
 use std::path::Path;
 use std::thread;

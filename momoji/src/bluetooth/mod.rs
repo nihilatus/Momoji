@@ -6,7 +6,6 @@ mod service;
 
 pub use service::BluetoothService;
 
-use crate::ui::BtDeviceRow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
@@ -59,6 +58,16 @@ pub enum PairingUiAction {
 }
 
 type PairingResponder = Arc<dyn Fn(PairingUiAction) + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtDeviceRow {
+    pub mac: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub is_hid_candidate: bool,
+    pub is_keyboard_hint: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct BtStatusSnapshot {

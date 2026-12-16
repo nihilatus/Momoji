@@ -1,6 +1,6 @@
 use super::keyboard_match::has_keyboard_for_device;
+use super::BtDeviceRow;
 use crate::input::SysfsKeyboardNode;
-use crate::ui::BtDeviceRow;
 use std::time::{Duration, Instant};
 
 const WAKE_RECONNECT_SECS: &[u64] = &[2, 6];

@@ -1,4 +1,4 @@
-use crate::ui::BtDeviceRow;
+use crate::bluetooth::BtDeviceRow;
 use std::collections::HashSet;
 
 pub(super) const UUID_CLASSIC_HID: &str = "00001124-0000-1000-8000-00805f9b34fb";
