@@ -76,7 +76,7 @@ impl WriterApp {
                         None,
                     )
                 };
-                let active = self.active_pane;
+                let active = self.workspace.active_pane;
                 self.assign_document_to_pane(active, document_id);
                 // assign resets cursor from buffer (end of recovered text),
                 // matching the legacy set_text(None) behaviour.

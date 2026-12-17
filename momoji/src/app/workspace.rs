@@ -18,8 +18,8 @@ use crate::render::RectF;
 use crate::ui::WriterViewport;
 use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{
-    DiffHunk, DocHash, DocumentSnapshot, OutlineEntry, PaneLayoutCache, PhantomDeletionGap,
-    WriterDocumentBuffer,
+    translate_position_through_edit, DiffHunk, DocHash, DocumentSnapshot, OutlineEntry,
+    PaneLayoutCache, ParagraphTree, PhantomDeletionGap, WriterDocumentBuffer,
 };
 use std::time::Instant;
 
@@ -421,5 +421,655 @@ impl DiffCache {
         self.key = None;
         self.hunks.clear();
         self.version = self.version.wrapping_add(1);
+    }
+}
+
+/// Pure in-memory workspace: open documents, the two panes, pane
+/// focus, and the mutually-exclusive editor modes (single / outline /
+/// split±diff). Holds no I/O handles (`DraftRepository`, IME, Bluetooth,
+/// hardware); cross-module coordination (flush-before-transition, IME
+/// commit, ...) stays on `WriterApp`, which delegates here.
+pub struct Workspace {
+    pub documents: Vec<DocumentState>,
+    /// [Primary, Secondary] window states.
+    pub panes: [PaneState; 2],
+    pub active_pane: PaneId,
+    pub next_document_id: DocumentId,
+    pub split_enabled: bool,
+    /// Phase 4B outline-mode state (mutually exclusive with split).
+    pub outline: OutlineState,
+    /// Phase 4C split-diff mode (only meaningful while split is enabled
+    /// with distinct primary/secondary documents; Secondary = left
+    /// baseline, Primary = right current manuscript).
+    pub split_diff_enabled: bool,
+    pub diff_cache: DiffCache,
+    /// Hunk index diff navigation last jumped to (reset on any cache
+    /// rebuild, so repeated Alt+PageUp/Down walks the diff list).
+    pub diff_current_hunk: Option<usize>,
+}
+
+impl Workspace {
+    pub fn new(documents: Vec<DocumentState>, panes: [PaneState; 2]) -> Self {
+        Self {
+            documents,
+            panes,
+            active_pane: PaneId::Primary,
+            next_document_id: 2,
+            split_enabled: false,
+            outline: OutlineState::new(),
+            split_diff_enabled: false,
+            diff_cache: DiffCache::new(),
+            diff_current_hunk: None,
+        }
+    }
+
+    /// Clears split-diff state (used when a pane reassignment breaks
+    /// the split-diff invariant: split off or same document twice).
+    pub(super) fn clear_split_diff_state(&mut self) {
+        let had_state = self.split_diff_enabled
+            || self.diff_current_hunk.is_some()
+            || self.diff_cache.key.is_some()
+            || !self.diff_cache.hunks.is_empty();
+        self.split_diff_enabled = false;
+        self.diff_current_hunk = None;
+        if had_state {
+            self.diff_cache.clear();
+        }
+    }
+
+    pub fn pane(&self, pane_id: PaneId) -> &PaneState {
+        &self.panes[pane_id.index()]
+    }
+
+    pub fn pane_mut(&mut self, pane_id: PaneId) -> &mut PaneState {
+        &mut self.panes[pane_id.index()]
+    }
+
+    pub fn active_pane(&self) -> &PaneState {
+        self.pane(self.active_pane)
+    }
+
+    pub fn active_pane_mut(&mut self) -> &mut PaneState {
+        let id = self.active_pane;
+        self.pane_mut(id)
+    }
+
+    pub fn active_pane_id(&self) -> PaneId {
+        self.active_pane
+    }
+
+    pub fn is_split_enabled(&self) -> bool {
+        self.split_enabled
+    }
+
+    /// Phase 4B: whether the outline panel is open.
+    pub fn outline_open(&self) -> bool {
+        self.outline.open
+    }
+
+    /// Phase 4B: whether keyboard focus is in the outline list.
+    pub fn outline_focused(&self) -> bool {
+        self.outline.open && self.outline.focused
+    }
+
+    /// Phase 4B: cached outline entries of the primary document.
+    pub fn outline_entries(&self) -> &[crate::writer::OutlineEntry] {
+        &self.outline.entries
+    }
+
+    /// Phase 4B: absolute index of the selected outline entry.
+    pub fn outline_selected_index(&self) -> usize {
+        self.outline.selected
+    }
+
+    /// Phase 4B: absolute entry index at the top of the shown page.
+    pub fn outline_page_start(&self) -> usize {
+        self.outline.page_start
+    }
+
+    pub(super) fn document_index(&self, document_id: DocumentId) -> Option<usize> {
+        self.documents.iter().position(|d| d.id == document_id)
+    }
+
+    pub fn document(&self, document_id: DocumentId) -> Option<&DocumentState> {
+        self.documents.iter().find(|d| d.id == document_id)
+    }
+
+    pub fn document_mut(&mut self, document_id: DocumentId) -> Option<&mut DocumentState> {
+        self.documents.iter_mut().find(|d| d.id == document_id)
+    }
+
+    pub fn document_by_draft_id(&self, draft_id: &str) -> Option<&DocumentState> {
+        self.documents.iter().find(|d| d.draft_id == draft_id)
+    }
+
+    pub fn active_document_id(&self) -> DocumentId {
+        self.active_pane().document_id
+    }
+
+    pub fn active_document(&self) -> &DocumentState {
+        let id = self.active_document_id();
+        self.document(id)
+            .expect("active pane document must be open")
+    }
+
+    pub fn active_document_mut(&mut self) -> &mut DocumentState {
+        let id = self.active_document_id();
+        self.document_mut(id)
+            .expect("active pane document must be open")
+    }
+
+    pub fn primary_document(&self) -> &DocumentState {
+        let id = self.pane(PaneId::Primary).document_id;
+        self.document(id)
+            .expect("primary pane document must be open")
+    }
+
+    /// Buffer of the active pane's document. For same-draft dual panes the
+    /// buffer cursor/selection mirror the active pane.
+    pub fn doc_buffer(&self) -> &WriterDocumentBuffer {
+        &self.active_document().buffer
+    }
+
+    pub fn doc_buffer_mut(&mut self) -> &mut WriterDocumentBuffer {
+        &mut self.active_document_mut().buffer
+    }
+
+    pub fn current_draft_id(&self) -> &str {
+        &self.active_document().draft_id
+    }
+
+    pub fn doc_dirty(&self) -> bool {
+        self.active_document().dirty
+    }
+
+    pub(super) fn set_active_doc_dirty(&mut self, dirty: bool, now: Instant) {
+        let document_id = self.active_document_id();
+        self.set_document_dirty(document_id, dirty, now);
+    }
+
+    pub(super) fn set_document_dirty(
+        &mut self,
+        document_id: DocumentId,
+        dirty: bool,
+        now: Instant,
+    ) {
+        if let Some(doc) = self.document_mut(document_id) {
+            doc.dirty = dirty;
+            if dirty {
+                // `last_edit_at` tracks the most recent edit (large-file
+                // idle autosave), while `dirty_since` keeps the start of
+                // the quiet period and is only set once.
+                doc.last_edit_at = Some(now);
+                if doc.dirty_since.is_none() {
+                    doc.dirty_since = Some(now);
+                }
+            } else {
+                doc.dirty_since = None;
+                doc.last_edit_at = None;
+            }
+        }
+    }
+
+    pub fn viewport(&self) -> &WriterViewport {
+        &self.active_pane().viewport
+    }
+
+    pub fn viewport_mut(&mut self) -> &mut WriterViewport {
+        &mut self.active_pane_mut().viewport
+    }
+
+    pub fn layout_cache(&self) -> &PaneLayoutCache {
+        &self.active_pane().layout_cache
+    }
+
+    pub fn layout_cache_mut(&mut self) -> &mut PaneLayoutCache {
+        &mut self.active_pane_mut().layout_cache
+    }
+
+    pub fn phantom_gap(&self) -> Option<&PhantomDeletionGap> {
+        self.active_pane().phantom_gap.as_ref()
+    }
+
+    pub fn active_document_read_only(&self) -> bool {
+        self.active_document().read_only
+    }
+
+    pub fn any_document_dirty(&self) -> bool {
+        self.documents.iter().any(|d| d.dirty && !d.read_only)
+    }
+
+    pub(super) fn allocate_document_id(&mut self) -> DocumentId {
+        let id = self.next_document_id;
+        self.next_document_id = self.next_document_id.wrapping_add(1).max(1);
+        id
+    }
+
+    /// Creates and registers a fresh `DocumentState`. Mirrors the initial
+    /// document construction in `new`: clean documents start at their
+    /// persisted save point.
+    pub(super) fn create_document_state(
+        &mut self,
+        draft_id: String,
+        content: String,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+        now: Instant,
+    ) -> DocumentId {
+        self.create_document_state_from_tree(
+            draft_id,
+            ParagraphTree::from_str(&content),
+            dirty,
+            read_only,
+            save_error_notice,
+            now,
+        )
+    }
+
+    /// [`Self::create_document_state`] for an already-streamed tree:
+    /// no full-text `String` is materialized on the way in.
+    pub(super) fn create_document_state_from_tree(
+        &mut self,
+        draft_id: String,
+        tree: ParagraphTree,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+        now: Instant,
+    ) -> DocumentId {
+        let id = self.allocate_document_id();
+        let mut buffer = WriterDocumentBuffer::from_tree(tree);
+        buffer.mark_save_point();
+        let dirty_since = dirty.then_some(now);
+        self.documents.push(DocumentState::new(
+            id,
+            draft_id,
+            buffer,
+            dirty,
+            read_only,
+            save_error_notice,
+            dirty_since,
+        ));
+        id
+    }
+
+    pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
+        let idx = match self.document_index(document_id) {
+            Some(idx) => idx,
+            None => return,
+        };
+        let buffer = &self.documents[idx].buffer;
+        self.panes[pane_id.index()].reset_to_document(document_id, buffer);
+        // Phase 4C invariant: split-diff requires split mode with two
+        // distinct documents. Any reassignment that breaks that (same
+        // document in both panes, or split off) turns diff mode off.
+        let distinct = self.panes[0].document_id != self.panes[1].document_id;
+        if !self.split_enabled || !distinct {
+            self.clear_split_diff_state();
+        }
+    }
+
+    /// Removes documents no pane references (post-flush cleanup after a
+    /// pane switched documents or split mode was turned off). In single
+    /// mode only the active pane's document survives: the hidden
+    /// Secondary pane is rebound to it so it can never pin (or later
+    /// resurrect) the boot draft after a switch/new/recovery (review P0-2).
+    pub(super) fn close_unreferenced_documents(&mut self) {
+        if !self.split_enabled {
+            let active_id = self.active_document_id();
+            if self.pane(PaneId::Secondary).document_id != active_id {
+                if let Some(idx) = self.document_index(active_id) {
+                    let buffer = &self.documents[idx].buffer;
+                    self.panes[PaneId::Secondary.index()].reset_to_document(active_id, buffer);
+                } else {
+                    self.panes[PaneId::Secondary.index()].document_id = active_id;
+                }
+            }
+            self.documents.retain(|d| d.id == active_id);
+            return;
+        }
+        let referenced: Vec<DocumentId> = self.panes.iter().map(|p| p.document_id).collect();
+        self.documents.retain(|d| referenced.contains(&d.id));
+    }
+
+    /// Saves the pane's cursor/selection from its document buffer. For the
+    /// active pane this is the authoritative direction (buffer -> pane);
+    /// `seen_*` is advanced to the buffer's current version.
+    pub(super) fn save_pane_cursor_from_buffer(&mut self, pane_id: PaneId) {
+        let doc_id = self.pane(pane_id).document_id;
+        let Some(doc_idx) = self.document_index(doc_id) else {
+            return;
+        };
+        let (cursor, anchor, generation, version) = {
+            let buffer = &self.documents[doc_idx].buffer;
+            (
+                buffer.cursor(),
+                buffer.selection_anchor(),
+                buffer.doc_generation(),
+                buffer.edit_version(),
+            )
+        };
+        let pane = self.pane_mut(pane_id);
+        pane.cursor = cursor;
+        pane.selection_anchor = anchor;
+        pane.seen_generation = generation;
+        pane.seen_edit_version = version;
+    }
+
+    pub(super) fn sync_active_pane_from_buffer(&mut self) {
+        let id = self.active_pane;
+        self.save_pane_cursor_from_buffer(id);
+    }
+
+    /// Translates a pane's saved cursor/selection through edits made to its
+    /// document since the pane was last synchronized (the other pane's
+    /// edits in same-draft dual view). Falls back to clamp+snap when the
+    /// edit history window has moved past the pane or the document was
+    /// wholesale replaced (generation change).
+    pub(super) fn sync_pane_with_document(&mut self, pane_id: PaneId) {
+        let doc_id = self.pane(pane_id).document_id;
+        let Some(doc_idx) = self.document_index(doc_id) else {
+            return;
+        };
+        let (mut cursor, mut anchor, seen_generation, seen_version) = {
+            let pane = self.pane(pane_id);
+            (
+                pane.cursor,
+                pane.selection_anchor,
+                pane.seen_generation,
+                pane.seen_edit_version,
+            )
+        };
+        let (generation, version, len) = {
+            let buffer = &self.documents[doc_idx].buffer;
+            (
+                buffer.doc_generation(),
+                buffer.edit_version(),
+                buffer.byte_len(),
+            )
+        };
+        if seen_generation != generation {
+            if doc_id != self.active_document_id() {
+                // A different document than the active one was wholesale
+                // replaced while inactive: its buffer cursor is the only
+                // sensible starting point.
+                cursor = self.documents[doc_idx].buffer.cursor();
+                anchor = self.documents[doc_idx].buffer.selection_anchor();
+            } else {
+                cursor = self.documents[doc_idx]
+                    .buffer
+                    .snap_position_to_cluster_boundary(cursor.min(len));
+                anchor = anchor.map(|a| {
+                    self.documents[doc_idx]
+                        .buffer
+                        .snap_position_to_cluster_boundary(a.min(len))
+                });
+            }
+        } else if seen_version != version {
+            match self.documents[doc_idx]
+                .buffer
+                .merged_edit_since(seen_version)
+            {
+                Ok(Some(edit)) => {
+                    cursor = self.documents[doc_idx]
+                        .buffer
+                        .snap_position_to_cluster_boundary(translate_position_through_edit(
+                            cursor, edit,
+                        ));
+                    anchor = anchor.map(|a| {
+                        self.documents[doc_idx]
+                            .buffer
+                            .snap_position_to_cluster_boundary(translate_position_through_edit(
+                                a, edit,
+                            ))
+                    });
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    cursor = self.documents[doc_idx]
+                        .buffer
+                        .snap_position_to_cluster_boundary(cursor.min(len));
+                    anchor = anchor.map(|a| {
+                        self.documents[doc_idx]
+                            .buffer
+                            .snap_position_to_cluster_boundary(a.min(len))
+                    });
+                }
+            }
+        }
+        if anchor == Some(cursor) {
+            anchor = None;
+        }
+        let pane = self.pane_mut(pane_id);
+        pane.cursor = cursor;
+        pane.selection_anchor = anchor;
+        pane.seen_generation = generation;
+        pane.seen_edit_version = version;
+    }
+
+    pub(super) fn sync_inactive_pane_with_document(&mut self) {
+        let other = self.active_pane.other();
+        self.sync_pane_with_document(other);
+    }
+
+    /// Restores a pane's saved cursor/selection into its document buffer:
+    /// clears the pane phantom, translates the saved position through any
+    /// intervening edits, then writes it back as the buffer cursor.
+    pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
+        self.pane_mut(pane_id).clear_phantom();
+        self.sync_pane_with_document(pane_id);
+        let (doc_id, cursor, anchor) = {
+            let pane = self.pane(pane_id);
+            (pane.document_id, pane.cursor, pane.selection_anchor)
+        };
+        if let Some(doc_idx) = self.document_index(doc_id) {
+            self.documents[doc_idx]
+                .buffer
+                .set_cursor_and_selection(cursor, anchor);
+        }
+    }
+}
+
+impl super::WriterApp {
+    pub fn pane(&self, pane_id: PaneId) -> &PaneState {
+        self.workspace.pane(pane_id)
+    }
+
+    pub fn pane_mut(&mut self, pane_id: PaneId) -> &mut PaneState {
+        self.workspace.pane_mut(pane_id)
+    }
+
+    pub fn active_pane(&self) -> &PaneState {
+        self.workspace.active_pane()
+    }
+
+    pub fn active_pane_mut(&mut self) -> &mut PaneState {
+        self.workspace.active_pane_mut()
+    }
+
+    pub fn active_pane_id(&self) -> PaneId {
+        self.workspace.active_pane_id()
+    }
+
+    pub fn is_split_enabled(&self) -> bool {
+        self.workspace.is_split_enabled()
+    }
+
+    /// Phase 4B: whether the outline panel is open.
+    pub fn outline_open(&self) -> bool {
+        self.workspace.outline_open()
+    }
+
+    /// Phase 4B: whether keyboard focus is in the outline list.
+    pub fn outline_focused(&self) -> bool {
+        self.workspace.outline_focused()
+    }
+
+    /// Phase 4B: cached outline entries of the primary document.
+    pub fn outline_entries(&self) -> &[crate::writer::OutlineEntry] {
+        self.workspace.outline_entries()
+    }
+
+    /// Phase 4B: absolute index of the selected outline entry.
+    pub fn outline_selected_index(&self) -> usize {
+        self.workspace.outline_selected_index()
+    }
+
+    /// Phase 4B: absolute entry index at the top of the shown page.
+    pub fn outline_page_start(&self) -> usize {
+        self.workspace.outline_page_start()
+    }
+
+    pub(super) fn document_index(&self, document_id: DocumentId) -> Option<usize> {
+        self.workspace.document_index(document_id)
+    }
+
+    pub fn document(&self, document_id: DocumentId) -> Option<&DocumentState> {
+        self.workspace.document(document_id)
+    }
+
+    pub fn document_mut(&mut self, document_id: DocumentId) -> Option<&mut DocumentState> {
+        self.workspace.document_mut(document_id)
+    }
+
+    pub fn document_by_draft_id(&self, draft_id: &str) -> Option<&DocumentState> {
+        self.workspace.document_by_draft_id(draft_id)
+    }
+
+    pub fn active_document_id(&self) -> DocumentId {
+        self.workspace.active_document_id()
+    }
+
+    pub fn active_document(&self) -> &DocumentState {
+        self.workspace.active_document()
+    }
+
+    pub fn active_document_mut(&mut self) -> &mut DocumentState {
+        self.workspace.active_document_mut()
+    }
+
+    pub fn primary_document(&self) -> &DocumentState {
+        self.workspace.primary_document()
+    }
+
+    pub fn doc_buffer(&self) -> &crate::writer::WriterDocumentBuffer {
+        self.workspace.doc_buffer()
+    }
+
+    pub fn doc_buffer_mut(&mut self) -> &mut crate::writer::WriterDocumentBuffer {
+        self.workspace.doc_buffer_mut()
+    }
+
+    pub fn current_draft_id(&self) -> &str {
+        self.workspace.current_draft_id()
+    }
+
+    pub fn doc_dirty(&self) -> bool {
+        self.workspace.doc_dirty()
+    }
+
+    pub fn set_active_doc_dirty(&mut self, dirty: bool) {
+        let now = self.now();
+        self.workspace.set_active_doc_dirty(dirty, now);
+    }
+
+    pub(super) fn set_document_dirty(&mut self, document_id: DocumentId, dirty: bool) {
+        let now = self.now();
+        self.workspace.set_document_dirty(document_id, dirty, now);
+    }
+
+    pub fn viewport(&self) -> &WriterViewport {
+        self.workspace.viewport()
+    }
+
+    pub fn viewport_mut(&mut self) -> &mut WriterViewport {
+        self.workspace.viewport_mut()
+    }
+
+    pub fn layout_cache(&self) -> &crate::writer::PaneLayoutCache {
+        self.workspace.layout_cache()
+    }
+
+    pub fn layout_cache_mut(&mut self) -> &mut crate::writer::PaneLayoutCache {
+        self.workspace.layout_cache_mut()
+    }
+
+    pub fn phantom_gap(&self) -> Option<&crate::writer::PhantomDeletionGap> {
+        self.workspace.phantom_gap()
+    }
+
+    pub fn active_document_read_only(&self) -> bool {
+        self.workspace.active_document_read_only()
+    }
+
+    pub fn any_document_dirty(&self) -> bool {
+        self.workspace.any_document_dirty()
+    }
+
+    pub(super) fn create_document_state(
+        &mut self,
+        draft_id: String,
+        content: String,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+    ) -> DocumentId {
+        let now = self.now();
+        self.workspace.create_document_state(
+            draft_id,
+            content,
+            dirty,
+            read_only,
+            save_error_notice,
+            now,
+        )
+    }
+
+    pub(super) fn create_document_state_from_tree(
+        &mut self,
+        draft_id: String,
+        tree: crate::writer::ParagraphTree,
+        dirty: bool,
+        read_only: bool,
+        save_error_notice: Option<String>,
+    ) -> DocumentId {
+        let now = self.now();
+        self.workspace.create_document_state_from_tree(
+            draft_id,
+            tree,
+            dirty,
+            read_only,
+            save_error_notice,
+            now,
+        )
+    }
+
+    pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
+        self.workspace.assign_document_to_pane(pane_id, document_id);
+    }
+
+    pub(super) fn close_unreferenced_documents(&mut self) {
+        self.workspace.close_unreferenced_documents();
+    }
+
+    pub(super) fn save_pane_cursor_from_buffer(&mut self, pane_id: PaneId) {
+        self.workspace.save_pane_cursor_from_buffer(pane_id);
+    }
+
+    pub(super) fn sync_active_pane_from_buffer(&mut self) {
+        self.workspace.sync_active_pane_from_buffer();
+    }
+
+    pub(super) fn sync_pane_with_document(&mut self, pane_id: PaneId) {
+        self.workspace.sync_pane_with_document(pane_id);
+    }
+
+    pub(super) fn sync_inactive_pane_with_document(&mut self) {
+        self.workspace.sync_inactive_pane_with_document();
+    }
+
+    pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
+        self.workspace.restore_pane_cursor_to_buffer(pane_id);
     }
 }

@@ -262,18 +262,18 @@ impl WriterApp {
     /// Next dirty, writable, non-saved document for the background worker,
     /// rotating after the last submitted document.
     pub(super) fn next_background_save_document(&self) -> Option<DocumentId> {
-        if self.documents.is_empty() {
+        if self.workspace.documents.is_empty() {
             return None;
         }
         let start = self
             .persistence
             .last_background_save_doc
-            .and_then(|id| self.documents.iter().position(|d| d.id == id))
+            .and_then(|id| self.workspace.documents.iter().position(|d| d.id == id))
             .map(|idx| idx + 1)
             .unwrap_or(0);
         let now = self.now();
-        for offset in 0..self.documents.len() {
-            let doc = &self.documents[(start + offset) % self.documents.len()];
+        for offset in 0..self.workspace.documents.len() {
+            let doc = &self.workspace.documents[(start + offset) % self.workspace.documents.len()];
             if doc.dirty && !doc.read_only && !doc.is_saved_state() && is_doc_autosave_due(doc, now)
             {
                 return Some(doc.id);
@@ -295,7 +295,7 @@ impl WriterApp {
                 earliest = Some(earliest.map_or(c, |e| e.min(c)));
             }
         };
-        for doc in &self.documents {
+        for doc in &self.workspace.documents {
             if doc.dirty && !doc.read_only {
                 consider(doc.dirty_since);
             }
@@ -345,7 +345,7 @@ impl WriterApp {
         {
             self.persistence.config_dirty_since = None;
             self.persistence.flush_retry_after = None;
-            for doc in &mut self.documents {
+            for doc in &mut self.workspace.documents {
                 if !doc.dirty {
                     doc.dirty_since = None;
                     doc.last_edit_at = None;
@@ -357,6 +357,7 @@ impl WriterApp {
     pub(super) fn apply_async_save_done(&mut self, done: SaveJobDone) -> RefreshMode {
         let prev_dirty = self.any_document_dirty();
         let prev_error: Vec<Option<String>> = self
+            .workspace
             .documents
             .iter()
             .map(|d| d.save_error_notice.clone())
@@ -376,6 +377,7 @@ impl WriterApp {
                         );
                     }
                     let doc_id = self
+                        .workspace
                         .documents
                         .iter()
                         .find(|d| d.draft_id == draft_done.draft_id)
@@ -458,6 +460,7 @@ impl WriterApp {
                     );
                     let msg = format!("保存失敗(未保存): {}", err);
                     let doc_id = self
+                        .workspace
                         .documents
                         .iter()
                         .find(|d| d.draft_id == draft_done.draft_id)
@@ -524,6 +527,7 @@ impl WriterApp {
         self.clear_dirty_since_if_clean();
 
         let next_error: Vec<Option<String>> = self
+            .workspace
             .documents
             .iter()
             .map(|d| d.save_error_notice.clone())
@@ -621,13 +625,13 @@ impl WriterApp {
         let mut ime_learning = PersistenceOutcome::Saved;
         // Phase 4A: flush every writable dirty open document; one
         // document's failure does not stop the others from being saved.
-        let document_ids: Vec<DocumentId> = self.documents.iter().map(|d| d.id).collect();
+        let document_ids: Vec<DocumentId> = self.workspace.documents.iter().map(|d| d.id).collect();
         for document_id in document_ids {
             let Some(doc_idx) = self.document_index(document_id) else {
                 continue;
             };
             let (draft_id, dirty, read_only, has_uncompacted_wal, base_fingerprint) = {
-                let doc = &self.documents[doc_idx];
+                let doc = &self.workspace.documents[doc_idx];
                 (
                     doc.draft_id.clone(),
                     doc.dirty,
@@ -639,8 +643,8 @@ impl WriterApp {
             if read_only || (!dirty && !has_uncompacted_wal) {
                 continue;
             }
-            let snapshot = self.documents[doc_idx].buffer.snapshot();
-            let metrics = self.documents[doc_idx].buffer.text_metrics();
+            let snapshot = self.workspace.documents[doc_idx].buffer.snapshot();
+            let metrics = self.workspace.documents[doc_idx].buffer.text_metrics();
             let current_fingerprint = (
                 u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
                 snapshot.doc_hash(),
@@ -651,7 +655,7 @@ impl WriterApp {
                 if has_uncompacted_wal {
                     let _ = self.drafts.remove_wal_file_for(&draft_id);
                 }
-                let doc = &mut self.documents[doc_idx];
+                let doc = &mut self.workspace.documents[doc_idx];
                 doc.mark_compacted(snapshot.clone());
                 doc.buffer.clear_pending_swaps();
                 doc.dirty = false;
@@ -659,13 +663,13 @@ impl WriterApp {
                 doc.last_edit_at = None;
                 continue;
             }
-            if !has_uncompacted_wal && self.documents[doc_idx].is_saved_state() {
-                self.documents[doc_idx].clear_dirty_if_saved();
+            if !has_uncompacted_wal && self.workspace.documents[doc_idx].is_saved_state() {
+                self.workspace.documents[doc_idx].clear_dirty_if_saved();
                 continue;
             }
             match self.drafts.save_snapshot(&draft_id, &snapshot, metrics) {
                 Ok(_) => {
-                    let doc = &mut self.documents[doc_idx];
+                    let doc = &mut self.workspace.documents[doc_idx];
                     doc.mark_compacted(snapshot);
                     doc.buffer.clear_pending_swaps();
                     doc.dirty = false;
@@ -682,9 +686,11 @@ impl WriterApp {
                     // edits survive even though compaction failed. The
                     // manuscript outcome below STILL reports failure,
                     // preserving the abort-suspend-before-save guard.
-                    let emergency = self.documents[doc_idx].emergency_wal_context();
+                    let emergency = self.workspace.documents[doc_idx].emergency_wal_context();
                     if let Some(ctx) = emergency {
-                        let pending_swaps = self.documents[doc_idx].buffer.pending_swaps_snapshot();
+                        let pending_swaps = self.workspace.documents[doc_idx]
+                            .buffer
+                            .pending_swaps_snapshot();
                         let next_lsn = ctx.next_lsn;
                         match self.drafts.append_snapshot_to_wal(
                             &draft_id,
@@ -700,7 +706,7 @@ impl WriterApp {
                             &pending_swaps,
                         ) {
                             Ok(Some((active_epoch, new_write_offset, slab_capacity_used))) => {
-                                let doc = &mut self.documents[doc_idx];
+                                let doc = &mut self.workspace.documents[doc_idx];
                                 doc.record_wal_append(
                                     snapshot.clone(),
                                     active_epoch,
@@ -729,7 +735,7 @@ impl WriterApp {
                             }
                         }
                     }
-                    let doc = &mut self.documents[doc_idx];
+                    let doc = &mut self.workspace.documents[doc_idx];
                     doc.dirty = true;
                     doc.save_error_notice = Some(msg.clone());
                     self.set_notice(msg.clone());
@@ -741,7 +747,7 @@ impl WriterApp {
         }
 
         // Documents undone back to their saved content need no disk write.
-        for doc in &mut self.documents {
+        for doc in &mut self.workspace.documents {
             if !doc.read_only {
                 doc.clear_dirty_if_saved();
             }
@@ -806,7 +812,7 @@ impl WriterApp {
             // write at all: clear them in place first so they never force
             // a genuinely edited document onto the synchronous path
             // (review P1-6).
-            for doc in &mut self.documents {
+            for doc in &mut self.workspace.documents {
                 if doc.dirty && !doc.read_only {
                     doc.clear_dirty_if_saved();
                 }
@@ -832,7 +838,7 @@ impl WriterApp {
                         let doc_idx = self
                             .document_index(document_id)
                             .expect("background document must be open");
-                        let doc = &self.documents[doc_idx];
+                        let doc = &self.workspace.documents[doc_idx];
                         let draft_id = doc.draft_id.clone();
                         let snapshot = doc.buffer.snapshot();
                         let metrics = doc.buffer.text_metrics();
@@ -932,7 +938,7 @@ impl WriterApp {
                             worker.submit(job);
                             if let Some(document_id) = background_doc {
                                 if let Some(doc_idx) = self.document_index(document_id) {
-                                    self.documents[doc_idx].buffer.mark_save_point();
+                                    self.workspace.documents[doc_idx].buffer.mark_save_point();
                                 }
                                 self.persistence.last_background_save_doc = Some(document_id);
                             }

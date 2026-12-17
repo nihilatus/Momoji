@@ -45,76 +45,86 @@ impl WriterApp {
         // batches never repaint; only the final converged page-number change
         // requests one non-flashing GC16 update. In split mode both visible
         // panes refine (the inactive pane's cursor is its saved position).
-        let panes_to_refine: Vec<super::PaneId> = if self.split_enabled {
+        let panes_to_refine: Vec<super::PaneId> = if self.workspace.split_enabled {
             vec![super::PaneId::Primary, super::PaneId::Secondary]
         } else {
-            vec![self.active_pane]
+            vec![self.workspace.active_pane]
         };
         for pane_id in panes_to_refine {
             let pane_idx = pane_id.index();
-            let doc_id = self.panes[pane_idx].document_id;
+            let doc_id = self.workspace.panes[pane_idx].document_id;
             let Some(doc_idx) = self.document_index(doc_id) else {
                 continue;
             };
-            if !self.panes[pane_idx].layout_cache.has_unmeasured()
-                || self.panes[pane_idx].phantom_deadline.is_some()
+            if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured()
+                || self.workspace.panes[pane_idx].phantom_deadline.is_some()
             {
                 continue;
             }
-            self.panes[pane_idx]
+            self.workspace.panes[pane_idx]
                 .layout_cache
-                .sync_with_buffer(&self.documents[doc_idx].buffer);
-            if !self.panes[pane_idx].layout_cache.has_unmeasured() {
+                .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
+            if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
                 continue;
             }
             let old_pages = compute_page_numbers(
-                self.panes[pane_idx].viewport.last_displayed_start_unit,
-                self.panes[pane_idx].viewport.last_units_per_page,
-                self.panes[pane_idx].viewport.last_total_units,
+                self.workspace.panes[pane_idx]
+                    .viewport
+                    .last_displayed_start_unit,
+                self.workspace.panes[pane_idx].viewport.last_units_per_page,
+                self.workspace.panes[pane_idx].viewport.last_total_units,
             );
-            self.panes[pane_idx].layout_cache.refine_batch_buf(
-                &self.documents[doc_idx].buffer,
-                &mut self.fonts,
-                256,
-                Duration::from_millis(3),
-            );
-            if self.panes[pane_idx].layout_cache.has_unmeasured() {
+            self.workspace.panes[pane_idx]
+                .layout_cache
+                .refine_batch_buf(
+                    &self.workspace.documents[doc_idx].buffer,
+                    &mut self.fonts,
+                    256,
+                    Duration::from_millis(3),
+                );
+            if self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
                 continue;
             }
             // Same-document inactive pane: cursor_start must use the pane's
             // saved cursor, not the shared buffer's (active pane) cursor.
-            if pane_id == self.active_pane {
+            if pane_id == self.workspace.active_pane {
                 self.sync_active_pane_from_buffer();
             } else {
                 self.sync_pane_with_document(pane_id);
             }
-            let pane_cursor = self.panes[pane_idx].cursor;
-            let units_per_page = self.panes[pane_idx].viewport.last_units_per_page;
-            let cursor_start = self.panes[pane_idx].layout_cache.cursor_start_unit_buf(
-                &self.documents[doc_idx].buffer,
-                pane_cursor,
-                units_per_page,
-                &mut self.fonts,
-            );
-            self.panes[pane_idx].viewport.last_cursor_start_unit = cursor_start;
+            let pane_cursor = self.workspace.panes[pane_idx].cursor;
+            let units_per_page = self.workspace.panes[pane_idx].viewport.last_units_per_page;
+            let cursor_start = self.workspace.panes[pane_idx]
+                .layout_cache
+                .cursor_start_unit_buf(
+                    &self.workspace.documents[doc_idx].buffer,
+                    pane_cursor,
+                    units_per_page,
+                    &mut self.fonts,
+                );
+            self.workspace.panes[pane_idx]
+                .viewport
+                .last_cursor_start_unit = cursor_start;
             // refresh_after_layout_refinement borrows viewport mutably and
             // the cache immutably; swap the cache out to satisfy the borrows.
-            let cache = std::mem::take(&mut self.panes[pane_idx].layout_cache);
-            self.panes[pane_idx]
+            let cache = std::mem::take(&mut self.workspace.panes[pane_idx].layout_cache);
+            self.workspace.panes[pane_idx]
                 .viewport
                 .refresh_after_layout_refinement(&cache);
-            self.panes[pane_idx].layout_cache = cache;
+            self.workspace.panes[pane_idx].layout_cache = cache;
             let new_pages = compute_page_numbers(
-                self.panes[pane_idx].viewport.last_displayed_start_unit,
-                self.panes[pane_idx].viewport.last_units_per_page,
-                self.panes[pane_idx].viewport.last_total_units,
+                self.workspace.panes[pane_idx]
+                    .viewport
+                    .last_displayed_start_unit,
+                self.workspace.panes[pane_idx].viewport.last_units_per_page,
+                self.workspace.panes[pane_idx].viewport.last_total_units,
             );
             if new_pages != old_pages
                 && !self.menu_open
                 && !self.has_active_pairing_prompt()
                 && !self.has_pending_recovery()
             {
-                self.panes[pane_idx].layout_refinement_dirty = true;
+                self.workspace.panes[pane_idx].layout_refinement_dirty = true;
                 refresh = refresh.merge(RefreshMode::QualityGc16);
             }
         }
@@ -245,11 +255,11 @@ mod tests {
         app.doc_buffer_mut().set_text(text, None, true);
         app.layout_cache_mut()
             .set_layout_key(crate::writer::LayoutKey::vertical(3));
-        let pane_idx = app.active_pane.index();
+        let pane_idx = app.workspace.active_pane.index();
         let doc_idx = app.document_index(app.active_document_id()).unwrap();
-        app.panes[pane_idx]
+        app.workspace.panes[pane_idx]
             .layout_cache
-            .sync_with_buffer(&app.documents[doc_idx].buffer);
+            .sync_with_buffer(&app.workspace.documents[doc_idx].buffer);
         assert!(app.layout_cache_mut().has_unmeasured());
 
         app.doc_buffer_mut().set_text("短い", None, false);
@@ -700,20 +710,22 @@ mod tests {
             .move_cursor(paragraph_starts[100], false);
         app.layout_cache_mut()
             .set_layout_key(crate::writer::LayoutKey::vertical(3));
-        let pane_idx = app.active_pane.index();
+        let pane_idx = app.workspace.active_pane.index();
         let doc_idx = app.document_index(app.active_document_id()).unwrap();
-        app.panes[pane_idx]
+        app.workspace.panes[pane_idx]
             .layout_cache
-            .sync_with_buffer(&app.documents[doc_idx].buffer);
+            .sync_with_buffer(&app.workspace.documents[doc_idx].buffer);
         app.viewport_mut().last_units_per_page = 2;
         let cursor = app.doc_buffer().cursor();
         let units_per_page = app.viewport().last_units_per_page;
-        let cursor_start = app.panes[pane_idx].layout_cache.cursor_start_unit_buf(
-            &app.documents[doc_idx].buffer,
-            cursor,
-            units_per_page,
-            &mut app.fonts,
-        );
+        let cursor_start = app.workspace.panes[pane_idx]
+            .layout_cache
+            .cursor_start_unit_buf(
+                &app.workspace.documents[doc_idx].buffer,
+                cursor,
+                units_per_page,
+                &mut app.fonts,
+            );
         app.viewport_mut().last_cursor_start_unit = cursor_start;
         app.viewport_mut().last_displayed_start_unit = app.viewport_mut().last_cursor_start_unit;
         app.viewport_mut().last_total_units = app.layout_cache_mut().total_units();

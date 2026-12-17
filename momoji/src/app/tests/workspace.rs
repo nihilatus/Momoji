@@ -16,20 +16,20 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
         RefreshMode::ForceFull
     );
-    assert!(app.split_enabled);
-    assert_eq!(app.active_pane, PaneId::Primary);
+    assert!(app.workspace.split_enabled);
+    assert_eq!(app.workspace.active_pane, PaneId::Primary);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
         app.pane(PaneId::Primary).document_id
     );
-    assert_eq!(app.documents.len(), 1);
+    assert_eq!(app.workspace.documents.len(), 1);
 
     // Secondary: cursor after the NFD cluster, selection over "う".
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.active_pane, PaneId::Secondary);
+    assert_eq!(app.workspace.active_pane, PaneId::Secondary);
     let after_nfd = "あか\u{3099}".len();
     let after_u = "あか\u{3099}う".len();
     app.doc_buffer_mut().move_cursor(after_nfd, false);
@@ -44,7 +44,7 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.active_pane, PaneId::Primary);
+    assert_eq!(app.workspace.active_pane, PaneId::Primary);
     assert_eq!(app.doc_buffer().cursor(), initial.len());
 
     // Primary inserts "a" at the head via a real keystroke: the
@@ -120,17 +120,17 @@ fn secondary_opening_same_draft_id_shares_one_document_instance() {
     // Re-opening the primary draft in the secondary pane must not load
     // a second buffer for the same draft_id.
     assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
-    assert_eq!(app.documents.len(), 1);
+    assert_eq!(app.workspace.documents.len(), 1);
     assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
 
     // A distinct draft gets its own document...
     assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
-    assert_eq!(app.documents.len(), 2);
+    assert_eq!(app.workspace.documents.len(), 2);
     assert_ne!(app.pane(PaneId::Secondary).document_id, primary_doc);
 
     // ...and switching back shares (and closes) instead of duplicating.
     assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
-    assert_eq!(app.documents.len(), 1);
+    assert_eq!(app.workspace.documents.len(), 1);
     assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
 
     // An edit made through the secondary pane is the primary's text.
@@ -146,7 +146,8 @@ fn secondary_opening_same_draft_id_shares_one_document_instance() {
     );
     assert!(app.doc_buffer().text().contains("共有確認"));
     assert_eq!(
-        app.documents
+        app.workspace
+            .documents
             .iter()
             .filter(|d| d.draft_id == primary_id)
             .count(),
@@ -187,7 +188,7 @@ fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
     app.doc_buffer_mut().insert("2");
     app.mark_doc_dirty();
     let past = Instant::now() - AUTOSAVE_INTERVAL;
-    for doc in &mut app.documents {
+    for doc in &mut app.workspace.documents {
         doc.dirty_since = Some(past);
     }
     app.tick_timers(); // submits the first dirty document
@@ -268,7 +269,11 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
     );
     // Review P0-2: the hidden secondary pane must not pin the boot
     // draft in single mode.
-    assert_eq!(app.documents.len(), 1, "boot draft must be evicted");
+    assert_eq!(
+        app.workspace.documents.len(),
+        1,
+        "boot draft must be evicted"
+    );
     assert_eq!(app.current_draft_id(), "other.txt");
     assert!(app.document_by_draft_id(&boot_id).is_none());
 
@@ -277,8 +282,8 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
         RefreshMode::ForceFull
     );
-    assert!(app.split_enabled);
-    assert_eq!(app.documents.len(), 1);
+    assert!(app.workspace.split_enabled);
+    assert_eq!(app.workspace.documents.len(), 1);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
         app.pane(PaneId::Primary).document_id
@@ -319,7 +324,7 @@ fn saved_state_dirty_doc_does_not_block_background_rotation() {
 
     app.enable_async_autosave();
     let past = Instant::now() - AUTOSAVE_INTERVAL;
-    for doc in &mut app.documents {
+    for doc in &mut app.workspace.documents {
         doc.dirty_since = Some(past);
     }
     app.tick_timers();
@@ -349,13 +354,13 @@ fn toggling_split_off_blocks_when_distinct_secondary_save_fails() {
     // Active pane is Primary; secondary is distinct+dirty and its save
     // fails, so Ctrl+E must not close the split (no data loss).
     assert_eq!(app.toggle_split_screen(), RefreshMode::QualityGc16);
-    assert!(app.split_enabled);
+    assert!(app.workspace.split_enabled);
 
     fs::remove_dir(&blocker).unwrap();
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
-    assert!(!app.split_enabled);
-    assert_eq!(app.active_pane, PaneId::Primary);
-    assert_eq!(app.documents.len(), 1);
+    assert!(!app.workspace.split_enabled);
+    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+    assert_eq!(app.workspace.documents.len(), 1);
     assert!(app.document_by_draft_id(&other_id).is_none_or(|d| !d.dirty));
 
     stop_test_app(app, root);
@@ -486,7 +491,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
         app.handle_touch_tap(nx, ny, &mut hw),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.active_pane, PaneId::Secondary);
+    assert_eq!(app.workspace.active_pane, PaneId::Secondary);
     assert_eq!(
         (
             app.pane(PaneId::Secondary)

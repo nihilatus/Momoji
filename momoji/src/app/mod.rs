@@ -19,14 +19,14 @@ use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
 use crate::input::KeyboardLifecycle;
 use crate::render::SwashFontEngine;
-use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
+use crate::ui::{CandidateBarLayout, MenuTab};
 use crate::writer::{
-    translate_position_through_edit, DraftRepository, PaneLayoutCache, ParagraphTree,
-    PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WalReconcileEvent, WriterDocumentBuffer,
+    DraftRepository, ParagraphTree, PhantomDeletionGap, RecoveryCandidate, RecoveryKind,
+    WalReconcileEvent, WriterDocumentBuffer,
 };
 
 pub use workspace::{
-    DiffCache, DocumentId, DocumentState, OutlineState, PaneDrawStamp, PaneId, PaneState,
+    DiffCache, DocumentId, DocumentState, OutlineState, PaneDrawStamp, PaneId, PaneState, Workspace,
 };
 
 /// Short status-bar notice shown when an edit is blocked on a read-only
@@ -69,27 +69,9 @@ pub struct WriterApp {
     pub config: AppConfig,
     pub ime: JapaneseImeController,
     pub drafts: DraftRepository,
-    /// Phase 4A: open documents (at most one per pane in practice; both
-    /// panes may reference the same entry for same-draft dual view).
-    pub documents: Vec<DocumentState>,
-    /// Phase 4A: [Primary, Secondary] window states.
-    pub panes: [PaneState; 2],
-    pub active_pane: PaneId,
-    pub split_enabled: bool,
-    /// Phase 4B outline-mode state (mutually exclusive with split).
-    pub outline: OutlineState,
-    /// Phase 4C split-diff mode (only meaningful while split is enabled
-    /// with distinct primary/secondary documents; Secondary = left
-    /// baseline, Primary = right current manuscript).
-    pub split_diff_enabled: bool,
-    pub diff_cache: DiffCache,
-    /// Hunk index diff navigation last jumped to (reset on any cache
-    /// rebuild, so repeated Alt+PageUp/Down walks the diff list).
-    pub diff_current_hunk: Option<usize>,
     /// Phase 4C `[ 原稿 ]` menu flag: when on, tapping a draft row opens
     /// it in the Secondary pane instead of the active pane.
     pub menu_open_draft_in_secondary: bool,
-    next_document_id: DocumentId,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
@@ -109,6 +91,7 @@ pub struct WriterApp {
     pub(super) sim_time_offset: Duration,
     display: DisplayState,
     persistence: PersistenceState,
+    workspace: Workspace,
 }
 
 impl WriterApp {
@@ -181,16 +164,7 @@ impl WriterApp {
             config,
             ime,
             drafts,
-            documents,
-            panes: [primary_pane, secondary_pane],
-            active_pane: PaneId::Primary,
-            split_enabled: false,
-            outline: OutlineState::new(),
-            split_diff_enabled: false,
-            diff_cache: DiffCache::new(),
-            diff_current_hunk: None,
             menu_open_draft_in_secondary: false,
-            next_document_id: 2,
             fonts,
             bt,
             clipboard: String::new(),
@@ -210,164 +184,11 @@ impl WriterApp {
             sim_time_offset: Duration::ZERO,
             display: DisplayState::new(lw, lh, native_w, native_h),
             persistence: PersistenceState::new(config_path, last_saved_config),
+            workspace: Workspace::new(documents, [primary_pane, secondary_pane]),
         }
     }
 
     // ---- Phase 4A workspace accessors (active pane/document views) ----
-
-    pub fn pane(&self, pane_id: PaneId) -> &PaneState {
-        &self.panes[pane_id.index()]
-    }
-
-    pub fn pane_mut(&mut self, pane_id: PaneId) -> &mut PaneState {
-        &mut self.panes[pane_id.index()]
-    }
-
-    pub fn active_pane(&self) -> &PaneState {
-        self.pane(self.active_pane)
-    }
-
-    pub fn active_pane_mut(&mut self) -> &mut PaneState {
-        let id = self.active_pane;
-        self.pane_mut(id)
-    }
-
-    pub fn active_pane_id(&self) -> PaneId {
-        self.active_pane
-    }
-
-    pub fn is_split_enabled(&self) -> bool {
-        self.split_enabled
-    }
-
-    /// Phase 4B: whether the outline panel is open.
-    pub fn outline_open(&self) -> bool {
-        self.outline.open
-    }
-
-    /// Phase 4B: whether keyboard focus is in the outline list.
-    pub fn outline_focused(&self) -> bool {
-        self.outline.open && self.outline.focused
-    }
-
-    /// Phase 4B: cached outline entries of the primary document.
-    pub fn outline_entries(&self) -> &[crate::writer::OutlineEntry] {
-        &self.outline.entries
-    }
-
-    /// Phase 4B: absolute index of the selected outline entry.
-    pub fn outline_selected_index(&self) -> usize {
-        self.outline.selected
-    }
-
-    /// Phase 4B: absolute entry index at the top of the shown page.
-    pub fn outline_page_start(&self) -> usize {
-        self.outline.page_start
-    }
-
-    fn document_index(&self, document_id: DocumentId) -> Option<usize> {
-        self.documents.iter().position(|d| d.id == document_id)
-    }
-
-    pub fn document(&self, document_id: DocumentId) -> Option<&DocumentState> {
-        self.documents.iter().find(|d| d.id == document_id)
-    }
-
-    pub fn document_mut(&mut self, document_id: DocumentId) -> Option<&mut DocumentState> {
-        self.documents.iter_mut().find(|d| d.id == document_id)
-    }
-
-    pub fn document_by_draft_id(&self, draft_id: &str) -> Option<&DocumentState> {
-        self.documents.iter().find(|d| d.draft_id == draft_id)
-    }
-
-    pub fn active_document_id(&self) -> DocumentId {
-        self.active_pane().document_id
-    }
-
-    pub fn active_document(&self) -> &DocumentState {
-        let id = self.active_document_id();
-        self.document(id)
-            .expect("active pane document must be open")
-    }
-
-    pub fn active_document_mut(&mut self) -> &mut DocumentState {
-        let id = self.active_document_id();
-        self.document_mut(id)
-            .expect("active pane document must be open")
-    }
-
-    pub fn primary_document(&self) -> &DocumentState {
-        let id = self.pane(PaneId::Primary).document_id;
-        self.document(id)
-            .expect("primary pane document must be open")
-    }
-
-    /// Buffer of the active pane's document. For same-draft dual panes the
-    /// buffer cursor/selection mirror the active pane.
-    pub fn doc_buffer(&self) -> &WriterDocumentBuffer {
-        &self.active_document().buffer
-    }
-
-    pub fn doc_buffer_mut(&mut self) -> &mut WriterDocumentBuffer {
-        &mut self.active_document_mut().buffer
-    }
-
-    pub fn current_draft_id(&self) -> &str {
-        &self.active_document().draft_id
-    }
-
-    pub fn doc_dirty(&self) -> bool {
-        self.active_document().dirty
-    }
-
-    pub fn set_active_doc_dirty(&mut self, dirty: bool) {
-        let document_id = self.active_document_id();
-        self.set_document_dirty(document_id, dirty);
-    }
-
-    pub(super) fn set_document_dirty(&mut self, document_id: DocumentId, dirty: bool) {
-        let now = self.now();
-        if let Some(doc) = self.document_mut(document_id) {
-            doc.dirty = dirty;
-            if dirty {
-                // `last_edit_at` tracks the most recent edit (large-file
-                // idle autosave), while `dirty_since` keeps the start of
-                // the quiet period and is only set once.
-                doc.last_edit_at = Some(now);
-                if doc.dirty_since.is_none() {
-                    doc.dirty_since = Some(now);
-                }
-            } else {
-                doc.dirty_since = None;
-                doc.last_edit_at = None;
-            }
-        }
-    }
-
-    pub fn viewport(&self) -> &WriterViewport {
-        &self.active_pane().viewport
-    }
-
-    pub fn viewport_mut(&mut self) -> &mut WriterViewport {
-        &mut self.active_pane_mut().viewport
-    }
-
-    pub fn layout_cache(&self) -> &PaneLayoutCache {
-        &self.active_pane().layout_cache
-    }
-
-    pub fn layout_cache_mut(&mut self) -> &mut PaneLayoutCache {
-        &mut self.active_pane_mut().layout_cache
-    }
-
-    pub fn phantom_gap(&self) -> Option<&PhantomDeletionGap> {
-        self.active_pane().phantom_gap.as_ref()
-    }
-
-    pub fn active_document_read_only(&self) -> bool {
-        self.active_document().read_only
-    }
 
     /// Flags a document read-only (or clears the flag). Turning read-only
     /// on discards any IME composition and phantom gap in the active pane
@@ -388,62 +209,6 @@ impl WriterApp {
         self.set_document_read_only(id, read_only);
     }
 
-    pub fn any_document_dirty(&self) -> bool {
-        self.documents.iter().any(|d| d.dirty && !d.read_only)
-    }
-
-    fn allocate_document_id(&mut self) -> DocumentId {
-        let id = self.next_document_id;
-        self.next_document_id = self.next_document_id.wrapping_add(1).max(1);
-        id
-    }
-
-    /// Creates and registers a fresh `DocumentState`. Mirrors the initial
-    /// document construction in `new`: clean documents start at their
-    /// persisted save point.
-    pub(super) fn create_document_state(
-        &mut self,
-        draft_id: String,
-        content: String,
-        dirty: bool,
-        read_only: bool,
-        save_error_notice: Option<String>,
-    ) -> DocumentId {
-        self.create_document_state_from_tree(
-            draft_id,
-            ParagraphTree::from_str(&content),
-            dirty,
-            read_only,
-            save_error_notice,
-        )
-    }
-
-    /// [`Self::create_document_state`] for an already-streamed tree:
-    /// no full-text `String` is materialized on the way in.
-    pub(super) fn create_document_state_from_tree(
-        &mut self,
-        draft_id: String,
-        tree: ParagraphTree,
-        dirty: bool,
-        read_only: bool,
-        save_error_notice: Option<String>,
-    ) -> DocumentId {
-        let id = self.allocate_document_id();
-        let mut buffer = WriterDocumentBuffer::from_tree(tree);
-        buffer.mark_save_point();
-        let dirty_since = dirty.then(|| self.now());
-        self.documents.push(DocumentState::new(
-            id,
-            draft_id,
-            buffer,
-            dirty,
-            read_only,
-            save_error_notice,
-            dirty_since,
-        ));
-        id
-    }
-
     /// Anti-split-brain open: returns the existing `DocumentId` when the
     /// draft is already open in any pane, otherwise loads it from disk and
     /// registers a new document. An already-open document is reused
@@ -460,45 +225,6 @@ impl WriterApp {
         }
         let rec = self.drafts.load_draft_tree(draft_id)?;
         Some(self.create_document_state_from_tree(rec.summary.id, rec.tree, false, read_only, None))
-    }
-
-    pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
-        let idx = match self.document_index(document_id) {
-            Some(idx) => idx,
-            None => return,
-        };
-        let buffer = &self.documents[idx].buffer;
-        self.panes[pane_id.index()].reset_to_document(document_id, buffer);
-        // Phase 4C invariant: split-diff requires split mode with two
-        // distinct documents. Any reassignment that breaks that (same
-        // document in both panes, or split off) turns diff mode off.
-        let distinct = self.panes[0].document_id != self.panes[1].document_id;
-        if !self.split_enabled || !distinct {
-            self.clear_split_diff_state();
-        }
-    }
-
-    /// Removes documents no pane references (post-flush cleanup after a
-    /// pane switched documents or split mode was turned off). In single
-    /// mode only the active pane's document survives: the hidden
-    /// Secondary pane is rebound to it so it can never pin (or later
-    /// resurrect) the boot draft after a switch/new/recovery (review P0-2).
-    pub(super) fn close_unreferenced_documents(&mut self) {
-        if !self.split_enabled {
-            let active_id = self.active_document_id();
-            if self.pane(PaneId::Secondary).document_id != active_id {
-                if let Some(idx) = self.document_index(active_id) {
-                    let buffer = &self.documents[idx].buffer;
-                    self.panes[PaneId::Secondary.index()].reset_to_document(active_id, buffer);
-                } else {
-                    self.panes[PaneId::Secondary.index()].document_id = active_id;
-                }
-            }
-            self.documents.retain(|d| d.id == active_id);
-            return;
-        }
-        let referenced: Vec<DocumentId> = self.panes.iter().map(|p| p.document_id).collect();
-        self.documents.retain(|d| referenced.contains(&d.id));
     }
 
     fn update_last_draft_config(&mut self) {
@@ -521,148 +247,11 @@ impl WriterApp {
         };
         self.assign_document_to_pane(pane_id, document_id);
         self.close_unreferenced_documents();
-        if pane_id == self.active_pane {
+        if pane_id == self.workspace.active_pane {
             self.viewport_mut().reset_to_cursor();
         }
         self.update_last_draft_config();
         true
-    }
-
-    /// Saves the pane's cursor/selection from its document buffer. For the
-    /// active pane this is the authoritative direction (buffer -> pane);
-    /// `seen_*` is advanced to the buffer's current version.
-    pub(super) fn save_pane_cursor_from_buffer(&mut self, pane_id: PaneId) {
-        let doc_id = self.pane(pane_id).document_id;
-        let Some(doc_idx) = self.document_index(doc_id) else {
-            return;
-        };
-        let (cursor, anchor, generation, version) = {
-            let buffer = &self.documents[doc_idx].buffer;
-            (
-                buffer.cursor(),
-                buffer.selection_anchor(),
-                buffer.doc_generation(),
-                buffer.edit_version(),
-            )
-        };
-        let pane = self.pane_mut(pane_id);
-        pane.cursor = cursor;
-        pane.selection_anchor = anchor;
-        pane.seen_generation = generation;
-        pane.seen_edit_version = version;
-    }
-
-    pub(super) fn sync_active_pane_from_buffer(&mut self) {
-        let id = self.active_pane;
-        self.save_pane_cursor_from_buffer(id);
-    }
-
-    /// Translates a pane's saved cursor/selection through edits made to its
-    /// document since the pane was last synchronized (the other pane's
-    /// edits in same-draft dual view). Falls back to clamp+snap when the
-    /// edit history window has moved past the pane or the document was
-    /// wholesale replaced (generation change).
-    pub(super) fn sync_pane_with_document(&mut self, pane_id: PaneId) {
-        let doc_id = self.pane(pane_id).document_id;
-        let Some(doc_idx) = self.document_index(doc_id) else {
-            return;
-        };
-        let (mut cursor, mut anchor, seen_generation, seen_version) = {
-            let pane = self.pane(pane_id);
-            (
-                pane.cursor,
-                pane.selection_anchor,
-                pane.seen_generation,
-                pane.seen_edit_version,
-            )
-        };
-        let (generation, version, len) = {
-            let buffer = &self.documents[doc_idx].buffer;
-            (
-                buffer.doc_generation(),
-                buffer.edit_version(),
-                buffer.byte_len(),
-            )
-        };
-        if seen_generation != generation {
-            if doc_id != self.active_document_id() {
-                // A different document than the active one was wholesale
-                // replaced while inactive: its buffer cursor is the only
-                // sensible starting point.
-                cursor = self.documents[doc_idx].buffer.cursor();
-                anchor = self.documents[doc_idx].buffer.selection_anchor();
-            } else {
-                cursor = self.documents[doc_idx]
-                    .buffer
-                    .snap_position_to_cluster_boundary(cursor.min(len));
-                anchor = anchor.map(|a| {
-                    self.documents[doc_idx]
-                        .buffer
-                        .snap_position_to_cluster_boundary(a.min(len))
-                });
-            }
-        } else if seen_version != version {
-            match self.documents[doc_idx]
-                .buffer
-                .merged_edit_since(seen_version)
-            {
-                Ok(Some(edit)) => {
-                    cursor = self.documents[doc_idx]
-                        .buffer
-                        .snap_position_to_cluster_boundary(translate_position_through_edit(
-                            cursor, edit,
-                        ));
-                    anchor = anchor.map(|a| {
-                        self.documents[doc_idx]
-                            .buffer
-                            .snap_position_to_cluster_boundary(translate_position_through_edit(
-                                a, edit,
-                            ))
-                    });
-                }
-                Ok(None) => {}
-                Err(()) => {
-                    cursor = self.documents[doc_idx]
-                        .buffer
-                        .snap_position_to_cluster_boundary(cursor.min(len));
-                    anchor = anchor.map(|a| {
-                        self.documents[doc_idx]
-                            .buffer
-                            .snap_position_to_cluster_boundary(a.min(len))
-                    });
-                }
-            }
-        }
-        if anchor == Some(cursor) {
-            anchor = None;
-        }
-        let pane = self.pane_mut(pane_id);
-        pane.cursor = cursor;
-        pane.selection_anchor = anchor;
-        pane.seen_generation = generation;
-        pane.seen_edit_version = version;
-    }
-
-    pub(super) fn sync_inactive_pane_with_document(&mut self) {
-        let other = self.active_pane.other();
-        self.sync_pane_with_document(other);
-    }
-
-    /// Restores a pane's saved cursor/selection into its document buffer:
-    /// clears the pane phantom, translates the saved position through any
-    /// intervening edits, then writes it back as the buffer cursor.
-    pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
-        self.pane_mut(pane_id).clear_phantom();
-        self.sync_pane_with_document(pane_id);
-        let (doc_id, cursor, anchor) = {
-            let pane = self.pane(pane_id);
-            (pane.document_id, pane.cursor, pane.selection_anchor)
-        };
-        if let Some(doc_idx) = self.document_index(doc_id) {
-            self.documents[doc_idx]
-                .buffer
-                .set_cursor_and_selection(cursor, anchor);
-        }
     }
 
     /// Commits any IME composition into the active document (discarding it
@@ -704,14 +293,14 @@ impl WriterApp {
     /// gap, saves the leaving pane's cursor/selection, then restores the
     /// entering pane's (translated through any intervening edits).
     pub fn switch_active_pane(&mut self, target: PaneId) -> RefreshMode {
-        if !self.split_enabled || target == self.active_pane {
+        if !self.workspace.split_enabled || target == self.workspace.active_pane {
             return RefreshMode::None;
         }
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.save_pane_cursor_from_buffer(self.active_pane);
+        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
         self.last_candidate_bar = None;
-        self.active_pane = target;
+        self.workspace.active_pane = target;
         self.restore_pane_cursor_to_buffer(target);
         RefreshMode::QualityGc16
     }
@@ -745,7 +334,7 @@ impl WriterApp {
     /// view). Disabling first flushes every dirty document; a distinct
     /// dirty secondary document that fails to save blocks the toggle.
     pub fn toggle_split_screen(&mut self) -> RefreshMode {
-        if !self.split_enabled {
+        if !self.workspace.split_enabled {
             let _ = self.commit_ime_into_active_document();
             self.clear_phantom_gap();
             self.sync_active_pane_from_buffer();
@@ -758,10 +347,10 @@ impl WriterApp {
             }
             // Phase 4B mutual exclusion: enabling split closes the
             // outline (the primary document is unchanged).
-            self.outline.open = false;
-            self.outline.focused = false;
-            self.split_enabled = true;
-            self.active_pane = PaneId::Primary;
+            self.workspace.outline.open = false;
+            self.workspace.outline.focused = false;
+            self.workspace.split_enabled = true;
+            self.workspace.active_pane = PaneId::Primary;
             // Always open same-draft dual view on the Primary pane's
             // current document (review P0-2): the fresh secondary view
             // starts at the shared buffer cursor with a reset viewport,
@@ -787,7 +376,7 @@ impl WriterApp {
     /// by Ctrl+E and by Phase 4B outline opening. Returns true when
     /// split screen is now disabled.
     pub(super) fn disable_split_screen(&mut self) -> bool {
-        if !self.split_enabled {
+        if !self.workspace.split_enabled {
             return true;
         }
         let primary_doc = self.pane(PaneId::Primary).document_id;
@@ -802,10 +391,10 @@ impl WriterApp {
             self.log_auxiliary_flush_failure("ToggleSplitOff", &flush);
         }
         self.clear_phantom_gap();
-        self.save_pane_cursor_from_buffer(self.active_pane);
-        self.active_pane = PaneId::Primary;
+        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.workspace.active_pane = PaneId::Primary;
         self.restore_pane_cursor_to_buffer(PaneId::Primary);
-        self.split_enabled = false;
+        self.workspace.split_enabled = false;
         self.clear_split_diff_state();
         if distinct_secondary {
             self.assign_document_to_pane(PaneId::Secondary, primary_doc);
@@ -878,7 +467,8 @@ impl WriterApp {
         }
         // Fall back to any other open document's error so a failure in the
         // inactive pane stays visible in the shared status bar.
-        self.documents
+        self.workspace
+            .documents
             .iter()
             .find_map(|doc| doc.save_error_notice.as_deref())
     }
@@ -887,6 +477,7 @@ impl WriterApp {
     /// carries a save error any more (review P1-6).
     pub(super) fn clear_exit_save_failure_if_no_errors(&mut self) {
         if self
+            .workspace
             .documents
             .iter()
             .all(|doc| doc.save_error_notice.is_none())
@@ -915,7 +506,7 @@ impl WriterApp {
                 let new_id = rec.summary.id.clone();
                 let document_id =
                     self.create_document_state(new_id.clone(), String::new(), false, false, None);
-                let active = self.active_pane;
+                let active = self.workspace.active_pane;
                 self.assign_document_to_pane(active, document_id);
                 self.close_unreferenced_documents();
                 self.update_last_draft_config();

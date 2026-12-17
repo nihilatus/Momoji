@@ -80,28 +80,20 @@ impl WriterApp {
     /// True only in the fully-active split-diff configuration: split on,
     /// both panes open, distinct documents, diff toggled on.
     pub fn is_split_diff_active(&self) -> bool {
-        self.split_diff_enabled
-            && self.split_enabled
-            && self.panes[PaneId::Primary.index()].document_id
-                != self.panes[PaneId::Secondary.index()].document_id
+        self.workspace.split_diff_enabled
+            && self.workspace.split_enabled
+            && self.workspace.panes[PaneId::Primary.index()].document_id
+                != self.workspace.panes[PaneId::Secondary.index()].document_id
     }
 
     /// Cached diff hunks (rebuilds first when documents have changed).
     pub fn split_diff_hunks(&mut self) -> &[DiffHunk] {
         self.ensure_diff_cache();
-        &self.diff_cache.hunks
+        &self.workspace.diff_cache.hunks
     }
 
     pub(super) fn clear_split_diff_state(&mut self) {
-        let had_state = self.split_diff_enabled
-            || self.diff_current_hunk.is_some()
-            || self.diff_cache.key.is_some()
-            || !self.diff_cache.hunks.is_empty();
-        self.split_diff_enabled = false;
-        self.diff_current_hunk = None;
-        if had_state {
-            self.diff_cache.clear();
-        }
+        self.workspace.clear_split_diff_state();
     }
 
     fn diff_cache_key_now(&self) -> Option<(u64, u64, u64, u64, u64, u64)> {
@@ -109,8 +101,8 @@ impl WriterApp {
         let right_id = self.pane(PaneId::Primary).document_id;
         let left_idx = self.document_index(left_id)?;
         let right_idx = self.document_index(right_id)?;
-        let left_buf = &self.documents[left_idx].buffer;
-        let right_buf = &self.documents[right_idx].buffer;
+        let left_buf = &self.workspace.documents[left_idx].buffer;
+        let right_buf = &self.workspace.documents[right_idx].buffer;
         Some((
             left_id,
             left_buf.doc_generation(),
@@ -125,19 +117,19 @@ impl WriterApp {
     /// generation/edit version included) changed. Scrolling, paging and
     /// cursor motion reuse the cache untouched.
     pub(super) fn ensure_diff_cache(&mut self) {
-        if !self.split_enabled
+        if !self.workspace.split_enabled
             || self.pane(PaneId::Primary).document_id == self.pane(PaneId::Secondary).document_id
         {
             self.clear_split_diff_state();
             return;
         }
-        if !self.split_diff_enabled {
+        if !self.workspace.split_diff_enabled {
             return;
         }
         let Some(key) = self.diff_cache_key_now() else {
             return;
         };
-        if self.diff_cache.key == Some(key) {
+        if self.workspace.diff_cache.key == Some(key) {
             return;
         }
         let left_id = self.pane(PaneId::Secondary).document_id;
@@ -149,27 +141,33 @@ impl WriterApp {
             .document_index(right_id)
             .expect("primary document must be open");
         // ParagraphTree clones are O(1) (shared Arc root).
-        let left_tree = self.documents[left_idx].buffer.paragraph_tree().clone();
-        let right_tree = self.documents[right_idx].buffer.paragraph_tree().clone();
+        let left_tree = self.workspace.documents[left_idx]
+            .buffer
+            .paragraph_tree()
+            .clone();
+        let right_tree = self.workspace.documents[right_idx]
+            .buffer
+            .paragraph_tree()
+            .clone();
         let hunks = diff_paragraph_trees(&left_tree, &right_tree);
-        self.diff_cache.key = Some(key);
-        self.diff_cache.hunks = hunks;
-        self.diff_cache.version = self.diff_cache.version.wrapping_add(1);
-        self.diff_current_hunk = None;
+        self.workspace.diff_cache.key = Some(key);
+        self.workspace.diff_cache.hunks = hunks;
+        self.workspace.diff_cache.version = self.workspace.diff_cache.version.wrapping_add(1);
+        self.workspace.diff_current_hunk = None;
     }
 
     /// `Ctrl+B` (and the `[ 原稿 ]` 差分比較 button): toggles split-diff
     /// in a distinct-document split; otherwise opens the primary
     /// document's `.bak` backup as a read-only Secondary comparison.
     pub fn toggle_split_diff(&mut self) -> RefreshMode {
-        let distinct = self.split_enabled
+        let distinct = self.workspace.split_enabled
             && self.pane(PaneId::Primary).document_id != self.pane(PaneId::Secondary).document_id;
         if distinct {
-            if self.split_diff_enabled {
+            if self.workspace.split_diff_enabled {
                 self.clear_split_diff_state();
                 self.set_notice("差分比較 OFF");
             } else {
-                self.split_diff_enabled = true;
+                self.workspace.split_diff_enabled = true;
                 self.ensure_diff_cache();
                 self.set_notice("差分比較 ON");
                 // Opening split-diff is a sync trigger: align the other
@@ -189,7 +187,7 @@ impl WriterApp {
         let Some(primary_idx) = self.document_index(primary_doc_id) else {
             return RefreshMode::None;
         };
-        let primary_draft_id = self.documents[primary_idx].draft_id.clone();
+        let primary_draft_id = self.workspace.documents[primary_idx].draft_id.clone();
         // Fence any in-flight background save first: it may be updating
         // this draft's `.bak` right now, and reading it concurrently
         // would race the writer (review P1).
@@ -210,15 +208,15 @@ impl WriterApp {
 
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.save_pane_cursor_from_buffer(self.active_pane);
+        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
 
         // The backup exists: only now may the outline close.
-        self.outline.open = false;
-        self.outline.focused = false;
+        self.workspace.outline.open = false;
+        self.workspace.outline.focused = false;
 
-        self.split_enabled = true;
-        self.split_diff_enabled = false;
-        self.active_pane = PaneId::Primary;
+        self.workspace.split_enabled = true;
+        self.workspace.split_diff_enabled = false;
+        self.workspace.active_pane = PaneId::Primary;
         self.restore_pane_cursor_to_buffer(PaneId::Primary);
 
         // The `.bak` document is a separate DocumentState (distinct
@@ -239,7 +237,7 @@ impl WriterApp {
         self.assign_document_to_pane(PaneId::Secondary, bak_doc_id);
         self.close_unreferenced_documents();
 
-        self.split_diff_enabled = true;
+        self.workspace.split_diff_enabled = true;
         self.ensure_diff_cache();
         self.set_notice("差分比較 ON");
         // Opening split-diff against the `.bak` aligns the Secondary
@@ -270,7 +268,7 @@ impl WriterApp {
     /// (byte length for a past-end paragraph; `None` for a missing document).
     fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> Option<usize> {
         let doc_idx = self.document_index(doc_id)?;
-        let tree = self.documents[doc_idx].buffer.paragraph_tree();
+        let tree = self.workspace.documents[doc_idx].buffer.paragraph_tree();
         if para_idx >= tree.para_count() {
             Some(tree.byte_len())
         } else {
@@ -296,6 +294,7 @@ impl WriterApp {
     fn jump_to_diff_hunk(&mut self, forward: bool) -> RefreshMode {
         self.ensure_diff_cache();
         let diff_indices: Vec<usize> = self
+            .workspace
             .diff_cache
             .hunks
             .iter()
@@ -303,30 +302,34 @@ impl WriterApp {
             .filter_map(|(idx, hunk)| (hunk.kind != DiffKind::Equal).then_some(idx))
             .collect();
         if diff_indices.is_empty() {
-            self.diff_current_hunk = None;
+            self.workspace.diff_current_hunk = None;
             self.set_notice("差分なし");
             return RefreshMode::QualityGc16;
         }
         let total = diff_indices.len();
-        let from_left = self.active_pane == PaneId::Secondary;
+        let from_left = self.workspace.active_pane == PaneId::Secondary;
         let cursor_byte = self.doc_buffer().cursor();
         let tree = self.doc_buffer().paragraph_tree();
         let active_tree_para = tree.para_idx_at_byte(cursor_byte);
         // Stateful anchor: cursor still at the previous jump's hunk start.
         let pos_of = |idx: usize| diff_indices.iter().position(|&d| d == idx);
         let at_hunk_start = |idx: usize| {
-            let hunk = &self.diff_cache.hunks[idx];
+            let hunk = &self.workspace.diff_cache.hunks[idx];
             cursor_byte == self.diff_hunk_source_start_byte(hunk, from_left)
         };
         let current_pos = self
+            .workspace
             .diff_current_hunk
             .and_then(pos_of)
             .filter(|&pos| at_hunk_start(diff_indices[pos]));
         let anchor = if let Some(pos) = current_pos {
             DiffAnchor::Current(pos)
-        } else if let Some(idx) =
-            diff_hunk_index_at(&self.diff_cache.hunks, from_left, active_tree_para)
-                .filter(|&idx| self.diff_cache.hunks[idx].kind != DiffKind::Equal)
+        } else if let Some(idx) = diff_hunk_index_at(
+            &self.workspace.diff_cache.hunks,
+            from_left,
+            active_tree_para,
+        )
+        .filter(|&idx| self.workspace.diff_cache.hunks[idx].kind != DiffKind::Equal)
         {
             DiffAnchor::Containing {
                 pos: pos_of(idx).unwrap_or(0),
@@ -334,9 +337,17 @@ impl WriterApp {
             }
         } else {
             let fallback = if forward {
-                next_diff_hunk(&self.diff_cache.hunks, from_left, active_tree_para)
+                next_diff_hunk(
+                    &self.workspace.diff_cache.hunks,
+                    from_left,
+                    active_tree_para,
+                )
             } else {
-                prev_diff_hunk(&self.diff_cache.hunks, from_left, active_tree_para)
+                prev_diff_hunk(
+                    &self.workspace.diff_cache.hunks,
+                    from_left,
+                    active_tree_para,
+                )
             };
             DiffAnchor::Fallback(fallback.and_then(pos_of))
         };
@@ -353,9 +364,9 @@ impl WriterApp {
             }
         };
         let target = diff_indices[target_pos];
-        let hunk = self.diff_cache.hunks[target].clone();
+        let hunk = self.workspace.diff_cache.hunks[target].clone();
         self.jump_both_panes_to_hunk(&hunk);
-        self.diff_current_hunk = Some(target);
+        self.workspace.diff_current_hunk = Some(target);
         self.set_notice(format!("差分 {}/{total}", target_pos + 1));
         RefreshMode::QualityGc16
     }
@@ -373,7 +384,7 @@ impl WriterApp {
             let Some(doc_idx) = self.document_index(doc_id) else {
                 continue;
             };
-            let buffer = &mut self.documents[doc_idx].buffer;
+            let buffer = &mut self.workspace.documents[doc_idx].buffer;
             buffer.set_cursor_and_selection(byte, None);
             let (snapped, generation, version) = (
                 buffer.cursor(),
@@ -406,11 +417,11 @@ impl WriterApp {
         // Refresh both layout caches against their buffers first so the
         // unit numbering used below is current.
         for pane_id in PaneId::ALL {
-            let doc_id = self.panes[pane_id.index()].document_id;
+            let doc_id = self.workspace.panes[pane_id.index()].document_id;
             if let Some(doc_idx) = self.document_index(doc_id) {
-                self.panes[pane_id.index()]
+                self.workspace.panes[pane_id.index()]
                     .layout_cache
-                    .sync_with_buffer(&self.documents[doc_idx].buffer);
+                    .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
             }
         }
         self.ensure_diff_cache();
@@ -418,13 +429,13 @@ impl WriterApp {
             return;
         }
 
-        let active_id = self.active_pane;
+        let active_id = self.workspace.active_pane;
         let other_id = active_id.other();
         let from_left = active_id == PaneId::Secondary;
 
         let anchor_byte = {
             let active_idx = active_id.index();
-            let pane = &self.panes[active_idx];
+            let pane = &self.workspace.panes[active_idx];
             match pane.viewport.manual_start_unit {
                 Some(unit) if pane.layout_cache.total_paras() > 0 => {
                     pane.layout_cache.unit_to_para(unit).para_start_byte
@@ -437,24 +448,30 @@ impl WriterApp {
             let doc_idx = self
                 .document_index(active_doc_id)
                 .expect("active document open");
-            self.documents[doc_idx]
+            self.workspace.documents[doc_idx]
                 .buffer
                 .paragraph_tree()
                 .para_idx_at_byte(anchor_byte)
         };
-        let mapped_para = map_para_across_diff(&self.diff_cache.hunks, from_left, active_tree_para);
+        let mapped_para = map_para_across_diff(
+            &self.workspace.diff_cache.hunks,
+            from_left,
+            active_tree_para,
+        );
 
         let other_doc_id = self.pane(other_id).document_id;
         let Some(other_byte) = self.doc_para_start_byte(other_doc_id, mapped_para) else {
             return;
         };
         let other_idx = other_id.index();
-        let (layout_para, _) = self.panes[other_idx].layout_cache.byte_to_para(other_byte);
-        if let Some(info) = self.panes[other_idx]
+        let (layout_para, _) = self.workspace.panes[other_idx]
+            .layout_cache
+            .byte_to_para(other_byte);
+        if let Some(info) = self.workspace.panes[other_idx]
             .layout_cache
             .paragraph_info(layout_para)
         {
-            self.panes[other_idx]
+            self.workspace.panes[other_idx]
                 .viewport
                 .set_manual_start_unit(info.para_start_unit);
         }

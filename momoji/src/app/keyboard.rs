@@ -292,10 +292,10 @@ impl WriterApp {
             KeyCode::B => self.toggle_split_diff(),
             KeyCode::G => self.toggle_outline(),
             KeyCode::W => {
-                if self.outline.open {
+                if self.workspace.outline.open {
                     self.focus_outline()
-                } else if self.split_enabled {
-                    self.switch_active_pane(self.active_pane.other())
+                } else if self.workspace.split_enabled {
+                    self.switch_active_pane(self.workspace.active_pane.other())
                 } else {
                     return None;
                 }
@@ -540,33 +540,34 @@ impl WriterApp {
                         _ => self.doc_buffer_mut().move_word_right(stroke.shift),
                     }
                 } else {
-                    let pane_idx = self.active_pane.index();
-                    let doc_id = self.panes[pane_idx].document_id;
+                    let pane_idx = self.workspace.active_pane.index();
+                    let doc_id = self.workspace.panes[pane_idx].document_id;
                     let doc_idx = self
                         .document_index(doc_id)
                         .expect("active pane document must be open");
-                    let rows_per_col = self.panes[pane_idx].viewport.last_rows_per_col;
-                    let horizontal_max_width =
-                        self.panes[pane_idx].viewport.last_horizontal_max_width;
+                    let rows_per_col = self.workspace.panes[pane_idx].viewport.last_rows_per_col;
+                    let horizontal_max_width = self.workspace.panes[pane_idx]
+                        .viewport
+                        .last_horizontal_max_width;
                     let target = match self.config.direction {
-                        WritingDirection::VerticalRl => {
-                            self.panes[pane_idx].layout_cache.move_cursor_vertical_rl(
-                                &self.documents[doc_idx].buffer,
+                        WritingDirection::VerticalRl => self.workspace.panes[pane_idx]
+                            .layout_cache
+                            .move_cursor_vertical_rl(
+                                &self.workspace.documents[doc_idx].buffer,
                                 rows_per_col,
                                 stroke.key,
-                            )
-                        }
-                        WritingDirection::Horizontal => {
-                            self.panes[pane_idx].layout_cache.move_cursor_horizontal(
-                                &self.documents[doc_idx].buffer,
+                            ),
+                        WritingDirection::Horizontal => self.workspace.panes[pane_idx]
+                            .layout_cache
+                            .move_cursor_horizontal(
+                                &self.workspace.documents[doc_idx].buffer,
                                 horizontal_max_width,
                                 self.config.font_family,
                                 self.config.font_size_px as f32,
                                 self.config.font_weight,
                                 &mut self.fonts,
                                 stroke.key,
-                            )
-                        }
+                            ),
                     };
                     self.doc_buffer_mut().move_cursor(target, stroke.shift)
                 };

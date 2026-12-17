@@ -241,11 +241,13 @@ impl WriterApp {
     /// preserved split pixels after sleep/wake-style invalidation)
     /// redraws every pane fully on the next frame.
     pub(super) fn invalidate_split_cache(&mut self) {
-        self.display.invalidate_split_cache(&mut self.panes);
+        self.display
+            .invalidate_split_cache(&mut self.workspace.panes);
     }
 
     pub fn invalidate_display_state(&mut self) {
-        self.display.invalidate_display_state(&mut self.panes);
+        self.display
+            .invalidate_display_state(&mut self.workspace.panes);
     }
 
     pub fn needs_full_refresh(&self) -> bool {
@@ -326,7 +328,7 @@ impl WriterApp {
         phantom_owned: Option<PhantomDeletionGap>,
         notice_owned: Option<String>,
     ) -> PaneRenderSnapshot {
-        let doc = &self.documents[doc_idx];
+        let doc = &self.workspace.documents[doc_idx];
         let metrics = doc.buffer.text_metrics();
         let (selection_start_byte, selection_end_byte) =
             selection_range.map_or((None, None), |(s, e)| (Some(s), Some(e)));
@@ -348,12 +350,12 @@ impl WriterApp {
     /// phantom gap and the current status notice. `doc_idx` is the
     /// caller's resolved index of the pane's document.
     fn pane_render_snapshot(&self, pane_id: PaneId, doc_idx: usize) -> PaneRenderSnapshot {
-        let doc = &self.documents[doc_idx];
+        let doc = &self.workspace.documents[doc_idx];
         self.snapshot_for_document(
             doc_idx,
             doc.buffer.cursor(),
             doc.buffer.selection_range(),
-            self.panes[pane_id.index()].phantom_gap.clone(),
+            self.workspace.panes[pane_id.index()].phantom_gap.clone(),
             self.owned_status_notice(),
         )
     }
@@ -413,7 +415,7 @@ impl WriterApp {
         render_status_bar(
             &mut self.display.logical_canvas,
             &mut self.fonts,
-            &self.panes[pane_id.index()].viewport,
+            &self.workspace.panes[pane_id.index()].viewport,
             self.config.direction,
             &global_model,
         );
@@ -474,11 +476,11 @@ impl WriterApp {
         if mode == RefreshMode::None {
             return;
         }
-        if self.split_enabled {
+        if self.workspace.split_enabled {
             self.render_and_flush_split(fb, mode);
             return;
         }
-        if self.outline.open {
+        if self.workspace.outline.open {
             self.render_and_flush_outline(fb, mode);
             return;
         }
@@ -493,12 +495,12 @@ impl WriterApp {
 
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
-        let active_pane_idx = self.active_pane.index();
-        let active_doc_id = self.panes[active_pane_idx].document_id;
+        let active_pane_idx = self.workspace.active_pane.index();
+        let active_doc_id = self.workspace.panes[active_pane_idx].document_id;
         let active_doc_idx = self
             .document_index(active_doc_id)
             .expect("active pane document must be open");
-        let snapshot = self.pane_render_snapshot(self.active_pane, active_doc_idx);
+        let snapshot = self.pane_render_snapshot(self.workspace.active_pane, active_doc_idx);
         let model = self.build_writer_render_model(
             &snapshot,
             &ime_state.active_candidates,
@@ -512,16 +514,16 @@ impl WriterApp {
         self.last_candidate_bar = render_writer_screen_cached(
             &mut self.display.logical_canvas,
             &mut self.fonts,
-            &mut self.panes[active_pane_idx].viewport,
+            &mut self.workspace.panes[active_pane_idx].viewport,
             self.config.direction,
             self.config.font_family,
             self.config.font_size_px as f32,
             self.config.font_weight,
             &model,
-            &self.documents[active_doc_idx].buffer,
+            &self.workspace.documents[active_doc_idx].buffer,
             &ime_state,
             snapshot.phantom_owned.as_ref(),
-            &mut self.panes[active_pane_idx].layout_cache,
+            &mut self.workspace.panes[active_pane_idx].layout_cache,
         );
 
         self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
@@ -532,7 +534,7 @@ impl WriterApp {
     fn pane_draw_stamp(&self, pane_id: PaneId, body_rect: RectF) -> Option<PaneDrawStamp> {
         let pane = self.pane(pane_id);
         let doc = self.document(pane.document_id)?;
-        let is_active = pane_id == self.active_pane;
+        let is_active = pane_id == self.workspace.active_pane;
         let has_ime_or_phantom =
             pane.phantom_gap.is_some() || (is_active && self.ime.render_state().is_composing());
         Some(PaneDrawStamp {
@@ -549,7 +551,7 @@ impl WriterApp {
             // Phase 4C: the other pane's edits change the cache key, which
             // stamps this pane stale and forces its diff marks to redraw.
             diff_enabled: self.is_split_diff_active(),
-            diff_key: self.diff_cache.key,
+            diff_key: self.workspace.diff_cache.key,
         })
     }
 
@@ -573,21 +575,21 @@ impl WriterApp {
     /// untouched.
     fn render_pane_into_body(&mut self, pane_id: PaneId, body_rect: RectF, update_stamp: bool) {
         let pane_idx = pane_id.index();
-        let doc_id = self.panes[pane_idx].document_id;
+        let doc_id = self.workspace.panes[pane_idx].document_id;
         let Some(doc_idx) = self.document_index(doc_id) else {
             return;
         };
-        let is_active = pane_id == self.active_pane;
+        let is_active = pane_id == self.workspace.active_pane;
         let active_doc_id = self.active_document_id();
-        let pane_cursor = self.panes[pane_idx].cursor;
-        let pane_anchor = self.panes[pane_idx].selection_anchor;
+        let pane_cursor = self.workspace.panes[pane_idx].cursor;
+        let pane_anchor = self.workspace.panes[pane_idx].selection_anchor;
 
         // Point an inactive pane's buffer cursor at the pane's own cursor
         // so the cached renderer pages/draws the cursor correctly. For a
         // shared document this temporarily displaces the active pane's
         // buffer cursor, which is restored right after rendering.
         let restore: Option<(usize, Option<usize>)> = if !is_active {
-            let buffer = &mut self.documents[doc_idx].buffer;
+            let buffer = &mut self.workspace.documents[doc_idx].buffer;
             let saved = (buffer.cursor(), buffer.selection_anchor());
             buffer.set_cursor_and_selection(pane_cursor, pane_anchor);
             if doc_id == active_doc_id {
@@ -606,7 +608,7 @@ impl WriterApp {
             _ => None,
         };
         let phantom_owned = if is_active {
-            self.panes[pane_idx].phantom_gap.clone()
+            self.workspace.panes[pane_idx].phantom_gap.clone()
         } else {
             None
         };
@@ -648,9 +650,9 @@ impl WriterApp {
             };
             self.document_index(other_doc_id)
                 .map(|other_idx| crate::ui::DiffRenderContext {
-                    hunks: &self.diff_cache.hunks,
+                    hunks: &self.workspace.diff_cache.hunks,
                     from_left,
-                    other_tree: self.documents[other_idx].buffer.paragraph_tree(),
+                    other_tree: self.workspace.documents[other_idx].buffer.paragraph_tree(),
                 })
         } else {
             None
@@ -658,31 +660,31 @@ impl WriterApp {
         crate::ui::render_writer_screen_cached_with_diff(
             &mut self.display.split_scratch_canvas,
             &mut self.fonts,
-            &mut self.panes[pane_idx].viewport,
+            &mut self.workspace.panes[pane_idx].viewport,
             direction,
             font_family,
             font_size_px,
             font_weight,
             &model,
-            &self.documents[doc_idx].buffer,
+            &self.workspace.documents[doc_idx].buffer,
             &ime_pane,
             snapshot.phantom_owned.as_ref(),
-            &mut self.panes[pane_idx].layout_cache,
+            &mut self.workspace.panes[pane_idx].layout_cache,
             diff_ctx,
         );
 
         if let Some((cursor, anchor)) = restore {
-            self.documents[doc_idx]
+            self.workspace.documents[doc_idx]
                 .buffer
                 .set_cursor_and_selection(cursor, anchor);
         }
-        self.panes[pane_idx].layout_refinement_dirty = false;
+        self.workspace.panes[pane_idx].layout_refinement_dirty = false;
         if update_stamp {
             // Record what was actually drawn (post-render viewport
             // state) so the next frame can tell "unchanged" from
             // "edited since".
             if let Some(stamp) = self.pane_draw_stamp(pane_id, body_rect) {
-                self.panes[pane_idx].last_drawn_stamp = Some(stamp);
+                self.workspace.panes[pane_idx].last_drawn_stamp = Some(stamp);
             }
         }
 
@@ -727,7 +729,7 @@ impl WriterApp {
             self.config.font_family,
             self.config.font_weight,
         );
-        let active_id = self.active_pane;
+        let active_id = self.workspace.active_pane;
         let inactive_id = active_id.other();
 
         let inactive_rect = geometry.pane_rect(inactive_id == PaneId::Primary);
@@ -854,9 +856,13 @@ impl WriterApp {
             .orientation
             .logical_size(self.display.native_w, self.display.native_h);
         self.refresh_outline_cache();
-        let geometry =
-            compute_outline_geometry(lw, lh, self.outline.entries.len(), self.outline.page_start);
-        self.outline.page_start = geometry.page_start;
+        let geometry = compute_outline_geometry(
+            lw,
+            lh,
+            self.workspace.outline.entries.len(),
+            self.workspace.outline.page_start,
+        );
+        self.workspace.outline.page_start = geometry.page_start;
 
         self.display.logical_canvas.resize_and_clear(lw, lh, 0xFF);
         self.render_pane_into_body(PaneId::Primary, geometry.editor, false);
@@ -867,15 +873,15 @@ impl WriterApp {
             &mut self.display.logical_canvas,
             &mut self.fonts,
             &geometry,
-            &self.outline.entries,
-            self.outline.selected,
-            self.outline.focused,
+            &self.workspace.outline.entries,
+            self.workspace.outline.selected,
+            self.workspace.outline.focused,
         );
 
         // Single global status bar (primary pane) + candidate bar.
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
-        let show_candidate = !self.outline.focused
+        let show_candidate = !self.workspace.outline.focused
             && !self.menu_open
             && !self.has_pending_recovery()
             && active_pairing_prompt.is_none()
