@@ -16,7 +16,7 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
         RefreshMode::ForceFull
     );
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert_eq!(app.workspace.active_pane, PaneId::Primary);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
@@ -282,7 +282,7 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
         RefreshMode::ForceFull
     );
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert_eq!(app.workspace.documents.len(), 1);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
@@ -354,11 +354,11 @@ fn toggling_split_off_blocks_when_distinct_secondary_save_fails() {
     // Active pane is Primary; secondary is distinct+dirty and its save
     // fails, so Ctrl+E must not close the split (no data loss).
     assert_eq!(app.toggle_split_screen(), RefreshMode::QualityGc16);
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
 
     fs::remove_dir(&blocker).unwrap();
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
     assert_eq!(app.workspace.active_pane, PaneId::Primary);
     assert_eq!(app.workspace.documents.len(), 1);
     assert!(app.document_by_draft_id(&other_id).is_none_or(|d| !d.dirty));

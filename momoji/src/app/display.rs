@@ -476,11 +476,11 @@ impl WriterApp {
         if mode == RefreshMode::None {
             return;
         }
-        if self.workspace.split_enabled {
+        if self.workspace.is_split() {
             self.render_and_flush_split(fb, mode);
             return;
         }
-        if self.workspace.outline.open {
+        if self.workspace.is_outline_open() {
             self.render_and_flush_outline(fb, mode);
             return;
         }
@@ -551,7 +551,10 @@ impl WriterApp {
             // Phase 4C: the other pane's edits change the cache key, which
             // stamps this pane stale and forces its diff marks to redraw.
             diff_enabled: self.is_split_diff_active(),
-            diff_key: self.workspace.diff_cache.key,
+            diff_key: self
+                .workspace
+                .split_diff_state()
+                .and_then(|state| state.cache.key),
         })
     }
 
@@ -648,12 +651,20 @@ impl WriterApp {
             } else {
                 (false, self.pane(PaneId::Secondary).document_id)
             };
-            self.document_index(other_doc_id)
-                .map(|other_idx| crate::ui::DiffRenderContext {
-                    hunks: &self.workspace.diff_cache.hunks,
-                    from_left,
-                    other_tree: self.workspace.documents[other_idx].buffer.paragraph_tree(),
-                })
+            self.document_index(other_doc_id).and_then(|other_idx| {
+                // Field-level borrow of `mode` only, so the mutable
+                // pane borrows in the render call below stay disjoint.
+                match &self.workspace.mode {
+                    super::WorkspaceMode::Split { diff: Some(state) } => {
+                        Some(crate::ui::DiffRenderContext {
+                            hunks: &state.cache.hunks,
+                            from_left,
+                            other_tree: self.workspace.documents[other_idx].buffer.paragraph_tree(),
+                        })
+                    }
+                    _ => None,
+                }
+            })
         } else {
             None
         };
@@ -859,10 +870,10 @@ impl WriterApp {
         let geometry = compute_outline_geometry(
             lw,
             lh,
-            self.workspace.outline.entries.len(),
-            self.workspace.outline.page_start,
+            self.workspace.outline_cache.entries.len(),
+            self.workspace.outline_cache.page_start,
         );
-        self.workspace.outline.page_start = geometry.page_start;
+        self.workspace.outline_cache.page_start = geometry.page_start;
 
         self.display.logical_canvas.resize_and_clear(lw, lh, 0xFF);
         self.render_pane_into_body(PaneId::Primary, geometry.editor, false);
@@ -873,15 +884,15 @@ impl WriterApp {
             &mut self.display.logical_canvas,
             &mut self.fonts,
             &geometry,
-            &self.workspace.outline.entries,
-            self.workspace.outline.selected,
-            self.workspace.outline.focused,
+            &self.workspace.outline_cache.entries,
+            self.workspace.outline_cache.selected,
+            self.workspace.outline_focused(),
         );
 
         // Single global status bar (primary pane) + candidate bar.
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
-        let show_candidate = !self.workspace.outline.focused
+        let show_candidate = !self.workspace.outline_focused()
             && !self.menu_open
             && !self.has_pending_recovery()
             && active_pairing_prompt.is_none()

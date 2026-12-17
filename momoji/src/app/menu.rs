@@ -156,13 +156,13 @@ impl WriterApp {
         // (close / page / jump-to-heading / focus); an editor tap
         // while outline-focused only returns focus (never pages),
         // and while editor-focused it pages within the editor rect.
-        if self.workspace.outline.open {
+        if self.workspace.is_outline_open() {
             self.refresh_outline_cache();
             let geometry = compute_outline_geometry(
                 lw,
                 lh,
-                self.workspace.outline.entries.len(),
-                self.workspace.outline.page_start,
+                self.workspace.outline_cache.entries.len(),
+                self.workspace.outline_cache.page_start,
             );
             if geometry.divider.contains(lx, ly) {
                 return RefreshMode::None;
@@ -173,35 +173,35 @@ impl WriterApp {
                     OutlineTouchAction::PrevPage => {
                         let new_start = self
                             .workspace
-                            .outline
+                            .outline_cache
                             .page_start
                             .saturating_sub(geometry.per_page);
-                        if new_start == self.workspace.outline.page_start {
+                        if new_start == self.workspace.outline_cache.page_start {
                             RefreshMode::None
                         } else {
-                            self.workspace.outline.page_start = new_start;
+                            self.workspace.outline_cache.page_start = new_start;
                             RefreshMode::QualityGc16
                         }
                     }
                     OutlineTouchAction::NextPage => {
                         let per_page = geometry.per_page.max(1);
-                        let last_start = if self.workspace.outline.entries.is_empty() {
+                        let last_start = if self.workspace.outline_cache.entries.is_empty() {
                             0
                         } else {
-                            ((self.workspace.outline.entries.len() - 1) / per_page) * per_page
+                            ((self.workspace.outline_cache.entries.len() - 1) / per_page) * per_page
                         };
                         let new_start =
-                            (self.workspace.outline.page_start + per_page).min(last_start);
-                        if new_start == self.workspace.outline.page_start {
+                            (self.workspace.outline_cache.page_start + per_page).min(last_start);
+                        if new_start == self.workspace.outline_cache.page_start {
                             RefreshMode::None
                         } else {
-                            self.workspace.outline.page_start = new_start;
+                            self.workspace.outline_cache.page_start = new_start;
                             RefreshMode::QualityGc16
                         }
                     }
                     OutlineTouchAction::SelectEntry(index) => self.jump_to_outline_entry(index),
                     OutlineTouchAction::PanelBackground => {
-                        if self.workspace.outline.focused {
+                        if self.workspace.outline_focused() {
                             RefreshMode::None
                         } else {
                             self.focus_outline()
@@ -211,7 +211,7 @@ impl WriterApp {
                 };
             }
             if geometry.editor.contains(lx, ly) {
-                if self.workspace.outline.focused {
+                if self.workspace.outline_focused() {
                     return self.focus_primary_editor();
                 }
                 let changed = self.handle_body_page_tap(geometry.editor, lx, ly);
@@ -227,7 +227,7 @@ impl WriterApp {
         // Phase 4A split routing: a tap in the inactive pane only switches
         // focus (never pages); a tap in the active pane applies the usual
         // page zones scoped to that pane's rect.
-        if self.workspace.split_enabled {
+        if self.workspace.is_split() {
             let geometry = compute_split_geometry(lw, lh, self.config.direction);
             if geometry.divider.contains(lx, ly) {
                 return RefreshMode::None;
@@ -320,7 +320,7 @@ impl WriterApp {
                 self.update_config(|config| config.direction = dir);
                 // In split mode a direction change rearranges the panes;
                 // force a clean full repaint to avoid ghost pixels.
-                if self.workspace.split_enabled {
+                if self.workspace.is_split() {
                     RefreshMode::ForceFull
                 } else {
                     RefreshMode::QualityGc16
@@ -543,11 +543,10 @@ impl WriterApp {
         };
         // Split and outline are mutually exclusive; any active diff
         // belonged to the previous Secondary document.
-        self.workspace.outline.open = false;
-        self.workspace.outline.focused = false;
+        self.workspace.exit_outline();
         self.clear_split_diff_state();
-        if !self.workspace.split_enabled {
-            self.workspace.split_enabled = true;
+        if !self.workspace.is_split() {
+            self.workspace.enter_split();
             self.workspace.active_pane = PaneId::Primary;
         }
         self.assign_document_to_pane(PaneId::Secondary, document_id);
@@ -585,8 +584,8 @@ impl WriterApp {
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.draft_page,
             user_dict_word_count: self.ime.kkc_engine.user_store.user_word_count(),
-            outline_open: self.workspace.outline.open,
-            split_enabled: self.workspace.split_enabled,
+            outline_open: self.workspace.is_outline_open(),
+            split_enabled: self.workspace.is_split(),
             split_diff_enabled: self.is_split_diff_active(),
             open_draft_in_secondary: self.menu_open_draft_in_secondary,
             bt_powered: bt_snap.powered,

@@ -45,7 +45,7 @@ impl WriterApp {
         // batches never repaint; only the final converged page-number change
         // requests one non-flashing GC16 update. In split mode both visible
         // panes refine (the inactive pane's cursor is its saved position).
-        let panes_to_refine: Vec<super::PaneId> = if self.workspace.split_enabled {
+        let panes_to_refine: Vec<super::PaneId> = if self.workspace.is_split() {
             vec![super::PaneId::Primary, super::PaneId::Secondary]
         } else {
             vec![self.workspace.active_pane]

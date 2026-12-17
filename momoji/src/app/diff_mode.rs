@@ -80,8 +80,7 @@ impl WriterApp {
     /// True only in the fully-active split-diff configuration: split on,
     /// both panes open, distinct documents, diff toggled on.
     pub fn is_split_diff_active(&self) -> bool {
-        self.workspace.split_diff_enabled
-            && self.workspace.split_enabled
+        self.workspace.split_diff_state().is_some()
             && self.workspace.panes[PaneId::Primary.index()].document_id
                 != self.workspace.panes[PaneId::Secondary.index()].document_id
     }
@@ -89,7 +88,10 @@ impl WriterApp {
     /// Cached diff hunks (rebuilds first when documents have changed).
     pub fn split_diff_hunks(&mut self) -> &[DiffHunk] {
         self.ensure_diff_cache();
-        &self.workspace.diff_cache.hunks
+        match self.workspace.split_diff_state() {
+            Some(state) => &state.cache.hunks,
+            None => &[],
+        }
     }
 
     pub(super) fn clear_split_diff_state(&mut self) {
@@ -117,19 +119,23 @@ impl WriterApp {
     /// generation/edit version included) changed. Scrolling, paging and
     /// cursor motion reuse the cache untouched.
     pub(super) fn ensure_diff_cache(&mut self) {
-        if !self.workspace.split_enabled
+        if !self.workspace.is_split()
             || self.pane(PaneId::Primary).document_id == self.pane(PaneId::Secondary).document_id
         {
             self.clear_split_diff_state();
             return;
         }
-        if !self.workspace.split_diff_enabled {
+        if self.workspace.split_diff_state().is_none() {
             return;
         }
         let Some(key) = self.diff_cache_key_now() else {
             return;
         };
-        if self.workspace.diff_cache.key == Some(key) {
+        if self
+            .workspace
+            .split_diff_state()
+            .is_some_and(|state| state.cache.key == Some(key))
+        {
             return;
         }
         let left_id = self.pane(PaneId::Secondary).document_id;
@@ -150,24 +156,32 @@ impl WriterApp {
             .paragraph_tree()
             .clone();
         let hunks = diff_paragraph_trees(&left_tree, &right_tree);
-        self.workspace.diff_cache.key = Some(key);
-        self.workspace.diff_cache.hunks = hunks;
-        self.workspace.diff_cache.version = self.workspace.diff_cache.version.wrapping_add(1);
-        self.workspace.diff_current_hunk = None;
+        let rebuilt_version = if let Some(state) = self.workspace.split_diff_state_mut() {
+            state.cache.key = Some(key);
+            state.cache.hunks = hunks;
+            state.cache.version = state.cache.version.wrapping_add(1);
+            state.current_hunk = None;
+            Some(state.cache.version)
+        } else {
+            None
+        };
+        if let Some(version) = rebuilt_version {
+            self.workspace.diff_version = version;
+        }
     }
 
     /// `Ctrl+B` (and the `[ 原稿 ]` 差分比較 button): toggles split-diff
     /// in a distinct-document split; otherwise opens the primary
     /// document's `.bak` backup as a read-only Secondary comparison.
     pub fn toggle_split_diff(&mut self) -> RefreshMode {
-        let distinct = self.workspace.split_enabled
+        let distinct = self.workspace.is_split()
             && self.pane(PaneId::Primary).document_id != self.pane(PaneId::Secondary).document_id;
         if distinct {
-            if self.workspace.split_diff_enabled {
-                self.clear_split_diff_state();
+            if self.workspace.split_diff_state().is_some() {
+                self.workspace.disable_split_diff();
                 self.set_notice("差分比較 OFF");
             } else {
-                self.workspace.split_diff_enabled = true;
+                self.workspace.enable_split_diff();
                 self.ensure_diff_cache();
                 self.set_notice("差分比較 ON");
                 // Opening split-diff is a sync trigger: align the other
@@ -210,12 +224,10 @@ impl WriterApp {
         self.clear_phantom_gap();
         self.save_pane_cursor_from_buffer(self.workspace.active_pane);
 
-        // The backup exists: only now may the outline close.
-        self.workspace.outline.open = false;
-        self.workspace.outline.focused = false;
-
-        self.workspace.split_enabled = true;
-        self.workspace.split_diff_enabled = false;
+        // The backup exists: only now may the outline close. Entering
+        // split preserves any live diff state until the assignment
+        // below (the old flag sequence cleared `enabled` only).
+        self.workspace.enter_split();
         self.workspace.active_pane = PaneId::Primary;
         self.restore_pane_cursor_to_buffer(PaneId::Primary);
 
@@ -237,7 +249,7 @@ impl WriterApp {
         self.assign_document_to_pane(PaneId::Secondary, bak_doc_id);
         self.close_unreferenced_documents();
 
-        self.workspace.split_diff_enabled = true;
+        self.workspace.enable_split_diff();
         self.ensure_diff_cache();
         self.set_notice("差分比較 ON");
         // Opening split-diff against the `.bak` aligns the Secondary
@@ -293,82 +305,115 @@ impl WriterApp {
 
     fn jump_to_diff_hunk(&mut self, forward: bool) -> RefreshMode {
         self.ensure_diff_cache();
-        let diff_indices: Vec<usize> = self
-            .workspace
-            .diff_cache
-            .hunks
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, hunk)| (hunk.kind != DiffKind::Equal).then_some(idx))
-            .collect();
-        if diff_indices.is_empty() {
-            self.workspace.diff_current_hunk = None;
-            self.set_notice("差分なし");
-            return RefreshMode::QualityGc16;
+        // Plan the jump inside an immutable-borrow scope so the notice
+        // and pane writes below can borrow `self` mutably again.
+        enum JumpPlan {
+            NoDiff,
+            Empty,
+            Boundary(BoundaryEdge, usize),
+            Jump {
+                target: usize,
+                target_pos: usize,
+                total: usize,
+                hunk: DiffHunk,
+            },
         }
-        let total = diff_indices.len();
-        let from_left = self.workspace.active_pane == PaneId::Secondary;
-        let cursor_byte = self.doc_buffer().cursor();
-        let tree = self.doc_buffer().paragraph_tree();
-        let active_tree_para = tree.para_idx_at_byte(cursor_byte);
-        // Stateful anchor: cursor still at the previous jump's hunk start.
-        let pos_of = |idx: usize| diff_indices.iter().position(|&d| d == idx);
-        let at_hunk_start = |idx: usize| {
-            let hunk = &self.workspace.diff_cache.hunks[idx];
-            cursor_byte == self.diff_hunk_source_start_byte(hunk, from_left)
-        };
-        let current_pos = self
-            .workspace
-            .diff_current_hunk
-            .and_then(pos_of)
-            .filter(|&pos| at_hunk_start(diff_indices[pos]));
-        let anchor = if let Some(pos) = current_pos {
-            DiffAnchor::Current(pos)
-        } else if let Some(idx) = diff_hunk_index_at(
-            &self.workspace.diff_cache.hunks,
-            from_left,
-            active_tree_para,
-        )
-        .filter(|&idx| self.workspace.diff_cache.hunks[idx].kind != DiffKind::Equal)
-        {
-            DiffAnchor::Containing {
-                pos: pos_of(idx).unwrap_or(0),
-                at_start: at_hunk_start(idx),
+        let plan = {
+            match self.workspace.split_diff_state() {
+                None => JumpPlan::NoDiff,
+                Some(diff_state) => {
+                    let hunks: &[DiffHunk] = &diff_state.cache.hunks;
+                    let previous_hunk = diff_state.current_hunk;
+                    let diff_indices: Vec<usize> = hunks
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, hunk)| (hunk.kind != DiffKind::Equal).then_some(idx))
+                        .collect();
+                    if diff_indices.is_empty() {
+                        JumpPlan::Empty
+                    } else {
+                        let total = diff_indices.len();
+                        let from_left = self.workspace.active_pane == PaneId::Secondary;
+                        let cursor_byte = self.doc_buffer().cursor();
+                        let tree = self.doc_buffer().paragraph_tree();
+                        let active_tree_para = tree.para_idx_at_byte(cursor_byte);
+                        // Stateful anchor: cursor still at the previous jump's hunk start.
+                        let pos_of = |idx: usize| diff_indices.iter().position(|&d| d == idx);
+                        let at_hunk_start = |idx: usize| {
+                            let hunk = &hunks[idx];
+                            cursor_byte == self.diff_hunk_source_start_byte(hunk, from_left)
+                        };
+                        let current_pos = previous_hunk
+                            .and_then(pos_of)
+                            .filter(|&pos| at_hunk_start(diff_indices[pos]));
+                        let anchor = if let Some(pos) = current_pos {
+                            DiffAnchor::Current(pos)
+                        } else if let Some(idx) =
+                            diff_hunk_index_at(hunks, from_left, active_tree_para)
+                                .filter(|&idx| hunks[idx].kind != DiffKind::Equal)
+                        {
+                            DiffAnchor::Containing {
+                                pos: pos_of(idx).unwrap_or(0),
+                                at_start: at_hunk_start(idx),
+                            }
+                        } else {
+                            let fallback = if forward {
+                                next_diff_hunk(hunks, from_left, active_tree_para)
+                            } else {
+                                prev_diff_hunk(hunks, from_left, active_tree_para)
+                            };
+                            DiffAnchor::Fallback(fallback.and_then(pos_of))
+                        };
+                        match resolve_diff_target_pos(total, forward, anchor) {
+                            Ok(target_pos) => {
+                                let target = diff_indices[target_pos];
+                                JumpPlan::Jump {
+                                    target,
+                                    target_pos,
+                                    total,
+                                    hunk: hunks[target].clone(),
+                                }
+                            }
+                            Err(edge) => JumpPlan::Boundary(edge, total),
+                        }
+                    }
+                }
             }
-        } else {
-            let fallback = if forward {
-                next_diff_hunk(
-                    &self.workspace.diff_cache.hunks,
-                    from_left,
-                    active_tree_para,
-                )
-            } else {
-                prev_diff_hunk(
-                    &self.workspace.diff_cache.hunks,
-                    from_left,
-                    active_tree_para,
-                )
-            };
-            DiffAnchor::Fallback(fallback.and_then(pos_of))
         };
-
-        let target_pos = match resolve_diff_target_pos(total, forward, anchor) {
-            Ok(pos) => pos,
-            Err(edge) => {
+        match plan {
+            JumpPlan::NoDiff => {
+                self.set_notice("差分なし");
+                RefreshMode::QualityGc16
+            }
+            JumpPlan::Empty => {
+                if let Some(state) = self.workspace.split_diff_state_mut() {
+                    state.current_hunk = None;
+                }
+                self.set_notice("差分なし");
+                RefreshMode::QualityGc16
+            }
+            JumpPlan::Boundary(edge, total) => {
                 let ordinal = match edge {
                     BoundaryEdge::First => 1,
                     BoundaryEdge::Last => total,
                 };
                 self.set_notice(format!("差分 {ordinal}/{total}"));
-                return RefreshMode::QualityGc16;
+                RefreshMode::QualityGc16
             }
-        };
-        let target = diff_indices[target_pos];
-        let hunk = self.workspace.diff_cache.hunks[target].clone();
-        self.jump_both_panes_to_hunk(&hunk);
-        self.workspace.diff_current_hunk = Some(target);
-        self.set_notice(format!("差分 {}/{total}", target_pos + 1));
-        RefreshMode::QualityGc16
+            JumpPlan::Jump {
+                target,
+                target_pos,
+                total,
+                hunk,
+            } => {
+                self.jump_both_panes_to_hunk(&hunk);
+                if let Some(state) = self.workspace.split_diff_state_mut() {
+                    state.current_hunk = Some(target);
+                }
+                self.set_notice(format!("差分 {}/{total}", target_pos + 1));
+                RefreshMode::QualityGc16
+            }
+        }
     }
 
     /// Moves both panes' cursors and viewports to the hunk's start on
@@ -453,11 +498,11 @@ impl WriterApp {
                 .paragraph_tree()
                 .para_idx_at_byte(anchor_byte)
         };
-        let mapped_para = map_para_across_diff(
-            &self.workspace.diff_cache.hunks,
-            from_left,
-            active_tree_para,
-        );
+        let Some(diff_state) = self.workspace.split_diff_state() else {
+            return;
+        };
+        let mapped_para =
+            map_para_across_diff(&diff_state.cache.hunks, from_left, active_tree_para);
 
         let other_doc_id = self.pane(other_id).document_id;
         let Some(other_byte) = self.doc_para_start_byte(other_doc_id, mapped_para) else {

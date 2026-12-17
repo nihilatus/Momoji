@@ -20,7 +20,7 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
     );
     assert!(app.menu_open);
     assert!(app.menu_open_draft_in_secondary);
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
     assert!(app.build_menu_state().open_draft_in_secondary);
 
     // Opening via the action enables split with the target in the
@@ -36,7 +36,7 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
     // Review P1: the one-shot flag resets after a successful open.
     assert!(!app.menu_open_draft_in_secondary);
     assert!(!app.build_menu_state().open_draft_in_secondary);
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert!(!app.is_split_diff_active());
     assert_eq!(
         app.document(app.pane(PaneId::Primary).document_id)
@@ -70,7 +70,7 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
 
     // Closing split releases the secondary document.
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
     assert_eq!(app.workspace.documents.len(), 1);
 
     stop_test_app(app, root);

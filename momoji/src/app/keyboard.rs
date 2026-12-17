@@ -292,9 +292,9 @@ impl WriterApp {
             KeyCode::B => self.toggle_split_diff(),
             KeyCode::G => self.toggle_outline(),
             KeyCode::W => {
-                if self.workspace.outline.open {
+                if self.workspace.is_outline_open() {
                     self.focus_outline()
-                } else if self.workspace.split_enabled {
+                } else if self.workspace.is_split() {
                     self.switch_active_pane(self.workspace.active_pane.other())
                 } else {
                     return None;

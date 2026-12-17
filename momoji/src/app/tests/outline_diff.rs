@@ -311,14 +311,14 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
     // Distinct dirty secondary cannot save: opening the outline
     // must not close the split or drop that document.
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::QualityGc16);
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert!(!app.outline_open());
     assert!(app.document_by_draft_id(&other_id).is_some_and(|d| d.dirty));
 
     fs::remove_dir(&blocker).unwrap();
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
     assert!(app.outline_open());
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
     assert_eq!(app.workspace.active_pane, PaneId::Primary);
     assert_eq!(app.workspace.documents.len(), 1);
 
@@ -327,7 +327,7 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
         RefreshMode::ForceFull
     );
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert!(!app.outline_open());
     assert!(!app.outline_focused());
     assert_eq!(app.workspace.active_pane, PaneId::Primary);
@@ -357,7 +357,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
         RefreshMode::QualityGc16
     );
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
     assert!(!app.is_split_diff_active());
     assert_eq!(app.workspace.documents.len(), 1);
     assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
@@ -374,7 +374,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         RefreshMode::QualityGc16
     );
     assert!(app.outline_open());
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
 
     // Review P1 (menu path): ToggleSplitDiff from the open menu
     // closes the menu with ForceFull even when the backup is
@@ -392,7 +392,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         assert!(!app.menu_open);
         assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
         assert!(app.outline_open(), "missing .bak keeps the current mode");
-        assert!(!app.workspace.split_enabled);
+        assert!(!app.workspace.is_split());
     }
 
     // Once the .bak appears, Ctrl+B from the outline closes it and
@@ -429,7 +429,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
         RefreshMode::ForceFull
     );
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert!(app.is_split_diff_active());
     assert_eq!(app.workspace.active_pane, PaneId::Primary);
     let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
@@ -486,7 +486,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::B)),
         RefreshMode::ForceFull
     );
-    assert!(app.workspace.split_enabled);
+    assert!(app.workspace.is_split());
     assert!(!app.is_split_diff_active());
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
@@ -501,7 +501,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
 
     // Closing split releases the .bak document entirely.
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
-    assert!(!app.workspace.split_enabled);
+    assert!(!app.workspace.is_split());
     assert!(!app.is_split_diff_active());
     assert_eq!(app.workspace.documents.len(), 1);
     assert!(app
@@ -541,7 +541,10 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     // state is created.
     app.handle_key_stroke(alt_page_down);
     assert_eq!(app.doc_buffer().cursor(), 0);
-    assert!(app.workspace.diff_current_hunk.is_none());
+    assert!(app
+        .workspace
+        .split_diff_state()
+        .is_none_or(|state| state.current_hunk.is_none()));
     app.viewport_mut().reset_to_cursor();
 
     assert_eq!(

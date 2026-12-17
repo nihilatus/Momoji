@@ -26,7 +26,8 @@ use crate::writer::{
 };
 
 pub use workspace::{
-    DiffCache, DocumentId, DocumentState, OutlineState, PaneDrawStamp, PaneId, PaneState, Workspace,
+    DiffCache, DocumentId, DocumentState, OutlineCache, PaneDrawStamp, PaneId, PaneState,
+    SplitDiffState, Workspace, WorkspaceMode,
 };
 
 /// Short status-bar notice shown when an edit is blocked on a read-only
@@ -293,7 +294,7 @@ impl WriterApp {
     /// gap, saves the leaving pane's cursor/selection, then restores the
     /// entering pane's (translated through any intervening edits).
     pub fn switch_active_pane(&mut self, target: PaneId) -> RefreshMode {
-        if !self.workspace.split_enabled || target == self.workspace.active_pane {
+        if !self.workspace.is_split() || target == self.workspace.active_pane {
             return RefreshMode::None;
         }
         let _ = self.commit_ime_into_active_document();
@@ -334,7 +335,7 @@ impl WriterApp {
     /// view). Disabling first flushes every dirty document; a distinct
     /// dirty secondary document that fails to save blocks the toggle.
     pub fn toggle_split_screen(&mut self) -> RefreshMode {
-        if !self.workspace.split_enabled {
+        if !self.workspace.is_split() {
             let _ = self.commit_ime_into_active_document();
             self.clear_phantom_gap();
             self.sync_active_pane_from_buffer();
@@ -347,9 +348,7 @@ impl WriterApp {
             }
             // Phase 4B mutual exclusion: enabling split closes the
             // outline (the primary document is unchanged).
-            self.workspace.outline.open = false;
-            self.workspace.outline.focused = false;
-            self.workspace.split_enabled = true;
+            self.workspace.enter_split();
             self.workspace.active_pane = PaneId::Primary;
             // Always open same-draft dual view on the Primary pane's
             // current document (review P0-2): the fresh secondary view
@@ -376,7 +375,7 @@ impl WriterApp {
     /// by Ctrl+E and by Phase 4B outline opening. Returns true when
     /// split screen is now disabled.
     pub(super) fn disable_split_screen(&mut self) -> bool {
-        if !self.workspace.split_enabled {
+        if !self.workspace.is_split() {
             return true;
         }
         let primary_doc = self.pane(PaneId::Primary).document_id;
@@ -394,8 +393,7 @@ impl WriterApp {
         self.save_pane_cursor_from_buffer(self.workspace.active_pane);
         self.workspace.active_pane = PaneId::Primary;
         self.restore_pane_cursor_to_buffer(PaneId::Primary);
-        self.workspace.split_enabled = false;
-        self.clear_split_diff_state();
+        self.workspace.exit_split();
         if distinct_secondary {
             self.assign_document_to_pane(PaneId::Secondary, primary_doc);
         }

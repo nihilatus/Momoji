@@ -369,19 +369,17 @@ impl PaneState {
     }
 }
 
-/// Phase 4B outline-mode state: visibility, keyboard focus (outline
-/// list vs. the primary editor), the cached heading list, and the
-/// list selection / paging.
+/// Phase 4B outline heading cache: the cached heading list plus its
+/// selection/paging. Lives on `Workspace` independently of
+/// `WorkspaceMode` so closing and reopening the outline keeps the
+/// zero-recompute cache (only `focused` lives in the mode and is
+/// dropped on close).
 ///
 /// The cached `entries` are keyed by
 /// `(DocumentId, doc_generation, edit_version)` in `cache_key`;
 /// scrolling or refocusing never recomputes them.
 #[derive(Debug, Default)]
-pub struct OutlineState {
-    pub open: bool,
-    /// True when keyboard focus is in the outline list (meaningful
-    /// only while `open`); false means focus is in the primary editor.
-    pub focused: bool,
+pub struct OutlineCache {
     pub entries: Vec<OutlineEntry>,
     /// `(DocumentId, doc_generation, edit_version)` the cache was
     /// built for; `None` means never built.
@@ -392,10 +390,30 @@ pub struct OutlineState {
     pub page_start: usize,
 }
 
-impl OutlineState {
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// Phase 4C split-diff state: the paragraph-diff cache plus the hunk
+/// index diff navigation last jumped to (reset on any cache rebuild,
+/// so repeated Alt+PageUp/Down walks the diff list). Only meaningful
+/// while split is enabled with distinct primary/secondary documents;
+/// Secondary = left baseline, Primary = right current manuscript.
+pub struct SplitDiffState {
+    pub cache: DiffCache,
+    pub current_hunk: Option<usize>,
+}
+
+/// Compile-time mutually-exclusive editor modes. Outline and split
+/// (with or without diff comparison) can never be open together;
+/// transitions go through the `enter_*`/`exit_*` methods on
+/// `Workspace` so the four former flag-flip sites cannot diverge.
+pub enum WorkspaceMode {
+    Single,
+    Outline {
+        /// True when keyboard focus is in the outline list; false
+        /// means focus is in the primary editor.
+        focused: bool,
+    },
+    Split {
+        diff: Option<SplitDiffState>,
+    },
 }
 
 /// Phase 4C cache of the paragraph diff between the Secondary (left,
@@ -435,17 +453,16 @@ pub struct Workspace {
     pub panes: [PaneState; 2],
     pub active_pane: PaneId,
     pub next_document_id: DocumentId,
-    pub split_enabled: bool,
-    /// Phase 4B outline-mode state (mutually exclusive with split).
-    pub outline: OutlineState,
-    /// Phase 4C split-diff mode (only meaningful while split is enabled
-    /// with distinct primary/secondary documents; Secondary = left
-    /// baseline, Primary = right current manuscript).
-    pub split_diff_enabled: bool,
-    pub diff_cache: DiffCache,
-    /// Hunk index diff navigation last jumped to (reset on any cache
-    /// rebuild, so repeated Alt+PageUp/Down walks the diff list).
-    pub diff_current_hunk: Option<usize>,
+    /// Mutually-exclusive editor mode (single / outline / split±diff).
+    pub mode: WorkspaceMode,
+    /// Outline heading cache; survives mode transitions (see
+    /// [`OutlineCache`]).
+    pub outline_cache: OutlineCache,
+    /// Monotonic `DiffCache::version` preservation: when a
+    /// `SplitDiffState` is dropped, its (clear-bumped) version lands
+    /// here so the next split-diff session continues the sequence
+    /// instead of restarting at 0.
+    pub diff_version: u64,
 }
 
 impl Workspace {
@@ -455,25 +472,117 @@ impl Workspace {
             panes,
             active_pane: PaneId::Primary,
             next_document_id: 2,
-            split_enabled: false,
-            outline: OutlineState::new(),
-            split_diff_enabled: false,
-            diff_cache: DiffCache::new(),
-            diff_current_hunk: None,
+            mode: WorkspaceMode::Single,
+            outline_cache: OutlineCache::default(),
+            diff_version: 0,
         }
+    }
+
+    // ---- mode transitions (single writers of `mode`) ----
+
+    pub fn is_split(&self) -> bool {
+        matches!(self.mode, WorkspaceMode::Split { .. })
+    }
+
+    pub fn is_outline_open(&self) -> bool {
+        matches!(self.mode, WorkspaceMode::Outline { .. })
+    }
+
+    pub fn outline_focused(&self) -> bool {
+        matches!(self.mode, WorkspaceMode::Outline { focused: true })
+    }
+
+    /// Carries the live diff cache version (plus the clear bump the
+    /// old flag-based `clear_split_diff_state` applied) into
+    /// `diff_version` before the state is dropped.
+    fn stash_diff_version(&mut self) {
+        if let WorkspaceMode::Split { diff: Some(state) } = &self.mode {
+            self.diff_version = state.cache.version.wrapping_add(1);
+        }
+    }
+
+    /// Enters split screen. Already-split keeps any live diff state
+    /// (the `.bak` open path relies on the interleaved
+    /// assign-then-enable sequence); entering from single/outline
+    /// starts with diff off and the outline cache untouched.
+    pub(super) fn enter_split(&mut self) {
+        if !self.is_split() {
+            self.stash_diff_version();
+            self.mode = WorkspaceMode::Split { diff: None };
+        }
+    }
+
+    /// Exits split screen back to single-pane mode, preserving the
+    /// diff version counter.
+    pub(super) fn exit_split(&mut self) {
+        self.stash_diff_version();
+        self.mode = WorkspaceMode::Single;
+    }
+
+    /// Enters outline mode with the given keyboard focus. The
+    /// heading cache in `outline_cache` is untouched.
+    pub(super) fn enter_outline(&mut self, focused: bool) {
+        self.stash_diff_version();
+        self.mode = WorkspaceMode::Outline { focused };
+    }
+
+    /// Closes the outline back to single-pane mode. The heading
+    /// cache stays on the workspace for a zero-recompute reopen.
+    pub(super) fn exit_outline(&mut self) {
+        if self.is_outline_open() {
+            self.mode = WorkspaceMode::Single;
+        }
+    }
+
+    /// Moves outline keyboard focus (no-op outside outline mode).
+    pub(super) fn set_outline_focused(&mut self, focused: bool) {
+        if self.is_outline_open() {
+            self.mode = WorkspaceMode::Outline { focused };
+        }
+    }
+
+    /// Enables split-diff (no-op unless in split with diff off),
+    /// seeding the cache version from the preserved counter.
+    pub(super) fn enable_split_diff(&mut self) {
+        if matches!(self.mode, WorkspaceMode::Split { diff: None }) {
+            self.mode = WorkspaceMode::Split {
+                diff: Some(SplitDiffState {
+                    cache: DiffCache {
+                        key: None,
+                        hunks: Vec::new(),
+                        version: self.diff_version,
+                    },
+                    current_hunk: None,
+                }),
+            };
+        }
+    }
+
+    /// Disables split-diff, preserving the version counter.
+    pub(super) fn disable_split_diff(&mut self) {
+        self.clear_split_diff_state();
     }
 
     /// Clears split-diff state (used when a pane reassignment breaks
     /// the split-diff invariant: split off or same document twice).
     pub(super) fn clear_split_diff_state(&mut self) {
-        let had_state = self.split_diff_enabled
-            || self.diff_current_hunk.is_some()
-            || self.diff_cache.key.is_some()
-            || !self.diff_cache.hunks.is_empty();
-        self.split_diff_enabled = false;
-        self.diff_current_hunk = None;
-        if had_state {
-            self.diff_cache.clear();
+        self.stash_diff_version();
+        if matches!(self.mode, WorkspaceMode::Split { diff: Some(_) }) {
+            self.mode = WorkspaceMode::Split { diff: None };
+        }
+    }
+
+    pub fn split_diff_state(&self) -> Option<&SplitDiffState> {
+        match &self.mode {
+            WorkspaceMode::Split { diff } => diff.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn split_diff_state_mut(&mut self) -> Option<&mut SplitDiffState> {
+        match &mut self.mode {
+            WorkspaceMode::Split { diff } => diff.as_mut(),
+            _ => None,
         }
     }
 
@@ -499,32 +608,27 @@ impl Workspace {
     }
 
     pub fn is_split_enabled(&self) -> bool {
-        self.split_enabled
+        self.is_split()
     }
 
     /// Phase 4B: whether the outline panel is open.
     pub fn outline_open(&self) -> bool {
-        self.outline.open
-    }
-
-    /// Phase 4B: whether keyboard focus is in the outline list.
-    pub fn outline_focused(&self) -> bool {
-        self.outline.open && self.outline.focused
+        self.is_outline_open()
     }
 
     /// Phase 4B: cached outline entries of the primary document.
     pub fn outline_entries(&self) -> &[crate::writer::OutlineEntry] {
-        &self.outline.entries
+        &self.outline_cache.entries
     }
 
     /// Phase 4B: absolute index of the selected outline entry.
     pub fn outline_selected_index(&self) -> usize {
-        self.outline.selected
+        self.outline_cache.selected
     }
 
     /// Phase 4B: absolute entry index at the top of the shown page.
     pub fn outline_page_start(&self) -> usize {
-        self.outline.page_start
+        self.outline_cache.page_start
     }
 
     pub(super) fn document_index(&self, document_id: DocumentId) -> Option<usize> {
@@ -705,7 +809,7 @@ impl Workspace {
         // distinct documents. Any reassignment that breaks that (same
         // document in both panes, or split off) turns diff mode off.
         let distinct = self.panes[0].document_id != self.panes[1].document_id;
-        if !self.split_enabled || !distinct {
+        if !self.is_split() || !distinct {
             self.clear_split_diff_state();
         }
     }
@@ -716,7 +820,7 @@ impl Workspace {
     /// Secondary pane is rebound to it so it can never pin (or later
     /// resurrect) the boot draft after a switch/new/recovery (review P0-2).
     pub(super) fn close_unreferenced_documents(&mut self) {
-        if !self.split_enabled {
+        if !self.is_split() {
             let active_id = self.active_document_id();
             if self.pane(PaneId::Secondary).document_id != active_id {
                 if let Some(idx) = self.document_index(active_id) {
