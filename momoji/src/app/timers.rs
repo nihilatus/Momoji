@@ -27,7 +27,7 @@ impl WriterApp {
         if let Some((_, expires)) = &self.status_notice {
             if now >= *expires {
                 self.status_notice = None;
-                if !self.menu_open {
+                if !self.menu.open {
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
             }
@@ -120,7 +120,7 @@ impl WriterApp {
                 self.workspace.panes[pane_idx].viewport.last_total_units,
             );
             if new_pages != old_pages
-                && !self.menu_open
+                && !self.menu.open
                 && !self.has_active_pairing_prompt()
                 && !self.has_pending_recovery()
             {
@@ -139,7 +139,7 @@ impl WriterApp {
         for ev in bt_events {
             match ev {
                 BtEvent::StatusUpdated(_) => {
-                    if self.menu_open && self.active_tab == MenuTab::Bluetooth {
+                    if self.menu.open && self.menu.active_tab == MenuTab::Bluetooth {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     }
                 }
@@ -393,11 +393,11 @@ mod tests {
             .iter()
             .any(|summary| summary.id == "other.txt"));
 
-        app.menu_open = true;
+        app.menu.open = true;
         let mut hw = KoboHardware::detect();
         let refresh = app.apply_menu_action(MenuTouchAction::SelectTab(MenuTab::Draft), &mut hw);
         assert_eq!(refresh, RefreshMode::QualityGc16);
-        assert_eq!(app.active_tab, MenuTab::Draft);
+        assert_eq!(app.menu.active_tab, MenuTab::Draft);
         assert!(app.persistence.draft_index_refresh_pending);
         assert!(
             app.save_worker_is_busy(),

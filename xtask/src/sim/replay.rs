@@ -378,10 +378,12 @@ fn verify_checkpoint_semantics(
 
     if let Some(menu_open) = cp.expect_menu_open {
         check(
-            s.app.menu_open == menu_open,
+            s.app.menu_open() == menu_open,
             format!(
                 "[{}] expected menu_open={}, got {}",
-                cp.checkpoint_id, menu_open, s.app.menu_open
+                cp.checkpoint_id,
+                menu_open,
+                s.app.menu_open()
             ),
         )?;
     }
@@ -389,10 +391,12 @@ fn verify_checkpoint_semantics(
     if let Some(tab) = &cp.expect_active_tab {
         let expected = parse_menu_tab(tab)?;
         check(
-            s.app.active_tab == expected,
+            s.app.active_tab() == expected,
             format!(
                 "[{}] expected active_tab {:?}, got {:?}",
-                cp.checkpoint_id, expected, s.app.active_tab
+                cp.checkpoint_id,
+                expected,
+                s.app.active_tab()
             ),
         )?;
     }
@@ -476,7 +480,7 @@ fn verify_checkpoint_semantics(
 
     if let Some(armed) = cp.expect_exit_confirm_armed {
         check(
-            s.app.exit_confirm_armed == armed,
+            s.app.exit_confirm_armed() == armed,
             format!(
                 "[{}] expected exit_confirm_armed={}",
                 cp.checkpoint_id, armed
@@ -1064,7 +1068,7 @@ fn run_assert_state(
                 other => return Err(format!("invalid menu_open expected_str: {other:?}")),
             };
             check(
-                s.app.menu_open == expected,
+                s.app.menu_open() == expected,
                 format!("expected menu_open={}", expected),
             )
         }

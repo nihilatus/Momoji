@@ -383,13 +383,13 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         use crate::hardware::KoboHardware;
         use crate::ui::MenuTouchAction;
         let mut hw = KoboHardware::detect();
-        app.menu_open = true;
-        app.active_tab = MenuTab::Draft;
+        app.menu.open = true;
+        app.menu.active_tab = MenuTab::Draft;
         assert_eq!(
             app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
             RefreshMode::ForceFull
         );
-        assert!(!app.menu_open);
+        assert!(!app.menu.open);
         assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
         assert!(app.outline_open(), "missing .bak keeps the current mode");
         assert!(!app.workspace.is_split());

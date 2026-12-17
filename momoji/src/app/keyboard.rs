@@ -1,5 +1,12 @@
 use super::{RefreshMode, WriterApp};
+use crate::bluetooth::BtCommand;
 use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
+use crate::input::KeyboardLifecycle;
+use crate::ui::MenuTab;
+use crate::writer::PhantomDeletionGap;
+use std::time::Duration;
+
+const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
@@ -50,7 +57,7 @@ impl WriterApp {
         }
 
         // 0. Startup recovery modal confirmation ([Y] recover / [N] discard / [Esc] defer)
-        if !self.menu_open && self.has_pending_recovery() {
+        if !self.menu.open && self.has_pending_recovery() {
             if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {
                 return RefreshMode::ForceFull;
             }
@@ -75,10 +82,10 @@ impl WriterApp {
         }
 
         // Close the overlay before processing keyboard shortcuts or edits.
-        let was_menu_open = self.menu_open;
+        let was_menu_open = self.menu.open;
         if was_menu_open {
-            self.menu_open = false;
-            self.exit_confirm_armed = false;
+            self.menu.open = false;
+            self.menu.exit_confirm_armed = false;
             if stroke.key == KeyCode::Escape {
                 return RefreshMode::ForceFull;
             }
@@ -624,6 +631,130 @@ impl WriterApp {
             }
             _ => RefreshMode::None,
         }
+    }
+    pub fn handle_keyboard_lifecycle_changed(
+        &mut self,
+        active_name: Option<String>,
+        lifecycle: KeyboardLifecycle,
+    ) -> RefreshMode {
+        let mut requested_live_adoption = false;
+        match lifecycle {
+            KeyboardLifecycle::ReaderAttached | KeyboardLifecycle::InputObserved => {
+                if let Some(name) = active_name.as_ref() {
+                    eprintln!("[app] Keyboard {:?}: {}", lifecycle, name);
+                    if matches!(lifecycle, KeyboardLifecycle::ReaderAttached) {
+                        let preferred_name = Some(name.clone())
+                            .filter(|live| !live.trim().is_empty())
+                            .or_else(|| self.config.bt_last_name.clone());
+                        self.bt.send(BtCommand::SetReconnectTarget {
+                            mac: self.config.bt_last_mac.clone(),
+                            name: preferred_name,
+                            prefer_live_adoption: true,
+                        });
+                        requested_live_adoption = true;
+                    }
+                }
+            }
+            KeyboardLifecycle::Disconnected => {
+                eprintln!("[app] Keyboard reader disconnected");
+            }
+        }
+        if self.active_keyboard_name == active_name {
+            if requested_live_adoption {
+                self.bt
+                    .send(BtCommand::NotifyEvdevState { connected: true });
+                self.bt.send(BtCommand::Refresh);
+            }
+            return RefreshMode::None;
+        }
+        eprintln!("[app] Active keyboard changed -> {:?}", active_name);
+        let connected = active_name.is_some();
+        self.active_keyboard_name = active_name.clone();
+        match active_name {
+            Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
+            None => self.set_notice("キーボード切断"),
+        }
+        // Inform BT worker so host-side backoff reconnect can kick in after unexpected disconnect
+        // (and cancel pending retries as soon as the keyboard comes back on its own).
+        self.bt.send(BtCommand::NotifyEvdevState { connected });
+        // Refresh D-Bus state whenever live adoption was requested (even if the Bluetooth tab is
+        // closed) or while the Bluetooth tab is open to keep its device list in sync.
+        if requested_live_adoption || (self.menu.open && self.menu.active_tab == MenuTab::Bluetooth)
+        {
+            self.bt.send(BtCommand::Refresh);
+        }
+        RefreshMode::QualityGc16
+    }
+
+    pub(super) fn record_phantom_delete(
+        &mut self,
+        anchor_byte: usize,
+        deleted: &str,
+        forward: bool,
+    ) {
+        if deleted.contains('\n') {
+            self.clear_phantom_gap();
+            return;
+        }
+        let pane = self.active_pane_mut();
+        match pane.phantom_gap.as_mut() {
+            Some(existing) if !forward && existing.anchor_byte == anchor_byte + deleted.len() => {
+                existing.anchor_byte = anchor_byte;
+                existing.hidden_text.insert_str(0, deleted);
+                existing.cursor_at_gap_end = false;
+            }
+            Some(existing) if forward && existing.anchor_byte == anchor_byte => {
+                existing.hidden_text.push_str(deleted);
+                existing.cursor_at_gap_end = true;
+            }
+            _ => {
+                pane.phantom_gap = Some(PhantomDeletionGap {
+                    anchor_byte,
+                    hidden_text: deleted.to_string(),
+                    cursor_at_gap_end: forward,
+                });
+            }
+        }
+        let deadline = self.now() + DELETE_REFLOW_DELAY;
+        self.active_pane_mut().phantom_deadline = Some(deadline);
+    }
+
+    pub(super) fn clear_phantom_gap(&mut self) {
+        self.active_pane_mut().clear_phantom();
+    }
+    /// Commits any IME composition into the active document (discarding it
+    /// for read-only documents). Returns true when text was inserted.
+    pub(super) fn commit_ime_into_active_document(&mut self) -> bool {
+        let flushed = self.ime.flush_and_commit_all();
+        // Committing clauses records selections in the learning store.
+        self.sync_learning_dirty();
+        if flushed.is_empty() {
+            return false;
+        }
+        if self.active_document().read_only {
+            self.set_notice(super::READ_ONLY_NOTICE);
+            return false;
+        }
+        self.doc_buffer_mut().insert(&flushed);
+        self.mark_doc_dirty();
+        self.viewport_mut().reset_to_cursor();
+        true
+    }
+
+    /// Read-only guard shared by keyboard edit routes: when the active
+    /// document is read-only, shows the read-only notice and returns the
+    /// refresh mode for the rejection (`ForceFull` when a menu was just
+    /// closed, otherwise `QualityGc16`). Returns `None` when writable.
+    pub(super) fn reject_if_read_only(&mut self, was_menu_open: bool) -> Option<RefreshMode> {
+        if !self.active_document().read_only {
+            return None;
+        }
+        self.set_notice(super::READ_ONLY_NOTICE);
+        Some(if was_menu_open {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        })
     }
 }
 

@@ -288,13 +288,13 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("第一原稿の本文");
     app.mark_doc_dirty();
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(
         MenuTouchAction::SelectDraft("other.txt".to_string()),
         &mut hw,
     );
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert_eq!(app.current_draft_id(), "other.txt");
     assert_eq!(app.doc_buffer().text(), "別原稿");
     assert!(!app.doc_dirty());
@@ -309,10 +309,10 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("追記");
     app.mark_doc_dirty();
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::SaveCurrentDraft, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert!(!app.doc_dirty());
     assert!(app.save_error_notice().is_none());
     assert_eq!(
@@ -326,11 +326,11 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("さらに追記");
     app.mark_doc_dirty();
-    app.menu_open = true;
+    app.menu.open = true;
     let prev_id = app.current_draft_id().to_string();
     let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert_ne!(app.current_draft_id(), prev_id);
     assert_eq!(app.doc_buffer().text(), "");
     assert!(!app.doc_dirty());
@@ -345,13 +345,13 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("終了前保存");
     app.mark_doc_dirty();
-    app.menu_open = true;
+    app.menu.open = true;
     let new_id = app.current_draft_id().to_string();
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::None);
     assert!(app.exit_requested);
     assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
-    assert!(!app.exit_save_failure_confirmed);
+    assert!(!app.menu.exit_save_failure_confirmed);
     assert!(app.save_error_notice().is_none());
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(&new_id)).unwrap(),
@@ -372,7 +372,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
         .record_selection("かな", "仮名");
     app.doc_buffer_mut().insert("学習失敗時保存");
     app.mark_doc_dirty();
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(
         MenuTouchAction::SelectDraft("other.txt".to_string()),
         &mut hw,
@@ -390,7 +390,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("追記");
     app.mark_doc_dirty();
-    app.menu_open = true;
+    app.menu.open = true;
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw),
         RefreshMode::ForceFull
@@ -404,13 +404,13 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
     app.doc_buffer_mut().insert("終了");
     app.mark_doc_dirty();
     let third_id = app.current_draft_id().to_string();
-    app.menu_open = true;
+    app.menu.open = true;
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::None
     );
     assert!(app.exit_requested);
-    assert!(!app.exit_save_failure_confirmed);
+    assert!(!app.menu.exit_save_failure_confirmed);
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(&third_id)).unwrap(),
         "終了"
@@ -493,13 +493,13 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
     )
     .unwrap();
 
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(
         MenuTouchAction::SelectDraft("other.txt".to_string()),
         &mut hw,
     );
     assert_eq!(refresh, RefreshMode::QualityGc16);
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert_eq!(app.current_draft_id(), original_id);
     assert_eq!(app.doc_buffer().text(), "unsaved work");
     assert!(app.doc_dirty());
@@ -511,10 +511,10 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         .as_ref()
         .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
 
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
     assert_eq!(refresh, RefreshMode::QualityGc16);
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert_eq!(app.current_draft_id(), original_id);
     assert_eq!(app.doc_buffer().text(), "unsaved work");
     assert!(app.doc_dirty());
@@ -523,18 +523,18 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         .as_ref()
         .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
 
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert!(!app.exit_requested);
-    assert!(app.exit_save_failure_confirmed);
+    assert!(app.menu.exit_save_failure_confirmed);
     assert_eq!(
         app.status_notice.as_ref().map(|(s, _)| s.as_str()),
         Some("保存失敗！再度終了すると未保存のまま終了します")
     );
 
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::None);
     assert!(app.exit_requested);

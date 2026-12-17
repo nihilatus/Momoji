@@ -448,7 +448,7 @@ impl WriterApp {
         mode: RefreshMode,
         active_pairing_prompt: Option<&PairingPrompt>,
     ) {
-        if self.menu_open {
+        if self.menu.open {
             let menu_state = self.build_menu_state();
             render_overlay_menu(
                 &mut self.display.logical_canvas,
@@ -505,7 +505,7 @@ impl WriterApp {
             &snapshot,
             &ime_state.active_candidates,
             ime_state.selected_candidate_index,
-            !self.menu_open
+            !self.menu.open
                 && !self.has_pending_recovery()
                 && active_pairing_prompt.is_none()
                 && ime_state.show_candidate_bar(),
@@ -727,11 +727,11 @@ impl WriterApp {
         let geometry = compute_split_geometry(lw, lh, self.config.direction);
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
-        let show_candidate = !self.menu_open
+        let show_candidate = !self.menu.open
             && !self.has_pending_recovery()
             && active_pairing_prompt.is_none()
             && ime_state.show_candidate_bar();
-        let overlay_now = self.menu_open
+        let overlay_now = self.menu.open
             || active_pairing_prompt.is_some()
             || self.has_pending_recovery()
             || show_candidate;
@@ -893,7 +893,7 @@ impl WriterApp {
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
         let show_candidate = !self.workspace.outline_focused()
-            && !self.menu_open
+            && !self.menu.open
             && !self.has_pending_recovery()
             && active_pairing_prompt.is_none()
             && ime_state.show_candidate_bar();
@@ -1478,7 +1478,7 @@ mod tests {
 
         // Menu open then close: the close path ForceFull-repaints both
         // panes, leaving no menu ghost anywhere on the panel.
-        app.menu_open = true;
+        app.menu.open = true;
         app.render_and_flush(&fb, RefreshMode::QualityGc16);
         fb.take_calls();
         let mut hw = KoboHardware::detect();
@@ -1831,7 +1831,7 @@ mod tests {
         // Menu open then close: the ForceFull repaint of the outline
         // layout must leave the panel byte-identical to the baseline
         // (no menu ghost anywhere).
-        app.menu_open = true;
+        app.menu.open = true;
         app.render_and_flush(&fb, RefreshMode::QualityGc16);
         fb.take_calls();
         let mut hw = KoboHardware::detect();

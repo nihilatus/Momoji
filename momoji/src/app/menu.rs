@@ -10,7 +10,56 @@ use crate::ui::{
     PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
 };
 
+/// Overlay-menu state: menu visibility, active tab, the two-step
+/// exit confirmation (armed + save-failure latch), draft/Bluetooth
+/// list paging, and the one-shot open-in-secondary menu flag.
+pub(super) struct MenuOverlayState {
+    pub(super) open: bool,
+    pub(super) active_tab: MenuTab,
+    pub(super) exit_confirm_armed: bool,
+    pub(super) exit_save_failure_confirmed: bool,
+    pub(super) draft_page: usize,
+    pub(super) bt_page: usize,
+    /// Phase 4C `[ 原稿 ]` menu flag: when on, tapping a draft row opens
+    /// it in the Secondary pane instead of the active pane.
+    pub(super) open_draft_in_secondary: bool,
+}
+
+impl MenuOverlayState {
+    pub(super) fn new() -> Self {
+        Self {
+            open: false,
+            active_tab: MenuTab::Basic,
+            exit_confirm_armed: false,
+            exit_save_failure_confirmed: false,
+            draft_page: 0,
+            bt_page: 0,
+            open_draft_in_secondary: false,
+        }
+    }
+}
+
 impl WriterApp {
+    pub fn menu_open(&self) -> bool {
+        self.menu.open
+    }
+
+    pub fn set_menu_open(&mut self, open: bool) {
+        self.menu.open = open;
+    }
+
+    pub fn active_tab(&self) -> MenuTab {
+        self.menu.active_tab
+    }
+
+    pub fn set_active_tab(&mut self, tab: MenuTab) {
+        self.menu.active_tab = tab;
+    }
+
+    pub fn exit_confirm_armed(&self) -> bool {
+        self.menu.exit_confirm_armed
+    }
+
     /// Shared 28% / 44% / 28% body page-turning zones within `body_rect`:
     /// the outer zones page prev/next (direction-aware), the middle zone
     /// resets the viewport to the cursor. Returns whether the viewport
@@ -79,7 +128,7 @@ impl WriterApp {
             };
         }
 
-        if self.menu_open {
+        if self.menu.open {
             let state = self.build_menu_state();
             let action = hit_test_overlay_menu(lw, lh, &state, lx, ly);
             return self.apply_menu_action(action, hw);
@@ -106,8 +155,8 @@ impl WriterApp {
 
         // Bottom-right [ ☰ ] trigger
         if menu_trigger_rect(lw, lh).contains(lx, ly) {
-            self.menu_open = true;
-            self.exit_confirm_armed = false;
+            self.menu.open = true;
+            self.menu.exit_confirm_armed = false;
             self.bt.send(BtCommand::Refresh);
             return RefreshMode::QualityGc16;
         }
@@ -145,9 +194,9 @@ impl WriterApp {
             }
         } else if bt_badge_rect(lw, lh).contains(lx, ly) {
             // Tapping the KB status badge opens the Bluetooth tab directly
-            self.menu_open = true;
-            self.active_tab = MenuTab::Bluetooth;
-            self.exit_confirm_armed = false;
+            self.menu.open = true;
+            self.menu.active_tab = MenuTab::Bluetooth;
+            self.menu.exit_confirm_armed = false;
             self.bt.send(BtCommand::Refresh);
             return RefreshMode::QualityGc16;
         }
@@ -279,16 +328,16 @@ impl WriterApp {
             action,
             MenuTouchAction::ArmExitConfirm | MenuTouchAction::ConfirmExit
         ) {
-            self.exit_confirm_armed = false;
+            self.menu.exit_confirm_armed = false;
         }
         match action {
             MenuTouchAction::None => RefreshMode::None,
             MenuTouchAction::CloseMenu => {
-                self.menu_open = false;
+                self.menu.open = false;
                 RefreshMode::ForceFull
             }
             MenuTouchAction::SelectTab(tab) => {
-                self.active_tab = tab;
+                self.menu.active_tab = tab;
                 if tab == MenuTab::Bluetooth {
                     self.bt.send(BtCommand::Refresh);
                 } else if tab == MenuTab::Draft {
@@ -375,7 +424,7 @@ impl WriterApp {
             }
             MenuTouchAction::CreateNewDraft => {
                 let created = self.create_and_switch_new_draft();
-                self.menu_open = false;
+                self.menu.open = false;
                 if created {
                     RefreshMode::ForceFull
                 } else {
@@ -387,7 +436,7 @@ impl WriterApp {
                 if flush.manuscript_saved() {
                     self.log_auxiliary_flush_failure("SaveCurrentDraft", &flush);
                 }
-                self.menu_open = false;
+                self.menu.open = false;
                 RefreshMode::ForceFull
             }
             MenuTouchAction::ReloadUserDict => {
@@ -399,11 +448,11 @@ impl WriterApp {
             // menu into the editor; the secondary-open flag simply flips
             // (the menu stays up so its inverted state is visible).
             MenuTouchAction::ToggleOutline => {
-                self.menu_open = false;
+                self.menu.open = false;
                 self.toggle_outline()
             }
             MenuTouchAction::ToggleSplitScreen => {
-                self.menu_open = false;
+                self.menu.open = false;
                 self.toggle_split_screen()
             }
             MenuTouchAction::ToggleSplitDiff => {
@@ -411,9 +460,9 @@ impl WriterApp {
                 // toggle only sets the status-bar notice, which must be
                 // visible once the menu overlay is gone — hence ForceFull
                 // whenever the menu was up, so no menu pixels linger.
-                let was_menu_open = self.menu_open;
+                let was_menu_open = self.menu.open;
                 let mode = self.toggle_split_diff();
-                self.menu_open = false;
+                self.menu.open = false;
                 if was_menu_open {
                     RefreshMode::ForceFull
                 } else {
@@ -421,7 +470,7 @@ impl WriterApp {
                 }
             }
             MenuTouchAction::ToggleOpenDraftInSecondary => {
-                self.menu_open_draft_in_secondary = !self.menu_open_draft_in_secondary;
+                self.menu.open_draft_in_secondary = !self.menu.open_draft_in_secondary;
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::OpenDraftInSecondary(id) => self.open_draft_in_secondary_pane(&id),
@@ -429,7 +478,7 @@ impl WriterApp {
                 if id != self.current_draft_id() {
                     self.clear_phantom_gap();
                     let Some(flush) = self.flush_before_transition("SelectDraft") else {
-                        self.menu_open = false;
+                        self.menu.open = false;
                         return RefreshMode::QualityGc16;
                     };
                     // Active pane switches drafts; a draft already open in
@@ -447,16 +496,16 @@ impl WriterApp {
                         }
                         None => {
                             self.set_notice(format!("原稿の読込失敗: {}", id));
-                            self.menu_open = false;
+                            self.menu.open = false;
                             return RefreshMode::QualityGc16;
                         }
                     }
                 }
-                self.menu_open = false;
+                self.menu.open = false;
                 RefreshMode::ForceFull
             }
             MenuTouchAction::SetDraftPage(p) => {
-                self.draft_page = p;
+                self.menu.draft_page = p;
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::BtTogglePower(on) => {
@@ -464,7 +513,7 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::BtToggleScan => {
-                self.bt_page = 0;
+                self.menu.bt_page = 0;
                 self.bt.send(BtCommand::ToggleScan);
                 RefreshMode::QualityGc16
             }
@@ -497,23 +546,23 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::BtSetPage(p) => {
-                self.bt_page = p;
+                self.menu.bt_page = p;
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::FullRefresh => {
-                self.menu_open = false;
+                self.menu.open = false;
                 RefreshMode::ForceFull
             }
             MenuTouchAction::ArmExitConfirm => {
-                self.exit_confirm_armed = true;
+                self.menu.exit_confirm_armed = true;
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::ConfirmExit => {
                 let flush = self.flush_and_save_draft_result(false);
-                if !flush.manuscript_saved() && !self.exit_save_failure_confirmed {
-                    self.exit_save_failure_confirmed = true;
-                    self.exit_confirm_armed = false;
-                    self.menu_open = false;
+                if !flush.manuscript_saved() && !self.menu.exit_save_failure_confirmed {
+                    self.menu.exit_save_failure_confirmed = true;
+                    self.menu.exit_confirm_armed = false;
+                    self.menu.open = false;
                     self.set_notice("保存失敗！再度終了すると未保存のまま終了します");
                     return RefreshMode::ForceFull;
                 }
@@ -533,12 +582,12 @@ impl WriterApp {
     fn open_draft_in_secondary_pane(&mut self, draft_id: &str) -> RefreshMode {
         self.clear_phantom_gap();
         let Some(flush) = self.flush_before_transition("OpenDraftInSecondary") else {
-            self.menu_open = false;
+            self.menu.open = false;
             return RefreshMode::QualityGc16;
         };
         let Some(document_id) = self.load_or_open_document(draft_id, false) else {
             self.set_notice(format!("原稿の読込失敗: {}", draft_id));
-            self.menu_open = false;
+            self.menu.open = false;
             return RefreshMode::QualityGc16;
         };
         // Split and outline are mutually exclusive; any active diff
@@ -557,16 +606,16 @@ impl WriterApp {
         }
         // One-shot flag (review P1): a successful secondary open resets
         // it, so the next menu visit cannot misroute a primary switch.
-        self.menu_open_draft_in_secondary = false;
-        self.menu_open = false;
+        self.menu.open_draft_in_secondary = false;
+        self.menu.open = false;
         RefreshMode::ForceFull
     }
 
     pub fn build_menu_state(&self) -> OverlayMenuState {
         let bt_snap = self.bt.latest();
         OverlayMenuState {
-            active_tab: self.active_tab,
-            exit_confirm_armed: self.exit_confirm_armed,
+            active_tab: self.menu.active_tab,
+            exit_confirm_armed: self.menu.exit_confirm_armed,
             brightness: self.device_state.brightness,
             warmth: self.device_state.warmth,
             has_brightness: self.device_state.has_brightness,
@@ -582,19 +631,19 @@ impl WriterApp {
             draft_focus_mode: self.config.draft_focus_mode,
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id().to_string(),
-            draft_page: self.draft_page,
+            draft_page: self.menu.draft_page,
             user_dict_word_count: self.ime.kkc_engine.user_store.user_word_count(),
             outline_open: self.workspace.is_outline_open(),
             split_enabled: self.workspace.is_split(),
             split_diff_enabled: self.is_split_diff_active(),
-            open_draft_in_secondary: self.menu_open_draft_in_secondary,
+            open_draft_in_secondary: self.menu.open_draft_in_secondary,
             bt_powered: bt_snap.powered,
             bt_scanning: bt_snap.scanning,
             bt_status_text: bt_snap.status_text.clone(),
             bt_connecting_mac: bt_snap.connecting_mac.clone(),
             bt_active_keyboard_name: self.active_keyboard_name.clone(),
             bt_devices: bt_snap.devices.clone(),
-            bt_page: self.bt_page,
+            bt_page: self.menu.bt_page,
         }
     }
 }

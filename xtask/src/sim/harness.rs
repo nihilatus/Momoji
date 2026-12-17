@@ -469,7 +469,7 @@ impl SimSession {
     where
         F: Fn(&MenuTouchAction) -> bool,
     {
-        if !self.app.menu_open {
+        if !self.app.menu_open() {
             return Err(format!("menu is closed when trying to tap '{}'", label));
         }
         let (lw, lh) = self.logical_size();
@@ -733,7 +733,7 @@ impl SimSession {
             genko_label: format!("{}枚", format_genko_sheets(metrics.genko_cells)),
             draft_id: self.app.current_draft_id().to_string(),
             doc_dirty: self.app.doc_dirty(),
-            menu_open: self.app.menu_open,
+            menu_open: self.app.menu_open(),
             has_phantom_gap: self.app.has_phantom_gap(),
             draft_focus_mode: self.app.config.draft_focus_mode,
             draw_calls: calls.clone(),

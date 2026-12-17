@@ -12,14 +12,14 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
     let mut hw = KoboHardware::detect();
 
     // Flip the flag: menu stays open, split still off.
-    app.menu_open = true;
-    app.active_tab = MenuTab::Draft;
+    app.menu.open = true;
+    app.menu.active_tab = MenuTab::Draft;
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ToggleOpenDraftInSecondary, &mut hw),
         RefreshMode::QualityGc16
     );
-    assert!(app.menu_open);
-    assert!(app.menu_open_draft_in_secondary);
+    assert!(app.menu.open);
+    assert!(app.menu.open_draft_in_secondary);
     assert!(!app.workspace.is_split());
     assert!(app.build_menu_state().open_draft_in_secondary);
 
@@ -32,9 +32,9 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
         ),
         RefreshMode::ForceFull
     );
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     // Review P1: the one-shot flag resets after a successful open.
-    assert!(!app.menu_open_draft_in_secondary);
+    assert!(!app.menu.open_draft_in_secondary);
     assert!(!app.build_menu_state().open_draft_in_secondary);
     assert!(app.workspace.is_split());
     assert!(!app.is_split_diff_active());
@@ -53,15 +53,15 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
     assert_eq!(app.workspace.documents.len(), 2);
 
     // The workspace diff button toggles diff mode in this split.
-    app.menu_open = true;
+    app.menu.open = true;
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
         RefreshMode::ForceFull
     );
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     assert!(app.is_split_diff_active());
     assert!(app.build_menu_state().split_diff_enabled);
-    app.menu_open = true;
+    app.menu.open = true;
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
         RefreshMode::ForceFull
@@ -249,7 +249,7 @@ fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
         confirmed_by_user: false,
     });
 
-    assert!(!app.menu_open);
+    assert!(!app.menu.open);
     let refresh = app.tick_timers();
     assert_eq!(refresh, RefreshMode::QualityGc16);
     assert!(app.has_active_pairing_prompt());
@@ -286,8 +286,8 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
 
     let (mut app, root) = test_app("pairing_modal_overlay");
     let mut hw = KoboHardware::detect();
-    app.menu_open = true;
-    app.active_tab = MenuTab::Bluetooth;
+    app.menu.open = true;
+    app.menu.active_tab = MenuTab::Bluetooth;
 
     let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
     let actions_cb = Arc::clone(&actions);
@@ -314,7 +314,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     // Non-Escape typing must not close the menu or insert into the manuscript.
     let key_mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
     assert_eq!(key_mode, RefreshMode::None);
-    assert!(app.menu_open);
+    assert!(app.menu.open);
     assert_eq!(app.doc_buffer().text(), "");
 
     // Tapping outside the modal must NOT close the underlying overlay menu.
@@ -329,7 +329,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
         app.handle_touch_tap(out_nx, out_ny, &mut hw),
         RefreshMode::None
     );
-    assert!(app.menu_open);
+    assert!(app.menu.open);
     assert!(app.has_active_pairing_prompt());
 
     // Tap the Confirm button using logical coordinates verified against hit_test_pairing_dialog.
@@ -375,7 +375,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
         app.handle_touch_tap(cancel_nx, cancel_ny, &mut hw),
         RefreshMode::ForceFull
     );
-    assert!(app.menu_open);
+    assert!(app.menu.open);
     assert!(!app.has_active_pairing_prompt());
     assert_eq!(
         actions.lock().unwrap().as_slice(),
@@ -648,7 +648,7 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
         800,
     );
 
-    app.menu_open = false;
+    app.menu.open = false;
     assert_eq!(
         app.handle_keyboard_lifecycle_changed(
             Some("KB".into()),
@@ -669,8 +669,8 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
     std::thread::sleep(Duration::from_millis(30));
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
 
-    app.menu_open = true;
-    app.active_tab = MenuTab::Bluetooth;
+    app.menu.open = true;
+    app.menu.active_tab = MenuTab::Bluetooth;
     assert_eq!(
         app.handle_keyboard_lifecycle_changed(
             Some("KB".into()),
@@ -820,7 +820,7 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
         800,
     );
 
-    app.menu_open = false;
+    app.menu.open = false;
     assert_eq!(
         app.handle_keyboard_lifecycle_changed(
             Some("Live KB".into()),

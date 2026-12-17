@@ -533,7 +533,7 @@ impl WriterApp {
             .map(|d| d.save_error_notice.clone())
             .collect();
         let mut refresh = if (self.any_document_dirty() != prev_dirty || next_error != prev_error)
-            && !self.menu_open
+            && !self.menu.open
         {
             RefreshMode::QualityGc16
         } else {
@@ -542,7 +542,7 @@ impl WriterApp {
 
         if self.persistence.draft_index_refresh_pending {
             self.persistence.draft_index_refresh_pending = false;
-            if self.menu_open && self.active_tab == MenuTab::Draft {
+            if self.menu.open && self.menu.active_tab == MenuTab::Draft {
                 // The in-flight save has landed, so the cached summaries
                 // are coherent again: refresh the deferred Draft tab.
                 self.drafts.refresh_index();
@@ -952,10 +952,10 @@ impl WriterApp {
                     show_notice: false,
                     respect_backoff: true,
                 }) {
-                    if !self.menu_open {
+                    if !self.menu.open {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     }
-                } else if had_error && !self.menu_open {
+                } else if had_error && !self.menu.open {
                     self.active_document_mut().save_error_notice = None;
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }

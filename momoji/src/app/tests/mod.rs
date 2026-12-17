@@ -7,7 +7,9 @@ mod workspace;
 use super::*;
 use crate::bluetooth::{BluetoothBackend, BtStatusSnapshot, ConnectOutcome};
 use crate::ime::{EmptyKkcDictionary, UserDictionaryStore, ViterbiKkcEngine};
+use crate::input::KeyboardLifecycle;
 use crate::render::SwashFontEngine;
+use crate::ui::MenuTab;
 use momoji_test_support::TestSandbox;
 use std::fs;
 

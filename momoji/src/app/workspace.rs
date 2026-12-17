@@ -23,6 +23,8 @@ use crate::writer::{
 };
 use std::time::Instant;
 
+use super::RefreshMode;
+
 /// Stable identity of an open document within a workspace session.
 pub type DocumentId = u64;
 
@@ -1175,5 +1177,194 @@ impl super::WriterApp {
 
     pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
         self.workspace.restore_pane_cursor_to_buffer(pane_id);
+    }
+}
+
+impl super::WriterApp {
+    pub(super) fn update_last_draft_config(&mut self) {
+        let primary_id = self.primary_document().draft_id.clone();
+        self.update_config(|config| config.last_draft_id = Some(primary_id));
+    }
+
+    /// Opens `draft_id` in the given pane (flushing all dirty documents
+    /// first). Reuses the shared document instance when the draft is
+    /// already open in the other pane. Returns false when the pre-switch
+    /// flush or the load fails.
+    pub fn set_pane_document(&mut self, pane_id: PaneId, draft_id: &str, read_only: bool) -> bool {
+        self.clear_phantom_gap();
+        if self.flush_before_transition("SetPaneDocument").is_none() {
+            return false;
+        }
+        let Some(document_id) = self.load_or_open_document(draft_id, read_only) else {
+            self.set_notice(format!("原稿の読込失敗: {}", draft_id));
+            return false;
+        };
+        self.assign_document_to_pane(pane_id, document_id);
+        self.close_unreferenced_documents();
+        if pane_id == self.workspace.active_pane {
+            self.viewport_mut().reset_to_cursor();
+        }
+        self.update_last_draft_config();
+        true
+    }
+
+    /// Anti-split-brain open: returns the existing `DocumentId` when the
+    /// draft is already open in any pane, otherwise loads it from disk and
+    /// registers a new document. An already-open document is reused
+    /// as-is: the `read_only` request must never silently lock a writable
+    /// document the user may already be editing (review P1-5); the flag
+    /// only applies to freshly loaded documents.
+    pub(super) fn load_or_open_document(
+        &mut self,
+        draft_id: &str,
+        read_only: bool,
+    ) -> Option<DocumentId> {
+        if let Some(existing) = self.document_by_draft_id(draft_id) {
+            return Some(existing.id);
+        }
+        let rec = self.drafts.load_draft_tree(draft_id)?;
+        Some(self.create_document_state_from_tree(rec.summary.id, rec.tree, false, read_only, None))
+    }
+
+    /// Phase 4A focus switch: commits IME composition, clears the phantom
+    /// gap, saves the leaving pane's cursor/selection, then restores the
+    /// entering pane's (translated through any intervening edits).
+    pub fn switch_active_pane(&mut self, target: PaneId) -> RefreshMode {
+        if !self.workspace.is_split() || target == self.workspace.active_pane {
+            return RefreshMode::None;
+        }
+        let _ = self.commit_ime_into_active_document();
+        self.clear_phantom_gap();
+        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.last_candidate_bar = None;
+        self.workspace.active_pane = target;
+        self.restore_pane_cursor_to_buffer(target);
+        RefreshMode::QualityGc16
+    }
+
+    /// Flushes a distinct dirty Secondary document before it can be
+    /// dropped/replaced. Returns false (with the save-failure notice
+    /// shown) when that document failed to save; true when the Secondary
+    /// shares the Primary document, is clean/read-only, or now saved.
+    pub(super) fn flush_dirty_secondary_if_distinct(&mut self) -> bool {
+        let primary_doc = self.pane(PaneId::Primary).document_id;
+        let secondary_doc = self.pane(PaneId::Secondary).document_id;
+        if secondary_doc == primary_doc {
+            return true;
+        }
+        let secondary_dirty = self.document(secondary_doc).is_some_and(|doc| {
+            !doc.read_only && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
+        });
+        if !secondary_dirty {
+            return true;
+        }
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            return false;
+        }
+        true
+    }
+
+    /// Phase 4A Ctrl+E: toggles split screen. Enabling defaults the
+    /// secondary pane to the same draft as the primary (same-draft dual
+    /// view). Disabling first flushes every dirty document; a distinct
+    /// dirty secondary document that fails to save blocks the toggle.
+    pub fn toggle_split_screen(&mut self) -> RefreshMode {
+        if !self.workspace.is_split() {
+            let _ = self.commit_ime_into_active_document();
+            self.clear_phantom_gap();
+            self.sync_active_pane_from_buffer();
+            // Safety: a distinct dirty document lingering in the hidden
+            // secondary pane (should not occur in single mode) must be
+            // flushed before it is dropped below.
+            let primary_doc = self.pane(PaneId::Primary).document_id;
+            if !self.flush_dirty_secondary_if_distinct() {
+                return RefreshMode::QualityGc16;
+            }
+            // Phase 4B mutual exclusion: enabling split closes the
+            // outline (the primary document is unchanged).
+            self.workspace.enter_split();
+            self.workspace.active_pane = PaneId::Primary;
+            // Always open same-draft dual view on the Primary pane's
+            // current document (review P0-2): the fresh secondary view
+            // starts at the shared buffer cursor with a reset viewport,
+            // layout cache and draw stamp (via `reset_to_document`).
+            self.assign_document_to_pane(PaneId::Secondary, primary_doc);
+            self.close_unreferenced_documents();
+            self.set_notice("分割画面 ON");
+            RefreshMode::ForceFull
+        } else if self.disable_split_screen() {
+            // `disable_split_screen` already restored the primary
+            // pane, rebound/closed documents and cleared split state.
+            self.set_notice("分割画面 OFF");
+            RefreshMode::ForceFull
+        } else {
+            // Distinct dirty secondary failed to save: stay split.
+            RefreshMode::QualityGc16
+        }
+    }
+
+    /// Closes split screen with exactly the Phase 4A Ctrl+E-off safety
+    /// protocol (flush first; a distinct dirty secondary document that
+    /// fails to save blocks the close and nothing is dropped). Shared
+    /// by Ctrl+E and by Phase 4B outline opening. Returns true when
+    /// split screen is now disabled.
+    pub(super) fn disable_split_screen(&mut self) -> bool {
+        if !self.workspace.is_split() {
+            return true;
+        }
+        let primary_doc = self.pane(PaneId::Primary).document_id;
+        let secondary_doc = self.pane(PaneId::Secondary).document_id;
+        let distinct_secondary = secondary_doc != primary_doc;
+        let flush = self.flush_and_save_draft_result(false);
+        if distinct_secondary && !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            return false;
+        }
+        if flush.manuscript_saved() {
+            self.log_auxiliary_flush_failure("ToggleSplitOff", &flush);
+        }
+        self.clear_phantom_gap();
+        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.workspace.active_pane = PaneId::Primary;
+        self.restore_pane_cursor_to_buffer(PaneId::Primary);
+        self.workspace.exit_split();
+        if distinct_secondary {
+            self.assign_document_to_pane(PaneId::Secondary, primary_doc);
+        }
+        self.close_unreferenced_documents();
+        true
+    }
+
+    pub(super) fn create_and_switch_new_draft(&mut self) -> bool {
+        self.clear_phantom_gap();
+        let Some(flush) = self.flush_before_transition("CreateNewDraft") else {
+            return false;
+        };
+        match self.drafts.create_new_draft() {
+            Ok(rec) => {
+                let new_id = rec.summary.id.clone();
+                let document_id =
+                    self.create_document_state(new_id.clone(), String::new(), false, false, None);
+                let active = self.workspace.active_pane;
+                self.assign_document_to_pane(active, document_id);
+                self.close_unreferenced_documents();
+                self.update_last_draft_config();
+                let notice = match flush.auxiliary_failure_label() {
+                    Some(aux_label) => format!("新規原稿: {}（{}）", new_id, aux_label),
+                    None => format!("新規原稿: {}", new_id),
+                };
+                self.set_notice(notice);
+                true
+            }
+            Err(err) => {
+                eprintln!("[draft] Failed to create new draft: {}", err);
+                let msg = format!("新規原稿の作成失敗: {}", err);
+                self.active_document_mut().save_error_notice = Some(msg.clone());
+                self.set_notice(msg);
+                false
+            }
+        }
     }
 }

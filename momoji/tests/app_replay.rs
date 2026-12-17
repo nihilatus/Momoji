@@ -555,10 +555,10 @@ fn run_app_replay(relative_path: &str) {
                         active_tab,
                     } => {
                         if let Some(open) = menu_open {
-                            s.app.menu_open = open;
+                            s.app.set_menu_open(open);
                         }
                         if let Some(tab) = active_tab {
-                            s.app.active_tab = parse_menu_tab(&tab);
+                            s.app.set_active_tab(parse_menu_tab(&tab));
                         }
                     }
                     AppReplayOp::KeyboardLifecycle {
@@ -920,7 +920,7 @@ fn assert_app_state(
             );
         }
         "menu_open" => {
-            assert_eq!(s.app.menu_open, expected_bool.unwrap(), "seq {seq}");
+            assert_eq!(s.app.menu_open(), expected_bool.unwrap(), "seq {seq}");
         }
         "doc_text" => {
             assert_eq!(

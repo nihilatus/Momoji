@@ -224,7 +224,7 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
         .join(format!("{other_id}.tmp.save"));
     fs::create_dir(&blocker).unwrap();
 
-    app.menu_open = true;
+    app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
     assert!(!app.exit_requested);
@@ -237,7 +237,7 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
     assert!(other.save_error_notice.is_some());
 
     fs::remove_dir(&blocker).unwrap();
-    app.menu_open = true;
+    app.menu.open = true;
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::None
@@ -259,7 +259,7 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
     app.drafts.save_draft("other.txt", "別原稿").unwrap();
     let mut hw = KoboHardware::detect();
 
-    app.menu_open = true;
+    app.menu.open = true;
     assert_eq!(
         app.apply_menu_action(
             MenuTouchAction::SelectDraft("other.txt".to_string()),
