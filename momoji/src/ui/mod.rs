@@ -1,6 +1,9 @@
 pub mod outline_view;
 pub mod overlay_menu;
 pub mod pairing_dialog;
+pub mod recovery_dialog;
+pub mod sleep_screen;
+pub mod split_view;
 pub mod writer_view;
 
 pub use outline_view::{
@@ -16,14 +19,19 @@ pub use pairing_dialog::{
     compute_pairing_dialog_layout, hit_test_pairing_dialog, render_pairing_dialog,
     PairingDialogAction, PairingDialogLayout,
 };
+pub use recovery_dialog::{
+    compute_recovery_dialog_layout, hit_test_recovery_dialog, render_recovery_dialog,
+    RecoveryDialogAction, RecoveryDialogLayout,
+};
+pub use sleep_screen::render_sleep_screen_native;
+pub use split_view::{
+    compute_split_geometry, render_split_title_bar, SplitGeometry, SPLIT_DIVIDER_THICKNESS,
+    SPLIT_TITLE_HEIGHT,
+};
 pub use writer_view::{
-    bt_badge_rect, compute_recovery_dialog_layout, compute_split_geometry,
-    hit_test_recovery_dialog, menu_trigger_rect, render_recovery_dialog,
-    render_sleep_screen_native, render_split_title_bar, render_writer_screen,
-    render_writer_screen_cached, render_writer_screen_cached_with_diff, CandidateBarLayout,
-    CandidateTapAction, DiffRenderContext, RecoveryDialogAction, RecoveryDialogLayout,
-    SplitGeometry, WriterRenderModel, WriterViewport, SPLIT_DIVIDER_THICKNESS, SPLIT_TITLE_HEIGHT,
-    STATUS_BAR_HEIGHT,
+    bt_badge_rect, menu_trigger_rect, render_writer_screen_cached, CandidateBarLayout,
+    CandidateTapAction, DiffRenderContext, WriterFrameInput, WriterRenderModel, WriterTypography,
+    WriterViewport, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]
@@ -157,11 +165,6 @@ mod tests {
             },
         ];
         let model = WriterRenderModel {
-            content: "吾輩は猫である。",
-            cursor_byte: "吾輩は猫である。".len(),
-            clause_spans: &[],
-            selection_start_byte: None,
-            selection_end_byte: None,
             file_name: "draft_1.txt",
             doc_dirty: false,
             committed_char_count: 8,
@@ -172,20 +175,39 @@ mod tests {
             is_charging: false,
             bt_keyboard_connected: true,
             status_notice: None,
-            phantom_gap: None,
             show_candidate_bar: true,
             candidates: &cands,
             selected_candidate_index: 0,
         };
-        let bar = render_writer_screen(
+        let mut buf = crate::writer::WriterDocumentBuffer::new("吾輩は猫である。");
+        buf.move_cursor("吾輩は猫である。".len(), false);
+        let idle = crate::ime::ImeRenderState {
+            phase: crate::ime::ImePhase::Idle,
+            inline_text: String::new(),
+            inline_cursor_byte: 0,
+            clause_spans: Vec::new(),
+            active_candidates: Vec::new(),
+            selected_candidate_index: 0,
+        };
+        let mut cache = crate::writer::PaneLayoutCache::new();
+        let bar = render_writer_screen_cached(
             &mut canvas,
             &mut fonts,
             &mut viewport,
-            WritingDirection::VerticalRl,
-            WriterFontFamily::Mincho,
-            44.0,
-            0,
-            &model,
+            &mut cache,
+            &WriterFrameInput {
+                typography: WriterTypography {
+                    direction: WritingDirection::VerticalRl,
+                    family: WriterFontFamily::Mincho,
+                    font_size_px: 44.0,
+                    weight_level: 0,
+                },
+                model: &model,
+                buf: &buf,
+                ime: &idle,
+                phantom_gap: None,
+                diff: None,
+            },
         )
         .expect("candidate bar layout should be produced");
         assert_eq!(bar.slots.len(), 2);
@@ -347,11 +369,6 @@ mod tests {
         ];
 
         let model_cand = WriterRenderModel {
-            content: "吾輩は猫である。",
-            cursor_byte: "吾輩は猫である。".len(),
-            clause_spans: &[],
-            selection_start_byte: None,
-            selection_end_byte: None,
             file_name: "draft_1.txt",
             doc_dirty: true,
             committed_char_count: 8,
@@ -362,20 +379,39 @@ mod tests {
             is_charging: true,
             bt_keyboard_connected: true,
             status_notice: None,
-            phantom_gap: None,
             show_candidate_bar: true,
             candidates: &cands,
             selected_candidate_index: 0,
         };
-        render_writer_screen(
+        let mut symbol_buf = crate::writer::WriterDocumentBuffer::new("吾輩は猫である。");
+        symbol_buf.move_cursor("吾輩は猫である。".len(), false);
+        let idle_symbol = crate::ime::ImeRenderState {
+            phase: crate::ime::ImePhase::Idle,
+            inline_text: String::new(),
+            inline_cursor_byte: 0,
+            clause_spans: Vec::new(),
+            active_candidates: Vec::new(),
+            selected_candidate_index: 0,
+        };
+        let mut symbol_cache = crate::writer::PaneLayoutCache::new();
+        render_writer_screen_cached(
             &mut canvas,
             &mut fonts,
             &mut viewport,
-            WritingDirection::Horizontal,
-            WriterFontFamily::Gothic,
-            44.0,
-            0,
-            &model_cand,
+            &mut symbol_cache,
+            &WriterFrameInput {
+                typography: WriterTypography {
+                    direction: WritingDirection::Horizontal,
+                    family: WriterFontFamily::Gothic,
+                    font_size_px: 44.0,
+                    weight_level: 0,
+                },
+                model: &model_cand,
+                buf: &symbol_buf,
+                ime: &idle_symbol,
+                phantom_gap: None,
+                diff: None,
+            },
         );
 
         let model_status = WriterRenderModel {
@@ -385,15 +421,24 @@ mod tests {
             status_notice: Some("保存しました: draft_1.txt"),
             ..model_cand
         };
-        render_writer_screen(
+        render_writer_screen_cached(
             &mut canvas,
             &mut fonts,
             &mut viewport,
-            WritingDirection::Horizontal,
-            WriterFontFamily::Gothic,
-            44.0,
-            0,
-            &model_status,
+            &mut symbol_cache,
+            &WriterFrameInput {
+                typography: WriterTypography {
+                    direction: WritingDirection::Horizontal,
+                    family: WriterFontFamily::Gothic,
+                    font_size_px: 44.0,
+                    weight_level: 0,
+                },
+                model: &model_status,
+                buf: &symbol_buf,
+                ime: &idle_symbol,
+                phantom_gap: None,
+                diff: None,
+            },
         );
 
         let model_bat = WriterRenderModel {
@@ -401,15 +446,24 @@ mod tests {
             is_charging: true,
             ..model_cand
         };
-        render_writer_screen(
+        render_writer_screen_cached(
             &mut canvas,
             &mut fonts,
             &mut viewport,
-            WritingDirection::VerticalRl,
-            WriterFontFamily::Gothic,
-            44.0,
-            0,
-            &model_bat,
+            &mut symbol_cache,
+            &WriterFrameInput {
+                typography: WriterTypography {
+                    direction: WritingDirection::VerticalRl,
+                    family: WriterFontFamily::Gothic,
+                    font_size_px: 44.0,
+                    weight_level: 0,
+                },
+                model: &model_bat,
+                buf: &symbol_buf,
+                ime: &idle_symbol,
+                phantom_gap: None,
+                diff: None,
+            },
         );
 
         let drafts: Vec<DraftSummary> = (1..=6)
@@ -592,11 +646,6 @@ mod tests {
                     buf.move_cursor(0, false);
                     let metrics = buf.text_metrics();
                     let model = WriterRenderModel {
-                        content: "",
-                        cursor_byte: 0,
-                        clause_spans: &[],
-                        selection_start_byte: None,
-                        selection_end_byte: None,
                         file_name: "draft_1.txt",
                         doc_dirty: false,
                         committed_char_count: metrics.visible_grapheme_count,
@@ -607,31 +656,34 @@ mod tests {
                         is_charging: false,
                         bt_keyboard_connected: false,
                         status_notice: Some("差分なし"),
-                        phantom_gap: None,
                         show_candidate_bar: false,
                         candidates: &[],
                         selected_candidate_index: 0,
                     };
                     let mut pane_viewport = WriterViewport::default();
                     let mut pane_cache = crate::writer::PaneLayoutCache::new();
-                    render_writer_screen_cached_with_diff(
+                    render_writer_screen_cached(
                         &mut canvas,
                         &mut fonts,
                         &mut pane_viewport,
-                        direction,
-                        WriterFontFamily::Gothic,
-                        44.0,
-                        0,
-                        &model,
-                        &buf,
-                        &idle,
-                        None,
                         &mut pane_cache,
-                        Some(DiffRenderContext {
-                            hunks: &hunks,
-                            from_left,
-                            other_tree,
-                        }),
+                        &WriterFrameInput {
+                            typography: WriterTypography {
+                                direction,
+                                family: WriterFontFamily::Gothic,
+                                font_size_px: 44.0,
+                                weight_level: 0,
+                            },
+                            model: &model,
+                            buf: &buf,
+                            ime: &idle,
+                            phantom_gap: None,
+                            diff: Some(DiffRenderContext {
+                                hunks: &hunks,
+                                from_left,
+                                other_tree,
+                            }),
+                        },
                     );
                 }
             }

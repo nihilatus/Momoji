@@ -5,7 +5,8 @@ use crate::display::{DisplayBackend, Waveform};
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
 use crate::render::{plan_dirty_rects, GrayCanvas, RectF};
 use crate::ui::writer_view::{
-    compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
+    compute_candidate_bar_layout, render_candidate_bar, render_status_bar, WriterFrameInput,
+    WriterTypography,
 };
 use crate::ui::{
     compute_outline_geometry, compute_split_geometry, render_outline_panel, render_overlay_menu,
@@ -13,7 +14,7 @@ use crate::ui::{
     render_split_title_bar, render_writer_screen_cached, SplitGeometry, WriterRenderModel,
     SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
 };
-use crate::writer::{compute_page_numbers, PhantomDeletionGap};
+use crate::writer::compute_page_numbers;
 use std::time::{Duration, Instant};
 
 /// Owned snapshot of the fields a [`WriterRenderModel`] needs from one
@@ -22,10 +23,6 @@ use std::time::{Duration, Instant};
 struct PaneRenderSnapshot {
     file_name: String,
     notice_owned: Option<String>,
-    phantom_owned: Option<PhantomDeletionGap>,
-    cursor_byte: usize,
-    selection_start_byte: Option<usize>,
-    selection_end_byte: Option<usize>,
     doc_dirty: bool,
     committed_char_count: usize,
     committed_genko_cells: usize,
@@ -322,47 +319,30 @@ impl WriterApp {
     }
 
     /// Snapshot core: file name / dirty / metrics come from document
-    /// `doc_idx`; cursor, selection, phantom gap and notice are passed
-    /// explicitly because split-pane scratch rendering derives them
-    /// from the pane (not the shared buffer, and with no notice).
+    /// `doc_idx`; the notice is passed explicitly because split-pane
+    /// scratch rendering derives it differently (no notice). Cursor,
+    /// selection and phantom gap are read by the renderer from the
+    /// buffer / pane directly, so they are not part of this snapshot.
     fn snapshot_for_document(
         &self,
         doc_idx: usize,
-        cursor_byte: usize,
-        selection_range: Option<(usize, usize)>,
-        phantom_owned: Option<PhantomDeletionGap>,
         notice_owned: Option<String>,
     ) -> PaneRenderSnapshot {
         let doc = &self.workspace.documents[doc_idx];
         let metrics = doc.buffer.text_metrics();
-        let (selection_start_byte, selection_end_byte) =
-            selection_range.map_or((None, None), |(s, e)| (Some(s), Some(e)));
         PaneRenderSnapshot {
             file_name: doc.draft_id.clone(),
             notice_owned,
-            phantom_owned,
-            cursor_byte,
-            selection_start_byte,
-            selection_end_byte,
             doc_dirty: doc.dirty,
             committed_char_count: metrics.visible_grapheme_count,
             committed_genko_cells: metrics.genko_cells,
         }
     }
 
-    /// Snapshot for the single-pane / global status-bar model of
-    /// `pane_id`'s document: buffer cursor/selection, that pane's
-    /// phantom gap and the current status notice. `doc_idx` is the
-    /// caller's resolved index of the pane's document.
-    fn pane_render_snapshot(&self, pane_id: PaneId, doc_idx: usize) -> PaneRenderSnapshot {
-        let doc = &self.workspace.documents[doc_idx];
-        self.snapshot_for_document(
-            doc_idx,
-            doc.buffer.cursor(),
-            doc.buffer.selection_range(),
-            self.workspace.panes[pane_id.index()].phantom_gap.clone(),
-            self.owned_status_notice(),
-        )
+    /// Snapshot for the single-pane / global status-bar model of the
+    /// document at `doc_idx`, carrying the current status notice.
+    fn pane_render_snapshot(&self, doc_idx: usize) -> PaneRenderSnapshot {
+        self.snapshot_for_document(doc_idx, self.owned_status_notice())
     }
 
     fn build_writer_render_model<'a>(
@@ -373,13 +353,6 @@ impl WriterApp {
         show_candidate_bar: bool,
     ) -> WriterRenderModel<'a> {
         WriterRenderModel {
-            // The cached renderer reads visible paragraphs via slice_cow on
-            // the buffer; the legacy fallback overrides `content` itself.
-            content: "",
-            cursor_byte: snapshot.cursor_byte,
-            clause_spans: &[],
-            selection_start_byte: snapshot.selection_start_byte,
-            selection_end_byte: snapshot.selection_end_byte,
             file_name: &snapshot.file_name,
             doc_dirty: snapshot.doc_dirty,
             committed_char_count: snapshot.committed_char_count,
@@ -390,7 +363,6 @@ impl WriterApp {
             is_charging: self.device_state.is_charging,
             bt_keyboard_connected: self.active_keyboard_name.is_some(),
             status_notice: snapshot.notice_owned.as_deref(),
-            phantom_gap: snapshot.phantom_owned.as_ref(),
             show_candidate_bar,
             candidates,
             selected_candidate_index,
@@ -410,7 +382,7 @@ impl WriterApp {
         let doc_idx = self
             .document_index(self.pane(pane_id).document_id)
             .expect("pane document must be open");
-        let snapshot = self.pane_render_snapshot(pane_id, doc_idx);
+        let snapshot = self.pane_render_snapshot(doc_idx);
         let global_model = self.build_writer_render_model(
             &snapshot,
             &ime_state.active_candidates,
@@ -505,7 +477,7 @@ impl WriterApp {
         let active_doc_idx = self
             .document_index(active_doc_id)
             .expect("active pane document must be open");
-        let snapshot = self.pane_render_snapshot(self.workspace.active_pane, active_doc_idx);
+        let snapshot = self.pane_render_snapshot(active_doc_idx);
         let model = self.build_writer_render_model(
             &snapshot,
             &ime_state.active_candidates,
@@ -516,19 +488,26 @@ impl WriterApp {
                 && ime_state.show_candidate_bar(),
         );
 
+        let phantom_owned = self.workspace.panes[active_pane_idx].phantom_gap.clone();
+        let input = WriterFrameInput {
+            typography: WriterTypography {
+                direction: self.config.direction,
+                family: self.config.font_family,
+                font_size_px: self.config.font_size_px as f32,
+                weight_level: self.config.font_weight,
+            },
+            model: &model,
+            buf: &self.workspace.documents[active_doc_idx].buffer,
+            ime: &ime_state,
+            phantom_gap: phantom_owned.as_ref(),
+            diff: None,
+        };
         self.last_candidate_bar = render_writer_screen_cached(
             &mut self.display.logical_canvas,
             &mut self.fonts,
             &mut self.workspace.panes[active_pane_idx].viewport,
-            self.config.direction,
-            self.config.font_family,
-            self.config.font_size_px as f32,
-            self.config.font_weight,
-            &model,
-            &self.workspace.documents[active_doc_idx].buffer,
-            &ime_state,
-            snapshot.phantom_owned.as_ref(),
             &mut self.workspace.panes[active_pane_idx].layout_cache,
+            &input,
         );
 
         self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
@@ -609,19 +588,12 @@ impl WriterApp {
             None
         };
 
-        let selection_range = match pane_anchor {
-            Some(anchor) if anchor != pane_cursor => {
-                Some((anchor.min(pane_cursor), anchor.max(pane_cursor)))
-            }
-            _ => None,
-        };
         let phantom_owned = if is_active {
             self.workspace.panes[pane_idx].phantom_gap.clone()
         } else {
             None
         };
-        let snapshot =
-            self.snapshot_for_document(doc_idx, pane_cursor, selection_range, phantom_owned, None);
+        let snapshot = self.snapshot_for_document(doc_idx, None);
         let ime_pane = if is_active {
             self.ime.render_state()
         } else {
@@ -673,20 +645,25 @@ impl WriterApp {
         } else {
             None
         };
-        crate::ui::render_writer_screen_cached_with_diff(
+        let input = WriterFrameInput {
+            typography: WriterTypography {
+                direction,
+                family: font_family,
+                font_size_px,
+                weight_level: font_weight,
+            },
+            model: &model,
+            buf: &self.workspace.documents[doc_idx].buffer,
+            ime: &ime_pane,
+            phantom_gap: phantom_owned.as_ref(),
+            diff: diff_ctx,
+        };
+        render_writer_screen_cached(
             &mut self.display.split_scratch_canvas,
             &mut self.fonts,
             &mut self.workspace.panes[pane_idx].viewport,
-            direction,
-            font_family,
-            font_size_px,
-            font_weight,
-            &model,
-            &self.workspace.documents[doc_idx].buffer,
-            &ime_pane,
-            snapshot.phantom_owned.as_ref(),
             &mut self.workspace.panes[pane_idx].layout_cache,
-            diff_ctx,
+            &input,
         );
 
         if let Some((cursor, anchor)) = restore {
