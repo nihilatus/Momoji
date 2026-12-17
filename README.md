@@ -50,7 +50,7 @@ https://github.com/nihilatus/Momoji
    - **僅更新程式**：下載較小的 **`momoji-update`**（不含固定字型與辭典，直接覆蓋既有檔案即可，無須刪除原本的資產）。
 3. **複製檔案至 Kobo 根目錄**：
    - **完整安裝包**：將 `.adds/momoji/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/momoji` 複製到 Kobo 對應路徑。
-   - **程式更新包**：僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典。
+   - **程式更新包**：僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典。
    - 複製完成後**安全退出 USB**。
 4. **啟動並連線鍵盤**：
    - 點擊 Kobo 右下角 **NickelMenu → 啟動 Momoji**（免開 Wi-Fi，秒速進入原稿畫面）。

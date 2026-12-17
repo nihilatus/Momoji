@@ -139,6 +139,7 @@ jobs:
           mkdir -p dist/.adds/momoji dist/.adds/nm
           cp target/armv7-unknown-linux-musleabihf/release/momoji dist/.adds/momoji/
           cp momoji/scripts/start_momoji.sh dist/.adds/momoji/
+          cp momoji/scripts/debug_momoji.sh dist/.adds/momoji/
           cp momoji/scripts/nickelmenu_config dist/.adds/nm/momoji
           chmod +x dist/.adds/momoji/momoji dist/.adds/momoji/start_momoji.sh
           ls -lh dist/.adds/momoji/ dist/.adds/momoji/assets/fonts/ dist/.adds/momoji/assets/ime/
@@ -158,6 +159,7 @@ jobs:
           path: |
             dist/.adds/momoji/momoji
             dist/.adds/momoji/start_momoji.sh
+            dist/.adds/momoji/debug_momoji.sh
             dist/.adds/nm/momoji
           include-hidden-files: true
           if-no-files-found: error
