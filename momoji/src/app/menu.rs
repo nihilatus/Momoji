@@ -1,3 +1,4 @@
+use super::keymap::InputContext;
 use super::{PaneId, RefreshMode, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
@@ -56,6 +57,41 @@ impl MenuOverlayState {
     }
 }
 
+/// Candidate-bar tap kind for the `[touch]` diagnostic outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CandidateTouch {
+    Pick,
+    Focus,
+}
+
+/// Body page zone tapped (28% / 44% / 28% zones, direction-aware).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyPageTouch {
+    Prev,
+    Next,
+    Cursor,
+}
+
+/// Single-exit touch routing outcome. `handle_touch_tap_inner`
+/// returns this with the refresh mode so the outer wrapper can emit
+/// exactly one `[touch]` line per tap (no early return can skip it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TouchOutcome {
+    PairingDialog(PairingDialogAction),
+    Menu(MenuTouchAction),
+    RecoveryDialog(RecoveryDialogAction),
+    MenuTrigger,
+    BtBadge,
+    CandidateBar(CandidateTouch),
+    Outline(OutlineTouchAction),
+    /// Editor-zone tap while the outline list had keyboard focus:
+    /// returns focus to the editor without paging.
+    OutlineFocusReturn,
+    SplitFocus(PaneId),
+    BodyPage(BodyPageTouch),
+    None,
+}
+
 impl WriterApp {
     pub fn menu_open(&self) -> bool {
         self.menu.open
@@ -83,29 +119,34 @@ impl WriterApp {
 
     /// Shared 28% / 44% / 28% body page-turning zones within `body_rect`:
     /// the outer zones page prev/next (direction-aware), the middle zone
-    /// resets the viewport to the cursor. Returns whether the viewport
-    /// changed. Callers own the bounds check for their rect.
-    fn handle_body_page_tap(&mut self, body_rect: RectF, lx: f32, ly: f32) -> bool {
+    /// resets the viewport to the cursor. Returns the zone outcome and
+    /// whether the viewport changed. Callers own the bounds check.
+    fn handle_body_page_tap(
+        &mut self,
+        body_rect: RectF,
+        lx: f32,
+        ly: f32,
+    ) -> (BodyPageTouch, bool) {
         let direction = self.config().direction;
         match direction {
             WritingDirection::VerticalRl => {
                 let ratio_x = (lx - body_rect.left) / body_rect.width().max(1.0);
                 if ratio_x >= 0.72 {
-                    self.viewport_mut().page_prev()
+                    (BodyPageTouch::Prev, self.viewport_mut().page_prev())
                 } else if ratio_x <= 0.28 {
-                    self.viewport_mut().page_next()
+                    (BodyPageTouch::Next, self.viewport_mut().page_next())
                 } else {
-                    self.viewport_mut().reset_to_cursor()
+                    (BodyPageTouch::Cursor, self.viewport_mut().reset_to_cursor())
                 }
             }
             WritingDirection::Horizontal => {
                 let ratio_y = (ly - body_rect.top) / body_rect.height().max(1.0);
                 if ratio_y <= 0.28 {
-                    self.viewport_mut().page_prev()
+                    (BodyPageTouch::Prev, self.viewport_mut().page_prev())
                 } else if ratio_y >= 0.72 {
-                    self.viewport_mut().page_next()
+                    (BodyPageTouch::Next, self.viewport_mut().page_next())
                 } else {
-                    self.viewport_mut().reset_to_cursor()
+                    (BodyPageTouch::Cursor, self.viewport_mut().reset_to_cursor())
                 }
             }
         }
@@ -126,9 +167,36 @@ impl WriterApp {
             nx,
             ny,
         );
+        let ctx = self.input_context();
+        let orient_deg = self.config().orientation.degrees();
+        let (outcome, mode) = self.handle_touch_tap_inner(hw, lw, lh, lx, ly);
+        // Single-exit [touch] diagnostic (one line per tap).
+        eprintln!(
+            "[touch] native=({nx},{ny}) logical=({lx:.0},{ly:.0}) orient={orient_deg} ctx={ctx:?} => {outcome:?} refresh={mode:?}"
+        );
+        mode
+    }
 
-        if let Some(prompt) = self.bt.active_pairing_prompt().cloned() {
-            return match hit_test_pairing_dialog(lw, lh, &prompt, lx, ly) {
+    fn handle_touch_tap_inner<H: HardwareBackend>(
+        &mut self,
+        hw: &mut H,
+        lw: usize,
+        lh: usize,
+        lx: f32,
+        ly: f32,
+    ) -> (TouchOutcome, RefreshMode) {
+        // Outermost focus routing is shared with the keyboard path
+        // (keymap.rs): pairing > menu > recovery, then the
+        // candidate/outline/split/body zones below.
+        let ctx = self.input_context();
+        if ctx == InputContext::PairingModal {
+            let prompt = self
+                .bt
+                .active_pairing_prompt()
+                .cloned()
+                .expect("pairing context implies an active prompt");
+            let action = hit_test_pairing_dialog(lw, lh, &prompt, lx, ly);
+            let mode = match action {
                 PairingDialogAction::Confirm => {
                     if self.bt.confirm_pairing_prompt(prompt.id) {
                         RefreshMode::QualityGc16
@@ -146,17 +214,21 @@ impl WriterApp {
                 }
                 PairingDialogAction::None => RefreshMode::None,
             };
+            return (TouchOutcome::PairingDialog(action), mode);
         }
 
-        if self.menu.open {
+        if ctx == InputContext::OverlayMenu {
             let state = self.build_menu_state();
             let action = hit_test_overlay_menu(lw, lh, &state, lx, ly);
-            return self.apply_menu_action(action, hw);
+            let outcome = TouchOutcome::Menu(action.clone());
+            let mode = self.apply_menu_action(action, hw);
+            return (outcome, mode);
         }
 
         // Touch-friendly startup recovery modal dialog (works without a keyboard)
-        if self.has_pending_recovery() {
-            return match hit_test_recovery_dialog(lw, lh, lx, ly) {
+        if ctx == InputContext::RecoveryModal {
+            let action = hit_test_recovery_dialog(lw, lh, lx, ly);
+            let mode = match action {
                 RecoveryDialogAction::Accept => {
                     self.accept_current_recovery();
                     RefreshMode::ForceFull
@@ -171,6 +243,7 @@ impl WriterApp {
                 }
                 RecoveryDialogAction::None => RefreshMode::None,
             };
+            return (TouchOutcome::RecoveryDialog(action), mode);
         }
 
         // Bottom-right [ ☰ ] trigger
@@ -178,7 +251,7 @@ impl WriterApp {
             self.menu.open = true;
             self.menu.exit_confirm_armed = false;
             self.bt.send(BtCommand::Refresh);
-            return RefreshMode::QualityGc16;
+            return (TouchOutcome::MenuTrigger, RefreshMode::QualityGc16);
         }
 
         // Candidate bar tap when active
@@ -191,7 +264,7 @@ impl WriterApp {
                 match tap {
                     CandidateTapAction::PickCandidate(idx) => {
                         if let Some(mode) = self.reject_if_read_only(false) {
-                            return mode;
+                            return (TouchOutcome::CandidateBar(CandidateTouch::Pick), mode);
                         }
                         if let Some(committed) = self.ime.pick_candidate_by_index(idx) {
                             if !committed.is_empty() {
@@ -202,12 +275,18 @@ impl WriterApp {
                             self.workspace.sync_inactive_pane_with_document();
                             self.viewport_mut().reset_to_cursor();
                             self.sync_split_diff_other_viewport();
-                            return RefreshMode::QualityGc16;
+                            return (
+                                TouchOutcome::CandidateBar(CandidateTouch::Pick),
+                                RefreshMode::QualityGc16,
+                            );
                         }
                     }
                     CandidateTapAction::FocusCandidate(idx) => {
                         if self.ime.focus_candidate_by_index(idx) {
-                            return RefreshMode::QualityGc16;
+                            return (
+                                TouchOutcome::CandidateBar(CandidateTouch::Focus),
+                                RefreshMode::QualityGc16,
+                            );
                         }
                     }
                 }
@@ -218,7 +297,7 @@ impl WriterApp {
             self.menu.active_tab = MenuTab::Bluetooth;
             self.menu.exit_confirm_armed = false;
             self.bt.send(BtCommand::Refresh);
-            return RefreshMode::QualityGc16;
+            return (TouchOutcome::BtBadge, RefreshMode::QualityGc16);
         }
 
         // Phase 4B outline routing: panel taps act on the outline
@@ -234,10 +313,11 @@ impl WriterApp {
                 self.workspace.outline_cache.page_start,
             );
             if geometry.divider.contains(lx, ly) {
-                return RefreshMode::None;
+                return (TouchOutcome::None, RefreshMode::None);
             }
             if geometry.panel.contains(lx, ly) {
-                return match hit_test_outline(&geometry, lx, ly) {
+                let action = hit_test_outline(&geometry, lx, ly);
+                let mode = match action {
                     OutlineTouchAction::Close => self.close_outline(),
                     OutlineTouchAction::PrevPage => {
                         let new_start = self
@@ -278,19 +358,26 @@ impl WriterApp {
                     }
                     OutlineTouchAction::None => RefreshMode::None,
                 };
+                return (TouchOutcome::Outline(action), mode);
             }
             if geometry.editor.contains(lx, ly) {
                 if self.workspace.outline_focused() {
-                    return self.focus_primary_editor();
+                    return (
+                        TouchOutcome::OutlineFocusReturn,
+                        self.focus_primary_editor(),
+                    );
                 }
-                let changed = self.handle_body_page_tap(geometry.editor, lx, ly);
-                return if changed {
-                    RefreshMode::QualityGc16
-                } else {
-                    RefreshMode::None
-                };
+                let (page, changed) = self.handle_body_page_tap(geometry.editor, lx, ly);
+                return (
+                    TouchOutcome::BodyPage(page),
+                    if changed {
+                        RefreshMode::QualityGc16
+                    } else {
+                        RefreshMode::None
+                    },
+                );
             }
-            return RefreshMode::None;
+            return (TouchOutcome::None, RefreshMode::None);
         }
 
         // Phase 4A split routing: a tap in the inactive pane only switches
@@ -299,25 +386,26 @@ impl WriterApp {
         if self.workspace.is_split() {
             let geometry = compute_split_geometry(lw, lh, self.config().direction);
             if geometry.divider.contains(lx, ly) {
-                return RefreshMode::None;
+                return (TouchOutcome::None, RefreshMode::None);
             }
             let (hit_pane, hit_rect) = if geometry.primary.contains(lx, ly) {
                 (PaneId::Primary, geometry.primary)
             } else if geometry.secondary.contains(lx, ly) {
                 (PaneId::Secondary, geometry.secondary)
             } else {
-                return RefreshMode::None;
+                return (TouchOutcome::None, RefreshMode::None);
             };
             if hit_pane != self.workspace.active_pane {
-                return self.switch_active_pane(hit_pane);
+                let mode = self.switch_active_pane(hit_pane);
+                return (TouchOutcome::SplitFocus(hit_pane), mode);
             }
             let body_top = hit_rect.top + SPLIT_TITLE_HEIGHT;
             if ly < body_top || ly >= hit_rect.bottom {
-                return RefreshMode::None;
+                return (TouchOutcome::None, RefreshMode::None);
             }
             let body_rect = RectF::new(hit_rect.left, body_top, hit_rect.right, hit_rect.bottom);
-            let changed = self.handle_body_page_tap(body_rect, lx, ly);
-            return if changed {
+            let (page, changed) = self.handle_body_page_tap(body_rect, lx, ly);
+            let mode = if changed {
                 // Phase 4C: touch paging in split-diff drags the other
                 // pane's viewport along (byte-bridged paragraph mapping).
                 self.sync_split_diff_other_viewport();
@@ -325,18 +413,25 @@ impl WriterApp {
             } else {
                 RefreshMode::None
             };
+            return (TouchOutcome::BodyPage(page), mode);
         }
 
         // Body page turning zones (28% / 44% / 28%)
         let body_bottom = lh as f32 - STATUS_BAR_HEIGHT;
         if ly < body_bottom {
             let body_rect = RectF::new(0.0, 0.0, lw as f32, body_bottom);
-            if self.handle_body_page_tap(body_rect, lx, ly) {
-                return RefreshMode::QualityGc16;
-            }
+            let (page, changed) = self.handle_body_page_tap(body_rect, lx, ly);
+            return (
+                TouchOutcome::BodyPage(page),
+                if changed {
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                },
+            );
         }
 
-        RefreshMode::None
+        (TouchOutcome::None, RefreshMode::None)
     }
 
     pub fn apply_menu_action<H: HardwareBackend>(

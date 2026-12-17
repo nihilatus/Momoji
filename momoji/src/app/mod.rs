@@ -1,6 +1,7 @@
 mod diff_mode;
 mod display;
 mod keyboard;
+mod keymap;
 mod menu;
 mod outline;
 mod persistence;

@@ -10,7 +10,7 @@ use crate::ime::{ImeRenderState, KkcCandidate, WritingDirection};
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
 use crate::writer::{
     AbsoluteClauseSpan, LayoutKey, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
-    WriterDocumentBuffer,
+    WriterDocumentBuffer, DEFAULT_TYPESET_METRICS,
 };
 use diff_marks::ParaDiffMark;
 use std::ops::{Range, RangeInclusive};
@@ -111,6 +111,24 @@ pub struct WriterRenderModel<'a> {
     pub selected_candidate_index: usize,
 }
 
+/// Rows per column for vertical layout under the shared metrics.
+/// At large font sizes, when the geometric slack below the last
+/// in-bounds row plus the bottom margin cannot fit one more cell,
+/// one row is reserved so a hanging punctuation mark (placed one
+/// row past the last in-bounds row) stays inside the body bounds
+/// instead of being clipped. Font sizes up to 48px always keep the
+/// legacy row count.
+pub(crate) fn vertical_rows_per_col(bounds_height: f32, font_size_px: f32) -> usize {
+    let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+    let rows = ((bounds_height / cell_step_y).floor().max(1.0)) as usize;
+    let bottom_slack = (bounds_height - rows as f32 * cell_step_y) + MARGIN_BOTTOM_BASE;
+    if font_size_px > 48.0 && bottom_slack < cell_step_y {
+        rows.saturating_sub(1).max(1)
+    } else {
+        rows
+    }
+}
+
 /// Renders only the text body into `body_rect` of `canvas`: whitens
 /// exactly that rect, lays out with the usual margins inside it, and
 /// clips all body drawing to the rect so glyphs, cursors and selection
@@ -133,10 +151,7 @@ pub fn render_writer_body_cached(
         body_rect.right - MARGIN_H,
         body_rect.bottom - MARGIN_BOTTOM_BASE,
     );
-    let cell_step_y = typography.font_size_px * 1.12;
-    let rows_per_col = ((bounds.bottom - bounds.top) / cell_step_y)
-        .floor()
-        .max(1.0) as usize;
+    let rows_per_col = vertical_rows_per_col(bounds.bottom - bounds.top, typography.font_size_px);
     let max_width = (bounds.right - bounds.left).max(typography.font_size_px);
     let (key, constraint) = match typography.direction {
         WritingDirection::VerticalRl => (

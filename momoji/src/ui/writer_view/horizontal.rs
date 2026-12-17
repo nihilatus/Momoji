@@ -5,7 +5,7 @@ use super::viewport::{
 };
 use super::{CachedRenderCtx, ParagraphDrawCtx, ParagraphSlice};
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
-use crate::writer::{DiffKind, HorizontalClusterStop, ParagraphPlaced};
+use crate::writer::{DiffKind, HorizontalClusterStop, ParagraphPlaced, DEFAULT_TYPESET_METRICS};
 
 pub(super) fn horizontal_stop_at(
     stops: &[HorizontalClusterStop],
@@ -25,7 +25,7 @@ fn draw_horizontal_side_bar(
     kind: DiffKind,
 ) {
     let font_size_px = ctx.typography.font_size_px;
-    let line_step_y = font_size_px * 1.52;
+    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
     let start_line = *ctx.visible_units.start();
     let first_vis_line = para_start_unit.max(start_line);
     let last_vis_line = (para_start_unit + visual_units - 1).min(*ctx.visible_units.end());
@@ -63,7 +63,7 @@ pub(super) fn render_horizontal_cached(
     let overlay = ctx.overlay;
     let bounds = ctx.bounds;
     let max_width = (bounds.right - bounds.left).max(font_size_px);
-    let line_step_y = font_size_px * 1.52;
+    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
     let lines_per_page = ((bounds.bottom - bounds.top) / line_step_y)
         .floor()
         .max(1.0) as usize;
@@ -249,7 +249,7 @@ pub(super) fn draw_horizontal_paragraph_cached(
         .min(visual_units - 1);
     let item_start = unit_starts[first_local] as usize;
     let item_end = unit_starts[last_local + 1] as usize;
-    let line_step_y = font_size_px * 1.52;
+    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
     let converting = slice.clause_spans.iter().any(|span| span.is_focused);
     let content = slice.content;
 

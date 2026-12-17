@@ -1,7 +1,7 @@
 use crate::config::{ScreenOrientation, WriterFontFamily};
 use crate::ime::WritingDirection;
 use crate::render::{GrayCanvas, SwashFontEngine};
-use crate::writer::map_for_vertical;
+use crate::writer::{map_for_vertical, vertical_glyph_offset, DEFAULT_TYPESET_METRICS};
 
 /// Renders the native Japanese sleep screen ("一行書けば、一行進む。") directly on Kobo
 /// matching the user's current orientation, writing direction, font family, and weight.
@@ -41,11 +41,9 @@ pub fn render_sleep_screen_native(
                     let cy = start_y + (ri as f32) * cell_y;
                     let glyph_text = ch.to_string();
                     let g = map_for_vertical(&glyph_text);
-                    let (gx, gy) = if g.shift_upper_right {
-                        (cx + fsize * 0.28, cy - fsize * 0.28)
-                    } else {
-                        (cx, cy)
-                    };
+                    let (offset_x, offset_y) =
+                        vertical_glyph_offset(&g, fsize, &DEFAULT_TYPESET_METRICS);
+                    let (gx, gy) = (cx + offset_x, cy + offset_y);
                     if !g.text.is_empty() {
                         fonts.draw_vertical_glyph_centered(
                             &mut canvas,

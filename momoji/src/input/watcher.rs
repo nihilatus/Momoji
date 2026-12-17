@@ -5,10 +5,10 @@ use super::evdev::{
 };
 use super::sysfs::{enumerate_event_indices, read_sysfs_attribute, read_sysfs_target};
 use super::{
-    InputEvent, KeyboardLifecycle, KeyboardStateMachine, TouchCalibration, TouchStateMachine,
-    EV_KEY, KEY_POWER, KEY_SLEEP,
+    linux_keycode_to_ime, InputEvent, KeyboardLifecycle, KeyboardStateMachine, TouchCalibration,
+    TouchStateMachine, EV_KEY, KEY_POWER, KEY_SLEEP,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,43 @@ impl PowerKeyStateMachine {
             }
         }
         false
+    }
+}
+
+/// Modifier evdev codes tracked by `KeyboardStateMachine`
+/// (L/R Shift/Ctrl/Alt + CapsLock). These map to no `KeyCode` by
+/// design and must never be reported as unmapped keys.
+fn is_modifier_keycode(code: u16) -> bool {
+    matches!(code, 29 | 42 | 54 | 56 | 58 | 97 | 100)
+}
+
+/// Per-reader-session dedup for unmapped-keycode diagnostics: in
+/// resident mode each distinct unknown code is reported once (with a
+/// hard cap so a noisy device cannot flood the 500-line log);
+/// `MOMOJI_INPUT_DEBUG=1` reports every press.
+struct UnmappedKeycodeReporter {
+    reported: HashSet<u16>,
+    debug: bool,
+}
+
+impl UnmappedKeycodeReporter {
+    const MAX_REPORTED: usize = 64;
+
+    fn new(debug: bool) -> Self {
+        Self {
+            reported: HashSet::new(),
+            debug,
+        }
+    }
+
+    fn should_report(&mut self, code: u16) -> bool {
+        if self.debug {
+            return true;
+        }
+        if self.reported.len() >= Self::MAX_REPORTED {
+            return false;
+        }
+        self.reported.insert(code)
     }
 }
 
@@ -267,6 +304,7 @@ fn spawn_builtin_watchers(
 
         let tx_dev = tx.clone();
         let running_dev = Arc::clone(running);
+        let power_path = dev.path.clone();
         thread::spawn(move || {
             let mut touch_sm = touch_sm;
             let mut power_sm = power_sm;
@@ -281,6 +319,10 @@ fn spawn_builtin_watchers(
                 }
                 if let Some(ref mut psm) = power_sm {
                     if psm.feed(ev) {
+                        eprintln!(
+                            "[input] Power key released on {} (EVIOCGRAB)",
+                            power_path.display()
+                        );
                         let _ = tx_dev.send(InputEvent::PowerKey);
                     }
                 }
@@ -388,12 +430,15 @@ fn spawn_keyboard_hotplug_watcher(
                         continue;
                     };
                     eprintln!(
-                        "[input] Attached keyboard {} ({}, uhid={}, grabbed={}, gen={})",
+                        "[input] Attached keyboard {} ({}, uhid={}, grabbed={}, gen={}, uniq={:?} phys={:?} target={})",
                         dev.path.display(),
                         dev.name,
                         dev.is_uhid,
                         grabbed,
-                        generation
+                        generation,
+                        dev.uniq,
+                        dev.phys,
+                        dev.sysfs_target
                     );
 
                     spawn_keyboard_reader_thread(
@@ -496,6 +541,8 @@ fn spawn_keyboard_reader_thread(
 
     thread::spawn(move || {
         let mut ksm = KeyboardStateMachine::new();
+        let input_debug = crate::sys_util::env_flag_enabled("MOMOJI_INPUT_DEBUG");
+        let mut unmapped_reporter = UnmappedKeycodeReporter::new(input_debug);
         let mut logged_first_key = false;
         let mut input_observed_sent = false;
         let mut detach_reason = String::from("shutdown");
@@ -505,6 +552,39 @@ fn spawn_keyboard_reader_thread(
                 EvdevPollResult::Ready => match read_next_evdev_event(&mut file) {
                     Ok(ev) => {
                         let stroke = ksm.feed(ev);
+                        // Modifier state is logged on press *and*
+                        // release (val 0/1, not repeat val 2) under
+                        // MOMOJI_INPUT_DEBUG so stuck/released keys
+                        // are visible on device; unmapped codes stay
+                        // press-only below.
+                        if ev.ev_type == EV_KEY
+                            && (ev.value == 0 || ev.value == 1)
+                            && is_modifier_keycode(ev.code)
+                        {
+                            if input_debug {
+                                let (shift, ctrl, alt, caps) = ksm.modifiers();
+                                eprintln!(
+                                    "[input] Modifier state on {} ({}, gen={}): shift={shift} ctrl={ctrl} alt={alt} caps={caps} code={} val={}",
+                                    path_c.display(),
+                                    name_c,
+                                    generation,
+                                    ev.code,
+                                    ev.value,
+                                );
+                            }
+                        } else if ev.ev_type == EV_KEY
+                            && ev.value == 1
+                            && linux_keycode_to_ime(ev.code).is_none()
+                            && unmapped_reporter.should_report(ev.code)
+                        {
+                            eprintln!(
+                                "[input] Unmapped keycode on {} ({}, gen={}): code={} (val=1)",
+                                path_c.display(),
+                                name_c,
+                                generation,
+                                ev.code,
+                            );
+                        }
                         if !logged_first_key && ev.ev_type == EV_KEY {
                             logged_first_key = true;
                             eprintln!(
@@ -752,5 +832,41 @@ mod tests {
         // 4. 10-second fallback patrol triggers rescan after interval elapses
         assert!(!policy.should_scan(false, false, t3 + Duration::from_millis(9999)));
         assert!(policy.should_scan(false, false, t3 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn unmapped_keycode_reporter_dedups_per_session_until_new_code_or_debug() {
+        let mut resident = UnmappedKeycodeReporter::new(false);
+        assert!(resident.should_report(999));
+        assert!(!resident.should_report(999), "same code reports once");
+        assert!(resident.should_report(1000), "a new code reports again");
+        assert!(!resident.should_report(1000));
+
+        let mut debug = UnmappedKeycodeReporter::new(true);
+        assert!(debug.should_report(999));
+        assert!(debug.should_report(999), "debug mode reports every press");
+
+        // Modifiers are never unmapped-key candidates.
+        for code in [29, 42, 54, 56, 58, 97, 100] {
+            assert!(is_modifier_keycode(code), "code={code}");
+            assert_eq!(linux_keycode_to_ime(code), None, "code={code}");
+        }
+        assert!(!is_modifier_keycode(999));
+    }
+
+    #[test]
+    fn unmapped_keycode_reporter_caps_resident_reports() {
+        let mut resident = UnmappedKeycodeReporter::new(false);
+        for code in 0..64u16 {
+            assert!(resident.should_report(500 + code), "code={}", 500 + code);
+        }
+        assert!(
+            !resident.should_report(9999),
+            "beyond the cap, new codes stay silent instead of flooding the log"
+        );
+        assert!(
+            !resident.should_report(500),
+            "already-reported codes stay silent"
+        );
     }
 }

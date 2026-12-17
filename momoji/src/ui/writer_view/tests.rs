@@ -193,9 +193,14 @@ fn assert_cached_transient_matches_composed_layout(
     // Canvas 420x360 at 22px: body height 360 - 64 - (48 + 76) = 172.
     let (expected_total, expected_cursor_unit, units_per_page) = match direction {
         WritingDirection::VerticalRl => {
-            let rows_per_col = (172.0f32 / (22.0 * 1.12)).floor().max(1.0) as usize;
+            let rows_per_col = (172.0f32
+                / (22.0 * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio))
+                .floor()
+                .max(1.0) as usize;
             let placement = place_vertical(composed, rows_per_col);
-            let per_page = (276.0f32 / (22.0 * 1.65)).floor().max(1.0) as usize;
+            let per_page = (276.0f32 / (22.0 * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio))
+                .floor()
+                .max(1.0) as usize;
             (
                 placement.total_cols,
                 placement.stop_cols[layout_cursor],
@@ -207,7 +212,9 @@ fn assert_cached_transient_matches_composed_layout(
             let placement = place_horizontal(composed, 276.0, 22.0, |cluster| {
                 measure_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0)
             });
-            let per_page = (172.0f32 / (22.0 * 1.52)).floor().max(1.0) as usize;
+            let per_page = (172.0f32 / (22.0 * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio))
+                .floor()
+                .max(1.0) as usize;
             (
                 placement.total_lines,
                 placement.stop_lines[layout_cursor],
@@ -1222,8 +1229,8 @@ fn glyph_probe_center(
             let placement = place_vertical(composed, 6);
             let col = placement.stop_cols[composed_byte] as f32;
             let row = placement.stop_rows[composed_byte] as f32;
-            let col_step_x = 22.0f32 * 1.65;
-            let cell_step_y = 22.0f32 * 1.12;
+            let col_step_x = 22.0f32 * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+            let cell_step_y = 22.0f32 * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
             (
                 348.0 - col * col_step_x - col_step_x * 0.5,
                 64.0 + row * cell_step_y + cell_step_y * 0.5,
@@ -1241,7 +1248,8 @@ fn glyph_probe_center(
                 .iter()
                 .find(|item| item.start_byte == composed_byte)
                 .expect("probe byte is a glyph start");
-            let baseline_y = 64.0 + line * (22.0 * 1.52) + 22.0;
+            let baseline_y =
+                64.0 + line * (22.0 * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio) + 22.0;
             (72.0 + x + item.w * 0.5, baseline_y - 22.0 * 0.35)
         }
     }
@@ -1470,7 +1478,7 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
     // Patch paragraph is the second committed paragraph: para0 `共通`
     // occupies column 0, the patch starts at column 1, its second
     // sub-paragraph at column 2 (800x600, 44px: right edge 728).
-    let col_step_x = 44.0f32 * 1.65;
+    let col_step_x = 44.0f32 * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
     let bar_center =
         |vis_col: f32| -> f32 { 728.0 - vis_col * col_step_x - col_step_x * 0.5 + 44.0 * 0.62 };
     let near_black = |canvas: &GrayCanvas, center_x: f32, y: usize| -> bool {
@@ -1491,4 +1499,37 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
         !near_black(&without_diff, bar_center(1.0), 300),
         "side bar painted without diff context"
     );
+}
+
+#[test]
+fn vertical_rows_per_col_reserves_a_row_only_at_large_font_sizes() {
+    let legacy = |bounds_height: f32, font_size_px: f32| {
+        ((bounds_height / (font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio))
+            .floor()
+            .max(1.0)) as usize
+    };
+    // 48px and below always keep the legacy row count, even with
+    // almost no slack below the last row.
+    for font_size_px in [22.0, 36.0, 44.0, 48.0] {
+        assert_eq!(
+            vertical_rows_per_col(1000.0, font_size_px),
+            legacy(1000.0, font_size_px),
+            "font={font_size_px}"
+        );
+        assert_eq!(
+            vertical_rows_per_col(540.0, font_size_px),
+            legacy(540.0, font_size_px),
+            "tight font={font_size_px}"
+        );
+    }
+    // 72px at 1000px bounds: slack (32.3 + 48 margin) < one cell.
+    assert_eq!(
+        vertical_rows_per_col(1000.0, 72.0),
+        legacy(1000.0, 72.0) - 1
+    );
+    // 60px tight bound: 14 rows leave ~10px slack, so one row is
+    // reserved; the same size with generous slack keeps 14 rows.
+    assert_eq!(vertical_rows_per_col(950.8, 60.0), legacy(950.8, 60.0) - 1);
+    assert_eq!(vertical_rows_per_col(1000.0, 60.0), legacy(1000.0, 60.0));
+    assert_eq!(vertical_rows_per_col(10.0, 72.0), 1, "never below one row");
 }

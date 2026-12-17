@@ -5,7 +5,10 @@ use super::viewport::{
 };
 use super::{CachedRenderCtx, ParagraphDrawCtx, ParagraphSlice};
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
-use crate::writer::{map_for_vertical, DiffKind, ParagraphPlaced, VerticalClusterStop};
+use crate::writer::{
+    map_for_vertical, vertical_glyph_offset, DiffKind, ParagraphPlaced, VerticalClusterStop,
+    DEFAULT_TYPESET_METRICS,
+};
 
 pub(super) fn vertical_stop_at(
     stops: &[VerticalClusterStop],
@@ -25,7 +28,7 @@ fn draw_vertical_side_bar(
     kind: DiffKind,
 ) {
     let font_size_px = ctx.typography.font_size_px;
-    let col_step_x = font_size_px * 1.65;
+    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
     let start_col = *ctx.visible_units.start();
     let first_vis_col = para_start_unit.max(start_col);
     let last_vis_col = (para_start_unit + visual_units - 1).min(*ctx.visible_units.end());
@@ -73,11 +76,9 @@ pub(super) fn render_vertical_cached(
     let buf = ctx.buf;
     let overlay = ctx.overlay;
     let bounds = ctx.bounds;
-    let cell_step_y = font_size_px * 1.12;
-    let col_step_x = font_size_px * 1.65;
-    let rows_per_col = ((bounds.bottom - bounds.top) / cell_step_y)
-        .floor()
-        .max(1.0) as usize;
+    let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+    let rows_per_col = super::vertical_rows_per_col(bounds.bottom - bounds.top, font_size_px);
     let cols_per_page = ((bounds.right - bounds.left) / col_step_x).floor().max(1.0) as usize;
     viewport.last_rows_per_col = rows_per_col;
 
@@ -264,8 +265,8 @@ pub(super) fn draw_vertical_paragraph_cached(
         .min(visual_units - 1);
     let item_start = unit_starts[first_local] as usize;
     let item_end = unit_starts[last_local + 1] as usize;
-    let cell_step_y = font_size_px * 1.12;
-    let col_step_x = font_size_px * 1.65;
+    let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
     let converting = slice.clause_spans.iter().any(|span| span.is_focused);
     let sel_half_w = font_size_px * 0.56;
     let sel_half_h = cell_step_y * 0.5;
@@ -313,19 +314,9 @@ pub(super) fn draw_vertical_paragraph_cached(
         let cluster = &content[rel_start_byte..rel_end_byte];
         let glyph = map_for_vertical(cluster);
         if !glyph.text.is_empty() {
-            let (gx, gy) = if glyph.shift_upper_right {
-                (
-                    center_x + font_size_px * 0.28,
-                    center_y - font_size_px * 0.28,
-                )
-            } else if glyph.shift_small_kana {
-                (
-                    center_x + font_size_px * 0.10,
-                    center_y - font_size_px * 0.12,
-                )
-            } else {
-                (center_x, center_y)
-            };
+            let (offset_x, offset_y) =
+                vertical_glyph_offset(&glyph, font_size_px, &DEFAULT_TYPESET_METRICS);
+            let (gx, gy) = (center_x + offset_x, center_y + offset_y);
             fonts.draw_vertical_glyph_centered(
                 canvas,
                 &glyph.text,

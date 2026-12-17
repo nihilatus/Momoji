@@ -1,8 +1,8 @@
 //! Phase 4B outline mode: cached heading list, focus transitions,
 //! jump-to-heading, whole-section moves, and outline-focused keys.
 
+use super::keymap::OutlineSelectionMove;
 use super::{PaneId, RefreshMode, WriterApp, READ_ONLY_NOTICE};
-use crate::ime::{HardwareKeyStroke, KeyCode};
 use crate::ui::compute_outline_geometry;
 
 impl WriterApp {
@@ -215,11 +215,14 @@ impl WriterApp {
 
     /// Alt+Up/Alt+Down while the outline is focused: swaps the
     /// selected section with its sibling and follows it with the
-    /// selection and paging. Read-only documents and draft-focus
-    /// mode block the move.
+    /// selection and paging. Blocking priority matches the editor
+    /// (keymap.rs): draft-focus silently first, then read-only.
     pub(super) fn move_selected_outline_section(&mut self, direction: isize) -> RefreshMode {
         self.refresh_outline_cache();
         if self.workspace.outline_cache.entries.is_empty() {
+            return RefreshMode::None;
+        }
+        if self.config().draft_focus_mode {
             return RefreshMode::None;
         }
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
@@ -229,9 +232,6 @@ impl WriterApp {
         {
             self.set_notice(READ_ONLY_NOTICE);
             return RefreshMode::QualityGc16;
-        }
-        if self.config().draft_focus_mode {
-            return RefreshMode::None;
         }
         let selected_para =
             self.workspace.outline_cache.entries[self.workspace.outline_cache.selected].para_idx;
@@ -275,85 +275,22 @@ impl WriterApp {
         RefreshMode::QualityGc16
     }
 
-    /// Key handling while keyboard focus is in the outline list.
-    /// Nothing here may leak general typing or IME into the editor;
-    /// Alt+Arrow chapter moves are intercepted ahead of the editor's
-    /// paragraph-move handling.
-    pub(super) fn handle_outline_focused_stroke(
+    /// Executes an outline selection step resolved by `keymap.rs`.
+    /// Stroke parsing lives in the keymap; this only moves the
+    /// selection. The cached list may be stale if the buffer changed
+    /// behind the outline (undo, menu actions); refresh before acting.
+    pub(super) fn execute_outline_selection_move(
         &mut self,
-        stroke: HardwareKeyStroke,
-        was_menu_open: bool,
+        mv: OutlineSelectionMove,
     ) -> RefreshMode {
-        // The cached list may be stale if the buffer changed behind
-        // the outline (undo, menu actions); refresh before acting.
         self.refresh_outline_cache();
-        let finish = |mode: RefreshMode| {
-            if was_menu_open {
-                RefreshMode::ForceFull
-            } else {
-                mode
-            }
+        let selected = self.workspace.outline_cache.selected;
+        let next = match mv {
+            OutlineSelectionMove::Up => selected.saturating_sub(1),
+            OutlineSelectionMove::Down => selected.saturating_add(1),
+            OutlineSelectionMove::PageUp => selected.saturating_sub(self.outline_per_page()),
+            OutlineSelectionMove::PageDown => selected.saturating_add(self.outline_per_page()),
         };
-        // Alt+Up/Down (plus vertical-RL Right/Left): whole-section move.
-        if stroke.alt && !stroke.ctrl {
-            let dir = Self::alt_move_direction(self.config().direction, stroke.key);
-            return finish(match dir {
-                Some(dir) => self.move_selected_outline_section(dir),
-                None => RefreshMode::None,
-            });
-        }
-        if stroke.ctrl {
-            if stroke.alt {
-                return finish(RefreshMode::None);
-            }
-            if let Some(mode) = self.handle_common_ctrl_shortcut(stroke.key) {
-                return finish(mode);
-            }
-            let mode = match stroke.key {
-                KeyCode::G => self.toggle_outline(),
-                KeyCode::W => self.focus_primary_editor(),
-                KeyCode::E => self.toggle_split_screen(),
-                // Phase 4C: Ctrl+B from the outline closes the outline
-                // (inside the backup-open path) and compares against .bak.
-                KeyCode::B => self.toggle_split_diff(),
-                _ => RefreshMode::None,
-            };
-            return finish(mode);
-        }
-        let mode = match stroke.key {
-            KeyCode::Up => {
-                let next = self.workspace.outline_cache.selected.saturating_sub(1);
-                self.move_outline_selection(next)
-            }
-            KeyCode::Down => {
-                let next = self.workspace.outline_cache.selected.saturating_add(1);
-                self.move_outline_selection(next)
-            }
-            KeyCode::PageUp => {
-                let per_page = self.outline_per_page();
-                let next = self
-                    .workspace
-                    .outline_cache
-                    .selected
-                    .saturating_sub(per_page);
-                self.move_outline_selection(next)
-            }
-            KeyCode::PageDown => {
-                let per_page = self.outline_per_page();
-                let next = self
-                    .workspace
-                    .outline_cache
-                    .selected
-                    .saturating_add(per_page);
-                self.move_outline_selection(next)
-            }
-            KeyCode::Enter => {
-                let selected = self.workspace.outline_cache.selected;
-                self.jump_to_outline_entry(selected)
-            }
-            KeyCode::Escape => self.focus_primary_editor(),
-            _ => RefreshMode::None,
-        };
-        finish(mode)
+        self.move_outline_selection(next)
     }
 }

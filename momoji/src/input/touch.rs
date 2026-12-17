@@ -123,9 +123,29 @@ impl TouchStateMachine {
                     .last_tap_at
                     .map(|t| now.duration_since(t) < TAP_DEBOUNCE)
                     .unwrap_or(false);
+                let screen = self.cal.map_to_screen(self.raw_x, self.raw_y);
+                if crate::sys_util::env_flag_enabled("MOMOJI_INPUT_DEBUG") {
+                    if debounced {
+                        eprintln!(
+                            "[touch-input] Tap dropped (debounce) raw=({},{}) -> screen=({},{})",
+                            self.raw_x, self.raw_y, screen.0, screen.1
+                        );
+                    } else {
+                        eprintln!(
+                            "[touch-input] raw=({},{}) -> screen=({},{})",
+                            self.raw_x, self.raw_y, screen.0, screen.1
+                        );
+                    }
+                }
                 if !debounced {
                     self.last_tap_at = Some(now);
-                    return Some(self.cal.map_to_screen(self.raw_x, self.raw_y));
+                    return Some(screen);
+                }
+            }
+            EV_SYN if ev.code == SYN_REPORT && self.saw_release_in_frame && !self.has_coords => {
+                self.saw_release_in_frame = false;
+                if crate::sys_util::env_flag_enabled("MOMOJI_INPUT_DEBUG") {
+                    eprintln!("[touch-input] Tap dropped (missing coordinates)");
                 }
             }
             _ => {}

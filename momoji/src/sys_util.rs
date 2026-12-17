@@ -300,6 +300,14 @@ impl Drop for ByteBacking {
     }
 }
 
+/// Unicode Variation Selector (SVS / IVS) predicate, shared by the
+/// writer grapheme rules and the render font engine so the two
+/// definitions can never drift apart.
+pub fn is_variation_selector(ch: char) -> bool {
+    let cp = ch as u32;
+    (0xFE00..=0xFE0F).contains(&cp) || (0xE0100..=0xE01EF).contains(&cp)
+}
+
 pub fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(suffix);

@@ -1,6 +1,6 @@
 use crate::config::{clamp_font_weight, font_weight_variable_axis, WriterFontFamily};
 use crate::render::canvas::{GrayCanvas, RectF};
-use crate::sys_util::{ByteBacking, LruCache};
+use crate::sys_util::{is_variation_selector, ByteBacking, LruCache};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::path::Path;
@@ -115,11 +115,6 @@ pub fn compose_japanese_nfd_kana(base: char, mark: char) -> Option<char> {
         },
         _ => None,
     }
-}
-
-fn is_variation_selector(ch: char) -> bool {
-    let cp = ch as u32;
-    (0xFE00..=0xFE0F).contains(&cp) || (0xE0100..=0xE01EF).contains(&cp)
 }
 
 pub fn resolve_glyph_cluster(cluster: &str) -> Option<ResolvedGlyph> {

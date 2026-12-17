@@ -14,9 +14,12 @@ pub use buffer::{
 pub use cjk_rules::detect_heading_level;
 #[allow(unused_imports)] // public re-export surface for drafting callers and tests
 pub use cjk_rules::{
-    compute_genko_grid, compute_page_numbers, format_genko_sheets, map_for_vertical, measure_text,
-    page_step_next, page_step_prev, TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS,
-    GENKO_LINES_PER_SHEET,
+    char_roles, char_roles_for_cluster, compute_genko_grid, compute_page_numbers,
+    format_genko_sheets, map_for_vertical, measure_text, page_step_next, page_step_prev,
+    vertical_glyph_offset, CharRoles, TextMetrics, TypesetMetrics, TypesetPolicy, VerticalGlyph,
+    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, GENKO_CELLS_PER_SHEET, GENKO_COLS,
+    GENKO_LINES_PER_SHEET, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END, NO_LINE_START,
+    ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
 };
 pub use paragraph_tree::{
     DocHash, DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeSummary,
@@ -33,8 +36,11 @@ pub use drafts::{
 };
 
 pub use layout::{
-    measure_horizontal_paragraph_units, measure_vertical_paragraph_units, place_horizontal,
-    place_horizontal_paragraph, place_vertical, place_vertical_paragraph, CursorMoveDirection,
+    measure_horizontal_paragraph_units, measure_horizontal_paragraph_units_with_policy,
+    measure_vertical_paragraph_units, measure_vertical_paragraph_units_with_policy,
+    place_horizontal, place_horizontal_paragraph, place_horizontal_paragraph_with_policy,
+    place_horizontal_with_policy, place_vertical, place_vertical_paragraph,
+    place_vertical_paragraph_with_policy, place_vertical_with_policy, CursorMoveDirection,
     HorizontalClusterStop, ParagraphLayout, ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView,
     PlacedHorizontalItem, PlacedVerticalItem, TextMeasurer, VerticalClusterStop,
 };

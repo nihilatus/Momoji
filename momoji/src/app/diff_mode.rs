@@ -8,7 +8,6 @@
 //! paragraphs removed from it read as `Deleted` on the Secondary side.
 
 use super::{DocumentId, PaneId, RefreshMode, WriterApp};
-use crate::ime::{HardwareKeyStroke, KeyCode};
 use crate::writer::{
     diff_hunk_index_at, diff_paragraph_trees, map_para_across_diff, next_diff_hunk, prev_diff_hunk,
     DiffHunk, DiffKind,
@@ -262,23 +261,6 @@ impl WriterApp {
         RefreshMode::ForceFull
     }
 
-    /// Alt+PageDown / Alt+PageUp in split-diff mode. Returns `None` when
-    /// split-diff is not active so other handlers keep ownership.
-    pub(super) fn handle_split_diff_navigation(
-        &mut self,
-        stroke: HardwareKeyStroke,
-    ) -> Option<RefreshMode> {
-        if !stroke.alt || stroke.ctrl || !self.is_split_diff_active() {
-            return None;
-        }
-        let forward = match stroke.key {
-            KeyCode::PageDown => true,
-            KeyCode::PageUp => false,
-            _ => return None,
-        };
-        Some(self.jump_to_diff_hunk(forward))
-    }
-
     /// Start byte of paragraph `para_idx` in document `doc_id`
     /// (byte length for a past-end paragraph; `None` for a missing document).
     fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> Option<usize> {
@@ -306,7 +288,9 @@ impl WriterApp {
         self.doc_para_start_byte(doc_id, para_idx).unwrap_or(0)
     }
 
-    fn jump_to_diff_hunk(&mut self, forward: bool) -> RefreshMode {
+    /// Alt+PageDown / Alt+PageUp in split-diff mode; stroke parsing
+    /// lives in `keymap.rs` (`JumpDiffHunk`), this only executes.
+    pub(super) fn jump_to_diff_hunk(&mut self, forward: bool) -> RefreshMode {
         self.ensure_diff_cache();
         // Plan the jump inside an immutable-borrow scope so the notice
         // and pane writes below can borrow `self` mutably again.

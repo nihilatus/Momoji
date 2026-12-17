@@ -1,3 +1,7 @@
+use super::keymap::{
+    direct_edit_op_for_stroke, format_key_stroke, resolve_key, should_log_key, AppCommand,
+    BlockReason, DirectEditOp, InputContext, KeyDecision,
+};
 use super::{RefreshMode, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
@@ -33,7 +37,9 @@ impl Default for CommitImeOptions {
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
-        let mode = self.handle_key_stroke_inner(stroke);
+        let ctx = self.input_context();
+        let ime_jp_before = self.config().ime.japanese_mode;
+        let (mode, decision) = self.handle_key_stroke_inner(stroke);
         // Keep pane cursor records authoritative after any routed edit:
         // the active pane mirrors its buffer, and a same-draft inactive
         // pane's cursor is translated through the intervening BufferEdits.
@@ -48,6 +54,23 @@ impl WriterApp {
         // paragraphs out of the other pane. Sync instead fires only at
         // the sites that genuinely move, page, edit, or open split-diff
         // (see `split_diff_sync_snapshot` callers below).
+        // Single-exit [key] diagnostic: only non-text strokes log
+        // (see `should_log_key`), never resolved manuscript text.
+        let ime_jp_after = self.config().ime.japanese_mode;
+        let ime_jp_changed = ime_jp_before != ime_jp_after;
+        if should_log_key(ctx, stroke, decision, ime_jp_changed) {
+            if ime_jp_changed {
+                eprintln!(
+                    "[key] ctx={ctx:?} stroke={} => {decision:?} ime_jp={ime_jp_before}->{ime_jp_after} refresh={mode:?}",
+                    format_key_stroke(stroke)
+                );
+            } else {
+                eprintln!(
+                    "[key] ctx={ctx:?} stroke={} => {decision:?} refresh={mode:?}",
+                    format_key_stroke(stroke)
+                );
+            }
+        }
         mode
     }
 
@@ -63,81 +86,80 @@ impl WriterApp {
         )
     }
 
-    fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
-        if let Some(prompt) = self.bt.active_pairing_prompt().cloned() {
-            if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {
-                return RefreshMode::ForceFull;
-            }
-            if !stroke.ctrl
-                && !stroke.alt
-                && stroke.key == KeyCode::Escape
-                && self.bt.cancel_pairing_prompt(prompt.id)
-            {
-                self.reset_pairing_modal_state();
-                return RefreshMode::ForceFull;
-            }
-            return RefreshMode::None;
-        }
-
-        // 0. Startup recovery modal confirmation ([Y] recover / [N] discard / [Esc] defer)
-        if !self.menu.open && self.has_pending_recovery() {
-            if stroke.ctrl && !stroke.alt && stroke.key == KeyCode::R {
-                return RefreshMode::ForceFull;
-            }
-            if !stroke.ctrl && !stroke.alt {
-                return match stroke.key {
-                    KeyCode::Y => {
-                        self.accept_current_recovery();
-                        RefreshMode::ForceFull
-                    }
-                    KeyCode::N => {
-                        self.discard_current_recovery();
-                        RefreshMode::ForceFull
-                    }
-                    KeyCode::Escape => {
-                        self.defer_current_recovery();
-                        RefreshMode::ForceFull
-                    }
-                    _ => RefreshMode::None,
-                };
-            }
-            return RefreshMode::None;
-        }
-
-        // Close the overlay before processing keyboard shortcuts or edits.
-        let was_menu_open = self.menu.dismiss_for_key();
+    fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> (RefreshMode, KeyDecision) {
+        let ctx = self.input_context();
+        let caps = self.editor_key_caps();
+        let was_menu_open = ctx == InputContext::OverlayMenu;
         if was_menu_open {
-            if stroke.key == KeyCode::Escape {
-                return RefreshMode::ForceFull;
+            self.menu.dismiss_for_key();
+        }
+        let decision = resolve_key(ctx, caps, stroke);
+        let mode = match decision {
+            KeyDecision::DismissMenuOnly => RefreshMode::ForceFull,
+            KeyDecision::Ignore => {
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::None
+                }
             }
-            if stroke.ctrl || stroke.alt {
-                return RefreshMode::ForceFull;
+            KeyDecision::Blocked(BlockReason::DraftFocusMode) => {
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::None
+                }
             }
-        }
+            KeyDecision::Blocked(BlockReason::ReadOnly) => self
+                .reject_if_read_only(was_menu_open)
+                .unwrap_or(RefreshMode::QualityGc16),
+            KeyDecision::Command(cmd) => {
+                let sync_snapshot = self.split_diff_sync_snapshot();
+                let mode = self.execute_command(cmd);
+                // Split-diff sync for genuine edits through Ctrl
+                // shortcuts (select-all/copy/cut/paste/undo/redo).
+                // Excluded: pane switches and split-diff toggles,
+                // whose activation paths sync (or deliberately do
+                // not) exactly once themselves.
+                if matches!(
+                    cmd,
+                    AppCommand::SelectAll
+                        | AppCommand::Copy
+                        | AppCommand::Cut
+                        | AppCommand::Paste
+                        | AppCommand::Undo
+                        | AppCommand::Redo
+                ) && sync_snapshot != self.split_diff_sync_snapshot()
+                {
+                    self.sync_split_diff_other_viewport();
+                }
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    mode
+                }
+            }
+            KeyDecision::DirectEdit(op) => {
+                let sync_snapshot = self.split_diff_sync_snapshot();
+                let mode = self.execute_direct_edit(op, stroke, was_menu_open);
+                if sync_snapshot != self.split_diff_sync_snapshot() {
+                    self.sync_split_diff_other_viewport();
+                }
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    mode
+                }
+            }
+            KeyDecision::RouteToIme => self.route_through_ime(stroke, was_menu_open),
+        };
+        (mode, decision)
+    }
 
-        // Phase 4B: while keyboard focus is in the outline list, its
-        // handler owns the stroke (Alt+Arrow chapter moves are taken
-        // before the editor paragraph move below, and general typing
-        // must never leak into the manuscript).
-        if self.outline_open() && self.outline_focused() {
-            return self.handle_outline_focused_stroke(stroke, was_menu_open);
-        }
-
-        // Phase 4C: Alt+PageUp/Down diff navigation owns the stroke in
-        // split-diff mode (before IME and the paragraph-move handler).
-        if let Some(mode) = self.handle_split_diff_navigation(stroke) {
-            return mode;
-        }
-
-        // 1. Global Ctrl shortcuts & Alt+Arrow paragraph moves
-        if let Some(mode) = self.handle_global_ctrl_shortcut(stroke) {
-            return mode;
-        }
-        if let Some(mode) = self.handle_alt_paragraph_move(stroke) {
-            return mode;
-        }
-
-        // 2. Route through Japanese IME
+    /// Routes a stroke through the IME (the ime/ module stays the
+    /// sole executor of mode toggles and conversion keys), falling
+    /// back to direct edits when the IME declines the stroke.
+    fn route_through_ime(&mut self, stroke: HardwareKeyStroke, was_menu_open: bool) -> RefreshMode {
         let was_idle_with_sel =
             self.ime.phase() == ImePhase::Idle && self.doc_buffer().has_selection();
         let mut ime_prefs = self.config().ime;
@@ -146,7 +168,6 @@ impl WriterApp {
             .last_candidate_bar
             .as_ref()
             .map(|b| b.visible_range.clone());
-
         let direction = self.config().direction;
         let outcome = self
             .ime
@@ -155,17 +176,12 @@ impl WriterApp {
             self.update_config(|config| config.ime = ime_prefs);
         }
         self.sync_learning_dirty();
-
         match outcome {
             ImeKeyOutcome::Consumed {
                 commit_text,
                 delete_before_chars,
             } => {
                 let sync_snapshot = self.split_diff_sync_snapshot();
-                // Read-only protection: never apply IME commits, selection
-                // deletion, or newly-started composition to the document.
-                // Discard any composition this stroke started/continued so
-                // no invisible preedit lingers in a read-only pane.
                 let would_edit = !commit_text.is_empty()
                     || delete_before_chars > 0
                     || self.ime.phase() != ImePhase::Idle;
@@ -195,9 +211,6 @@ impl WriterApp {
                 } else {
                     self.viewport_mut().reset_to_cursor();
                 }
-                // Split-diff sync only when this stroke actually
-                // committed/deleted text (cursor/edit/manual changed);
-                // preedit-only strokes leave the other pane alone.
                 if sync_snapshot != self.split_diff_sync_snapshot() {
                     self.sync_split_diff_other_viewport();
                 }
@@ -210,8 +223,6 @@ impl WriterApp {
             ImeKeyOutcome::NotHandled => {
                 let sync_snapshot = self.split_diff_sync_snapshot();
                 let mode = self.handle_direct_edit(stroke, was_menu_open);
-                // Direct edits sync only on a real cursor move, page, or
-                // text change (snapshot), never on blocked/no-op keys.
                 if sync_snapshot != self.split_diff_sync_snapshot() {
                     self.sync_split_diff_other_viewport();
                 }
@@ -224,15 +235,16 @@ impl WriterApp {
         }
     }
 
-    /// Ctrl shortcuts shared by the editor and the outline-focused
-    /// handler (`R`/`O`/`L`/`S`); `None` for keys owned by the caller.
-    pub(super) fn handle_common_ctrl_shortcut(&mut self, key: KeyCode) -> Option<RefreshMode> {
-        Some(match key {
-            KeyCode::R => {
+    /// Executes an [`AppCommand`] resolved by `keymap.rs`. All
+    /// stroke-to-command parsing lives in the keymap; this is the
+    /// single execution dispatch for editor/outline/modal commands.
+    fn execute_command(&mut self, cmd: AppCommand) -> RefreshMode {
+        match cmd {
+            AppCommand::ForceFullRefresh => {
                 self.clear_phantom_gap();
                 RefreshMode::ForceFull
             }
-            KeyCode::O => {
+            AppCommand::CycleOrientation => {
                 self.clear_phantom_gap();
                 let orientation = self.config().orientation.next();
                 self.update_config(|config| config.orientation = orientation);
@@ -242,7 +254,7 @@ impl WriterApp {
                 ));
                 RefreshMode::ForceFull
             }
-            KeyCode::L => {
+            AppCommand::ToggleDirection => {
                 self.clear_phantom_gap();
                 let direction = match self.config().direction {
                     WritingDirection::VerticalRl => WritingDirection::Horizontal,
@@ -251,7 +263,7 @@ impl WriterApp {
                 self.update_config(|config| config.direction = direction);
                 RefreshMode::ForceFull
             }
-            KeyCode::S => {
+            AppCommand::SaveDraft => {
                 self.clear_phantom_gap();
                 let flush = self.flush_and_save_draft_result(true);
                 if flush.manuscript_saved() {
@@ -259,51 +271,14 @@ impl WriterApp {
                 }
                 RefreshMode::QualityGc16
             }
-            _ => return None,
-        })
-    }
-
-    /// Maps an Alt+Arrow key to a paragraph/section move direction
-    /// (-1 = previous, +1 = next) for the current writing direction.
-    pub(super) fn alt_move_direction(direction: WritingDirection, key: KeyCode) -> Option<isize> {
-        match (direction, key) {
-            (_, KeyCode::Up) => Some(-1),
-            (_, KeyCode::Down) => Some(1),
-            (WritingDirection::VerticalRl, KeyCode::Right) => Some(-1),
-            (WritingDirection::VerticalRl, KeyCode::Left) => Some(1),
-            _ => None,
-        }
-    }
-
-    fn handle_global_ctrl_shortcut(&mut self, stroke: HardwareKeyStroke) -> Option<RefreshMode> {
-        if !stroke.ctrl || stroke.alt {
-            return None;
-        }
-        let is_idle = self.ime.phase() == ImePhase::Idle;
-        let read_only = self.active_document().is_read_only();
-        let allow_selection = is_idle && !self.config().draft_focus_mode;
-        let allow_edit = allow_selection && !read_only;
-        let block_read_only = allow_selection && read_only;
-        let sync_snapshot = self.split_diff_sync_snapshot();
-
-        if block_read_only
-            && matches!(
-                stroke.key,
-                KeyCode::X | KeyCode::V | KeyCode::Z | KeyCode::Y
-            )
-        {
-            return self.reject_if_read_only(false);
-        }
-
-        let mode = match stroke.key {
-            KeyCode::N => {
+            AppCommand::NewDraft => {
                 if self.create_and_switch_new_draft() {
                     RefreshMode::ForceFull
                 } else {
                     RefreshMode::QualityGc16
                 }
             }
-            KeyCode::D => {
+            AppCommand::ToggleDraftFocusMode => {
                 let focus_mode = !self.config().draft_focus_mode;
                 self.update_config(|config| config.draft_focus_mode = focus_mode);
                 self.set_notice(if self.config().draft_focus_mode {
@@ -313,26 +288,25 @@ impl WriterApp {
                 });
                 RefreshMode::QualityGc16
             }
-            KeyCode::E => self.toggle_split_screen(),
-            KeyCode::B => self.toggle_split_diff(),
-            KeyCode::G => self.toggle_outline(),
-            KeyCode::W => {
-                if self.workspace.is_outline_open() {
-                    self.focus_outline()
-                } else if self.workspace.is_split() {
+            AppCommand::ToggleSplitScreen => self.toggle_split_screen(),
+            AppCommand::ToggleSplitDiff => self.toggle_split_diff(),
+            AppCommand::ToggleOutline => self.toggle_outline(),
+            AppCommand::FocusOutline => self.focus_outline(),
+            AppCommand::SwitchFocus => {
+                if self.workspace.is_split() {
                     self.switch_active_pane(self.workspace.active_pane.other())
                 } else {
-                    return None;
+                    RefreshMode::None
                 }
             }
-            KeyCode::A if allow_selection => {
+            AppCommand::SelectAll => {
                 if self.doc_buffer_mut().select_all() {
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
             }
-            KeyCode::C if allow_selection => {
+            AppCommand::Copy => {
                 if let Some(res) = self.doc_buffer().copy_selection_or_paragraph() {
                     self.clipboard = res.text;
                     self.set_notice(if res.is_whole_paragraph {
@@ -345,7 +319,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::X if allow_edit => {
+            AppCommand::Cut => {
                 self.clear_phantom_gap();
                 if let Some(res) = self.doc_buffer_mut().cut_selection_or_paragraph() {
                     self.clipboard = res.text;
@@ -360,7 +334,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::V if allow_edit => {
+            AppCommand::Paste => {
                 self.clear_phantom_gap();
                 if !self.clipboard.is_empty() {
                     let text = self.clipboard.clone();
@@ -372,14 +346,9 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::Z if allow_edit => {
+            AppCommand::Undo => {
                 self.clear_phantom_gap();
-                let ok = if stroke.shift {
-                    self.doc_buffer_mut().redo()
-                } else {
-                    self.doc_buffer_mut().undo()
-                };
-                if ok {
+                if self.doc_buffer_mut().undo() {
                     self.mark_doc_dirty();
                     self.viewport_mut().reset_to_cursor();
                     RefreshMode::QualityGc16
@@ -387,7 +356,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::Y if allow_edit => {
+            AppCommand::Redo => {
                 self.clear_phantom_gap();
                 if self.doc_buffer_mut().redo() {
                     self.mark_doc_dirty();
@@ -397,59 +366,80 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            _ => self.handle_common_ctrl_shortcut(stroke.key)?,
-        };
-        // Split-diff sync for genuine edits/moves through Ctrl shortcuts
-        // (cut/paste/undo/redo/select-all). Excluded: Ctrl+W pane
-        // switches (must not drag the pane just left) and Ctrl+B, whose
-        // activation path syncs exactly once inside `toggle_split_diff`.
-        if !matches!(stroke.key, KeyCode::W | KeyCode::B)
-            && sync_snapshot != self.split_diff_sync_snapshot()
-        {
-            self.sync_split_diff_other_viewport();
+            AppCommand::MoveParagraph(dir) => {
+                self.clear_phantom_gap();
+                if self.doc_buffer_mut().move_selected_paragraphs(dir) {
+                    self.mark_doc_dirty();
+                    self.viewport_mut().reset_to_cursor();
+                    // A paragraph move is a real edit: keep the other pane aligned.
+                    self.sync_split_diff_other_viewport();
+                    RefreshMode::QualityGc16
+                } else {
+                    RefreshMode::None
+                }
+            }
+            AppCommand::MoveOutlineSection(dir) => self.move_selected_outline_section(dir),
+            AppCommand::JumpDiffHunk { forward } => self.jump_to_diff_hunk(forward),
+            AppCommand::OutlineMoveSelection(mv) => self.execute_outline_selection_move(mv),
+            AppCommand::OutlineJumpSelected => {
+                self.refresh_outline_cache();
+                let selected = self.workspace.outline_cache.selected;
+                self.jump_to_outline_entry(selected)
+            }
+            AppCommand::OutlineReturnToEditor => self.focus_primary_editor(),
+            AppCommand::PairingCancel => {
+                let Some(prompt) = self.bt.active_pairing_prompt().cloned() else {
+                    return RefreshMode::None;
+                };
+                if self.bt.cancel_pairing_prompt(prompt.id) {
+                    self.reset_pairing_modal_state();
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::None
+                }
+            }
+            AppCommand::RecoveryAccept => {
+                self.accept_current_recovery();
+                RefreshMode::ForceFull
+            }
+            AppCommand::RecoveryDiscard => {
+                self.discard_current_recovery();
+                RefreshMode::ForceFull
+            }
+            AppCommand::RecoveryDefer => {
+                self.defer_current_recovery();
+                RefreshMode::ForceFull
+            }
         }
-        Some(mode)
     }
 
-    fn handle_alt_paragraph_move(&mut self, stroke: HardwareKeyStroke) -> Option<RefreshMode> {
-        if !stroke.alt
-            || stroke.ctrl
-            || self.ime.phase() != ImePhase::Idle
-            || self.config().draft_focus_mode
-        {
-            return None;
-        }
-        let dir = Self::alt_move_direction(self.config().direction, stroke.key)?;
-        if let Some(mode) = self.reject_if_read_only(false) {
-            return Some(mode);
-        }
-        self.clear_phantom_gap();
-        if self.doc_buffer_mut().move_selected_paragraphs(dir) {
-            self.mark_doc_dirty();
-            self.viewport_mut().reset_to_cursor();
-            // A paragraph move is a real edit: keep the other pane aligned.
-            self.sync_split_diff_other_viewport();
-            Some(RefreshMode::QualityGc16)
-        } else {
-            Some(RefreshMode::None)
-        }
-    }
-
+    /// Post-IME fallback: classify the declined stroke and execute it
+    /// as a direct edit (draft-focus/read-only guards still apply here,
+    /// since the keymap routed this stroke to the IME first).
     fn handle_direct_edit(
         &mut self,
         stroke: HardwareKeyStroke,
         was_menu_open: bool,
     ) -> RefreshMode {
+        match direct_edit_op_for_stroke(stroke) {
+            Some(op) => self.execute_direct_edit(op, stroke, was_menu_open),
+            None => RefreshMode::None,
+        }
+    }
+
+    fn execute_direct_edit(
+        &mut self,
+        op: DirectEditOp,
+        stroke: HardwareKeyStroke,
+        was_menu_open: bool,
+    ) -> RefreshMode {
         if self.config().draft_focus_mode
             && matches!(
-                stroke.key,
-                KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Home
-                    | KeyCode::End
-                    | KeyCode::ForwardDelete
+                op,
+                DirectEditOp::Arrow(_)
+                    | DirectEditOp::Home
+                    | DirectEditOp::End
+                    | DirectEditOp::ForwardDelete
             )
         {
             return if was_menu_open {
@@ -460,8 +450,8 @@ impl WriterApp {
         }
 
         let had_sel = self.doc_buffer().has_selection();
-        match stroke.key {
-            KeyCode::Escape => {
+        match op {
+            DirectEditOp::ClearSelection => {
                 if self.doc_buffer_mut().clear_selection() {
                     if was_menu_open {
                         RefreshMode::ForceFull
@@ -472,7 +462,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::Backspace => {
+            DirectEditOp::Backspace => {
                 if let Some(mode) = self.reject_if_read_only(was_menu_open) {
                     return mode;
                 }
@@ -507,7 +497,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::ForwardDelete => {
+            DirectEditOp::ForwardDelete => {
                 if let Some(mode) = self.reject_if_read_only(was_menu_open) {
                     return mode;
                 }
@@ -545,7 +535,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::Tab => {
+            DirectEditOp::InsertTab => {
                 if let Some(mode) = self.reject_if_read_only(was_menu_open) {
                     return mode;
                 }
@@ -555,10 +545,10 @@ impl WriterApp {
                 self.viewport_mut().reset_to_cursor();
                 RefreshMode::QualityGc16
             }
-            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
+            DirectEditOp::Arrow(arrow_key) => {
                 self.clear_phantom_gap();
                 let moved = if stroke.ctrl {
-                    match stroke.key {
+                    match arrow_key {
                         KeyCode::Left | KeyCode::Up => {
                             self.doc_buffer_mut().move_word_left(stroke.shift)
                         }
@@ -582,7 +572,7 @@ impl WriterApp {
                     let font_family = self.config().font_family;
                     let font_size_px = self.config().font_size_px as f32;
                     let font_weight = self.config().font_weight;
-                    let cursor_dir = match stroke.key {
+                    let cursor_dir = match arrow_key {
                         KeyCode::Up => CursorMoveDirection::Up,
                         KeyCode::Down => CursorMoveDirection::Down,
                         KeyCode::Left => CursorMoveDirection::Left,
@@ -626,7 +616,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::Home => {
+            DirectEditOp::Home => {
                 self.clear_phantom_gap();
                 if self.doc_buffer_mut().move_line_start(stroke.shift) {
                     self.viewport_mut().reset_to_cursor();
@@ -639,7 +629,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::End => {
+            DirectEditOp::End => {
                 self.clear_phantom_gap();
                 if self.doc_buffer_mut().move_line_end(stroke.shift) {
                     self.viewport_mut().reset_to_cursor();
@@ -652,21 +642,20 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::PageUp => {
+            DirectEditOp::PageUp => {
                 if self.viewport_mut().page_prev() {
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
             }
-            KeyCode::PageDown => {
+            DirectEditOp::PageDown => {
                 if self.viewport_mut().page_next() {
                     RefreshMode::QualityGc16
                 } else {
                     RefreshMode::None
                 }
             }
-            _ => RefreshMode::None,
         }
     }
     pub fn handle_keyboard_lifecycle_changed(
@@ -883,6 +872,35 @@ mod tests {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace));
         assert_eq!(app.doc_buffer().to_string_full(), "あう");
         assert!(app.phantom_gap().is_none());
+
+        stop_test_app(app, root);
+    }
+
+    #[test]
+    fn menu_passthrough_direct_edits_return_force_full() {
+        let (mut app, root) = test_app("menu_passthrough_force_full");
+        app.doc_buffer_mut().set_text("あい", None, true);
+        app.doc_buffer_mut().move_cursor(0, false);
+
+        // Down arrow with the menu open: the menu closes in memory,
+        // so the repaint must be ForceFull (no menu ghosting).
+        app.set_menu_open(true);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Down)),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.menu_open());
+
+        // Backspace at the document head (a no-op direct edit) with
+        // the menu open likewise forces a full repaint.
+        app.doc_buffer_mut().move_cursor(0, false);
+        app.set_menu_open(true);
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
+            RefreshMode::ForceFull
+        );
+        assert!(!app.menu_open());
+        assert_eq!(app.doc_buffer().to_string_full(), "あい");
 
         stop_test_app(app, root);
     }

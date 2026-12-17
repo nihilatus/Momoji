@@ -13,6 +13,8 @@ pub struct DiscoveredInput {
     pub idx: usize,
     pub path: PathBuf,
     pub name: String,
+    pub uniq: Option<String>,
+    pub phys: Option<String>,
     pub sysfs_target: String,
     pub is_uhid: bool,
     pub has_touch: bool,
@@ -117,10 +119,15 @@ pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInp
         }
 
         if has_touch || has_power || has_keyboard {
+            let device_dir = PathBuf::from(format!("/sys/class/input/event{idx}/device"));
+            let uniq = read_sysfs_attribute(&device_dir.join("uniq"));
+            let phys = read_sysfs_attribute(&device_dir.join("phys"));
             results.push(DiscoveredInput {
                 idx,
                 path: dev_path,
                 name,
+                uniq,
+                phys,
                 sysfs_target,
                 is_uhid,
                 has_touch,

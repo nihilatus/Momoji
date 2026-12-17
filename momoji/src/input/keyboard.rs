@@ -27,6 +27,17 @@ impl KeyboardStateMachine {
         Self::default()
     }
 
+    /// Aggregated `(shift, ctrl, alt, caps_lock)` state for
+    /// `MOMOJI_INPUT_DEBUG` diagnostics (no text is exposed).
+    pub fn modifiers(&self) -> (bool, bool, bool, bool) {
+        (
+            self.left_shift || self.right_shift,
+            self.left_ctrl || self.right_ctrl,
+            self.left_alt || self.right_alt,
+            self.caps_lock,
+        )
+    }
+
     pub fn feed(&mut self, ev: RawEvdevEvent) -> Option<HardwareKeyStroke> {
         if ev.ev_type != EV_KEY {
             return None;

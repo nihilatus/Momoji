@@ -203,6 +203,7 @@ fn run_sleep_cycle(
                         let wake = handle_soft_sleep_input_event(&mut kb_name, ev);
                         app.set_active_keyboard_name(kb_name);
                         if wake {
+                            eprintln!("[sleep] Waking from soft sleep on PowerKey");
                             break;
                         }
                     }
@@ -284,6 +285,9 @@ fn run_sleep_cycle(
             .as_ref()
             .map(|(_, is_uhid)| *is_uhid)
             .unwrap_or(false);
+        eprintln!(
+            "[wake] Post-wake keyboard probe: existing={existing_keyboard:?} evdev_connected={evdev_connected}"
+        );
         app.bt.notify_wake(evdev_connected);
         app.render_and_flush(fb, RefreshMode::ForceFull);
     }
@@ -449,6 +453,8 @@ fn main() {
                                 .unwrap_or(false);
                             if !in_cooldown {
                                 sleep_requested = true;
+                            } else {
+                                eprintln!("[power] PowerKey ignored (wake cooldown)");
                             }
                         }
                     }
