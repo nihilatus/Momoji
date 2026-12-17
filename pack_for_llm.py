@@ -1312,9 +1312,75 @@ def select_entries(
     return selected, reasons, hits
 
 
+class DependencyHints(Counter[str]):
+    """Cross-module reference counts with `test_only` targets marked.
+
+    Subclasses Counter so existing `hints[module]` / `most_common()`
+    callers keep working; `test_only` holds targets whose references all
+    lie in stripped `#[cfg(test)]` code (see dependency_hints).
+    """
+
+    def __init__(self, *args, test_only: set[str] | None = None) -> None:
+        super().__init__(*args)
+        self.test_only: set[str] = set(test_only or ())
+
+
+def _crate_module_names(code: str) -> set[str]:
+    """First segments of `crate::` paths in masked code.
+
+    `code` has comments/strings/literals blanked out by the caller.
+    """
+    identifier = r"[A-Za-z_][A-Za-z0-9_]*"
+    normal_re = re.compile(r"\bcrate::(" + identifier + r")")
+    group_re = re.compile(r"\bcrate::\{")
+    names: set[str] = set()
+    group_spans: list[tuple[int, int]] = []
+    for match in group_re.finditer(code):
+        opening = match.end() - 1
+        closing = match_bracket(code, [True] * len(code), opening)
+        group_spans.append((match.start(), closing + 1))
+        # Split only on top-level commas: in
+        # `crate::{foo::{bar, input}, writer}` the inner `input` belongs
+        # to `foo`, not to `crate` itself.
+        inner = code[opening + 1 : closing]
+        parts: list[str] = []
+        depth = 0
+        part_start = 0
+        for position, character in enumerate(inner):
+            if character == "{":
+                depth += 1
+            elif character == "}":
+                depth -= 1
+            elif character == "," and depth == 0:
+                parts.append(inner[part_start:position])
+                part_start = position + 1
+        parts.append(inner[part_start:])
+        for part in parts:
+            first = re.match(identifier, part.strip())
+            if first:
+                names.add(first.group(0))
+    for match in normal_re.finditer(code):
+        if any(start <= match.start() < end for start, end in group_spans):
+            continue
+        names.add(match.group(1))
+    return names
+
+
 def dependency_hints(
-    entries: list[SourceEntry], selected_modules: set[str]
-) -> Counter[str]:
+    entries: list[SourceEntry],
+    selected_modules: set[str],
+    include_tests: bool = False,
+) -> DependencyHints:
+    """Count per-file `crate::<module>` references from selected modules.
+
+    A target is marked in `test_only` when every counted reference
+    disappears after `strip_inline_tests` -- i.e. it occurs only in
+    `#[cfg(test)]` code that packing strips away, so suggesting it as a
+    companion module would mislead bundle readers. Classification reuses
+    the stripper itself, so attribute-only removals whose target (and
+    reference) is kept, and `#[cfg(not(test))]` items, stay non-test-only.
+    With `include_tests=True` nothing is stripped, so nothing is test-only.
+    """
     mapping = {
         "config": "core",
         "hardware": "core",
@@ -1323,58 +1389,69 @@ def dependency_hints(
         "lib": "core",
     }
     known = set(MODULE_ORDER)
-    counts: Counter[str] = Counter()
-    identifier = r"[A-Za-z_][A-Za-z0-9_]*"
-    normal_re = re.compile(r"\bcrate::(" + identifier + r")")
-    group_re = re.compile(r"\bcrate::\{")
+    counts = DependencyHints()
+    prod_counts: Counter[str] = Counter()
 
-    for entry in entries:
-        if entry.kind != "source" or entry.module not in selected_modules:
-            continue
-        mask = rust_code_mask(entry.text)
-        code = "".join(
-            character if visible else " "
-            for character, visible in zip(entry.text, mask)
-        )
-        names: set[str] = set()
-        group_spans: list[tuple[int, int]] = []
-        for match in group_re.finditer(code):
-            opening = match.end() - 1
-            closing = match_bracket(code, [True] * len(code), opening)
-            group_spans.append((match.start(), closing + 1))
-            # Split only on top-level commas: in
-            # `crate::{foo::{bar, input}, writer}` the inner `input` belongs
-            # to `foo`, not to `crate` itself.
-            inner = code[opening + 1 : closing]
-            parts: list[str] = []
-            depth = 0
-            part_start = 0
-            for position, character in enumerate(inner):
-                if character == "{":
-                    depth += 1
-                elif character == "}":
-                    depth -= 1
-                elif character == "," and depth == 0:
-                    parts.append(inner[part_start:position])
-                    part_start = position + 1
-            parts.append(inner[part_start:])
-            for part in parts:
-                first = re.match(identifier, part.strip())
-                if first:
-                    names.add(first.group(0))
-        for match in normal_re.finditer(code):
-            if any(start <= match.start() < end for start, end in group_spans):
-                continue
-            names.add(match.group(1))
+    def targets_for(names: set[str], source_module: str) -> set[str]:
+        targets: set[str] = set()
         for name in names:
             target = mapping.get(name, name)
             if (
                 target in known
-                and target != entry.module
+                and target != source_module
                 and target not in selected_modules
             ):
-                counts[target] += 1
+                targets.add(target)
+        return targets
+
+    def masked_code(text: str) -> str:
+        mask = rust_code_mask(text)
+        return "".join(
+            character if visible else " "
+            for character, visible in zip(text, mask)
+        )
+
+    for entry in entries:
+        if entry.kind != "source" or entry.module not in selected_modules:
+            continue
+        targets = targets_for(
+            _crate_module_names(masked_code(entry.text)), entry.module
+        )
+        if not targets:
+            continue
+        for target in targets:
+            counts[target] += 1
+        if include_tests or language_for(entry.relative_path) != "rust":
+            for target in targets:
+                prod_counts[target] += 1
+            continue
+        stripped_targets = targets_for(
+            _crate_module_names(masked_code(strip_inline_tests(entry.text))),
+            entry.module,
+        )
+        for target in stripped_targets:
+            prod_counts[target] += 1
+    if not include_tests:
+        counts.test_only = {
+            target for target in counts if not prod_counts[target]
+        }
     return counts
+
+
+def format_dependency_hint(
+    module: str, count: int, test_only: bool = False
+) -> str:
+    if test_only:
+        return f"{module}({count}, test-only)"
+    return f"{module}({count})"
+
+
+def format_dependency_hints(hints: Counter[str]) -> str:
+    test_only = getattr(hints, "test_only", set())
+    return ", ".join(
+        format_dependency_hint(name, count, name in test_only)
+        for name, count in hints.most_common()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1779,10 +1856,17 @@ def render_index(
     ]
     if hints:
         lines += ["## Companion hints", ""]
+        test_only = getattr(hints, "test_only", set())
         for module, count in hints.most_common():
             description = MODULE_DESCRIPTIONS.get(module, module)
+            mark = ", test-only" if module in test_only else ""
             lines.append(
-                f"- {inline_code(module)} ({count} cross-module references): {description}"
+                f"- {inline_code(module)} ({count}{mark} cross-module references): {description}"
+            )
+        if test_only:
+            lines.append(
+                "- `test-only`: every reference is inside stripped "
+                "`#[cfg(test)]` code; rerun with `--include-tests` to see it."
             )
         lines.append("- Add with `-m <module>` if the question crosses that boundary.")
         lines.append("")
@@ -1909,8 +1993,15 @@ def pack_selection(
     outline_dep_paths: set[str] = set()
     if selection.outline_deps:
         selected_paths = {entry.relative_path for entry in selected}
-        hints = dependency_hints(entries, {entry.module for entry in selected})
+        hints = dependency_hints(
+            entries,
+            {entry.module for entry in selected},
+            include_tests=selection.include_tests,
+        )
         for module in hints:
+            # Stripped test-only refs must not pull in outline deps.
+            if module in hints.test_only:
+                continue
             for entry in entries:
                 if (
                     entry.module == module
@@ -2002,7 +2093,11 @@ def pack_selection(
         locations,
         omitted_reasons,
         [path.name for path in part_paths],
-        dependency_hints(entries, {entry.module for entry in selected}),
+        dependency_hints(
+            entries,
+            {entry.module for entry in selected},
+            include_tests=selection.include_tests,
+        ),
         grep_notes,
         outline_dep_paths,
         diff_label,
@@ -2080,8 +2175,7 @@ def print_menu(
         f"grep={selection.grep or '(none)'}"
     )
     if hints:
-        hint_text = ", ".join(f"{name}({count})" for name, count in hints.most_common())
-        print(f"  相依提示: {hint_text}")
+        print(f"  相依提示: {format_dependency_hints(hints)}")
     print(
         "  指令: t/f/m/o/u 切換, n 行號模式, s 尺寸, g [樣式] grep, p [preset], "
         "d 相依提示, c 清除, 0 全選, Enter 打包, q 離開"
@@ -2127,7 +2221,15 @@ def prompt_selection(
     selection: Selection,
 ) -> Selection | None:
     while True:
-        print_menu(modules, stats, kinds, selection, dependency_hints(entries, selection.modules))
+        print_menu(
+            modules,
+            stats,
+            kinds,
+            selection,
+            dependency_hints(
+                entries, selection.modules, include_tests=selection.include_tests
+            ),
+        )
         try:
             answer = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -2184,9 +2286,11 @@ def prompt_selection(
                 selection.grep = pattern or None
             continue
         if command == "d":
-            hints = dependency_hints(entries, selection.modules)
+            hints = dependency_hints(
+                entries, selection.modules, include_tests=selection.include_tests
+            )
             if hints:
-                print("  相依提示: " + ", ".join(f"{name}({count})" for name, count in hints.most_common()))
+                print("  相依提示: " + format_dependency_hints(hints))
             else:
                 print("  沒有跨模組相依提示。")
             continue

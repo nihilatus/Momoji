@@ -1,3 +1,5 @@
+import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -305,6 +307,163 @@ class DependencyHintTests(unittest.TestCase):
         # `input`/`ime` are nested under `foo`, not top-level `crate::` items.
         self.assertEqual(hints["input"], 0)
         self.assertEqual(hints["ime"], 0)
+
+    def test_only_in_stripped_cfg_test_is_marked(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "use crate::ime::X;\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n    use crate::render::Y;\n}\n",
+                module="app",
+            )
+        ]
+        hints = pf.dependency_hints(entries, {"app"})
+        self.assertEqual(hints["ime"], 1)
+        self.assertEqual(hints["render"], 1)
+        self.assertEqual(hints.test_only, {"render"})
+        self.assertIn("render(1, test-only)", pf.format_dependency_hints(hints))
+        self.assertIn("ime(1)", pf.format_dependency_hints(hints))
+
+    def test_group_import_inside_cfg_test_is_test_only(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "#[cfg(test)]\nuse crate::{render, ui};\n",
+                module="app",
+            )
+        ]
+        hints = pf.dependency_hints(entries, {"app"})
+        self.assertEqual(hints["render"], 1)
+        self.assertEqual(hints["ui"], 1)
+        self.assertEqual(hints.test_only, {"render", "ui"})
+
+    def test_mixed_prod_and_test_refs_are_not_test_only(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "use crate::render::X;\n"
+                "#[cfg(test)]\nmod tests { use crate::render::Y; }\n",
+                module="app",
+            ),
+            make_entry(
+                "app/b.rs",
+                "#[cfg(test)]\nuse crate::render::Z;\n",
+                module="app",
+            ),
+        ]
+        hints = pf.dependency_hints(entries, {"app"})
+        # One prod-bearing file plus one test-only file: overall not test-only.
+        self.assertEqual(hints["render"], 2)
+        self.assertEqual(hints.test_only, set())
+
+    def test_include_tests_disables_test_only_marking(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "#[cfg(test)]\nuse crate::render::X;\n",
+                module="app",
+            )
+        ]
+        hints = pf.dependency_hints(entries, {"app"}, include_tests=True)
+        self.assertEqual(hints["render"], 1)
+        self.assertEqual(hints.test_only, set())
+        self.assertEqual(pf.format_dependency_hints(hints), "render(1)")
+
+    def test_kept_refs_are_not_test_only(self):
+        cases = [
+            # #[cfg(not(test))] items are kept by the stripper.
+            "#[cfg(not(test))]\nuse crate::render::X;\n",
+            # Attribute-only removal keeps the target (and its reference).
+            "struct S {\n    #[cfg(test)]\n    y: crate::render::Foo,\n}\n",
+        ]
+        for source in cases:
+            with self.subTest(source=source):
+                entries = [make_entry("app/a.rs", source, module="app")]
+                hints = pf.dependency_hints(entries, {"app"})
+                self.assertEqual(hints["render"], 1)
+                self.assertEqual(hints.test_only, set())
+
+    def test_inner_cfg_test_file_refs_are_test_only(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "#![cfg(test)]\nuse crate::render::X;\n",
+                module="app",
+            )
+        ]
+        hints = pf.dependency_hints(entries, {"app"})
+        self.assertEqual(hints["render"], 1)
+        self.assertEqual(hints.test_only, {"render"})
+
+    def test_plain_counter_formats_without_test_only(self):
+        hints = pf.Counter({"render": 2})
+        self.assertEqual(pf.format_dependency_hints(hints), "render(2)")
+
+    def test_menu_marks_test_only(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "#[cfg(test)]\nuse crate::render::X;\n",
+                module="app",
+            )
+        ]
+        hints = pf.dependency_hints(entries, {"app"})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            pf.print_menu(
+                ["app"],
+                {"app": (1, 1, 10, 3)},
+                {},
+                pf.Selection(modules={"app"}),
+                hints,
+            )
+        self.assertIn("render(1, test-only)", output.getvalue())
+
+    def test_index_marks_test_only_and_explains(self):
+        entries = [
+            make_entry(
+                "app/a.rs",
+                "#[cfg(test)]\nuse crate::render::X;\n",
+                module="app",
+            )
+        ]
+        hints = pf.dependency_hints(entries, {"app"})
+        with mock.patch.object(pf, "git_snapshot_lines", return_value=[]):
+            index = pf.render_index(
+                [], [], 0, 0, {}, {}, [], hints, {}, set(), "git diff HEAD", "h", 1000
+            )
+        self.assertIn("`render` (1, test-only cross-module references)", index)
+        self.assertIn("stripped `#[cfg(test)]` code", index)
+        self.assertIn("--include-tests", index)
+
+    def test_outline_deps_skips_test_only_unless_tests_included(self):
+        def run(include_tests: bool) -> str:
+            entries = [
+                make_entry(
+                    "app/a.rs",
+                    "#[cfg(test)]\nuse crate::render::X;\nfn real() {}\n",
+                    module="app",
+                ),
+                make_entry(
+                    "render/b.rs", "pub fn r() {}\n", module="render"
+                ),
+            ]
+            selection = pf.Selection(
+                modules={"app"},
+                include_tests=include_tests,
+                outline_deps=True,
+                dry_run=True,
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                pf.pack_selection(
+                    entries, ["app", "render"], selection, {}, [], False
+                )
+            return output.getvalue()
+
+        self.assertNotIn("render/b.rs", run(False))
+        self.assertIn("render/b.rs", run(True))
 
 
 class SplitBundleTests(unittest.TestCase):
