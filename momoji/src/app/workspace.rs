@@ -454,9 +454,9 @@ pub struct Workspace {
     /// [Primary, Secondary] window states.
     pub panes: [PaneState; 2],
     pub active_pane: PaneId,
-    pub next_document_id: DocumentId,
+    next_document_id: DocumentId,
     /// Mutually-exclusive editor mode (single / outline / split±diff).
-    pub mode: WorkspaceMode,
+    pub(super) mode: WorkspaceMode,
     /// Outline heading cache; survives mode transitions (see
     /// [`OutlineCache`]).
     pub outline_cache: OutlineCache,
@@ -464,16 +464,23 @@ pub struct Workspace {
     /// `SplitDiffState` is dropped, its (clear-bumped) version lands
     /// here so the next split-diff session continues the sequence
     /// instead of restarting at 0.
-    pub diff_version: u64,
+    pub(super) diff_version: u64,
 }
 
 impl Workspace {
     pub fn new(documents: Vec<DocumentState>, panes: [PaneState; 2]) -> Self {
+        let next_document_id = documents
+            .iter()
+            .map(|d| d.id)
+            .max()
+            .unwrap_or(0)
+            .wrapping_add(1)
+            .max(1);
         Self {
             documents,
             panes,
             active_pane: PaneId::Primary,
-            next_document_id: 2,
+            next_document_id,
             mode: WorkspaceMode::Single,
             outline_cache: OutlineCache::default(),
             diff_version: 0,
@@ -503,15 +510,11 @@ impl Workspace {
         }
     }
 
-    /// Enters split screen. Already-split keeps any live diff state
-    /// (the `.bak` open path relies on the interleaved
-    /// assign-then-enable sequence); entering from single/outline
-    /// starts with diff off and the outline cache untouched.
+    /// Enters split screen with diff off (any live diff version is
+    /// stashed first); the outline cache is untouched.
     pub(super) fn enter_split(&mut self) {
-        if !self.is_split() {
-            self.stash_diff_version();
-            self.mode = WorkspaceMode::Split { diff: None };
-        }
+        self.stash_diff_version();
+        self.mode = WorkspaceMode::Split { diff: None };
     }
 
     /// Exits split screen back to single-pane mode, preserving the

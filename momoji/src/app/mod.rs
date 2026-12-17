@@ -200,10 +200,6 @@ impl WriterApp {
         self.bt.active_pairing_prompt().is_some()
     }
 
-    pub fn exit_save_failure_confirmed(&self) -> bool {
-        self.menu.exit_save_failure_confirmed
-    }
-
     pub fn clear_transient_notice(&mut self) {
         self.status_notice = None;
     }

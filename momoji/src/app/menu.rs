@@ -60,6 +60,10 @@ impl WriterApp {
         self.menu.exit_confirm_armed
     }
 
+    pub fn exit_save_failure_confirmed(&self) -> bool {
+        self.menu.exit_save_failure_confirmed
+    }
+
     /// Shared 28% / 44% / 28% body page-turning zones within `body_rect`:
     /// the outer zones page prev/next (direction-aware), the middle zone
     /// resets the viewport to the cursor. Returns whether the viewport

@@ -225,8 +225,9 @@ impl WriterApp {
         self.save_pane_cursor_from_buffer(self.workspace.active_pane);
 
         // The backup exists: only now may the outline close. Entering
-        // split preserves any live diff state until the assignment
-        // below (the old flag sequence cleared `enabled` only).
+        // split drops any live diff state (the old flag sequence set
+        // `split_diff_enabled = false` here); it is re-enabled below
+        // once the backup document is assigned.
         self.workspace.enter_split();
         self.workspace.active_pane = PaneId::Primary;
         self.restore_pane_cursor_to_buffer(PaneId::Primary);

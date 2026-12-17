@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const FLUSH_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
-pub(crate) struct FlushOptions {
+pub(super) struct FlushOptions {
     pub commit_ime: bool,
     pub show_notice: bool,
     pub respect_backoff: bool,
@@ -68,7 +68,7 @@ impl FlushResult {
 /// Adaptive autosave ceiling by manuscript size: larger files wait
 /// longer between whole-file background writes (their rewrite cost on
 /// FAT32 grows with size), capped at 120 seconds.
-pub(crate) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
+pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
     const KIB: usize = 1024;
     if byte_len <= 256 * KIB {
         Duration::from_secs(30)
@@ -87,7 +87,7 @@ pub(crate) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
 /// trigger), the size-adaptive ceiling is reached, or — for large
 /// files (> 256 KiB) — the user has been idle for 10 seconds since
 /// the last edit.
-pub(crate) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
+pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
     let Some(dirty_since) = doc.dirty_since else {
         return false;
     };
