@@ -17,7 +17,7 @@ use crate::input::KeyboardLifecycle;
 use crate::render::SwashFontEngine;
 use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
 use crate::writer::save_worker::{BackgroundSaveWorker, DraftWriteOutcome, SaveJobDone};
-use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
+use crate::writer::wal::WAL_MIN_FILE_BYTES;
 use crate::writer::{
     translate_position_through_edit, DraftRepository, PaneLayoutCache, ParagraphTree,
     PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WalReconcileEvent, WriterDocumentBuffer,
@@ -1237,45 +1237,16 @@ impl WriterApp {
                                     (draft_done.doc_generation, draft_done.content_state_id);
                                 match &write_outcome {
                                     DraftWriteOutcome::Compacted { slab_state, .. } => {
-                                        if state_matches {
-                                            match slab_state {
-                                                Some((next_epoch, slab_capacity)) => {
-                                                    doc.mark_compacted_in_place_slab(
-                                                        draft_done.snapshot.clone(),
-                                                        *next_epoch,
-                                                        *slab_capacity,
-                                                    );
-                                                }
-                                                None => {
-                                                    doc.mark_compacted(draft_done.snapshot.clone());
-                                                }
-                                            }
-                                        } else {
-                                            // Typed-during-flight: the disk now holds
-                                            // the done snapshot, but the buffer has
-                                            // moved on — update WAL/base state from
-                                            // the done snapshot without syncing the
-                                            // buffer save point to the newer state.
-                                            doc.base_disk_fingerprint = Some((
-                                                u64::try_from(draft_done.snapshot.byte_len())
-                                                    .unwrap_or(u64::MAX),
-                                                draft_done.snapshot.doc_hash(),
-                                            ));
-                                            doc.last_persisted_snapshot =
-                                                Some(draft_done.snapshot.clone());
-                                            match slab_state {
-                                                Some((next_epoch, slab_capacity)) => {
-                                                    doc.wal_epoch = *next_epoch;
-                                                    doc.wal_slab_capacity = *slab_capacity;
-                                                }
-                                                None => {
-                                                    doc.wal_epoch = 0;
-                                                    doc.wal_slab_capacity = 0;
-                                                }
-                                            }
-                                            doc.wal_lsn = 0;
-                                            doc.wal_write_offset = WAL_DATA_OFFSET;
-                                        }
+                                        // Typed-during-flight: the disk now holds
+                                        // the done snapshot, but the buffer has
+                                        // moved on — `sync_save_point` stays off so
+                                        // the save point never syncs to the newer
+                                        // state.
+                                        doc.record_compacted_snapshot(
+                                            draft_done.snapshot.clone(),
+                                            *slab_state,
+                                            state_matches,
+                                        );
                                     }
                                     DraftWriteOutcome::WalAppended {
                                         wal_epoch,
@@ -1283,24 +1254,19 @@ impl WriterApp {
                                         new_write_offset,
                                         slab_capacity,
                                     } => {
-                                        doc.last_persisted_snapshot =
-                                            Some(draft_done.snapshot.clone());
-                                        doc.wal_epoch = *wal_epoch;
-                                        doc.wal_lsn = *new_lsn;
-                                        doc.wal_write_offset = *new_write_offset;
-                                        doc.wal_slab_capacity = *slab_capacity;
+                                        doc.record_wal_append(
+                                            draft_done.snapshot.clone(),
+                                            *wal_epoch,
+                                            *new_lsn,
+                                            *new_write_offset,
+                                            *slab_capacity,
+                                        );
                                     }
                                     DraftWriteOutcome::ClearedToBase => {
-                                        doc.last_persisted_snapshot =
-                                            Some(draft_done.snapshot.clone());
-                                        doc.wal_epoch = 0;
-                                        doc.wal_lsn = 0;
-                                        doc.wal_write_offset = WAL_DATA_OFFSET;
-                                        doc.wal_slab_capacity = 0;
+                                        doc.clear_wal_to_base(draft_done.snapshot.clone());
                                     }
                                     DraftWriteOutcome::NoChange => {
-                                        doc.last_persisted_snapshot =
-                                            Some(draft_done.snapshot.clone());
+                                        doc.record_persisted_snapshot(draft_done.snapshot.clone());
                                     }
                                 }
                                 if state_matches {
@@ -1540,10 +1506,7 @@ impl WriterApp {
                 continue;
             }
             if !has_uncompacted_wal && self.documents[doc_idx].is_saved_state() {
-                let doc = &mut self.documents[doc_idx];
-                doc.dirty = false;
-                doc.dirty_since = None;
-                doc.last_edit_at = None;
+                self.documents[doc_idx].clear_dirty_if_saved();
                 continue;
             }
             match self.drafts.save_snapshot(&draft_id, &snapshot, metrics) {
@@ -1565,59 +1528,32 @@ impl WriterApp {
                     // edits survive even though compaction failed. The
                     // manuscript outcome below STILL reports failure,
                     // preserving the abort-suspend-before-save guard.
-                    let emergency = {
-                        let doc = &self.documents[doc_idx];
-                        if doc.dirty
-                            && doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
-                            && doc.base_disk_fingerprint.is_some()
-                        {
-                            doc.last_persisted_snapshot.as_ref().map(|prev| {
-                                (
-                                    prev.clone(),
-                                    doc.base_disk_fingerprint.expect("checked above").0,
-                                    doc.base_disk_fingerprint.expect("checked above").1,
-                                    doc.wal_lsn + 1,
-                                    doc.wal_epoch,
-                                    doc.wal_write_offset,
-                                    doc.wal_slab_capacity,
-                                    doc.buffer.pending_swaps_snapshot(),
-                                )
-                            })
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some((
-                        prev_snapshot,
-                        base_len,
-                        base_hash,
-                        next_lsn,
-                        wal_epoch,
-                        write_offset,
-                        slab_capacity,
-                        pending_swaps,
-                    )) = emergency
-                    {
+                    let emergency = self.documents[doc_idx].emergency_wal_context();
+                    if let Some(ctx) = emergency {
+                        let pending_swaps = self.documents[doc_idx].buffer.pending_swaps_snapshot();
+                        let next_lsn = ctx.next_lsn;
                         match self.drafts.append_snapshot_to_wal(
                             &draft_id,
-                            &prev_snapshot,
+                            &ctx.prev_snapshot,
                             &snapshot,
-                            base_len,
-                            base_hash,
-                            next_lsn,
+                            ctx.base_len,
+                            ctx.base_hash,
+                            ctx.next_lsn,
                             metrics,
-                            wal_epoch,
-                            write_offset,
-                            slab_capacity,
+                            ctx.wal_epoch,
+                            ctx.write_offset,
+                            ctx.slab_capacity,
                             &pending_swaps,
                         ) {
                             Ok(Some((active_epoch, new_write_offset, slab_capacity_used))) => {
                                 let doc = &mut self.documents[doc_idx];
-                                doc.last_persisted_snapshot = Some(snapshot.clone());
-                                doc.wal_epoch = active_epoch;
-                                doc.wal_lsn = next_lsn;
-                                doc.wal_write_offset = new_write_offset;
-                                doc.wal_slab_capacity = slab_capacity_used;
+                                doc.record_wal_append(
+                                    snapshot.clone(),
+                                    active_epoch,
+                                    next_lsn,
+                                    new_write_offset,
+                                    slab_capacity_used,
+                                );
                                 let persisted_state = doc.buffer.content_state_id();
                                 doc.buffer.retain_swaps_after_state(persisted_state);
                                 eprintln!(
@@ -1652,10 +1588,8 @@ impl WriterApp {
 
         // Documents undone back to their saved content need no disk write.
         for doc in &mut self.documents {
-            if doc.is_saved_state() && !doc.read_only {
-                doc.dirty = false;
-                doc.dirty_since = None;
-                doc.last_edit_at = None;
+            if !doc.read_only {
+                doc.clear_dirty_if_saved();
             }
         }
         self.update_last_draft_config();

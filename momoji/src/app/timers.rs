@@ -143,10 +143,8 @@ impl WriterApp {
             // a genuinely edited document onto the synchronous path
             // (review P1-6).
             for doc in &mut self.documents {
-                if doc.dirty && !doc.read_only && doc.is_saved_state() {
-                    doc.dirty = false;
-                    doc.dirty_since = None;
-                    doc.last_edit_at = None;
+                if doc.dirty && !doc.read_only {
+                    doc.clear_dirty_if_saved();
                 }
             }
             if self.async_autosave {

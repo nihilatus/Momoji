@@ -16,7 +16,7 @@
 
 use crate::render::RectF;
 use crate::ui::WriterViewport;
-use crate::writer::wal::WAL_DATA_OFFSET;
+use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{
     DiffHunk, DocHash, DocumentSnapshot, OutlineEntry, PaneLayoutCache, PhantomDeletionGap,
     WriterDocumentBuffer,
@@ -158,41 +158,127 @@ impl DocumentState {
     /// fingerprint, WAL counters reset, and the buffer save point
     /// syncs to the snapshot's (current) state.
     pub(crate) fn mark_compacted(&mut self, snapshot: DocumentSnapshot) {
-        let fingerprint = (
+        self.record_compacted_snapshot(snapshot, None, true);
+    }
+
+    /// Records a background-compacted `snapshot` as the new disk base:
+    /// fingerprint and persisted snapshot advance to it, WAL frame
+    /// counters reset, and the slab epoch/capacity follow `slab_state`
+    /// (`Some((epoch, capacity))` keeps the reused slab, `None` means
+    /// no slab). With `sync_save_point` the buffer save point advances
+    /// to the snapshot's state; without it (typed-during-flight) the
+    /// buffer has already moved past the snapshot and its save point
+    /// must stay behind.
+    pub(crate) fn record_compacted_snapshot(
+        &mut self,
+        snapshot: DocumentSnapshot,
+        slab_state: Option<(u64, u64)>,
+        sync_save_point: bool,
+    ) {
+        self.base_disk_fingerprint = Some((
             u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
             snapshot.doc_hash(),
-        );
+        ));
+        match slab_state {
+            Some((next_epoch, slab_capacity)) => {
+                self.wal_epoch = next_epoch;
+                self.wal_slab_capacity = slab_capacity;
+            }
+            None => {
+                self.wal_epoch = 0;
+                self.wal_slab_capacity = 0;
+            }
+        }
         self.last_persisted_snapshot = Some(snapshot);
-        self.base_disk_fingerprint = Some(fingerprint);
+        self.wal_lsn = 0;
+        self.wal_write_offset = WAL_DATA_OFFSET;
+        if sync_save_point {
+            self.sync_last_saved_state();
+        }
+    }
+
+    /// Records a WAL-appended `snapshot`: it becomes the last
+    /// persisted snapshot and the WAL counters advance to the frame
+    /// the worker just wrote.
+    pub(crate) fn record_wal_append(
+        &mut self,
+        snapshot: DocumentSnapshot,
+        wal_epoch: u64,
+        new_lsn: u64,
+        new_write_offset: u64,
+        slab_capacity: u64,
+    ) {
+        self.last_persisted_snapshot = Some(snapshot);
+        self.wal_epoch = wal_epoch;
+        self.wal_lsn = new_lsn;
+        self.wal_write_offset = new_write_offset;
+        self.wal_slab_capacity = slab_capacity;
+    }
+
+    /// Records that the buffer content fell back to the compacted disk
+    /// base: the snapshot is persisted and every WAL counter resets.
+    pub(crate) fn clear_wal_to_base(&mut self, snapshot: DocumentSnapshot) {
+        self.last_persisted_snapshot = Some(snapshot);
         self.wal_epoch = 0;
         self.wal_lsn = 0;
         self.wal_write_offset = WAL_DATA_OFFSET;
         self.wal_slab_capacity = 0;
-        self.sync_last_saved_state();
     }
 
-    /// Like [`Self::mark_compacted`] but the pre-allocated slab stays
-    /// on disk for reuse: the superblock was already flipped in place
-    /// to `next_wal_epoch` by the background worker, so the epoch and
-    /// capacity carry over and only the frame counters reset.
-    pub(crate) fn mark_compacted_in_place_slab(
-        &mut self,
-        snapshot: DocumentSnapshot,
-        next_wal_epoch: u64,
-        slab_capacity: u64,
-    ) {
-        let fingerprint = (
-            u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
-            snapshot.doc_hash(),
-        );
+    /// Records `snapshot` as the last persisted snapshot without
+    /// touching WAL counters or the disk-base fingerprint.
+    pub(crate) fn record_persisted_snapshot(&mut self, snapshot: DocumentSnapshot) {
         self.last_persisted_snapshot = Some(snapshot);
-        self.base_disk_fingerprint = Some(fingerprint);
-        self.wal_epoch = next_wal_epoch;
-        self.wal_lsn = 0;
-        self.wal_write_offset = WAL_DATA_OFFSET;
-        self.wal_slab_capacity = slab_capacity;
-        self.sync_last_saved_state();
     }
+
+    /// Clears the dirty markers when the buffer is back at its last
+    /// persisted state (undone-to-saved edits need no disk write).
+    /// Returns whether the markers were cleared.
+    pub(crate) fn clear_dirty_if_saved(&mut self) -> bool {
+        if self.is_saved_state() {
+            self.dirty = false;
+            self.dirty_since = None;
+            self.last_edit_at = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Emergency-WAL eligibility snapshot: when this dirty document
+    /// is large enough and has a clean on-disk base, returns everything
+    /// an emergency WAL append needs (previous persisted snapshot,
+    /// base fingerprint, next LSN and current WAL placement).
+    pub(crate) fn emergency_wal_context(&self) -> Option<EmergencyWalContext> {
+        if !(self.dirty
+            && self.buffer.byte_len() > WAL_MIN_FILE_BYTES
+            && self.base_disk_fingerprint.is_some())
+        {
+            return None;
+        }
+        let (base_len, base_hash) = self.base_disk_fingerprint?;
+        Some(EmergencyWalContext {
+            prev_snapshot: self.last_persisted_snapshot.clone()?,
+            base_len,
+            base_hash,
+            next_lsn: self.wal_lsn + 1,
+            wal_epoch: self.wal_epoch,
+            write_offset: self.wal_write_offset,
+            slab_capacity: self.wal_slab_capacity,
+        })
+    }
+}
+
+/// Snapshot of the WAL fields an emergency append needs; see
+/// [`DocumentState::emergency_wal_context`].
+pub(crate) struct EmergencyWalContext {
+    pub(crate) prev_snapshot: DocumentSnapshot,
+    pub(crate) base_len: u64,
+    pub(crate) base_hash: DocHash,
+    pub(crate) next_lsn: u64,
+    pub(crate) wal_epoch: u64,
+    pub(crate) write_offset: u64,
+    pub(crate) slab_capacity: u64,
 }
 
 /// Snapshot of everything that determined one pane's last *actually
