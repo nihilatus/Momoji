@@ -1,4 +1,3 @@
-use crate::ime::ImeRenderState;
 use crate::writer::cjk_rules::{
     self, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary, TextMetrics,
 };
@@ -72,15 +71,6 @@ pub struct AbsoluteClauseSpan {
     pub start_byte: usize,
     pub end_byte: usize,
     pub is_focused: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ComposedDisplaySnapshot<'a> {
-    pub display_text: Cow<'a, str>,
-    pub display_cursor_byte: usize,
-    pub clause_spans: Vec<AbsoluteClauseSpan>,
-    pub selection_start_byte: Option<usize>,
-    pub selection_end_byte: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1102,46 +1092,6 @@ impl WriterDocumentBuffer {
         }
     }
 
-    pub fn build_display_snapshot(&self, ime: &ImeRenderState) -> ComposedDisplaySnapshot<'_> {
-        if !ime.is_composing() {
-            let (sel_s, sel_e) = match self.selection_range() {
-                Some((s, e)) => (Some(s), Some(e)),
-                None => (None, None),
-            };
-            return ComposedDisplaySnapshot {
-                display_text: self.text(),
-                display_cursor_byte: self.cursor,
-                clause_spans: Vec::new(),
-                selection_start_byte: sel_s,
-                selection_end_byte: sel_e,
-            };
-        }
-
-        let insert_at = self.cursor;
-        let mut display = String::with_capacity(self.byte_len() + ime.inline_text.len());
-        display.push_str(&self.slice_cow(0..insert_at));
-        display.push_str(&ime.inline_text);
-        display.push_str(&self.slice_cow(insert_at..self.byte_len()));
-
-        let spans = ime
-            .clause_spans
-            .iter()
-            .map(|s| AbsoluteClauseSpan {
-                start_byte: insert_at + s.start_byte,
-                end_byte: insert_at + s.end_byte,
-                is_focused: s.is_focused,
-            })
-            .collect();
-
-        ComposedDisplaySnapshot {
-            display_text: Cow::Owned(display),
-            display_cursor_byte: insert_at + ime.inline_cursor_byte,
-            clause_spans: spans,
-            selection_start_byte: None,
-            selection_end_byte: None,
-        }
-    }
-
     // ---- Leaf-local grapheme helpers (clusters never cross leaf edges) ----
 
     pub(crate) fn snap_to_cluster_boundary_at(&self, byte_idx: usize) -> usize {
@@ -1410,61 +1360,6 @@ mod tests {
         assert!(buf.insert("甲\r\n乙\r丙"));
         assert_eq!(buf.text(), "甲\n乙\n丙");
         assert_metrics_match_text(&buf);
-    }
-
-    #[test]
-    fn display_snapshot_borrows_when_idle_and_owns_when_composing() {
-        use crate::ime::controller::{ImePhase, InlineClauseSpan};
-
-        let mut buf = WriterDocumentBuffer::new("あいうえお");
-        buf.move_cursor("あ".len(), false);
-        buf.move_cursor("あい".len(), true);
-
-        let idle_ime = ImeRenderState {
-            phase: ImePhase::Idle,
-            inline_text: String::new(),
-            inline_cursor_byte: 0,
-            clause_spans: Vec::new(),
-            active_candidates: Vec::new(),
-            selected_candidate_index: 0,
-        };
-        let idle_snap = buf.build_display_snapshot(&idle_ime);
-        assert!(matches!(idle_snap.display_text, Cow::Borrowed(_)));
-        assert!(std::ptr::eq(
-            idle_snap.display_text.as_ptr(),
-            buf.text().as_ptr()
-        ));
-        assert_eq!(idle_snap.selection_start_byte, Some("あ".len()));
-        assert_eq!(idle_snap.selection_end_byte, Some("あい".len()));
-
-        buf.clear_selection();
-        buf.move_cursor("あ".len(), false);
-        let composing_ime = ImeRenderState {
-            phase: ImePhase::InlineConvert,
-            inline_text: "漢字".to_string(),
-            inline_cursor_byte: "漢字".len(),
-            clause_spans: vec![InlineClauseSpan {
-                start_byte: 0,
-                end_byte: "漢字".len(),
-                is_focused: true,
-            }],
-            active_candidates: Vec::new(),
-            selected_candidate_index: 0,
-        };
-        let comp_snap = buf.build_display_snapshot(&composing_ime);
-        assert!(matches!(comp_snap.display_text, Cow::Owned(_)));
-        assert_eq!(comp_snap.display_text.as_ref(), "あ漢字いうえお");
-        assert_eq!(comp_snap.display_cursor_byte, "あ漢字".len());
-        assert_eq!(
-            comp_snap.clause_spans,
-            vec![AbsoluteClauseSpan {
-                start_byte: "あ".len(),
-                end_byte: "あ漢字".len(),
-                is_focused: true,
-            }]
-        );
-        assert_eq!(comp_snap.selection_start_byte, None);
-        assert_eq!(comp_snap.selection_end_byte, None);
     }
 
     #[test]

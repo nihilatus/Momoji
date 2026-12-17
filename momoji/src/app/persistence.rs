@@ -122,6 +122,10 @@ pub(super) struct PersistenceState {
     config_dirty: bool,
     config_dirty_since: Option<Instant>,
     last_saved_config: AppConfig,
+    /// Config snapshot handed to the in-flight background job; moved into
+    /// `last_saved_config` only when that job's config part completes
+    /// successfully (the worker itself carries no config copy).
+    in_flight_saved_config: Option<AppConfig>,
     async_autosave: bool,
     save_worker: Option<BackgroundSaveWorker>,
     last_background_save_doc: Option<DocumentId>,
@@ -141,6 +145,7 @@ impl PersistenceState {
             config_dirty: false,
             config_dirty_since: None,
             last_saved_config,
+            in_flight_saved_config: None,
             async_autosave: false,
             save_worker: None,
             last_background_save_doc: None,
@@ -223,20 +228,33 @@ impl PersistenceState {
     }
 
     pub(super) fn try_recv_done(&mut self) -> Option<SaveJobDone> {
-        match &mut self.save_worker {
+        let was_busy = self.worker_is_busy();
+        let done = match &mut self.save_worker {
             Some(worker) => worker.try_recv_done(),
             None => None,
+        };
+        if was_busy && done.is_none() && !self.worker_is_busy() {
+            // Worker thread died without reporting: never keep its
+            // in-flight config snapshot around as a stale save point.
+            self.in_flight_saved_config = None;
         }
+        done
     }
 
     pub(super) fn wait_done(&mut self) -> Option<SaveJobDone> {
-        match &mut self.save_worker {
+        let was_busy = self.worker_is_busy();
+        let done = match &mut self.save_worker {
             Some(worker) => worker.wait_done(),
             None => None,
+        };
+        if was_busy && done.is_none() && !self.worker_is_busy() {
+            self.in_flight_saved_config = None;
         }
+        done
     }
 
     pub(super) fn shutdown_worker(&mut self) {
+        self.in_flight_saved_config = None;
         if let Some(worker) = &mut self.save_worker {
             worker.shutdown();
         }
@@ -592,9 +610,15 @@ impl WriterApp {
     /// Applies a completed background config write. Returns whether
     /// the write failed.
     fn apply_async_config_done(&mut self, config_done: ConfigSaveDone, now: Instant) -> bool {
+        // Consume the submitted snapshot up front (also on failure, where
+        // it is simply discarded): only a successful write promotes it to
+        // the last-saved config.
+        let saved_config = self.persistence.in_flight_saved_config.take();
         match config_done.result {
             Ok(()) => {
-                self.persistence.last_saved_config = config_done.saved_config;
+                if let Some(saved_config) = saved_config {
+                    self.persistence.last_saved_config = saved_config;
+                }
                 if self.config == self.persistence.last_saved_config {
                     self.persistence.config_dirty = false;
                     self.persistence.config_dirty_since = None;
@@ -1015,12 +1039,12 @@ impl WriterApp {
                     let config_part = if self.persistence.config_dirty {
                         Some(ConfigSavePart {
                             path: self.persistence.config_path.clone(),
-                            saved_config: self.config.clone(),
                             bytes: self.config.to_conf_string().into_bytes(),
                         })
                     } else {
                         None
                     };
+                    let config_saved_snapshot = config_part.as_ref().map(|_| self.config.clone());
                     if draft_part.is_some() || learning_part.is_some() || config_part.is_some() {
                         let job = SaveJob {
                             draft: draft_part,
@@ -1028,7 +1052,12 @@ impl WriterApp {
                             config: config_part,
                         };
                         if let Some(worker) = &mut self.persistence.save_worker {
-                            worker.submit(job);
+                            let sent = worker.submit(job);
+                            if sent {
+                                if let Some(saved_config) = config_saved_snapshot {
+                                    self.persistence.in_flight_saved_config = Some(saved_config);
+                                }
+                            }
                             if let Some(document_id) = background_doc {
                                 if let Some(doc_idx) = self.workspace.document_index(document_id) {
                                     self.workspace.documents[doc_idx].buffer.mark_save_point();

@@ -9,7 +9,6 @@
 //! [`BackgroundSaveWorker::is_busy`] and drain completions before any
 //! synchronous save or draft switch.
 
-use crate::config::AppConfig;
 use crate::sys_util::write_atomic_bytes;
 use crate::writer::buffer::PendingBlockSwap;
 use crate::writer::cjk_rules::TextMetrics;
@@ -329,14 +328,12 @@ pub(crate) struct LearningSaveDone {
 #[derive(Debug)]
 pub(crate) struct ConfigSavePart {
     pub path: PathBuf,
-    pub saved_config: AppConfig,
     pub bytes: Vec<u8>,
 }
 
 #[derive(Debug)]
 pub(crate) struct ConfigSaveDone {
     pub path: PathBuf,
-    pub saved_config: AppConfig,
     pub result: io::Result<()>,
 }
 
@@ -391,7 +388,6 @@ impl BackgroundSaveWorker {
                                 let result = write_atomic_bytes(&part.path, &part.bytes);
                                 ConfigSaveDone {
                                     path: part.path,
-                                    saved_config: part.saved_config,
                                     result,
                                 }
                             });
@@ -417,7 +413,7 @@ impl BackgroundSaveWorker {
         }
     }
 
-    pub fn submit(&mut self, job: SaveJob) {
+    pub fn submit(&mut self, job: SaveJob) -> bool {
         debug_assert!(!self.busy, "save worker accepts one in-flight job");
         let sent = self
             .cmd_tx
@@ -425,6 +421,7 @@ impl BackgroundSaveWorker {
             .map(|tx| tx.send(SaveWorkerCmd::Write(Box::new(job))).is_ok())
             .unwrap_or(false);
         self.busy = sent;
+        sent
     }
 
     pub fn is_busy(&self) -> bool {

@@ -1,10 +1,10 @@
 use crate::config::WriterFontFamily;
-use crate::ime::{KeyCode, WritingDirection};
-use crate::render::SwashFontEngine;
+use crate::ime::WritingDirection;
 use crate::writer::buffer::{BufferEdit, WriterDocumentBuffer};
 use crate::writer::layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units,
-    place_horizontal_paragraph, place_vertical_paragraph, ParagraphLayout, ParagraphPlaced,
+    place_horizontal_paragraph, place_vertical_paragraph, CursorMoveDirection, ParagraphLayout,
+    ParagraphPlaced, TextMeasurer,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -15,6 +15,23 @@ const BLOCK_MIN: usize = 64;
 const MAX_CACHED_PARAS: usize = 128;
 const MAX_CACHED_ITEMS: usize = 32_768;
 const SHORT_DOCUMENT_PARAS: usize = 64;
+
+/// Measurer for vertical layouts, which never measure glyphs: the vertical
+/// path passes `None` (typed via this placeholder) instead of a real
+/// measurer, and it is never invoked.
+struct VerticalNoopMeasurer;
+
+impl TextMeasurer for VerticalNoopMeasurer {
+    fn measure_text(
+        &mut self,
+        _text: &str,
+        _family: WriterFontFamily,
+        _size_px: f32,
+        _weight: i8,
+    ) -> f32 {
+        0.0
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LayoutKey {
@@ -890,17 +907,17 @@ impl PaneLayoutCache {
     }
 
     /// Synchronizes and exactly measures short documents in the current frame.
-    pub fn sync_and_prepare(
+    pub fn sync_and_prepare<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
         key: LayoutKey,
-        fonts: &mut SwashFontEngine,
+        measurer: &mut M,
     ) {
         self.set_layout_key(key);
         self.sync_with_buffer(buf);
         if self.total_paras() <= SHORT_DOCUMENT_PARAS {
             let max_paras = self.total_paras();
-            self.refine_batch_buf(buf, fonts, max_paras, Duration::from_secs(60));
+            self.refine_batch_buf(buf, measurer, max_paras, Duration::from_secs(60));
         }
     }
 
@@ -963,22 +980,22 @@ impl PaneLayoutCache {
         Some((info.para_start_unit + local_unit, resolved))
     }
 
-    pub fn ensure_paragraph_layout_buf(
+    pub fn ensure_paragraph_layout_buf<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
         para_idx: usize,
-        fonts: &mut SwashFontEngine,
+        measurer: &mut M,
     ) -> &ParagraphLayout {
         let info = self
             .paragraph_info(para_idx)
             .expect("visible paragraph index must exist");
         let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
-        self.ensure_from_body(&body, para_idx, Some(fonts))
+        self.ensure_from_body(&body, para_idx, Some(measurer))
     }
 
-    /// Vertical-only variant that never touches a font engine: vertical
+    /// Vertical-only variant that never touches a text measurer: vertical
     /// placement measures no glyphs, so callers (cursor movement) pass
-    /// `None` instead of constructing a throwaway `SwashFontEngine`.
+    /// `None` instead of constructing a throwaway measurer.
     fn ensure_vertical_paragraph_layout_buf(
         &mut self,
         buf: &WriterDocumentBuffer,
@@ -988,14 +1005,14 @@ impl PaneLayoutCache {
             .paragraph_info(para_idx)
             .expect("visible paragraph index must exist");
         let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
-        self.ensure_from_body(&body, para_idx, None)
+        self.ensure_from_body(&body, para_idx, None::<&mut VerticalNoopMeasurer>)
     }
 
-    fn ensure_from_body(
+    fn ensure_from_body<M: TextMeasurer + ?Sized>(
         &mut self,
         body: &str,
         para_idx: usize,
-        fonts: Option<&mut SwashFontEngine>,
+        measurer: Option<&mut M>,
     ) -> &ParagraphLayout {
         let info = self
             .paragraph_info(para_idx)
@@ -1014,9 +1031,14 @@ impl PaneLayoutCache {
         let layout = match key.direction {
             WritingDirection::VerticalRl => place_vertical_paragraph(body, key.rows_per_col()),
             WritingDirection::Horizontal => {
-                let fonts = fonts.expect("horizontal layout requires a font engine");
+                let measurer = measurer.expect("horizontal layout requires a text measurer");
                 place_horizontal_paragraph(body, key.max_width(), key.font_size(), |cluster| {
-                    fonts.measure_text(cluster, key.font_family, key.font_size(), key.font_weight)
+                    measurer.measure_text(
+                        cluster,
+                        key.font_family,
+                        key.font_size(),
+                        key.font_weight,
+                    )
                 })
             }
         };
@@ -1030,27 +1052,27 @@ impl PaneLayoutCache {
             .expect("newly inserted paragraph layout must be present")
     }
 
-    pub fn refine_batch_buf(
+    pub fn refine_batch_buf<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
-        fonts: &mut SwashFontEngine,
+        measurer: &mut M,
         max_paras: usize,
         time_budget: Duration,
     ) -> bool {
         self.refine_batch_inner(
             |s, e| buf.slice_cow(s..e),
             buf.byte_len(),
-            fonts,
+            measurer,
             max_paras,
             time_budget,
         )
     }
 
-    fn refine_batch_inner<'a>(
+    fn refine_batch_inner<'a, M: TextMeasurer + ?Sized>(
         &mut self,
         get_body: impl Fn(usize, usize) -> std::borrow::Cow<'a, str>,
         total_bytes: usize,
-        fonts: &mut SwashFontEngine,
+        measurer: &mut M,
         max_paras: usize,
         time_budget: Duration,
     ) -> bool {
@@ -1116,7 +1138,7 @@ impl PaneLayoutCache {
                         key.max_width(),
                         key.font_size(),
                         |cluster| {
-                            fonts.measure_text(
+                            measurer.measure_text(
                                 cluster,
                                 key.font_family,
                                 key.font_size(),
@@ -1144,18 +1166,18 @@ impl PaneLayoutCache {
         refined > 0
     }
 
-    pub(crate) fn cursor_start_unit_buf(
+    pub(crate) fn cursor_start_unit_buf<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
         cursor_byte: usize,
         units_per_page: usize,
-        fonts: &mut SwashFontEngine,
+        measurer: &mut M,
     ) -> usize {
         let key = self.layout_key.expect("layout key must be initialized");
         let cursor = buf.snap_to_cluster_boundary_at(cursor_byte.min(buf.byte_len()));
         let (para_idx, para_start) = self.byte_to_para(cursor);
         let local_unit = {
-            let layout = self.ensure_paragraph_layout_buf(buf, para_idx, fonts);
+            let layout = self.ensure_paragraph_layout_buf(buf, para_idx, measurer);
             match &layout.data {
                 ParagraphPlaced::Vertical { stops, .. } => {
                     debug_assert_eq!(key.direction, WritingDirection::VerticalRl);
@@ -1188,13 +1210,13 @@ impl PaneLayoutCache {
         &mut self,
         buf: &WriterDocumentBuffer,
         rows_per_col: usize,
-        key: KeyCode,
+        dir: CursorMoveDirection,
     ) -> usize {
         let clamped = buf.cursor().min(buf.byte_len());
-        match key {
-            KeyCode::Up => step_cursor_cluster(buf, clamped, false),
-            KeyCode::Down => step_cursor_cluster(buf, clamped, true),
-            KeyCode::Right | KeyCode::Left => {
+        match dir {
+            CursorMoveDirection::Up => step_cursor_cluster(buf, clamped, false),
+            CursorMoveDirection::Down => step_cursor_cluster(buf, clamped, true),
+            CursorMoveDirection::Right | CursorMoveDirection::Left => {
                 let (cursor, para_idx, para_start) =
                     self.sync_and_locate_cursor(buf, LayoutKey::vertical(rows_per_col), clamped);
                 let rel_cursor = cursor - para_start;
@@ -1211,7 +1233,7 @@ impl PaneLayoutCache {
                     )
                 };
                 // Vertical RL: Left advances to the next column, Right goes back.
-                let forward = key == KeyCode::Left;
+                let forward = dir == CursorMoveDirection::Left;
                 let Some((target_para, target_unit)) =
                     adjacent_paragraph_unit(self, para_idx, current_unit, current_units, forward)
                 else {
@@ -1239,26 +1261,25 @@ impl PaneLayoutCache {
                     |a, b| a.abs_diff(b),
                 )
             }
-            _ => buf.snap_to_cluster_boundary_at(clamped),
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn move_cursor_horizontal(
+    pub fn move_cursor_horizontal<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
         max_width: f32,
         font_family: WriterFontFamily,
         font_size_px: f32,
         font_weight: i8,
-        fonts: &mut SwashFontEngine,
-        key: KeyCode,
+        measurer: &mut M,
+        dir: CursorMoveDirection,
     ) -> usize {
         let clamped = buf.cursor().min(buf.byte_len());
-        match key {
-            KeyCode::Left => step_cursor_cluster(buf, clamped, false),
-            KeyCode::Right => step_cursor_cluster(buf, clamped, true),
-            KeyCode::Up | KeyCode::Down => {
+        match dir {
+            CursorMoveDirection::Left => step_cursor_cluster(buf, clamped, false),
+            CursorMoveDirection::Right => step_cursor_cluster(buf, clamped, true),
+            CursorMoveDirection::Up | CursorMoveDirection::Down => {
                 let (cursor, para_idx, para_start) = self.sync_and_locate_cursor(
                     buf,
                     LayoutKey::horizontal(max_width, font_family, font_size_px, font_weight),
@@ -1266,7 +1287,7 @@ impl PaneLayoutCache {
                 );
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
-                    let layout = self.ensure_paragraph_layout_buf(buf, para_idx, fonts);
+                    let layout = self.ensure_paragraph_layout_buf(buf, para_idx, measurer);
                     let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                         unreachable!("horizontal key produces horizontal layout")
                     };
@@ -1277,14 +1298,14 @@ impl PaneLayoutCache {
                         layout.visual_units as usize,
                     )
                 };
-                let forward = key == KeyCode::Down;
+                let forward = dir == CursorMoveDirection::Down;
                 let Some((target_para, target_unit)) =
                     adjacent_paragraph_unit(self, para_idx, current_unit, current_units, forward)
                 else {
                     return cursor;
                 };
                 let target_start = self.paragraph_info(target_para).unwrap().para_start_byte;
-                let layout = self.ensure_paragraph_layout_buf(buf, target_para, fonts);
+                let layout = self.ensure_paragraph_layout_buf(buf, target_para, measurer);
                 let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                     unreachable!("horizontal key produces horizontal layout")
                 };
@@ -1301,7 +1322,6 @@ impl PaneLayoutCache {
                     |a, b| (a - b).abs(),
                 )
             }
-            _ => buf.snap_to_cluster_boundary_at(clamped),
         }
     }
 
@@ -1416,12 +1436,46 @@ mod tests {
         HorizontalPlacement, PlacedHorizontalChar, PlacedVerticalChar, VerticalPlacement,
     };
 
+    /// Placeholder measurer for cache tests (one font-size advance per
+    /// grapheme cluster). Cache and full-text references share it, so
+    /// layout equivalence is exercised independently of real advances.
+    #[derive(Debug, Clone, Copy)]
+    struct TestTextMeasurer;
+
+    fn test_measure_text(text: &str, _family: WriterFontFamily, size_px: f32, _weight: i8) -> f32 {
+        crate::writer::cjk_rules::grapheme_count(text) as f32 * size_px
+    }
+
+    impl TestTextMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            family: WriterFontFamily,
+            size_px: f32,
+            weight: i8,
+        ) -> f32 {
+            test_measure_text(text, family, size_px, weight)
+        }
+    }
+
+    impl TextMeasurer for TestTextMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            family: WriterFontFamily,
+            size_px: f32,
+            weight: i8,
+        ) -> f32 {
+            test_measure_text(text, family, size_px, weight)
+        }
+    }
+
     fn prepare_vertical(
         cache: &mut PaneLayoutCache,
         buf: &WriterDocumentBuffer,
         rows: usize,
     ) -> String {
-        let mut fonts = SwashFontEngine::empty();
+        let mut fonts = TestTextMeasurer;
         cache.sync_and_prepare(buf, LayoutKey::vertical(rows), &mut fonts);
         while cache.has_unmeasured() {
             cache.refine_batch_buf(buf, &mut fonts, 256, Duration::from_secs(60));
@@ -1439,7 +1493,7 @@ mod tests {
         let mut placed = Vec::new();
         let mut stop_cols = vec![0usize; text.len() + 1];
         let mut stop_rows = vec![0usize; text.len() + 1];
-        let mut fonts = SwashFontEngine::empty();
+        let mut fonts = TestTextMeasurer;
         for para_idx in 0..cache.total_paras() {
             let info = cache.paragraph_info(para_idx).unwrap();
             let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, &mut fonts);
@@ -1490,7 +1544,7 @@ mod tests {
         buf: &WriterDocumentBuffer,
         max_width: f32,
     ) {
-        let mut fonts = SwashFontEngine::empty();
+        let mut fonts = TestTextMeasurer;
         cache.sync_and_prepare(
             buf,
             LayoutKey::horizontal(max_width, WriterFontFamily::Mincho, 22.0, 0),
@@ -1500,7 +1554,7 @@ mod tests {
             cache.refine_batch_buf(buf, &mut fonts, 256, Duration::from_secs(60));
         }
         let text = buf.to_string_full();
-        let mut reference_fonts = SwashFontEngine::empty();
+        let mut reference_fonts = TestTextMeasurer;
         let expected = place_horizontal(&text, max_width, 22.0, |cluster| {
             reference_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0)
         });
@@ -1616,9 +1670,14 @@ mod tests {
     fn cached_cursor_navigation_matches_reference_at_every_cluster_stop() {
         let text = "あいう。\nえおかっ、！？\r\n\rsupercalifragilisticexpialidocious well-known\nか\u{3099}🇯🇵👨\u{200D}👩\u{200D}👧\u{200D}👦";
         let mut cache = PaneLayoutCache::new();
-        let mut fonts = SwashFontEngine::empty();
+        let mut fonts = TestTextMeasurer;
         for cursor in grapheme_boundaries(text) {
-            for key in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+            for key in [
+                CursorMoveDirection::Up,
+                CursorMoveDirection::Down,
+                CursorMoveDirection::Left,
+                CursorMoveDirection::Right,
+            ] {
                 let mut buf = WriterDocumentBuffer::new(text);
                 buf.move_cursor(cursor, false);
                 let actual = cache.move_cursor_vertical_rl(&buf, 3, key);
@@ -1627,7 +1686,12 @@ mod tests {
             }
         }
         for cursor in grapheme_boundaries(text) {
-            for key in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+            for key in [
+                CursorMoveDirection::Up,
+                CursorMoveDirection::Down,
+                CursorMoveDirection::Left,
+                CursorMoveDirection::Right,
+            ] {
                 let mut buf = WriterDocumentBuffer::new(text);
                 buf.move_cursor(cursor, false);
                 let actual = cache.move_cursor_horizontal(
@@ -1639,7 +1703,7 @@ mod tests {
                     &mut fonts,
                     key,
                 );
-                let mut reference_fonts = SwashFontEngine::empty();
+                let mut reference_fonts = TestTextMeasurer;
                 let expected =
                     reference_move_horizontal(text, cursor, 90.0, 22.0, key, |cluster| {
                         reference_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0)
@@ -1658,9 +1722,14 @@ mod tests {
         vertical_cache.set_layout_key(LayoutKey::vertical(3));
         vertical_cache.sync_with_buffer(&vertical_buf);
         assert!(vertical_cache.has_unmeasured());
-        let actual = vertical_cache.move_cursor_vertical_rl(&vertical_buf, 3, KeyCode::Right);
-        let expected =
-            reference_move_vertical(vertical_text, vertical_buf.cursor(), 3, KeyCode::Right);
+        let actual =
+            vertical_cache.move_cursor_vertical_rl(&vertical_buf, 3, CursorMoveDirection::Right);
+        let expected = reference_move_vertical(
+            vertical_text,
+            vertical_buf.cursor(),
+            3,
+            CursorMoveDirection::Right,
+        );
         assert_eq!(actual, expected);
         assert_ne!(actual, 0, "the final column must not be skipped");
 
@@ -1676,7 +1745,7 @@ mod tests {
         ));
         horizontal_cache.sync_with_buffer(&horizontal_buf);
         assert!(horizontal_cache.has_unmeasured());
-        let mut fonts = SwashFontEngine::empty();
+        let mut fonts = TestTextMeasurer;
         let actual = horizontal_cache.move_cursor_horizontal(
             &horizontal_buf,
             60.0,
@@ -1684,15 +1753,15 @@ mod tests {
             22.0,
             0,
             &mut fonts,
-            KeyCode::Up,
+            CursorMoveDirection::Up,
         );
-        let mut reference_fonts = SwashFontEngine::empty();
+        let mut reference_fonts = TestTextMeasurer;
         let expected = reference_move_horizontal(
             horizontal_text,
             horizontal_buf.cursor(),
             60.0,
             22.0,
-            KeyCode::Up,
+            CursorMoveDirection::Up,
             |cluster| reference_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0),
         );
         assert_eq!(actual, expected);
@@ -1864,7 +1933,7 @@ mod tests {
         // exactly like the full-text reference.
         let text = "abcdef\nxy\nz";
         for cursor in grapheme_boundaries(text) {
-            for key in [KeyCode::Left, KeyCode::Right] {
+            for key in [CursorMoveDirection::Left, CursorMoveDirection::Right] {
                 let buf = {
                     let mut buf = WriterDocumentBuffer::new(text);
                     buf.move_cursor(cursor, false);
@@ -1882,10 +1951,10 @@ mod tests {
         let mut buf = WriterDocumentBuffer::new(text);
         buf.move_cursor("abcdef\n".len(), false);
         let mut cache = PaneLayoutCache::new();
-        let crossed_back = cache.move_cursor_vertical_rl(&buf, 3, KeyCode::Right);
+        let crossed_back = cache.move_cursor_vertical_rl(&buf, 3, CursorMoveDirection::Right);
         assert_eq!(
             crossed_back,
-            reference_move_vertical(text, buf.cursor(), 3, KeyCode::Right)
+            reference_move_vertical(text, buf.cursor(), 3, CursorMoveDirection::Right)
         );
         assert_ne!(crossed_back, 0, "the final column must not be skipped");
     }
@@ -1896,7 +1965,7 @@ mod tests {
         let buf = WriterDocumentBuffer::new(text);
         let mut cache = PaneLayoutCache::new();
         prepare_vertical(&mut cache, &buf, 3);
-        let mut fonts = SwashFontEngine::empty();
+        let mut fonts = TestTextMeasurer;
         cache.ensure_paragraph_layout_buf(&buf, 0, &mut fonts);
         assert_eq!(cache.cached_paragraph_count(), 1);
     }

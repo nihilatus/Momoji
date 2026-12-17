@@ -80,7 +80,13 @@ pub(super) fn render_horizontal_cached(
             let stop = horizontal_stop_at(stops, rel_in_sub);
             (sub.sub_start_unit + stop.local_line as usize, stop.x)
         } else {
-            let layout = cache.ensure_paragraph_layout_buf(buf, cursor_para, fonts);
+            let layout = cache.ensure_paragraph_layout_buf(
+                buf,
+                cursor_para,
+                &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                    fonts.measure_text(s, fam, sz, wt)
+                },
+            );
             let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                 unreachable!()
             };
@@ -92,7 +98,9 @@ pub(super) fn render_horizontal_cached(
         cache,
         buf,
         overlay,
-        fonts,
+        &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+            fonts.measure_text(s, fam, sz, wt)
+        },
         VisibleWindowRequest {
             cursor_para,
             cursor_local_unit: cursor_local_line,
@@ -170,7 +178,13 @@ pub(super) fn render_horizontal_cached(
             }
         } else {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
+            let layout = {
+                let mut measurer =
+                    |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                        fonts.measure_text(s, fam, sz, wt)
+                    };
+                cache.ensure_paragraph_layout_buf(buf, para_idx, &mut measurer)
+            };
             let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
             let mark = para_diff_mark(buf, ctx.diff, info.para_start_byte, body_cow.len(), true);
             let slice = ParagraphSlice {

@@ -140,7 +140,13 @@ pub fn render_writer_screen_cached(
             LayoutConstraint::Horizontal { max_width },
         ),
     };
-    cache.sync_and_prepare(buf, key, fonts);
+    cache.sync_and_prepare(
+        buf,
+        key,
+        &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+            fonts.measure_text(s, fam, sz, wt)
+        },
+    );
     let overlay = viewport::TransientOverlay::build(input, constraint, cache, fonts);
     let selection = if ime.is_composing() {
         None

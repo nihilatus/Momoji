@@ -3,8 +3,8 @@ use crate::render::SwashFontEngine;
 use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::{
     page_step_next, page_step_prev, place_horizontal_paragraph, place_vertical_paragraph,
-    AbsoluteClauseSpan, PaneLayoutCache, ParagraphLayout, UnitParaLocation, ViewportAnchor,
-    WriterDocumentBuffer,
+    AbsoluteClauseSpan, PaneLayoutCache, ParagraphLayout, TextMeasurer, UnitParaLocation,
+    ViewportAnchor, WriterDocumentBuffer,
 };
 use std::ops::Range;
 
@@ -295,7 +295,13 @@ impl TransientOverlay {
         for para_idx in affected {
             let info = cache.paragraph_info(para_idx)?;
             let committed_units = cache
-                .ensure_paragraph_layout_buf(buf, para_idx, fonts)
+                .ensure_paragraph_layout_buf(
+                    buf,
+                    para_idx,
+                    &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                        fonts.measure_text(s, fam, sz, wt)
+                    },
+                )
                 .visual_units as usize;
             let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
             let body: &str = &body_cow;
@@ -570,12 +576,12 @@ pub(super) struct VisibleWindowRequest {
     pub(super) units_per_page: usize,
 }
 
-pub(super) fn pre_materialize_visible_window(
+pub(super) fn pre_materialize_visible_window<M: TextMeasurer + ?Sized>(
     viewport: &WriterViewport,
     cache: &mut PaneLayoutCache,
     buf: &WriterDocumentBuffer,
     overlay: Option<&TransientOverlay>,
-    fonts: &mut SwashFontEngine,
+    measurer: &mut M,
     request: VisibleWindowRequest,
 ) {
     loop {
@@ -608,7 +614,7 @@ pub(super) fn pre_materialize_visible_window(
             let info = cache.paragraph_info(para_idx).unwrap();
             if !info.is_exact {
                 let exact_units = cache
-                    .ensure_paragraph_layout_buf(buf, para_idx, fonts)
+                    .ensure_paragraph_layout_buf(buf, para_idx, &mut *measurer)
                     .visual_units as usize;
                 changed |= exact_units != info.visual_units;
             }

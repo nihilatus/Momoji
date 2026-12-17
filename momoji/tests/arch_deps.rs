@@ -8,11 +8,11 @@
 //! `super::<module>` edges, but only for module files directly under
 //! `src/` (`src/<mod>.rs` and `src/<mod>/mod.rs`), where `super::` denotes
 //! the crate root; in deeper submodules `super::` denotes the parent
-//! module, so those references are never flagged. Most modules use a
-//! `DepRule::Forbid` blacklist, while the pure core modules `sys_util`
-//! (no cross-module edges) and `ime` (only `sys_util`, plus
-//! self-references) use a `DepRule::Allow` allowlist. Paths are built
-//! from `CARGO_MANIFEST_DIR` with `Path`/`PathBuf`, so the test works on
+//! module, so those references are never flagged. Every module uses the
+//! `dep_rule` allowlist: a module may only depend on itself plus the
+//! top-level modules listed for it, so a new cross-layer edge fails here
+//! instead of slipping in unnoticed. Paths are built from
+//! `CARGO_MANIFEST_DIR` with `Path`/`PathBuf`, so the test works on
 //! Windows and Linux.
 
 use std::fs;
@@ -32,15 +32,8 @@ const TOP_LEVEL_MODULES: [&str; 11] = [
     "writer",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DepRule {
-    /// Explicitly forbids edges to listed modules.
-    Forbid(&'static [&'static str]),
-    /// Allows edges ONLY to listed modules (plus self-references `target == source`).
-    Allow(&'static [&'static str]),
-}
-
-/// Returns the dependency rule for `source`.
+/// Returns the allowlist of top-level modules `source` may depend on
+/// (self-references `target == source` are always allowed).
 ///
 /// Every entry in `TOP_LEVEL_MODULES` must have an explicit arm here;
 /// there is deliberately no permissive wildcard fallback, so a future
@@ -49,35 +42,46 @@ enum DepRule {
 ///
 /// # Panics
 /// Panics if `source` has no explicit arm.
-fn dep_rule(source: &str) -> DepRule {
+fn dep_rule(source: &str) -> &'static [&'static str] {
     match source {
-        "app" => DepRule::Forbid(&[]),
-        "sys_util" => DepRule::Allow(&[]),
-        "ime" => DepRule::Allow(&["sys_util"]),
-        "bluetooth" => DepRule::Forbid(&["app", "ui"]),
-        "input" | "writer" => DepRule::Forbid(&["app", "bluetooth", "ui"]),
-        "ui" => DepRule::Forbid(&["app"]),
-        "display" | "hardware" | "render" | "config" => {
-            DepRule::Forbid(&["app", "bluetooth", "ui"])
-        }
+        "sys_util" | "display" => &[],
+        "ime" | "hardware" => &["sys_util"],
+        "config" | "input" => &["sys_util", "ime"],
+        "render" => &["sys_util", "config"],
+        "bluetooth" => &["sys_util", "input"],
+        // `writer` deliberately excludes `render`: layout measures text
+        // through the writer-owned `TextMeasurer` trait instead.
+        "writer" => &["sys_util", "config", "ime"],
+        "ui" => &["sys_util", "ime", "config", "render", "writer", "bluetooth"],
+        "app" => &[
+            "sys_util",
+            "ime",
+            "config",
+            "display",
+            "hardware",
+            "input",
+            "render",
+            "writer",
+            "bluetooth",
+            "ui",
+        ],
         other => panic!(
             "no explicit dep_rule branch for module `{other}`; \
-             add a DepRule arm in dep_rule() in momoji/tests/arch_deps.rs"
+             add a dep_rule arm in dep_rule() in momoji/tests/arch_deps.rs"
         ),
     }
 }
 
-/// Returns `Some(message)` when the `source -> target` edge violates
-/// `dep_rule(source)`, describing the violated forbid/allow rule.
+/// Returns `Some(message)` when the `source -> target` edge is outside
+/// `source`'s allowlist, describing the violated rule.
 fn violation_message(source: &str, target: &str) -> Option<String> {
-    match dep_rule(source) {
-        DepRule::Forbid(forbidden) if forbidden.contains(&target) => {
-            Some(format!("violates rule: {source} -> {target}"))
-        }
-        DepRule::Allow(allowed) if target != source && !allowed.contains(&target) => Some(format!(
+    let allowed = dep_rule(source);
+    if target != source && !allowed.contains(&target) {
+        Some(format!(
             "violates allowlist: {source} -> {target} (allowed: {allowed:?})"
-        )),
-        _ => None,
+        ))
+    } else {
+        None
     }
 }
 
@@ -586,7 +590,7 @@ mod parser_tests {
     use super::{
         dep_rule, find_crate_module_refs, find_momoji_module_refs, find_super_module_refs,
         is_first_layer_module_file, is_forbidden_edge, source_module_for,
-        strip_comments_and_strings, violation_message, DepRule, SourceModule, TOP_LEVEL_MODULES,
+        strip_comments_and_strings, violation_message, SourceModule, TOP_LEVEL_MODULES,
     };
 
     fn deps(source: &str) -> Vec<(String, usize)> {
@@ -798,8 +802,8 @@ mod parser_tests {
 
     #[test]
     fn allowlist_rules_lock_core_modules_to_declared_edges() {
-        assert_eq!(dep_rule("sys_util"), DepRule::Allow(&[]));
-        assert_eq!(dep_rule("ime"), DepRule::Allow(&["sys_util"]));
+        assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
+        assert_eq!(dep_rule("ime"), &["sys_util"]);
 
         // `ime` may only depend on itself and `sys_util`.
         assert!(!is_forbidden_edge("ime", "ime"));
@@ -844,16 +848,51 @@ mod parser_tests {
         assert_eq!(violation_message("sys_util", "sys_util"), None);
         assert_eq!(
             violation_message("writer", "app").as_deref(),
-            Some("violates rule: writer -> app")
+            Some(
+                "violates allowlist: writer -> app (allowed: [\"sys_util\", \"config\", \"ime\"])"
+            )
+        );
+        assert_eq!(
+            violation_message("writer", "render").as_deref(),
+            Some("violates allowlist: writer -> render (allowed: [\"sys_util\", \"config\", \"ime\"])")
         );
     }
 
     #[test]
-    fn forbid_rules_keep_existing_edges_unchanged() {
-        assert_eq!(dep_rule("bluetooth"), DepRule::Forbid(&["app", "ui"]));
+    fn allowlist_rules_cover_every_module() {
+        assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
+        assert_eq!(dep_rule("display"), &[] as &[&str]);
+        assert_eq!(dep_rule("ime"), &["sys_util"]);
+        assert_eq!(dep_rule("hardware"), &["sys_util"]);
+        assert_eq!(dep_rule("config"), &["sys_util", "ime"]);
+        assert_eq!(dep_rule("input"), &["sys_util", "ime"]);
+        assert_eq!(dep_rule("render"), &["sys_util", "config"]);
+        assert_eq!(dep_rule("bluetooth"), &["sys_util", "input"]);
+        assert_eq!(dep_rule("writer"), &["sys_util", "config", "ime"]);
+        assert_eq!(
+            dep_rule("ui"),
+            &["sys_util", "ime", "config", "render", "writer", "bluetooth"]
+        );
+        assert_eq!(
+            dep_rule("app"),
+            &[
+                "sys_util",
+                "ime",
+                "config",
+                "display",
+                "hardware",
+                "input",
+                "render",
+                "writer",
+                "bluetooth",
+                "ui",
+            ]
+        );
+
         assert!(is_forbidden_edge("bluetooth", "app"));
         assert!(is_forbidden_edge("bluetooth", "ui"));
-        assert!(!is_forbidden_edge("bluetooth", "writer"));
+        assert!(!is_forbidden_edge("bluetooth", "input"));
+        assert!(!is_forbidden_edge("bluetooth", "sys_util"));
 
         assert!(is_forbidden_edge("input", "app"));
         assert!(is_forbidden_edge("input", "bluetooth"));
@@ -863,10 +902,15 @@ mod parser_tests {
         assert!(is_forbidden_edge("writer", "app"));
         assert!(is_forbidden_edge("writer", "bluetooth"));
         assert!(is_forbidden_edge("writer", "ui"));
-        // `writer -> render` remains temporarily allowed.
-        assert!(!is_forbidden_edge("writer", "render"));
+        // `writer -> render` is locked out by the allowlist.
+        assert!(is_forbidden_edge("writer", "render"));
+        assert!(!is_forbidden_edge("writer", "config"));
+        assert!(!is_forbidden_edge("writer", "ime"));
 
         assert!(is_forbidden_edge("ui", "app"));
+        assert!(is_forbidden_edge("ui", "display"));
+        assert!(is_forbidden_edge("ui", "hardware"));
+        assert!(is_forbidden_edge("ui", "input"));
         assert!(!is_forbidden_edge("ui", "writer"));
 
         for source in ["display", "hardware", "render", "config"] {
@@ -876,6 +920,7 @@ mod parser_tests {
                 "{source} -> bluetooth"
             );
             assert!(is_forbidden_edge(source, "ui"), "{source} -> ui");
+            assert!(is_forbidden_edge(source, "writer"), "{source} -> writer");
         }
         assert!(!is_forbidden_edge("render", "config"));
         assert!(!is_forbidden_edge("config", "ime"));
@@ -887,11 +932,11 @@ mod parser_tests {
         // `dep_rule` panics when a module has no explicit arm, so merely
         // calling it for every registered module fails loudly if a future
         // module is added to `TOP_LEVEL_MODULES` without a `dep_rule` arm
-        // (instead of silently becoming unrestricted `Forbid(&[])`).
+        // (instead of silently becoming unrestricted).
         for module in TOP_LEVEL_MODULES {
             let _ = dep_rule(module);
         }
-        assert_eq!(dep_rule("app"), DepRule::Forbid(&[]));
+        assert_eq!(dep_rule("display"), &[] as &[&str]);
     }
 
     #[test]

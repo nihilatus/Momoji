@@ -34,9 +34,9 @@ pub use drafts::{
 
 pub use layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units, place_horizontal,
-    place_horizontal_paragraph, place_vertical, place_vertical_paragraph, HorizontalClusterStop,
-    ParagraphLayout, ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem,
-    PlacedVerticalItem, VerticalClusterStop,
+    place_horizontal_paragraph, place_vertical, place_vertical_paragraph, CursorMoveDirection,
+    HorizontalClusterStop, ParagraphLayout, ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView,
+    PlacedHorizontalItem, PlacedVerticalItem, TextMeasurer, VerticalClusterStop,
 };
 /// Whole-text cursor movement is a test-only reference; production movement
 /// uses `PaneLayoutCache::move_cursor_*`.
@@ -49,7 +49,6 @@ pub use layout_cache::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ime::KeyCode;
 
     #[test]
     fn document_buffer_undo_redo_and_paragraph_move() {
@@ -147,9 +146,9 @@ mod tests {
 
     #[test]
     fn vertical_visual_cursor_navigation() {
-        let next = move_cursor_vertical_rl("あいう\nえおか", 0, 5, KeyCode::Left);
+        let next = move_cursor_vertical_rl("あいう\nえおか", 0, 5, CursorMoveDirection::Left);
         assert_eq!(next, "あいう\n".len());
-        let back = move_cursor_vertical_rl("あいう\nえおか", next, 5, KeyCode::Right);
+        let back = move_cursor_vertical_rl("あいう\nえおか", next, 5, CursorMoveDirection::Right);
         assert_eq!(back, 0);
     }
 
@@ -212,7 +211,7 @@ mod tests {
             tail_para_id
         );
         // Directional cursor movement through the cache still works.
-        let target = cache.move_cursor_vertical_rl(&buf, 18, KeyCode::Left);
+        let target = cache.move_cursor_vertical_rl(&buf, 18, CursorMoveDirection::Left);
         assert!(target > 0);
     }
 

@@ -2,6 +2,7 @@ use super::viewport::resolve_cached_start_unit;
 use super::*;
 use crate::render::font::ResolvedGlyph;
 use crate::writer::{place_horizontal, place_vertical, ParagraphTree, PhantomLayoutView};
+use std::borrow::Cow;
 
 fn render_vertical_sample(fonts: &mut SwashFontEngine, text: &str) -> GrayCanvas {
     let mut canvas = GrayCanvas::new(1448, 1072);
@@ -60,6 +61,116 @@ fn idle_ime() -> ImeRenderState {
     }
 }
 
+/// Composed display text for one frame (IME inline text spliced into the
+/// committed buffer), retained here for tests: the production renderer
+/// composes transient overlays per paragraph instead of materializing a
+/// whole-document snapshot, so `writer` no longer depends on IME state.
+struct ComposedDisplaySnapshot<'a> {
+    display_text: Cow<'a, str>,
+    display_cursor_byte: usize,
+    clause_spans: Vec<crate::writer::AbsoluteClauseSpan>,
+    selection_start_byte: Option<usize>,
+    selection_end_byte: Option<usize>,
+}
+
+fn build_display_snapshot<'a>(
+    buf: &'a WriterDocumentBuffer,
+    ime: &ImeRenderState,
+) -> ComposedDisplaySnapshot<'a> {
+    if !ime.is_composing() {
+        let (sel_s, sel_e) = match buf.selection_range() {
+            Some((s, e)) => (Some(s), Some(e)),
+            None => (None, None),
+        };
+        return ComposedDisplaySnapshot {
+            display_text: buf.text(),
+            display_cursor_byte: buf.cursor(),
+            clause_spans: Vec::new(),
+            selection_start_byte: sel_s,
+            selection_end_byte: sel_e,
+        };
+    }
+
+    let insert_at = buf.cursor();
+    let mut display = String::with_capacity(buf.byte_len() + ime.inline_text.len());
+    display.push_str(&buf.slice_cow(0..insert_at));
+    display.push_str(&ime.inline_text);
+    display.push_str(&buf.slice_cow(insert_at..buf.byte_len()));
+
+    let spans = ime
+        .clause_spans
+        .iter()
+        .map(|s| crate::writer::AbsoluteClauseSpan {
+            start_byte: insert_at + s.start_byte,
+            end_byte: insert_at + s.end_byte,
+            is_focused: s.is_focused,
+        })
+        .collect();
+
+    ComposedDisplaySnapshot {
+        display_text: Cow::Owned(display),
+        display_cursor_byte: insert_at + ime.inline_cursor_byte,
+        clause_spans: spans,
+        selection_start_byte: None,
+        selection_end_byte: None,
+    }
+}
+
+#[test]
+fn display_snapshot_borrows_when_idle_and_owns_when_composing() {
+    use crate::ime::controller::{ImePhase, InlineClauseSpan};
+
+    let mut buf = WriterDocumentBuffer::new("あいうえお");
+    buf.move_cursor("あ".len(), false);
+    buf.move_cursor("あい".len(), true);
+
+    let idle_ime = ImeRenderState {
+        phase: ImePhase::Idle,
+        inline_text: String::new(),
+        inline_cursor_byte: 0,
+        clause_spans: Vec::new(),
+        active_candidates: Vec::new(),
+        selected_candidate_index: 0,
+    };
+    let idle_snap = build_display_snapshot(&buf, &idle_ime);
+    assert!(matches!(idle_snap.display_text, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(
+        idle_snap.display_text.as_ptr(),
+        buf.text().as_ptr()
+    ));
+    assert_eq!(idle_snap.selection_start_byte, Some("あ".len()));
+    assert_eq!(idle_snap.selection_end_byte, Some("あい".len()));
+
+    buf.clear_selection();
+    buf.move_cursor("あ".len(), false);
+    let composing_ime = ImeRenderState {
+        phase: ImePhase::InlineConvert,
+        inline_text: "漢字".to_string(),
+        inline_cursor_byte: "漢字".len(),
+        clause_spans: vec![InlineClauseSpan {
+            start_byte: 0,
+            end_byte: "漢字".len(),
+            is_focused: true,
+        }],
+        active_candidates: Vec::new(),
+        selected_candidate_index: 0,
+    };
+    let comp_snap = build_display_snapshot(&buf, &composing_ime);
+    assert!(matches!(comp_snap.display_text, Cow::Owned(_)));
+    assert_eq!(comp_snap.display_text.as_ref(), "あ漢字いうえお");
+    assert_eq!(comp_snap.display_cursor_byte, "あ漢字".len());
+    assert_eq!(
+        comp_snap.clause_spans,
+        vec![crate::writer::AbsoluteClauseSpan {
+            start_byte: "あ".len(),
+            end_byte: "あ漢字".len(),
+            is_focused: true,
+        }]
+    );
+    assert_eq!(comp_snap.selection_start_byte, None);
+    assert_eq!(comp_snap.selection_end_byte, None);
+}
+
 /// Direct invariants replacing the former legacy pixel comparison: the
 /// composed display text (IME snapshot + phantom view, still provided by
 /// `writer/layout.rs`) determines the exact total units and cursor page
@@ -71,7 +182,7 @@ fn assert_cached_transient_matches_composed_layout(
     ime: &ImeRenderState,
     phantom_gap: Option<&PhantomDeletionGap>,
 ) {
-    let snapshot = buf.build_display_snapshot(ime);
+    let snapshot = build_display_snapshot(buf, ime);
     let layout_view = PhantomLayoutView::build(
         snapshot.display_text.as_ref(),
         snapshot.display_cursor_byte,
@@ -302,7 +413,13 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
 
     let mut batches = 0;
     while cache.has_unmeasured() {
-        assert!(cache.refine_batch_buf(&buf, &mut fonts, 11, Duration::from_secs(60)));
+        assert!(cache.refine_batch_buf(
+            &buf,
+            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| fonts
+                .measure_text(s, fam, sz, wt),
+            11,
+            Duration::from_secs(60)
+        ));
         resolve_cached_start_unit(&mut viewport, &cache, None, cache.total_units(), 7, 0);
         let anchor = viewport.manual_anchor.unwrap();
         assert_eq!(anchor.para_id, target_id);
@@ -410,7 +527,9 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
             while refined_cache.has_unmeasured() {
                 assert!(refined_cache.refine_batch_buf(
                     &buf,
-                    &mut refine_fonts,
+                    &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                        refine_fonts.measure_text(s, fam, sz, wt)
+                    },
                     512,
                     Duration::from_secs(60)
                 ));
@@ -467,7 +586,14 @@ fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
     cache.set_layout_key(LayoutKey::vertical(6));
     cache.sync_with_buffer(&buf);
     while cache.has_unmeasured() {
-        cache.refine_batch_buf(&buf, &mut fonts, 512, Duration::from_secs(60));
+        cache.refine_batch_buf(
+            &buf,
+            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                fonts.measure_text(s, fam, sz, wt)
+            },
+            512,
+            Duration::from_secs(60),
+        );
     }
 
     let idle = idle_ime();
@@ -528,7 +654,8 @@ fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
         assert!(ime_committed_computations <= 2);
 
         let before_navigation = cache.layout_computations();
-        let target = cache.move_cursor_vertical_rl(&buf, 6, crate::ime::KeyCode::Left);
+        let target =
+            cache.move_cursor_vertical_rl(&buf, 6, crate::writer::CursorMoveDirection::Left);
         buf.move_cursor(target, false);
         let navigation_computations = cache.layout_computations() - before_navigation;
         assert!(navigation_computations <= 2);

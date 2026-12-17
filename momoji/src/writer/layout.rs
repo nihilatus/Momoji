@@ -1,5 +1,4 @@
-#[cfg(test)]
-use crate::ime::KeyCode;
+use crate::config::WriterFontFamily;
 use crate::writer::cjk_rules::{
     grapheme_boundaries, is_breaking_space, is_line_start_prohibited, next_word_unit_cluster_end,
     snap_to_cluster_boundary,
@@ -7,6 +6,45 @@ use crate::writer::cjk_rules::{
 #[cfg(test)]
 use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start};
 use std::borrow::Cow;
+
+/// Direction of a cursor movement request, decoupled from hardware key
+/// codes so the writer layout core never depends on the IME/input layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorMoveDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Glyph measuring needed by horizontal layout, decoupled from the concrete
+/// font engine. Callers pass a closure (blanket impl below) capturing their
+/// engine, which avoids both an orphan-rule-violating `writer` impl on the
+/// engine type and a reverse `render -> writer` dependency.
+pub trait TextMeasurer {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        family: WriterFontFamily,
+        size_px: f32,
+        weight: i8,
+    ) -> f32;
+}
+
+impl<F> TextMeasurer for F
+where
+    F: FnMut(&str, WriterFontFamily, f32, i8) -> f32,
+{
+    fn measure_text(
+        &mut self,
+        text: &str,
+        family: WriterFontFamily,
+        size_px: f32,
+        weight: i8,
+    ) -> f32 {
+        self(text, family, size_px, weight)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedVerticalChar {
@@ -627,11 +665,11 @@ pub fn move_cursor_vertical_rl(
     content: &str,
     cursor_byte: usize,
     rows_per_col: usize,
-    key: KeyCode,
+    key: CursorMoveDirection,
 ) -> usize {
     let clamped = cursor_byte.min(content.len());
     match key {
-        KeyCode::Up => {
+        CursorMoveDirection::Up => {
             let safe_cursor = snap_to_cluster_boundary(content, clamped);
             if safe_cursor > 0 {
                 prev_cluster_start(content, safe_cursor)
@@ -639,7 +677,7 @@ pub fn move_cursor_vertical_rl(
                 0
             }
         }
-        KeyCode::Down => {
+        CursorMoveDirection::Down => {
             let safe_cursor = snap_to_cluster_boundary(content, clamped);
             if safe_cursor < content.len() {
                 next_cluster_end(content, safe_cursor)
@@ -647,7 +685,7 @@ pub fn move_cursor_vertical_rl(
                 content.len()
             }
         }
-        KeyCode::Right | KeyCode::Left => {
+        CursorMoveDirection::Right | CursorMoveDirection::Left => {
             let stops = valid_cursor_stops(content);
             let safe_cursor = match stops.binary_search(&clamped) {
                 Ok(idx) => stops[idx],
@@ -657,7 +695,7 @@ pub fn move_cursor_vertical_rl(
             let cur_col = placement.stop_cols[safe_cursor];
             let cur_row = placement.stop_rows[safe_cursor];
             // Vertical RL: Right moves to previous column (col - 1), Left moves to next column (col + 1)
-            let target_col = if key == KeyCode::Right {
+            let target_col = if key == CursorMoveDirection::Right {
                 if cur_col == 0 {
                     return safe_cursor;
                 }
@@ -682,7 +720,6 @@ pub fn move_cursor_vertical_rl(
             }
             best_stop
         }
-        _ => snap_to_cluster_boundary(content, clamped),
     }
 }
 
@@ -692,7 +729,7 @@ pub fn move_cursor_horizontal<F>(
     cursor_byte: usize,
     max_width: f32,
     font_size_px: f32,
-    key: KeyCode,
+    key: CursorMoveDirection,
     measure_cluster: F,
 ) -> usize
 where
@@ -700,7 +737,7 @@ where
 {
     let clamped = cursor_byte.min(content.len());
     match key {
-        KeyCode::Left => {
+        CursorMoveDirection::Left => {
             let safe_cursor = snap_to_cluster_boundary(content, clamped);
             if safe_cursor > 0 {
                 prev_cluster_start(content, safe_cursor)
@@ -708,7 +745,7 @@ where
                 0
             }
         }
-        KeyCode::Right => {
+        CursorMoveDirection::Right => {
             let safe_cursor = snap_to_cluster_boundary(content, clamped);
             if safe_cursor < content.len() {
                 next_cluster_end(content, safe_cursor)
@@ -716,7 +753,7 @@ where
                 content.len()
             }
         }
-        KeyCode::Up | KeyCode::Down => {
+        CursorMoveDirection::Up | CursorMoveDirection::Down => {
             let stops = valid_cursor_stops(content);
             let safe_cursor = match stops.binary_search(&clamped) {
                 Ok(idx) => stops[idx],
@@ -725,7 +762,7 @@ where
             let placement = place_horizontal(content, max_width, font_size_px, measure_cluster);
             let cur_line = placement.stop_lines[safe_cursor];
             let cur_x = placement.stop_x[safe_cursor];
-            let target_line = if key == KeyCode::Up {
+            let target_line = if key == CursorMoveDirection::Up {
                 if cur_line == 0 {
                     return safe_cursor;
                 }
@@ -750,7 +787,6 @@ where
             }
             best_stop
         }
-        _ => snap_to_cluster_boundary(content, clamped),
     }
 }
 
@@ -1117,14 +1153,14 @@ mod tests {
         let mut cur = 0;
         let mut walked = vec![0];
         while cur < content.len() {
-            cur = move_cursor_vertical_rl(content, cur, 4, KeyCode::Down);
+            cur = move_cursor_vertical_rl(content, cur, 4, CursorMoveDirection::Down);
             walked.push(cur);
         }
         assert_eq!(walked, stops);
 
         let mut walked_back = vec![cur];
         while cur > 0 {
-            cur = move_cursor_vertical_rl(content, cur, 4, KeyCode::Up);
+            cur = move_cursor_vertical_rl(content, cur, 4, CursorMoveDirection::Up);
             walked_back.push(cur);
         }
         walked_back.reverse();
@@ -1132,7 +1168,14 @@ mod tests {
 
         // Mid-cluster byte offsets snap backward before stepping
         assert_eq!(
-            move_cursor_horizontal(content, "か".len(), 400.0, 22.0, KeyCode::Right, |_| 22.0),
+            move_cursor_horizontal(
+                content,
+                "か".len(),
+                400.0,
+                22.0,
+                CursorMoveDirection::Right,
+                |_| 22.0
+            ),
             "か\u{3099}".len()
         );
         assert_eq!(
@@ -1141,7 +1184,7 @@ mod tests {
                 "か\u{3099}葛".len(),
                 400.0,
                 22.0,
-                KeyCode::Left,
+                CursorMoveDirection::Left,
                 |_| 22.0
             ),
             0
@@ -1149,19 +1192,26 @@ mod tests {
 
         let line2_start = "か\u{3099}葛\u{E0100}🇯🇵\r\n".len();
         assert_eq!(
-            move_cursor_vertical_rl(content, 0, 20, KeyCode::Left),
+            move_cursor_vertical_rl(content, 0, 20, CursorMoveDirection::Left),
             line2_start
         );
         assert_eq!(
-            move_cursor_vertical_rl(content, line2_start, 20, KeyCode::Right),
+            move_cursor_vertical_rl(content, line2_start, 20, CursorMoveDirection::Right),
             0
         );
         assert_eq!(
-            move_cursor_horizontal(content, 0, 400.0, 22.0, KeyCode::Down, |_| 22.0),
+            move_cursor_horizontal(content, 0, 400.0, 22.0, CursorMoveDirection::Down, |_| 22.0),
             line2_start
         );
         assert_eq!(
-            move_cursor_horizontal(content, line2_start, 400.0, 22.0, KeyCode::Up, |_| 22.0),
+            move_cursor_horizontal(
+                content,
+                line2_start,
+                400.0,
+                22.0,
+                CursorMoveDirection::Up,
+                |_| 22.0
+            ),
             0
         );
     }

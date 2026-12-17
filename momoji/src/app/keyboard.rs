@@ -3,7 +3,7 @@ use crate::bluetooth::BtCommand;
 use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
 use crate::input::KeyboardLifecycle;
 use crate::ui::MenuTab;
-use crate::writer::PhantomDeletionGap;
+use crate::writer::{CursorMoveDirection, PhantomDeletionGap};
 use std::time::Duration;
 
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
@@ -555,24 +555,42 @@ impl WriterApp {
                     let horizontal_max_width = self.workspace.panes[pane_idx]
                         .viewport
                         .last_horizontal_max_width;
-                    let target = match self.config.direction {
+                    // Hoist Copy config values before the call: the layout
+                    // cache receiver and the fonts-capturing measurer borrow
+                    // other fields mutably in the same expression.
+                    let direction = self.config.direction;
+                    let font_family = self.config.font_family;
+                    let font_size_px = self.config.font_size_px as f32;
+                    let font_weight = self.config.font_weight;
+                    let cursor_dir = match stroke.key {
+                        KeyCode::Up => CursorMoveDirection::Up,
+                        KeyCode::Down => CursorMoveDirection::Down,
+                        KeyCode::Left => CursorMoveDirection::Left,
+                        _ => CursorMoveDirection::Right,
+                    };
+                    let target = match direction {
                         WritingDirection::VerticalRl => self.workspace.panes[pane_idx]
                             .layout_cache
                             .move_cursor_vertical_rl(
                                 &self.workspace.documents[doc_idx].buffer,
                                 rows_per_col,
-                                stroke.key,
+                                cursor_dir,
                             ),
                         WritingDirection::Horizontal => self.workspace.panes[pane_idx]
                             .layout_cache
                             .move_cursor_horizontal(
                                 &self.workspace.documents[doc_idx].buffer,
                                 horizontal_max_width,
-                                self.config.font_family,
-                                self.config.font_size_px as f32,
-                                self.config.font_weight,
-                                &mut self.fonts,
-                                stroke.key,
+                                font_family,
+                                font_size_px,
+                                font_weight,
+                                &mut |s: &str,
+                                      fam: crate::config::WriterFontFamily,
+                                      sz: f32,
+                                      wt: i8| {
+                                    self.fonts.measure_text(s, fam, sz, wt)
+                                },
+                                cursor_dir,
                             ),
                     };
                     self.doc_buffer_mut().move_cursor(target, stroke.shift)

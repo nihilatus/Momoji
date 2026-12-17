@@ -589,7 +589,9 @@ fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
             &app.workspace.documents[doc_idx].buffer,
             cursor,
             units_per_page,
-            &mut app.fonts,
+            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                app.fonts.measure_text(s, fam, sz, wt)
+            },
         );
     app.viewport_mut().last_cursor_start_unit = cursor_start;
     app.viewport_mut().last_displayed_start_unit = app.viewport_mut().last_cursor_start_unit;
