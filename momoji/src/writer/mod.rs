@@ -33,12 +33,15 @@ pub use drafts::{
 };
 
 pub use layout::{
-    measure_horizontal_paragraph_units, measure_vertical_paragraph_units, move_cursor_horizontal,
-    move_cursor_vertical_rl, place_horizontal, place_horizontal_paragraph, place_vertical,
-    place_vertical_paragraph, HorizontalClusterStop, ParagraphLayout, ParagraphPlaced,
-    PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem, PlacedVerticalItem,
-    VerticalClusterStop,
+    measure_horizontal_paragraph_units, measure_vertical_paragraph_units, place_horizontal,
+    place_horizontal_paragraph, place_vertical, place_vertical_paragraph, HorizontalClusterStop,
+    ParagraphLayout, ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem,
+    PlacedVerticalItem, VerticalClusterStop,
 };
+/// Whole-text cursor movement is a test-only reference; production movement
+/// uses `PaneLayoutCache::move_cursor_*`.
+#[cfg(test)]
+pub use layout::{move_cursor_horizontal, move_cursor_vertical_rl};
 pub use layout_cache::{
     LayoutKey, PaneLayoutCache, ParagraphInfo, UnitParaLocation, ViewportAnchor,
 };

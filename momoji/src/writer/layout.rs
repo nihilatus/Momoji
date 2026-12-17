@@ -1,8 +1,11 @@
+#[cfg(test)]
 use crate::ime::KeyCode;
 use crate::writer::cjk_rules::{
-    grapheme_boundaries, is_breaking_space, is_line_start_prohibited, next_cluster_end,
-    next_word_unit_cluster_end, prev_cluster_start, snap_to_cluster_boundary,
+    grapheme_boundaries, is_breaking_space, is_line_start_prohibited, next_word_unit_cluster_end,
+    snap_to_cluster_boundary,
 };
+#[cfg(test)]
+use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,144 +114,51 @@ impl<'a> PhantomLayoutView<'a> {
     }
 }
 
+/// Whole-text vertical placement derived from the shared paragraph core
+/// (`place_vertical_paragraph`); the paragraph stops are expanded into the
+/// legacy per-byte arrays. Keeping this as a thin adapter guarantees the
+/// kinsoku / Western-word rules can never diverge from the cached path.
 pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
-    let boundaries = grapheme_boundaries(content);
-    place_vertical_with_boundaries(content, rows_per_col, &boundaries)
-}
-
-fn place_vertical_with_boundaries(
-    content: &str,
-    rows_per_col: usize,
-    boundaries: &[usize],
-) -> VerticalPlacement {
-    let safe_rows = rows_per_col.max(1);
+    let layout = place_vertical_paragraph(content, rows_per_col);
+    let visual_units = layout.visual_units;
+    let ParagraphPlaced::Vertical { placed, stops, .. } = layout.data else {
+        unreachable!("vertical paragraph core produces vertical placement")
+    };
     let len = content.len();
-    let cluster_count = boundaries.len().saturating_sub(1);
-    let mut placed = Vec::with_capacity(cluster_count);
     let mut stop_cols = vec![0usize; len + 1];
     let mut stop_rows = vec![0usize; len + 1];
-
-    let mut col = 0usize;
-    let mut row = 0usize;
-    let mut idx = 0usize;
-
-    while idx < cluster_count {
-        let unit_end_idx = next_word_unit_cluster_end(content, boundaries, idx);
-        let i = boundaries[idx];
-        let unit_end = boundaries[unit_end_idx];
-
-        if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
-            for k in i..unit_end {
-                stop_cols[k] = col;
-                stop_rows[k] = row.min(safe_rows);
-            }
-            col += 1;
-            row = 0;
-            idx = unit_end_idx;
-            continue;
+    for (idx, stop) in stops.iter().enumerate() {
+        let start = stop.rel_byte as usize;
+        let end = stops
+            .get(idx + 1)
+            .map_or(len + 1, |next| next.rel_byte as usize);
+        for (col_slot, row_slot) in stop_cols[start..end]
+            .iter_mut()
+            .zip(&mut stop_rows[start..end])
+        {
+            *col_slot = stop.local_col as usize;
+            *row_slot = stop.row as usize;
         }
-
-        if is_breaking_space(content, i, unit_end) {
-            if row >= safe_rows {
-                stop_cols[i] = col;
-                stop_rows[i] = safe_rows;
-                placed.push(PlacedVerticalChar {
-                    col,
-                    row,
-                    start_byte: i,
-                    end_byte: unit_end,
-                });
-            } else {
-                stop_cols[i] = col;
-                stop_rows[i] = row;
-                placed.push(PlacedVerticalChar {
-                    col,
-                    row,
-                    start_byte: i,
-                    end_byte: unit_end,
-                });
-                row += 1;
-            }
-            idx = unit_end_idx;
-            continue;
-        }
-
-        if unit_end_idx == idx + 1 {
-            let cluster = &content[i..unit_end];
-            if row == safe_rows && is_line_start_prohibited(cluster) {
-                for k in i..unit_end {
-                    stop_cols[k] = col;
-                    stop_rows[k] = row;
-                }
-                placed.push(PlacedVerticalChar {
-                    col,
-                    row,
-                    start_byte: i,
-                    end_byte: unit_end,
-                });
-                col += 1;
-                row = 0;
-            } else {
-                if row >= safe_rows {
-                    col += 1;
-                    row = 0;
-                }
-                for k in i..unit_end {
-                    stop_cols[k] = col;
-                    stop_rows[k] = row;
-                }
-                placed.push(PlacedVerticalChar {
-                    col,
-                    row,
-                    start_byte: i,
-                    end_byte: unit_end,
-                });
-                row += 1;
-            }
-            idx = unit_end_idx;
-            continue;
-        }
-
-        // Multi-cluster Western word unit
-        let word_len = unit_end_idx - idx;
-        if row > 0 && row + word_len > safe_rows && word_len <= safe_rows {
-            col += 1;
-            row = 0;
-        }
-
-        for cidx in idx..unit_end_idx {
-            let cs = boundaries[cidx];
-            let ce = boundaries[cidx + 1];
-            if row >= safe_rows {
-                col += 1;
-                row = 0;
-            }
-            for k in cs..ce {
-                stop_cols[k] = col;
-                stop_rows[k] = row;
-            }
-            placed.push(PlacedVerticalChar {
-                col,
-                row,
-                start_byte: cs,
-                end_byte: ce,
-            });
-            row += 1;
-        }
-        idx = unit_end_idx;
     }
-
-    stop_cols[len] = col;
-    stop_rows[len] = row.min(safe_rows);
-
     VerticalPlacement {
-        placed,
+        placed: placed
+            .into_iter()
+            .map(|item| PlacedVerticalChar {
+                col: item.local_col as usize,
+                row: item.row as usize,
+                start_byte: item.rel_start_byte as usize,
+                end_byte: item.rel_end_byte as usize,
+            })
+            .collect(),
         stop_cols,
         stop_rows,
-        total_cols: col + 1,
+        total_cols: visual_units as usize,
     }
 }
 
+/// Whole-text horizontal placement derived from the shared paragraph core
+/// (`place_horizontal_paragraph`); the paragraph stops are expanded into the
+/// legacy per-byte arrays, exactly like `place_vertical`.
 pub fn place_horizontal<F>(
     content: &str,
     max_width: f32,
@@ -258,141 +168,41 @@ pub fn place_horizontal<F>(
 where
     F: FnMut(&str) -> f32,
 {
-    let boundaries = grapheme_boundaries(content);
-    place_horizontal_with_boundaries(
-        content,
-        max_width,
-        font_size_px,
-        &boundaries,
-        measure_cluster,
-    )
-}
-
-fn place_horizontal_with_boundaries<F>(
-    content: &str,
-    max_width: f32,
-    font_size_px: f32,
-    boundaries: &[usize],
-    mut measure_cluster: F,
-) -> HorizontalPlacement
-where
-    F: FnMut(&str) -> f32,
-{
-    let safe_max_w = max_width.max(font_size_px.max(16.0));
+    let layout = place_horizontal_paragraph(content, max_width, font_size_px, measure_cluster);
+    let visual_units = layout.visual_units;
+    let ParagraphPlaced::Horizontal { placed, stops, .. } = layout.data else {
+        unreachable!("horizontal paragraph core produces horizontal placement")
+    };
     let len = content.len();
-    let cluster_count = boundaries.len().saturating_sub(1);
-    let mut placed = Vec::with_capacity(cluster_count);
     let mut stop_lines = vec![0usize; len + 1];
     let mut stop_x = vec![0.0f32; len + 1];
-    let mut word_widths: Vec<f32> = Vec::new();
-
-    let mut line = 0usize;
-    let mut x = 0.0f32;
-    let mut idx = 0usize;
-
-    while idx < cluster_count {
-        let unit_end_idx = next_word_unit_cluster_end(content, boundaries, idx);
-        let i = boundaries[idx];
-        let unit_end = boundaries[unit_end_idx];
-
-        if matches!(&content[i..unit_end], "\n" | "\r\n" | "\r") {
-            for k in i..unit_end {
-                stop_lines[k] = line;
-                stop_x[k] = x;
-            }
-            line += 1;
-            x = 0.0;
-            idx = unit_end_idx;
-            continue;
+    for (idx, stop) in stops.iter().enumerate() {
+        let start = stop.rel_byte as usize;
+        let end = stops
+            .get(idx + 1)
+            .map_or(len + 1, |next| next.rel_byte as usize);
+        for (line_slot, x_slot) in stop_lines[start..end]
+            .iter_mut()
+            .zip(&mut stop_x[start..end])
+        {
+            *line_slot = stop.local_line as usize;
+            *x_slot = stop.x;
         }
-
-        if is_breaking_space(content, i, unit_end) {
-            let cluster = &content[i..unit_end];
-            let w = measure_cluster(cluster).max(font_size_px * 0.28);
-            stop_lines[i] = line;
-            stop_x[i] = x;
-            placed.push(PlacedHorizontalChar {
-                line,
-                x,
-                w,
-                start_byte: i,
-                end_byte: unit_end,
-            });
-            x += w;
-            idx = unit_end_idx;
-            continue;
-        }
-
-        if unit_end_idx == idx + 1 {
-            let cluster = &content[i..unit_end];
-            let w = measure_cluster(cluster).max(font_size_px * 0.25);
-            if x > 0.0 && x + w > safe_max_w && !is_line_start_prohibited(cluster) {
-                line += 1;
-                x = 0.0;
-            }
-            for k in i..unit_end {
-                stop_lines[k] = line;
-                stop_x[k] = x;
-            }
-            placed.push(PlacedHorizontalChar {
-                line,
-                x,
-                w,
-                start_byte: i,
-                end_byte: unit_end,
-            });
-            x += w;
-            idx = unit_end_idx;
-            continue;
-        }
-
-        // Multi-cluster Western word unit
-        word_widths.clear();
-        let mut word_w = 0.0f32;
-        for cidx in idx..unit_end_idx {
-            let cs = boundaries[cidx];
-            let ce = boundaries[cidx + 1];
-            let cw = measure_cluster(&content[cs..ce]).max(font_size_px * 0.22);
-            word_widths.push(cw);
-            word_w += cw;
-        }
-
-        if x > 0.0 && x + word_w > safe_max_w && word_w <= safe_max_w {
-            line += 1;
-            x = 0.0;
-        }
-
-        for (offset, &cw) in word_widths.iter().enumerate() {
-            let cs = boundaries[idx + offset];
-            let ce = boundaries[idx + offset + 1];
-            if x > 0.0 && x + cw > safe_max_w {
-                line += 1;
-                x = 0.0;
-            }
-            for k in cs..ce {
-                stop_lines[k] = line;
-                stop_x[k] = x;
-            }
-            placed.push(PlacedHorizontalChar {
-                line,
-                x,
-                w: cw,
-                start_byte: cs,
-                end_byte: ce,
-            });
-            x += cw;
-        }
-        idx = unit_end_idx;
     }
-
-    stop_lines[len] = line;
-    stop_x[len] = x;
-
     HorizontalPlacement {
-        placed,
+        placed: placed
+            .into_iter()
+            .map(|item| PlacedHorizontalChar {
+                line: item.local_line as usize,
+                x: item.x,
+                w: item.w,
+                start_byte: item.rel_start_byte as usize,
+                end_byte: item.rel_end_byte as usize,
+            })
+            .collect(),
         stop_lines,
         stop_x,
-        total_lines: line + 1,
+        total_lines: visual_units as usize,
     }
 }
 
@@ -805,10 +615,14 @@ pub fn measure_horizontal_paragraph_units<F: FnMut(&str) -> f32>(
         .visual_units
 }
 
+#[cfg(test)]
 fn valid_cursor_stops(content: &str) -> Vec<usize> {
     grapheme_boundaries(content)
 }
 
+/// Whole-text reference cursor movement retained for tests only; production
+/// cursor movement goes through `PaneLayoutCache` in `layout_cache.rs`.
+#[cfg(test)]
 pub fn move_cursor_vertical_rl(
     content: &str,
     cursor_byte: usize,
@@ -839,7 +653,7 @@ pub fn move_cursor_vertical_rl(
                 Ok(idx) => stops[idx],
                 Err(ins) => stops[ins.saturating_sub(1)],
             };
-            let placement = place_vertical_with_boundaries(content, rows_per_col, &stops);
+            let placement = place_vertical(content, rows_per_col);
             let cur_col = placement.stop_cols[safe_cursor];
             let cur_row = placement.stop_rows[safe_cursor];
             // Vertical RL: Right moves to previous column (col - 1), Left moves to next column (col + 1)
@@ -872,6 +686,7 @@ pub fn move_cursor_vertical_rl(
     }
 }
 
+#[cfg(test)]
 pub fn move_cursor_horizontal<F>(
     content: &str,
     cursor_byte: usize,
@@ -907,13 +722,7 @@ where
                 Ok(idx) => stops[idx],
                 Err(ins) => stops[ins.saturating_sub(1)],
             };
-            let placement = place_horizontal_with_boundaries(
-                content,
-                max_width,
-                font_size_px,
-                &stops,
-                measure_cluster,
-            );
+            let placement = place_horizontal(content, max_width, font_size_px, measure_cluster);
             let cur_line = placement.stop_lines[safe_cursor];
             let cur_x = placement.stop_x[safe_cursor];
             let target_line = if key == KeyCode::Up {

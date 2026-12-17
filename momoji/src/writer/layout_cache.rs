@@ -2,7 +2,6 @@ use crate::config::WriterFontFamily;
 use crate::ime::{KeyCode, WritingDirection};
 use crate::render::SwashFontEngine;
 use crate::writer::buffer::{BufferEdit, WriterDocumentBuffer};
-use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units,
     place_horizontal_paragraph, place_vertical_paragraph, ParagraphLayout, ParagraphPlaced,
@@ -149,13 +148,6 @@ struct BlockedParagraphIndex {
 }
 
 impl BlockedParagraphIndex {
-    /// Retained `&str` constructor (thin wrapper over the chunked scan) for
-    /// tests and legacy callers; hot rebuilds use `new_from_chunks`.
-    #[allow(dead_code)]
-    fn new(full_text: &str, key: LayoutKey) -> Self {
-        Self::from_parts(scan_paragraph_parts(full_text), full_text.len(), key)
-    }
-
     /// Builds the index by linearly scanning snapshot leaf chunks (never
     /// assembling the full text). Lone `\r` still terminates a layout
     /// paragraph here, exactly like the legacy full-text scan — this is
@@ -165,7 +157,11 @@ impl BlockedParagraphIndex {
         total_bytes: usize,
         key: LayoutKey,
     ) -> Self {
-        Self::from_parts(scan_paragraph_chunks(chunks, total_bytes), total_bytes, key)
+        Self::from_parts(
+            scan_paragraph_chunks(chunks, total_bytes, true),
+            total_bytes,
+            key,
+        )
     }
 
     fn from_parts(parts: Vec<(usize, u8)>, total_bytes: usize, key: LayoutKey) -> Self {
@@ -545,16 +541,14 @@ impl BlockedParagraphIndex {
     }
 }
 
-#[allow(dead_code)]
-fn scan_paragraph_parts(text: &str) -> Vec<(usize, u8)> {
-    scan_paragraph_span(text, true)
-}
-
-/// Chunked equivalent of [`scan_paragraph_parts`]: same `\n`/`\r\n`/lone-`\r`
-/// segmentation over the concatenated chunks without assembling them.
+/// Chunked paragraph segmentation over the concatenated chunks without
+/// assembling them: same `\n`/`\r\n`/lone-`\r` splitting as the single-span
+/// scan below. `document_end` mirrors that scan: only at the true document
+/// end does a trailing line ending synthesize a final empty paragraph.
 fn scan_paragraph_chunks<'a>(
     chunks: impl Iterator<Item = &'a str>,
     total_bytes: usize,
+    document_end: bool,
 ) -> Vec<(usize, u8)> {
     let mut parts: Vec<(usize, u8)> = Vec::new();
     let mut para_start = 0usize;
@@ -600,39 +594,17 @@ fn scan_paragraph_chunks<'a>(
         parts.push((cr_idx + 1 - para_start, 1));
         para_start = cr_idx + 1;
     }
-    if para_start < total_bytes || parts.is_empty() || matches!(last_byte, Some(b'\n' | b'\r')) {
+    if para_start < total_bytes
+        || parts.is_empty()
+        || (document_end && matches!(last_byte, Some(b'\n' | b'\r')))
+    {
         parts.push((total_bytes - para_start, 0));
     }
     parts
 }
 
 fn scan_paragraph_span(text: &str, document_end: bool) -> Vec<(usize, u8)> {
-    let bytes = text.as_bytes();
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        let nl_len = match bytes[idx] {
-            b'\n' => 1,
-            b'\r' if bytes.get(idx + 1) == Some(&b'\n') => 2,
-            b'\r' => 1,
-            _ => {
-                idx += 1;
-                continue;
-            }
-        };
-        let byte_len = idx + nl_len as usize - start;
-        parts.push((byte_len, nl_len));
-        idx += nl_len as usize;
-        start = idx;
-    }
-    if start < text.len()
-        || parts.is_empty()
-        || (document_end && matches!(bytes.last(), Some(b'\n' | b'\r')))
-    {
-        parts.push((text.len() - start, 0));
-    }
-    parts
+    scan_paragraph_chunks(std::iter::once(text), text.len(), document_end)
 }
 
 fn estimate_units(byte_len: usize, nl_len: u8, key: LayoutKey) -> u32 {
@@ -991,21 +963,6 @@ impl PaneLayoutCache {
         Some((info.para_start_unit + local_unit, resolved))
     }
 
-    /// Thin `&str` wrapper kept for tests and legacy callers; hot paths use
-    /// [`Self::ensure_paragraph_layout_buf`] with zero-copy paragraph slices.
-    pub fn ensure_paragraph_layout(
-        &mut self,
-        full_text: &str,
-        para_idx: usize,
-        fonts: &mut SwashFontEngine,
-    ) -> &ParagraphLayout {
-        let info = self
-            .paragraph_info(para_idx)
-            .expect("visible paragraph index must exist");
-        let body = &full_text[info.para_start_byte..info.para_body_end_byte];
-        self.ensure_from_body(body, para_idx, Some(fonts))
-    }
-
     pub fn ensure_paragraph_layout_buf(
         &mut self,
         buf: &WriterDocumentBuffer,
@@ -1071,25 +1028,6 @@ impl PaneLayoutCache {
         self.lru
             .get(info.para_id, info.para_version)
             .expect("newly inserted paragraph layout must be present")
-    }
-
-    /// `&str` thin wrapper retained for tests; hot paths use
-    /// [`Self::refine_batch_buf`].
-    pub fn refine_batch(
-        &mut self,
-        full_text: &str,
-        fonts: &mut SwashFontEngine,
-        max_paras: usize,
-        time_budget: Duration,
-    ) -> bool {
-        let total = full_text.len();
-        self.refine_batch_inner(
-            |s, e| std::borrow::Cow::Borrowed(&full_text[s..e]),
-            total,
-            fonts,
-            max_paras,
-            time_budget,
-        )
     }
 
     pub fn refine_batch_buf(
@@ -1206,36 +1144,6 @@ impl PaneLayoutCache {
         refined > 0
     }
 
-    /// `&str` thin wrapper retained for tests; hot paths use
-    /// `cursor_start_unit_buf`.
-    #[allow(dead_code)]
-    pub(crate) fn cursor_start_unit(
-        &mut self,
-        full_text: &str,
-        cursor_byte: usize,
-        units_per_page: usize,
-        fonts: &mut SwashFontEngine,
-    ) -> usize {
-        let key = self.layout_key.expect("layout key must be initialized");
-        let cursor = snap_to_cluster_boundary(full_text, cursor_byte.min(full_text.len()));
-        let (para_idx, para_start) = self.byte_to_para(cursor);
-        let local_unit = {
-            let layout = self.ensure_paragraph_layout(full_text, para_idx, fonts);
-            match &layout.data {
-                ParagraphPlaced::Vertical { stops, .. } => {
-                    debug_assert_eq!(key.direction, WritingDirection::VerticalRl);
-                    find_vertical_stop(stops, cursor - para_start).local_col as usize
-                }
-                ParagraphPlaced::Horizontal { stops, .. } => {
-                    debug_assert_eq!(key.direction, WritingDirection::Horizontal);
-                    find_horizontal_stop(stops, cursor - para_start).local_line as usize
-                }
-            }
-        };
-        let cursor_unit = self.paragraph_info(para_idx).unwrap().para_start_unit + local_unit;
-        cursor_unit.saturating_sub(units_per_page.max(1).saturating_sub(1))
-    }
-
     pub(crate) fn cursor_start_unit_buf(
         &mut self,
         buf: &WriterDocumentBuffer,
@@ -1251,16 +1159,29 @@ impl PaneLayoutCache {
             match &layout.data {
                 ParagraphPlaced::Vertical { stops, .. } => {
                     debug_assert_eq!(key.direction, WritingDirection::VerticalRl);
-                    find_vertical_stop(stops, cursor - para_start).local_col as usize
+                    find_stop(stops, cursor - para_start, |stop| stop.rel_byte).local_col as usize
                 }
                 ParagraphPlaced::Horizontal { stops, .. } => {
                     debug_assert_eq!(key.direction, WritingDirection::Horizontal);
-                    find_horizontal_stop(stops, cursor - para_start).local_line as usize
+                    find_stop(stops, cursor - para_start, |stop| stop.rel_byte).local_line as usize
                 }
             }
         };
         let cursor_unit = self.paragraph_info(para_idx).unwrap().para_start_unit + local_unit;
         cursor_unit.saturating_sub(units_per_page.max(1).saturating_sub(1))
+    }
+
+    fn sync_and_locate_cursor(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        key: LayoutKey,
+        clamped_cursor: usize,
+    ) -> (usize, usize, usize) {
+        self.set_layout_key(key);
+        self.sync_with_buffer(buf);
+        let cursor = buf.snap_to_cluster_boundary_at(clamped_cursor);
+        let (para_idx, para_start) = self.byte_to_para(cursor);
+        (cursor, para_idx, para_start)
     }
 
     pub fn move_cursor_vertical_rl(
@@ -1271,40 +1192,25 @@ impl PaneLayoutCache {
     ) -> usize {
         let clamped = buf.cursor().min(buf.byte_len());
         match key {
-            KeyCode::Up => {
-                let cursor = buf.snap_to_cluster_boundary_at(clamped);
-                if cursor > 0 {
-                    buf.prev_cluster_start_at(cursor)
-                } else {
-                    0
-                }
-            }
-            KeyCode::Down => {
-                let cursor = buf.snap_to_cluster_boundary_at(clamped);
-                if cursor < buf.byte_len() {
-                    buf.next_cluster_end_at(cursor)
-                } else {
-                    buf.byte_len()
-                }
-            }
+            KeyCode::Up => step_cursor_cluster(buf, clamped, false),
+            KeyCode::Down => step_cursor_cluster(buf, clamped, true),
             KeyCode::Right | KeyCode::Left => {
-                self.set_layout_key(LayoutKey::vertical(rows_per_col));
-                self.sync_with_buffer(buf);
-                let cursor = buf.snap_to_cluster_boundary_at(clamped);
-                let (para_idx, para_start) = self.byte_to_para(cursor);
+                let (cursor, para_idx, para_start) =
+                    self.sync_and_locate_cursor(buf, LayoutKey::vertical(rows_per_col), clamped);
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
                     let layout = self.ensure_vertical_paragraph_layout_buf(buf, para_idx);
                     let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                         unreachable!("vertical key produces vertical layout")
                     };
-                    let stop = find_vertical_stop(stops, rel_cursor);
+                    let stop = find_stop(stops, rel_cursor, |stop| stop.rel_byte);
                     (
                         stop.local_col as usize,
                         stop.row as usize,
                         layout.visual_units as usize,
                     )
                 };
+                // Vertical RL: Left advances to the next column, Right goes back.
                 let forward = key == KeyCode::Left;
                 let Some((target_para, target_unit)) =
                     adjacent_paragraph_unit(self, para_idx, current_unit, current_units, forward)
@@ -1317,18 +1223,21 @@ impl PaneLayoutCache {
                     unreachable!("vertical key produces vertical layout")
                 };
                 let target_unit = target_unit.resolve(layout.visual_units as usize);
-                let mut best_stop = cursor;
-                let mut best_dist = usize::MAX;
-                for stop in stops {
-                    if stop.local_col as usize == target_unit {
-                        let distance = (stop.row as usize).abs_diff(current_pos);
-                        if distance < best_dist {
-                            best_dist = distance;
-                            best_stop = target_start + stop.rel_byte as usize;
-                        }
-                    }
-                }
-                best_stop
+                nearest_stop_byte(
+                    stops.iter().map(|stop| {
+                        (
+                            stop.local_col as usize,
+                            stop.row as usize,
+                            stop.rel_byte as usize,
+                        )
+                    }),
+                    target_start,
+                    target_unit,
+                    current_pos,
+                    cursor,
+                    usize::MAX,
+                    |a, b| a.abs_diff(b),
+                )
             }
             _ => buf.snap_to_cluster_boundary_at(clamped),
         }
@@ -1347,39 +1256,21 @@ impl PaneLayoutCache {
     ) -> usize {
         let clamped = buf.cursor().min(buf.byte_len());
         match key {
-            KeyCode::Left => {
-                let cursor = buf.snap_to_cluster_boundary_at(clamped);
-                if cursor > 0 {
-                    buf.prev_cluster_start_at(cursor)
-                } else {
-                    0
-                }
-            }
-            KeyCode::Right => {
-                let cursor = buf.snap_to_cluster_boundary_at(clamped);
-                if cursor < buf.byte_len() {
-                    buf.next_cluster_end_at(cursor)
-                } else {
-                    buf.byte_len()
-                }
-            }
+            KeyCode::Left => step_cursor_cluster(buf, clamped, false),
+            KeyCode::Right => step_cursor_cluster(buf, clamped, true),
             KeyCode::Up | KeyCode::Down => {
-                self.set_layout_key(LayoutKey::horizontal(
-                    max_width,
-                    font_family,
-                    font_size_px,
-                    font_weight,
-                ));
-                self.sync_with_buffer(buf);
-                let cursor = buf.snap_to_cluster_boundary_at(clamped);
-                let (para_idx, para_start) = self.byte_to_para(cursor);
+                let (cursor, para_idx, para_start) = self.sync_and_locate_cursor(
+                    buf,
+                    LayoutKey::horizontal(max_width, font_family, font_size_px, font_weight),
+                    clamped,
+                );
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
                     let layout = self.ensure_paragraph_layout_buf(buf, para_idx, fonts);
                     let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
                         unreachable!("horizontal key produces horizontal layout")
                     };
-                    let stop = find_horizontal_stop(stops, rel_cursor);
+                    let stop = find_stop(stops, rel_cursor, |stop| stop.rel_byte);
                     (
                         stop.local_line as usize,
                         stop.x,
@@ -1398,18 +1289,17 @@ impl PaneLayoutCache {
                     unreachable!("horizontal key produces horizontal layout")
                 };
                 let target_unit = target_unit.resolve(layout.visual_units as usize);
-                let mut best_stop = cursor;
-                let mut best_dist = f32::MAX;
-                for stop in stops {
-                    if stop.local_line as usize == target_unit {
-                        let distance = (stop.x - current_pos).abs();
-                        if distance < best_dist {
-                            best_dist = distance;
-                            best_stop = target_start + stop.rel_byte as usize;
-                        }
-                    }
-                }
-                best_stop
+                nearest_stop_byte(
+                    stops
+                        .iter()
+                        .map(|stop| (stop.local_line as usize, stop.x, stop.rel_byte as usize)),
+                    target_start,
+                    target_unit,
+                    current_pos,
+                    cursor,
+                    f32::MAX,
+                    |a, b| (a - b).abs(),
+                )
             }
             _ => buf.snap_to_cluster_boundary_at(clamped),
         }
@@ -1426,24 +1316,52 @@ impl PaneLayoutCache {
     }
 }
 
-fn find_vertical_stop(
-    stops: &[crate::writer::layout::VerticalClusterStop],
-    rel_byte: usize,
-) -> crate::writer::layout::VerticalClusterStop {
-    match stops.binary_search_by_key(&(rel_byte as u32), |stop| stop.rel_byte) {
-        Ok(idx) => stops[idx],
-        Err(insertion) => stops[insertion.saturating_sub(1)],
+fn find_stop<T>(stops: &[T], rel_byte: usize, stop_rel_byte: impl Fn(&T) -> u32) -> &T {
+    match stops.binary_search_by_key(&(rel_byte as u32), stop_rel_byte) {
+        Ok(idx) => &stops[idx],
+        Err(insertion) => &stops[insertion.saturating_sub(1)],
     }
 }
 
-fn find_horizontal_stop(
-    stops: &[crate::writer::layout::HorizontalClusterStop],
-    rel_byte: usize,
-) -> crate::writer::layout::HorizontalClusterStop {
-    match stops.binary_search_by_key(&(rel_byte as u32), |stop| stop.rel_byte) {
-        Ok(idx) => stops[idx],
-        Err(insertion) => stops[insertion.saturating_sub(1)],
+fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forward: bool) -> usize {
+    let cursor = buf.snap_to_cluster_boundary_at(clamped_cursor);
+    if forward {
+        if cursor < buf.byte_len() {
+            buf.next_cluster_end_at(cursor)
+        } else {
+            buf.byte_len()
+        }
+    } else if cursor > 0 {
+        buf.prev_cluster_start_at(cursor)
+    } else {
+        0
     }
+}
+
+fn nearest_stop_byte<Pos, Dist>(
+    stops: impl IntoIterator<Item = (usize, Pos, usize)>,
+    target_start: usize,
+    target_unit: usize,
+    current_pos: Pos,
+    fallback: usize,
+    mut best_dist: Dist,
+    mut distance: impl FnMut(Pos, Pos) -> Dist,
+) -> usize
+where
+    Pos: Copy,
+    Dist: PartialOrd,
+{
+    let mut best_stop = fallback;
+    for (unit, pos, rel_byte) in stops {
+        if unit == target_unit {
+            let dist = distance(pos, current_pos);
+            if dist < best_dist {
+                best_dist = dist;
+                best_stop = target_start + rel_byte;
+            }
+        }
+    }
+    best_stop
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1524,7 +1442,7 @@ mod tests {
         let mut fonts = SwashFontEngine::empty();
         for para_idx in 0..cache.total_paras() {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout(&text, para_idx, &mut fonts);
+            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, &mut fonts);
             let ParagraphPlaced::Vertical {
                 placed: para_placed,
                 stops,
@@ -1591,7 +1509,7 @@ mod tests {
         let mut stop_x = vec![0.0f32; text.len() + 1];
         for para_idx in 0..cache.total_paras() {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout(&text, para_idx, &mut fonts);
+            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, &mut fonts);
             let ParagraphPlaced::Horizontal {
                 placed: para_placed,
                 stops,
@@ -1811,9 +1729,10 @@ mod tests {
                 assert!(buf.redo());
             }
             cache.sync_with_buffer(&buf);
+            let full_text = buf.to_string_full();
             assert_eq!(
                 cache.total_paras(),
-                scan_paragraph_parts(&buf.to_string_full()).len(),
+                scan_paragraph_span(&full_text, true).len(),
                 "paragraph count diverged at scripted step {step}"
             );
             assert_vertical_matches(&mut cache, &buf, 7);
