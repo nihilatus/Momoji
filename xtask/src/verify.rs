@@ -283,10 +283,6 @@ fn find_banned_tree_crates(output: &str, banned: &[&str]) -> Vec<String> {
 
 fn run_steps(mode: VerifyMode) -> Result<(), String> {
     run_step("formatting check", &["fmt", "--all", "--", "--check"])?;
-    run_step(
-        "workspace check",
-        &["check", "--workspace", "--all-targets"],
-    )?;
     // Clippy warnings are promoted to errors (`-D warnings`): the
     // workspace must stay at zero warnings on both Windows and Linux.
     run_step(

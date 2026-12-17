@@ -182,19 +182,16 @@ fn truncate_to_width(
     let ellipsis_w = fonts.measure_text(ellipsis, WriterFontFamily::Gothic, size_px, 0);
     let budget = (max_width - ellipsis_w).max(0.0);
     let mut out = String::new();
+    let mut used_w = 0.0f32;
     for cluster in text.graphemes(true) {
-        let candidate_w = fonts.measure_text(
-            &format!("{out}{cluster}"),
-            WriterFontFamily::Gothic,
-            size_px,
-            0,
-        );
-        if candidate_w > budget {
+        let cluster_w = fonts.measure_text(cluster, WriterFontFamily::Gothic, size_px, 0);
+        if used_w + cluster_w > budget {
             break;
         }
+        used_w += cluster_w;
         out.push_str(cluster);
     }
-    if fonts.measure_text(&out, WriterFontFamily::Gothic, size_px, 0) + ellipsis_w <= max_width {
+    if used_w + ellipsis_w <= max_width {
         out.push_str(ellipsis);
     }
     out
@@ -514,10 +511,9 @@ mod tests {
             hit_test_outline(&g, g.divider.center_x(), g.divider.center_y()),
             OutlineTouchAction::None
         );
-        // Regression (Phase 4B review P1): the blank gap below the
-        // last visible row (rows do not fill the list rect when
-        // pagination is reserved) must not hit the next page's
-        // hidden first entry.
+        // The blank gap below the last visible row (rows do not fill
+        // the list rect when pagination is reserved) must not hit
+        // the next page's hidden first entry.
         let gap_y = g.row_rect(g.per_page).top + 5.0;
         assert!(gap_y < g.list_rect.bottom, "test geometry needs a gap");
         assert_eq!(

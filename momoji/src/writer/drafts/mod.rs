@@ -5,7 +5,9 @@ mod recovery;
 mod tests;
 
 use crate::sys_util::{sync_dir, write_atomic_with};
-use crate::writer::cjk_rules::{measure_single_paragraph, TextMetrics};
+use crate::writer::cjk_rules::{
+    measure_single_paragraph, truncate_graphemes_with_ellipsis, TextMetrics,
+};
 use crate::writer::paragraph_tree::stream::NormalizedUtf8Stream;
 use crate::writer::paragraph_tree::{
     hash_normalized_reader, stream_normalized_paragraphs, DocHash, DocumentSnapshot, ParagraphTree,
@@ -142,31 +144,11 @@ pub fn extract_title_preview(file_name: &str, content: &str) -> String {
             .unwrap_or(file_name),
     };
 
-    let chars: Vec<char> = base.chars().collect();
-    if chars.len() <= MAX_TITLE_CHARS {
-        base.to_string()
-    } else {
-        let mut s: String = chars[..MAX_TITLE_CHARS - 1].iter().collect();
-        s.push('…');
-        s
-    }
+    truncate_graphemes_with_ellipsis(base, MAX_TITLE_CHARS)
 }
 
 fn truncate_title_preview_text(s: &str) -> String {
-    let mut chars = s.chars();
-    let mut head = String::new();
-    for _ in 0..MAX_TITLE_CHARS {
-        match chars.next() {
-            Some(ch) => head.push(ch),
-            None => return head,
-        }
-    }
-    if chars.next().is_some() {
-        let truncated: String = head.chars().take(MAX_TITLE_CHARS - 1).collect();
-        format!("{truncated}…")
-    } else {
-        head
-    }
+    truncate_graphemes_with_ellipsis(s, MAX_TITLE_CHARS)
 }
 
 /// Streaming `(metrics, title_preview)` for one draft file in O(1)

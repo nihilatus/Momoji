@@ -430,7 +430,7 @@ pub(crate) struct EmergencyWalContext {
 }
 
 /// Snapshot of everything that determined one pane's last *actually
-/// rendered* body pixels (Phase 4A review P0-1). The inactive pane may
+/// rendered* body pixels. The inactive pane may
 /// only be skipped during split rendering when the pane's current stamp
 /// still equals this one. Updated exclusively at the end of a real
 /// `render_split_pane` call — never by cursor synchronization, which runs
@@ -940,7 +940,7 @@ impl Workspace {
     /// pane switched documents or split mode was turned off). In single
     /// mode only the active pane's document survives: the hidden
     /// Secondary pane is rebound to it so it can never pin (or later
-    /// resurrect) the boot draft after a switch/new/recovery (review P0-2).
+    /// resurrect) the boot draft after a switch/new/recovery.
     pub(super) fn close_unreferenced_documents(&mut self) {
         if !self.is_split() {
             let active_id = self.active_document_id();
@@ -1033,25 +1033,26 @@ impl Workspace {
                 });
             }
         } else if seen_version != version {
-            match self.documents[doc_idx]
-                .buffer
-                .merged_edit_since(seen_version)
-            {
-                Ok(Some(edit)) => {
+            match self.documents[doc_idx].buffer.edits_since(seen_version) {
+                Ok(edits) => {
+                    // Translate through each edit in version order so
+                    // edits at both ends of the file cannot merge into
+                    // one bounding box that clamps a mid-file cursor
+                    // back to the start; snap once against the new
+                    // buffer at the end.
+                    for edit in edits {
+                        cursor = translate_position_through_edit(cursor, edit);
+                        anchor = anchor.map(|a| translate_position_through_edit(a, edit));
+                    }
                     cursor = self.documents[doc_idx]
                         .buffer
-                        .snap_position_to_cluster_boundary(translate_position_through_edit(
-                            cursor, edit,
-                        ));
+                        .snap_position_to_cluster_boundary(cursor.min(len));
                     anchor = anchor.map(|a| {
                         self.documents[doc_idx]
                             .buffer
-                            .snap_position_to_cluster_boundary(translate_position_through_edit(
-                                a, edit,
-                            ))
+                            .snap_position_to_cluster_boundary(a.min(len))
                     });
                 }
-                Ok(None) => {}
                 Err(()) => {
                     cursor = self.documents[doc_idx]
                         .buffer
@@ -1262,8 +1263,8 @@ impl super::WriterApp {
     /// draft is already open in any pane, otherwise loads it from disk and
     /// registers a new document. An already-open document is reused
     /// as-is: the `read_only` request must never silently lock a writable
-    /// document the user may already be editing (review P1-5); the flag
-    /// only applies to freshly loaded documents.
+    /// document the user may already be editing; the flag only
+    /// applies to freshly loaded documents.
     pub(super) fn load_or_open_document(
         &mut self,
         draft_id: &str,
@@ -1342,7 +1343,7 @@ impl super::WriterApp {
             self.workspace.enter_split();
             self.workspace.active_pane = PaneId::Primary;
             // Always open same-draft dual view on the Primary pane's
-            // current document (review P0-2): the fresh secondary view
+            // current document: the fresh secondary view
             // starts at the shared buffer cursor with a reset viewport,
             // layout cache and draw stamp (via `reset_to_document`).
             self.workspace

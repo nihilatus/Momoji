@@ -142,24 +142,34 @@ pub(crate) fn wal_file_path(drafts_dir: &Path, draft_id: &str) -> PathBuf {
     wal_dir_path(drafts_dir).join(format!("{draft_id}.wal"))
 }
 
-/// Standard IEEE 802.3 CRC32 (reflected polynomial `0xEDB88320`).
-pub(crate) fn crc32_ieee(data: &[u8]) -> u32 {
+const CRC32_TABLE: [u32; 256] = make_crc32_table();
+
+const fn make_crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
-    for (i, entry) in table.iter_mut().enumerate() {
+    let mut i = 0usize;
+    while i < 256 {
         let mut crc = i as u32;
-        for _ in 0..8 {
+        let mut n = 0;
+        while n < 8 {
             crc = if crc & 1 != 0 {
                 (crc >> 1) ^ 0xEDB8_8320
             } else {
                 crc >> 1
             };
+            n += 1;
         }
-        *entry = crc;
+        table[i] = crc;
+        i += 1;
     }
+    table
+}
+
+/// Standard IEEE 802.3 CRC32 (reflected polynomial `0xEDB88320`).
+pub(crate) fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &byte in data {
         let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = table[idx] ^ (crc >> 8);
+        crc = CRC32_TABLE[idx] ^ (crc >> 8);
     }
     !crc
 }

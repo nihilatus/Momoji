@@ -18,9 +18,11 @@
 
 use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
 use std::fs::File;
+use std::future::poll_fn;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::task::{Poll, Waker};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zbus::blocking::{connection, Connection, Proxy};
@@ -57,6 +59,34 @@ enum BroadcastReply {
     },
 }
 
+/// Shared state behind one pending Agent1 confirmation: the async
+/// `RequestConfirmation` future polls `result` and registers its
+/// `Waker`; UI confirm/cancel, prompt replacement, `Agent1.Cancel()`
+/// (via the sink's `Cleared` dispatch) and the timeout thread all
+/// complete it through [`complete_confirm_wait`], so the D-Bus
+/// dispatch executor is never blocked waiting for the user.
+#[derive(Default)]
+struct ConfirmWaitState {
+    result: Option<bool>,
+    waker: Option<Waker>,
+}
+
+type ConfirmWait = Arc<Mutex<ConfirmWaitState>>;
+
+fn complete_confirm_wait(wait: &ConfirmWait, accepted: bool) {
+    let waker = {
+        let mut guard = wait.lock().unwrap();
+        if guard.result.is_some() {
+            return;
+        }
+        guard.result = Some(accepted);
+        guard.waker.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
 struct PendingPrompt {
     id: u64,
     kind: PairingPromptKind,
@@ -66,7 +96,7 @@ struct PendingPrompt {
     broadcast: bool,
     broadcast_replied: bool,
     confirmed: bool,
-    agent1_reply_tx: Option<mpsc::Sender<bool>>,
+    agent1_wait: Option<ConfirmWait>,
 }
 
 struct PairingCoordinator {
@@ -123,7 +153,7 @@ impl PairingCoordinator {
             }
         }
 
-        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let replaced_wait = guard.take().and_then(|old| old.agent1_wait);
         let id = self.sink.next_prompt_id();
         *guard = Some(PendingPrompt {
             id,
@@ -134,12 +164,12 @@ impl PairingCoordinator {
             broadcast: true,
             broadcast_replied: false,
             confirmed: false,
-            agent1_reply_tx: None,
+            agent1_wait: None,
         });
         drop(guard);
 
-        if let Some(tx) = replaced_tx {
-            let _ = tx.send(false);
+        if let Some(wait) = replaced_wait {
+            complete_confirm_wait(&wait, false);
         }
         self.sink
             .show(make_confirm_prompt(id, &device, code, false));
@@ -179,7 +209,7 @@ impl PairingCoordinator {
             }
         }
 
-        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let replaced_wait = guard.take().and_then(|old| old.agent1_wait);
         let id = self.sink.next_prompt_id();
         *guard = Some(PendingPrompt {
             id,
@@ -190,12 +220,12 @@ impl PairingCoordinator {
             broadcast: true,
             broadcast_replied: false,
             confirmed: false,
-            agent1_reply_tx: None,
+            agent1_wait: None,
         });
         drop(guard);
 
-        if let Some(tx) = replaced_tx {
-            let _ = tx.send(false);
+        if let Some(wait) = replaced_wait {
+            complete_confirm_wait(&wait, false);
         }
         self.sink
             .show(make_enter_prompt(id, &device, code, entered));
@@ -239,14 +269,15 @@ impl PairingCoordinator {
         });
     }
 
-    fn on_agent1_request_confirmation(
-        &self,
+    async fn on_agent1_request_confirmation(
+        self: &Arc<Self>,
         device: OwnedObjectPath,
         passkey: u32,
     ) -> zbus::fdo::Result<()> {
         let code = format!("{:06}", passkey);
-        let (tx, rx) = mpsc::channel::<bool>();
         let mut prompt_to_show: Option<PairingPrompt> = None;
+        let mut stale_waits: Vec<ConfirmWait> = Vec::new();
+        let wait: ConfirmWait;
         let prompt_id: u64;
 
         {
@@ -261,14 +292,17 @@ impl PairingCoordinator {
                 if existing.confirmed {
                     return Ok(());
                 }
-                if let Some(prev_tx) = existing.agent1_reply_tx.take() {
-                    let _ = prev_tx.send(false);
+                wait = Arc::new(Mutex::new(ConfirmWaitState::default()));
+                if let Some(prev_wait) = existing.agent1_wait.replace(Arc::clone(&wait)) {
+                    stale_waits.push(prev_wait);
                 }
-                existing.agent1_reply_tx = Some(tx);
                 prompt_id = existing.id;
             } else {
-                let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+                if let Some(prev_wait) = guard.take().and_then(|old| old.agent1_wait) {
+                    stale_waits.push(prev_wait);
+                }
                 prompt_id = self.sink.next_prompt_id();
+                wait = Arc::new(Mutex::new(ConfirmWaitState::default()));
                 *guard = Some(PendingPrompt {
                     id: prompt_id,
                     kind: PairingPromptKind::ConfirmPasskey,
@@ -278,41 +312,59 @@ impl PairingCoordinator {
                     broadcast: false,
                     broadcast_replied: false,
                     confirmed: false,
-                    agent1_reply_tx: Some(tx),
+                    agent1_wait: Some(Arc::clone(&wait)),
                 });
-                drop(guard);
-                if let Some(prev_tx) = replaced_tx {
-                    let _ = prev_tx.send(false);
-                }
                 prompt_to_show = Some(make_confirm_prompt(prompt_id, &device, code, false));
             }
         }
 
+        for stale_wait in stale_waits {
+            complete_confirm_wait(&stale_wait, false);
+        }
         if let Some(prompt) = prompt_to_show {
             self.sink.show(prompt);
         }
 
-        match rx.recv_timeout(self.agent_confirm_timeout) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(zbus::fdo::Error::Failed(
-                "org.bluez.Error.Rejected".to_string(),
-            )),
-            Err(_) => {
+        // Timeout thread: wakes the future after the confirm window so
+        // an unanswered prompt still rejects instead of hanging.
+        {
+            let coord = Arc::clone(self);
+            let timeout_wait = Arc::clone(&wait);
+            let timeout = self.agent_confirm_timeout;
+            thread::spawn(move || {
+                thread::sleep(timeout);
                 let mut timed_out_own = false;
                 {
-                    let mut guard = self.pending.lock().unwrap();
+                    let mut guard = coord.pending.lock().unwrap();
                     if guard.as_ref().is_some_and(|p| p.id == prompt_id) {
                         guard.take();
                         timed_out_own = true;
                     }
                 }
+                complete_confirm_wait(&timeout_wait, false);
                 if timed_out_own {
-                    self.sink.clear();
+                    coord.sink.clear();
                 }
-                Err(zbus::fdo::Error::Failed(
-                    "org.bluez.Error.Rejected".to_string(),
-                ))
+            });
+        }
+
+        let accepted = poll_fn(|cx| {
+            let mut guard = wait.lock().unwrap();
+            match guard.result {
+                Some(result) => Poll::Ready(result),
+                None => {
+                    guard.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
             }
+        })
+        .await;
+        if accepted {
+            Ok(())
+        } else {
+            Err(zbus::fdo::Error::Failed(
+                "org.bluez.Error.Rejected".to_string(),
+            ))
         }
     }
 
@@ -336,7 +388,7 @@ impl PairingCoordinator {
             }
         }
 
-        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let replaced_wait = guard.take().and_then(|old| old.agent1_wait);
         let id = self.sink.next_prompt_id();
         *guard = Some(PendingPrompt {
             id,
@@ -347,12 +399,12 @@ impl PairingCoordinator {
             broadcast: false,
             broadcast_replied: false,
             confirmed: false,
-            agent1_reply_tx: None,
+            agent1_wait: None,
         });
         drop(guard);
 
-        if let Some(tx) = replaced_tx {
-            let _ = tx.send(false);
+        if let Some(wait) = replaced_wait {
+            complete_confirm_wait(&wait, false);
         }
         self.sink.show(make_enter_prompt(id, device, code, entered));
     }
@@ -380,7 +432,7 @@ impl PairingCoordinator {
 
     fn on_agent1_request_authorization(&self, device: OwnedObjectPath) {
         let mut guard = self.pending.lock().unwrap();
-        let replaced_tx = guard.take().and_then(|old| old.agent1_reply_tx);
+        let replaced_wait = guard.take().and_then(|old| old.agent1_wait);
         let id = self.sink.next_prompt_id();
         let mac = short_dev(&device);
         *guard = Some(PendingPrompt {
@@ -392,12 +444,12 @@ impl PairingCoordinator {
             broadcast: false,
             broadcast_replied: false,
             confirmed: false,
-            agent1_reply_tx: None,
+            agent1_wait: None,
         });
         drop(guard);
 
-        if let Some(tx) = replaced_tx {
-            let _ = tx.send(false);
+        if let Some(wait) = replaced_wait {
+            complete_confirm_wait(&wait, false);
         }
         self.sink.show(PairingPrompt {
             id,
@@ -434,14 +486,14 @@ impl PairingCoordinator {
                 } else {
                     None
                 };
-                let agent1_tx = pending.agent1_reply_tx.take();
+                let agent1_wait = pending.agent1_wait.take();
                 drop(guard);
 
                 if let Some(reply) = broadcast_reply {
                     let _ = self.reply_tx.send(reply);
                 }
-                if let Some(tx) = agent1_tx {
-                    let _ = tx.send(true);
+                if let Some(wait) = agent1_wait {
+                    complete_confirm_wait(&wait, true);
                 }
             }
             PairingUiAction::Cancel { prompt_id } => {
@@ -472,8 +524,8 @@ impl PairingCoordinator {
                         let _ = self.reply_tx.send(reply);
                     }
                 }
-                if let Some(tx) = removed.agent1_reply_tx {
-                    let _ = tx.send(false);
+                if let Some(wait) = removed.agent1_wait {
+                    complete_confirm_wait(&wait, false);
                 }
             }
             PairingUiAction::Cleared => {
@@ -482,8 +534,8 @@ impl PairingCoordinator {
                     guard.take()
                 };
                 if let Some(pending) = removed {
-                    if let Some(tx) = pending.agent1_reply_tx {
-                        let _ = tx.send(false);
+                    if let Some(wait) = pending.agent1_wait {
+                        complete_confirm_wait(&wait, false);
                     }
                 }
             }
@@ -615,8 +667,13 @@ impl MomojiAgent {
     }
 
     /// SSP numeric comparison (e.g. Android HID keyboard emulator). Waits for user confirmation
-    /// or cancellation in the E-Ink UI.
-    fn request_confirmation(&self, device: OwnedObjectPath, passkey: u32) -> zbus::fdo::Result<()> {
+    /// or cancellation in the E-Ink UI. Async so the D-Bus executor
+    /// stays free to dispatch `Cancel()` while waiting.
+    async fn request_confirmation(
+        &self,
+        device: OwnedObjectPath,
+        passkey: u32,
+    ) -> zbus::fdo::Result<()> {
         eprintln!(
             "[bt-agent] RequestConfirmation({}, {:06}) -> waiting for user",
             device.as_str(),
@@ -624,7 +681,8 @@ impl MomojiAgent {
         );
         let res = self
             .coord
-            .on_agent1_request_confirmation(device.clone(), passkey);
+            .on_agent1_request_confirmation(device.clone(), passkey)
+            .await;
         eprintln!(
             "[bt-agent] RequestConfirmation({}) -> {:?}",
             device.as_str(),
@@ -1254,7 +1312,6 @@ mod tests {
     use super::{BroadcastReply, PairingCoordinator, KOBO_AGENT_PATH, STALE_AGENT_PATHS};
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
     use std::sync::{mpsc, Arc};
-    use std::thread;
     use std::time::Duration;
     use zbus::zvariant::OwnedObjectPath;
 
@@ -1420,18 +1477,24 @@ mod tests {
             .unwrap()
             .expect("confirm prompt");
 
-        let coord_bg = Arc::clone(&coord);
-        let dev_bg = dev.clone();
-        let handle = thread::spawn(move || coord_bg.on_agent1_request_confirmation(dev_bg, 12_345));
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
 
-        thread::sleep(Duration::from_millis(50));
+        let mut fut = Box::pin(coord.on_agent1_request_confirmation(dev.clone(), 12_345));
+        assert!(matches!(
+            fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
         // Merged with existing broadcast prompt, so no duplicate prompt was emitted.
         assert!(prompt_rx.try_recv().is_err());
 
         sink.dispatch_ui_action(PairingUiAction::Confirm {
             prompt_id: prompt.id,
         });
-        assert!(handle.join().unwrap().is_ok());
+        assert!(matches!(
+            fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
         assert_eq!(
             reply_rx.recv_timeout(Duration::from_millis(200)).unwrap(),
             BroadcastReply::RequestConfirmed {
@@ -1443,10 +1506,11 @@ mod tests {
         // Standalone Agent1 confirmation rejects when cancelled or cleared.
         sink.clear();
         let _ = prompt_rx.recv_timeout(Duration::from_millis(200)).unwrap();
-        let coord_bg2 = Arc::clone(&coord);
-        let dev_bg2 = dev.clone();
-        let handle2 =
-            thread::spawn(move || coord_bg2.on_agent1_request_confirmation(dev_bg2, 999_999));
+        let mut fut2 = Box::pin(coord.on_agent1_request_confirmation(dev.clone(), 999_999));
+        assert!(matches!(
+            fut2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
         let prompt2 = prompt_rx
             .recv_timeout(Duration::from_millis(200))
             .unwrap()
@@ -1454,16 +1518,29 @@ mod tests {
         sink.dispatch_ui_action(PairingUiAction::Cancel {
             prompt_id: prompt2.id,
         });
-        assert!(handle2.join().unwrap().is_err());
+        // Ready on the very next poll: cancellation wakes the waiter
+        // immediately instead of waiting out the 5s confirm timeout.
+        assert!(matches!(
+            fut2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(_))
+        ));
 
-        let coord_bg3 = Arc::clone(&coord);
-        let handle3 = thread::spawn(move || coord_bg3.on_agent1_request_confirmation(dev, 888_888));
+        // `Agent1.Cancel()` clears the sink, which must likewise wake
+        // a pending confirmation immediately.
+        let mut fut3 = Box::pin(coord.on_agent1_request_confirmation(dev, 888_888));
+        assert!(matches!(
+            fut3.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
         let _prompt3 = prompt_rx
             .recv_timeout(Duration::from_millis(200))
             .unwrap()
             .expect("agent1 confirm prompt 3");
         sink.clear();
-        assert!(handle3.join().unwrap().is_err());
+        assert!(matches!(
+            fut3.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(_))
+        ));
     }
 
     #[test]

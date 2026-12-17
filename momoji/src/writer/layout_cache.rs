@@ -1,6 +1,6 @@
 use crate::config::WriterFontFamily;
 use crate::ime::WritingDirection;
-use crate::writer::buffer::{BufferEdit, WriterDocumentBuffer};
+use crate::writer::buffer::{translate_position_through_edit, BufferEdit, WriterDocumentBuffer};
 use crate::writer::layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units,
     place_horizontal_paragraph, place_vertical_paragraph, CursorMoveDirection, ParagraphLayout,
@@ -151,6 +151,18 @@ pub struct UnitParaLocation {
     pub para_start_byte: usize,
     pub para_start_unit: usize,
     pub local_unit: usize,
+}
+
+/// One disjoint replacement segment of a multi-edit batch, in both
+/// pre-batch (index) and final (buffer) coordinates.
+#[derive(Debug, Clone, Copy)]
+struct DisjointEditSpan {
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_end: usize,
+    first_para: usize,
+    last_para: usize,
 }
 
 #[derive(Debug)]
@@ -422,26 +434,40 @@ impl BlockedParagraphIndex {
         }
     }
 
-    /// Applies one old-to-new replacement and returns paragraph IDs whose Tier-2
-    /// entries must be invalidated. Only the affected blocks are re-packed.
-    /// The affected span is read through `buf.slice_cow` (zero-copy when it
-    /// falls inside one tree leaf).
-    fn apply_merged_edit(&mut self, buf: &WriterDocumentBuffer, edit: BufferEdit) -> Vec<u64> {
+    /// Applies one disjoint old-to-new replacement segment and returns
+    /// paragraph IDs whose Tier-2 entries must be invalidated. Only
+    /// the affected blocks are re-packed. `old_start..old_end` are in
+    /// this index's (pre-segment) coordinates and
+    /// `new_start..new_end` is the matching span in `buf`'s final
+    /// coordinates, so several segments from one edit batch can be
+    /// applied independently (in reverse document order) without
+    /// rescanning the untouched paragraphs between them. The affected
+    /// span is read through `buf.slice_cow` (zero-copy when it falls
+    /// inside one tree leaf).
+    fn apply_edit_span(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        old_start: usize,
+        old_end: usize,
+        new_start: usize,
+        new_end: usize,
+    ) -> Vec<u64> {
         let old_total = self.total_bytes;
-        debug_assert!(edit.start_byte <= edit.old_end_byte);
-        debug_assert!(edit.old_end_byte <= old_total);
-        debug_assert!(edit.start_byte <= edit.new_end_byte);
-        debug_assert!(edit.new_end_byte <= buf.byte_len());
+        debug_assert!(old_start <= old_end);
+        debug_assert!(old_end <= old_total);
+        debug_assert!(new_start <= new_end);
+        debug_assert!(new_end <= buf.byte_len());
 
-        let (mut first_para, _) = self.byte_to_para(edit.start_byte);
-        let (mut last_para, _) = self.byte_to_para(edit.old_end_byte);
+        let (mut first_para, _) = self.byte_to_para(old_start);
+        let (mut last_para, _) = self.byte_to_para(old_end);
         // Only a lone CR immediately before the edit can combine with a newly
         // inserted LF. Other paragraph-start edits retain the single-paragraph
         // fast path and the current paragraph's ID.
         let first_info = self.paragraph_info(first_para).unwrap();
         if first_para > 0
-            && edit.start_byte == first_info.para_start_byte
-            && buf.byte_at(edit.start_byte - 1) == Some(b'\r')
+            && old_start == first_info.para_start_byte
+            && new_start > 0
+            && buf.byte_at(new_start - 1) == Some(b'\r')
         {
             first_para -= 1;
         }
@@ -458,15 +484,17 @@ impl BlockedParagraphIndex {
             last_para = self.total_paras - 1;
             old_span_end = self.paragraph_info(last_para).unwrap().para_end_byte;
         }
-        let new_span_end = if edit.new_end_byte >= edit.old_end_byte {
-            old_span_end + (edit.new_end_byte - edit.old_end_byte)
-        } else {
-            old_span_end - (edit.old_end_byte - edit.new_end_byte)
-        };
-        debug_assert!(old_span_start <= edit.start_byte);
-        debug_assert!(new_span_end >= edit.new_end_byte);
+        // Final-coordinate paragraph span: the start shifts by every
+        // edit before this segment, and the end is the segment's
+        // final end plus the unchanged suffix of the paragraph span.
+        let new_span_start =
+            usize::try_from(new_start as i64 - (old_start - old_span_start) as i64).unwrap_or(0);
+        let new_span_end = new_end + (old_span_end - old_end);
+        debug_assert!(old_span_start <= old_start);
+        debug_assert!(new_span_start <= new_start);
+        debug_assert!(new_span_end >= new_end);
         debug_assert!(new_span_end <= buf.byte_len());
-        let span_cow = buf.slice_cow(old_span_start..new_span_end);
+        let span_cow = buf.slice_cow(new_span_start..new_span_end);
         let new_parts = scan_paragraph_span(&span_cow, new_span_end == buf.byte_len());
 
         let old_first_entry = *self.entry(first_para).unwrap();
@@ -485,7 +513,11 @@ impl BlockedParagraphIndex {
             let replacement = ParaBlock::new(std::mem::take(&mut self.blocks[block_idx].entries));
             self.blocks[block_idx] = replacement;
             self.recompute_totals();
-            self.debug_assert_consistent(buf.byte_len());
+            // Intermediate state: later/earlier segments of the same
+            // batch may not be applied yet, so only internal
+            // consistency is asserted here; the caller asserts the
+            // final length once the whole batch is applied.
+            self.debug_assert_consistent(self.total_bytes);
             return vec![old_first_entry.para_id];
         }
 
@@ -527,8 +559,71 @@ impl BlockedParagraphIndex {
             self.normalize_small_block(first_block.min(self.blocks.len() - 1));
         }
         self.recompute_totals();
-        self.debug_assert_consistent(buf.byte_len());
+        self.debug_assert_consistent(self.total_bytes);
         invalidated
+    }
+
+    /// Normalizes a version-ordered edit batch into disjoint
+    /// segments sorted by pre-batch coordinate. Each edit's span is
+    /// mapped back to pre-batch coordinates through the edits before
+    /// it and forward to final coordinates through the edits after
+    /// it; edits whose affected paragraph ranges overlap or touch
+    /// (including `\r`-adjacent paragraphs) merge into one segment,
+    /// all others stay separate so untouched paragraphs between them
+    /// are never rescanned.
+    fn disjoint_edit_spans(&self, edits: &[BufferEdit]) -> Vec<DisjointEditSpan> {
+        fn map_back(mut pos: usize, prev_edits: &[BufferEdit]) -> usize {
+            for edit in prev_edits.iter().rev() {
+                if pos >= edit.new_end_byte {
+                    pos = usize::try_from(
+                        pos as i64 + edit.old_end_byte as i64 - edit.new_end_byte as i64,
+                    )
+                    .unwrap_or(0);
+                } else if pos > edit.start_byte {
+                    pos = edit.start_byte;
+                }
+            }
+            pos
+        }
+
+        let mut spans: Vec<DisjointEditSpan> = Vec::with_capacity(edits.len());
+        for (idx, edit) in edits.iter().enumerate() {
+            let old_start = map_back(edit.start_byte, &edits[..idx]);
+            let old_end = map_back(edit.old_end_byte, &edits[..idx]);
+            let new_start = edits[idx + 1..].iter().fold(edit.start_byte, |pos, later| {
+                translate_position_through_edit(pos, *later)
+            });
+            let new_end = edits[idx + 1..]
+                .iter()
+                .fold(edit.new_end_byte, |pos, later| {
+                    translate_position_through_edit(pos, *later)
+                });
+            let (first_para, _) = self.byte_to_para(old_start);
+            let (last_para, _) = self.byte_to_para(old_end);
+            spans.push(DisjointEditSpan {
+                old_start,
+                old_end,
+                new_start,
+                new_end,
+                first_para,
+                last_para,
+            });
+        }
+        spans.sort_by_key(|span| (span.old_start, span.old_end));
+
+        let mut merged: Vec<DisjointEditSpan> = Vec::with_capacity(spans.len());
+        for span in spans {
+            match merged.last_mut() {
+                Some(last) if span.first_para <= last.last_para + 1 => {
+                    last.old_end = last.old_end.max(span.old_end);
+                    last.new_start = last.new_start.min(span.new_start);
+                    last.new_end = last.new_end.max(span.new_end);
+                    last.last_para = last.last_para.max(span.last_para);
+                }
+                _ => merged.push(span),
+            }
+        }
+        merged
     }
 
     fn normalize_small_block(&mut self, block_idx: usize) {
@@ -879,13 +974,29 @@ impl PaneLayoutCache {
             return;
         }
         let index = self.index.as_mut().unwrap();
-        match buf.merged_edit_since(self.synced_edit_version) {
-            Ok(None) => {
+        match buf.edits_since(self.synced_edit_version) {
+            Ok(edits) if edits.is_empty() => {
                 self.synced_edit_version = buf.edit_version();
             }
-            Ok(Some(edit)) => {
-                let invalidated = index.apply_merged_edit(buf, edit);
-                for para_id in invalidated {
+            Ok(edits) => {
+                // Apply disjoint segments in reverse document order:
+                // later segments never shift the pre-batch coordinates
+                // of earlier ones, and paragraphs between segments
+                // keep their entries (IDs and exactness) untouched.
+                let spans = index.disjoint_edit_spans(&edits);
+                let mut invalidated_all = Vec::new();
+                for span in spans.iter().rev() {
+                    let invalidated = index.apply_edit_span(
+                        buf,
+                        span.old_start,
+                        span.old_end,
+                        span.new_start,
+                        span.new_end,
+                    );
+                    invalidated_all.extend(invalidated);
+                }
+                index.debug_assert_consistent(buf.byte_len());
+                for para_id in invalidated_all {
                     self.lru.remove(para_id);
                 }
                 self.synced_edit_version = buf.edit_version();
@@ -1880,6 +1991,61 @@ mod tests {
         cache.sync_with_buffer(&buf);
         assert_vertical_matches(&mut cache, &buf, 4);
         assert_horizontal_matches(&mut cache, &buf, 90.0);
+    }
+
+    #[test]
+    fn disjoint_head_and_tail_edits_preserve_middle_paragraph_entries() {
+        let text = (0..600)
+            .map(|idx| format!("段落{idx:03} abcdef\n"))
+            .collect::<String>();
+        let mut buf = WriterDocumentBuffer::new(text);
+        let mut cache = PaneLayoutCache::new();
+        cache.set_layout_key(LayoutKey::vertical(5));
+        cache.sync_with_buffer(&buf);
+        let mut fonts = TestTextMeasurer;
+        while cache.has_unmeasured() {
+            cache.refine_batch_buf(&buf, &mut fonts, 256, Duration::from_secs(60));
+        }
+
+        let sampled = [1usize, 250, 499, 501, 599];
+        let before: Vec<ParagraphInfo> = sampled
+            .iter()
+            .map(|&idx| cache.paragraph_info(idx).unwrap())
+            .collect();
+        assert!(before.iter().all(|info| info.is_exact));
+
+        // One edit in paragraph 0 and one in paragraph 500, synced in
+        // a single batch: the untouched middle must not be rescanned.
+        let first = buf.to_string_full().find("段落000").unwrap();
+        buf.replace_range(
+            first,
+            first + "段".len(),
+            "X",
+            None,
+            None,
+            DocumentEditKind::Atomic,
+        );
+        let last = buf.to_string_full().find("段落500").unwrap();
+        buf.replace_range(
+            last,
+            last + "段".len(),
+            "X",
+            None,
+            None,
+            DocumentEditKind::Atomic,
+        );
+        cache.sync_with_buffer(&buf);
+
+        for (idx, old) in sampled.iter().zip(before.iter()) {
+            let info = cache.paragraph_info(*idx).unwrap();
+            assert_eq!(info.para_id, old.para_id, "para {idx} id must be preserved");
+            assert!(info.is_exact, "para {idx} must stay exact");
+            // Paragraph 0 shrank by 2 bytes ("段" -> "X"), and so did
+            // paragraph 500: starts shift by -2, or -4 after para 500.
+            let delta = if *idx > 500 { 4 } else { 2 };
+            assert_eq!(info.para_start_byte, old.para_start_byte - delta);
+        }
+        assert_vertical_matches(&mut cache, &buf, 5);
     }
 
     #[test]

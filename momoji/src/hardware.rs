@@ -300,47 +300,27 @@ impl KoboHardware {
             } else if brightness.is_some() || warmth.is_some() {
                 let target_led =
                     ((self.cached_brightness as i32 * max_led + 50) / 100).clamp(1, max_led);
-                if target_led == 0 {
-                    self.cached_brightness = 0;
-                    let success = write_lm3630a_ordered(
-                        &led_path,
-                        &leda_path,
-                        &ledb_path,
-                        current.0,
-                        0,
-                        0,
-                        0,
-                        true,
-                        write_sysfs_int,
-                    );
-                    self.modified = true;
-                    if success {
-                        self.last_written_raw = Some((0, 0, 0));
-                        self.off_cached_raw = None;
-                    }
-                } else {
-                    let (leda, ledb) = lm3630a_mix(
-                        self.cached_brightness,
-                        self.cached_warmth,
-                        max_leda,
-                        max_ledb,
-                    );
-                    let success = write_lm3630a_ordered(
-                        &led_path,
-                        &leda_path,
-                        &ledb_path,
-                        current.0,
-                        target_led,
-                        leda,
-                        ledb,
-                        false,
-                        write_sysfs_int,
-                    );
-                    self.modified = true;
-                    if success {
-                        self.last_written_raw = Some((target_led, leda, ledb));
-                        self.off_cached_raw = None;
-                    }
+                let (leda, ledb) = lm3630a_mix(
+                    self.cached_brightness,
+                    self.cached_warmth,
+                    max_leda,
+                    max_ledb,
+                );
+                let success = write_lm3630a_ordered(
+                    &led_path,
+                    &leda_path,
+                    &ledb_path,
+                    current.0,
+                    target_led,
+                    leda,
+                    ledb,
+                    false,
+                    write_sysfs_int,
+                );
+                self.modified = true;
+                if success {
+                    self.last_written_raw = Some((target_led, leda, ledb));
+                    self.off_cached_raw = None;
                 }
             }
         } else if let FrontlightBackend::DualAxis {

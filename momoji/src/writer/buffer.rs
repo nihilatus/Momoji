@@ -99,11 +99,22 @@ enum CharClass {
     Punctuation,
 }
 
+/// Undo payload: a plain text replacement, or a whole-section block
+/// swap recorded as its O(1) [`SwapBlocksOp`] (40 bytes) instead of
+/// retaining two full copies of the swapped chapters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EditPayload {
+    Replace {
+        start: usize,
+        removed_text: String,
+        inserted_text: String,
+    },
+    Swap(SwapBlocksOp),
+}
+
 #[derive(Debug, Clone)]
 struct EditRecord {
-    start: usize,
-    removed_text: String,
-    inserted_text: String,
+    payload: EditPayload,
     before_cursor: usize,
     before_sel_anchor: Option<usize>,
     after_cursor: usize,
@@ -114,7 +125,63 @@ struct EditRecord {
 }
 
 fn edit_record_bytes(rec: &EditRecord) -> usize {
-    rec.removed_text.len() + rec.inserted_text.len()
+    match &rec.payload {
+        EditPayload::Replace {
+            removed_text,
+            inserted_text,
+            ..
+        } => removed_text.len() + inserted_text.len(),
+        EditPayload::Swap(_) => std::mem::size_of::<SwapBlocksOp>(),
+    }
+}
+
+/// The exact inverse of a block swap: applying it to the swapped
+/// document restores the original `[X][smid][Y][send]` order.
+fn inverse_swap_op(op: &SwapBlocksOp) -> SwapBlocksOp {
+    let x_core_end = op
+        .seg_start
+        .saturating_add(op.y_core_end.saturating_sub(op.y_start));
+    let y_start = x_core_end.saturating_add(op.y_start.saturating_sub(op.x_core_end));
+    SwapBlocksOp {
+        seg_start: op.seg_start,
+        x_core_end,
+        y_start,
+        y_core_end: op.y_core_end,
+        seg_end: op.seg_end,
+    }
+}
+
+/// Applies one block-swap op to `tree` (same reordering as the WAL
+/// replay path). Offsets come from undo-stack discipline, so they are
+/// in range; out-of-range input is ignored rather than panicking.
+fn apply_swap_op_to_tree(tree: &mut ParagraphTree, op: &SwapBlocksOp) {
+    let (Ok(seg_start), Ok(x_core_end), Ok(y_start), Ok(y_core_end), Ok(seg_end)) = (
+        usize::try_from(op.seg_start),
+        usize::try_from(op.x_core_end),
+        usize::try_from(op.y_start),
+        usize::try_from(op.y_core_end),
+        usize::try_from(op.seg_end),
+    ) else {
+        return;
+    };
+    if !(seg_start <= x_core_end
+        && x_core_end <= y_start
+        && y_start <= y_core_end
+        && y_core_end <= seg_end
+        && seg_end <= tree.byte_len())
+    {
+        return;
+    }
+    let core_x = tree.slice_cow(seg_start..x_core_end).into_owned();
+    let smid = tree.slice_cow(x_core_end..y_start).into_owned();
+    let core_y = tree.slice_cow(y_start..y_core_end).into_owned();
+    let send = tree.slice_cow(y_core_end..seg_end).into_owned();
+    let mut reordered = String::with_capacity(seg_end - seg_start);
+    reordered.push_str(&core_y);
+    reordered.push_str(&smid);
+    reordered.push_str(&core_x);
+    reordered.push_str(&send);
+    tree.replace_byte_range(seg_start, seg_end, &reordered);
 }
 
 /// Pure-Rust manuscript text buffer backed by a copy-on-write paragraph
@@ -312,6 +379,45 @@ impl WriterDocumentBuffer {
         }
         if expected_version == self.edit_version + 1 {
             Ok(merged)
+        } else {
+            Err(())
+        }
+    }
+
+    /// Returns every edit since `since_version`, in version order, or
+    /// `Err(())` when the requested history has fallen outside the
+    /// bounded edit window.
+    #[allow(clippy::result_unit_err)]
+    pub fn edits_since(&self, since_version: u64) -> Result<Vec<BufferEdit>, ()> {
+        if since_version == self.edit_version {
+            return Ok(Vec::new());
+        }
+        if since_version > self.edit_version {
+            return Err(());
+        }
+        let first_version = since_version
+            .checked_add(1)
+            .expect("a version less than edit_version cannot overflow");
+        let Some(&(front_version, _)) = self.recent_edits.front() else {
+            return Err(());
+        };
+        if front_version > first_version {
+            return Err(());
+        }
+        let mut edits = Vec::new();
+        let mut expected_version = first_version;
+        for &(version, edit) in &self.recent_edits {
+            if version < first_version {
+                continue;
+            }
+            if version != expected_version {
+                return Err(());
+            }
+            edits.push(edit);
+            expected_version += 1;
+        }
+        if expected_version == self.edit_version + 1 {
+            Ok(edits)
         } else {
             Err(())
         }
@@ -517,9 +623,11 @@ impl WriterDocumentBuffer {
         self.selection_anchor = after_sel_anchor;
         self.content_state_id = after_state_id;
         let rec = EditRecord {
-            start: safe_start,
-            removed_text: removed,
-            inserted_text: replacement.to_string(),
+            payload: EditPayload::Replace {
+                start: safe_start,
+                removed_text: removed,
+                inserted_text: replacement.to_string(),
+            },
             before_cursor,
             before_sel_anchor,
             after_cursor,
@@ -534,9 +642,17 @@ impl WriterDocumentBuffer {
     }
 
     fn enforce_undo_budget(&mut self) {
+        // Above twice the byte budget, eviction may shrink history to
+        // the single most recent step: the last operation stays
+        // undoable without pinning unbounded memory on a 304 MiB device.
         while self.undo_stack.len() > MAX_UNDO_STEPS
             || (self.undo_bytes > MAX_UNDO_BYTES
-                && self.undo_stack.len() > MIN_GUARANTEED_UNDO_STEPS)
+                && self.undo_stack.len()
+                    > if self.undo_bytes > MAX_UNDO_BYTES * 2 {
+                        1
+                    } else {
+                        MIN_GUARANTEED_UNDO_STEPS
+                    })
         {
             match self.undo_stack.pop_front() {
                 Some(old) => self.undo_bytes -= edit_record_bytes(&old),
@@ -569,14 +685,30 @@ impl WriterDocumentBuffer {
         };
         self.pending_swaps.clear();
         self.undo_bytes -= edit_record_bytes(&rec);
-        let end = (rec.start + rec.inserted_text.len()).min(self.byte_len());
-        self.tree
-            .replace_byte_range(rec.start, end, &rec.removed_text);
-        self.record_text_edit(BufferEdit {
-            start_byte: rec.start,
-            old_end_byte: end,
-            new_end_byte: rec.start + rec.removed_text.len(),
-        });
+        match &rec.payload {
+            EditPayload::Replace {
+                start,
+                removed_text,
+                inserted_text,
+            } => {
+                let end = (*start + inserted_text.len()).min(self.byte_len());
+                self.tree.replace_byte_range(*start, end, removed_text);
+                self.record_text_edit(BufferEdit {
+                    start_byte: *start,
+                    old_end_byte: end,
+                    new_end_byte: *start + removed_text.len(),
+                });
+            }
+            EditPayload::Swap(op) => {
+                let inverse = inverse_swap_op(op);
+                apply_swap_op_to_tree(&mut self.tree, &inverse);
+                self.record_text_edit(BufferEdit {
+                    start_byte: usize::try_from(inverse.seg_start).unwrap_or(usize::MAX),
+                    old_end_byte: usize::try_from(inverse.seg_end).unwrap_or(usize::MAX),
+                    new_end_byte: usize::try_from(inverse.seg_end).unwrap_or(usize::MAX),
+                });
+            }
+        }
         self.cursor = self.snap_to_cluster_boundary_at(rec.before_cursor);
         self.selection_anchor = rec
             .before_sel_anchor
@@ -591,14 +723,29 @@ impl WriterDocumentBuffer {
             return false;
         };
         self.pending_swaps.clear();
-        let end = (rec.start + rec.removed_text.len()).min(self.byte_len());
-        self.tree
-            .replace_byte_range(rec.start, end, &rec.inserted_text);
-        self.record_text_edit(BufferEdit {
-            start_byte: rec.start,
-            old_end_byte: end,
-            new_end_byte: rec.start + rec.inserted_text.len(),
-        });
+        match &rec.payload {
+            EditPayload::Replace {
+                start,
+                removed_text,
+                inserted_text,
+            } => {
+                let end = (*start + removed_text.len()).min(self.byte_len());
+                self.tree.replace_byte_range(*start, end, inserted_text);
+                self.record_text_edit(BufferEdit {
+                    start_byte: *start,
+                    old_end_byte: end,
+                    new_end_byte: *start + inserted_text.len(),
+                });
+            }
+            EditPayload::Swap(op) => {
+                apply_swap_op_to_tree(&mut self.tree, op);
+                self.record_text_edit(BufferEdit {
+                    start_byte: usize::try_from(op.seg_start).unwrap_or(usize::MAX),
+                    old_end_byte: usize::try_from(op.seg_end).unwrap_or(usize::MAX),
+                    new_end_byte: usize::try_from(op.seg_end).unwrap_or(usize::MAX),
+                });
+            }
+        }
         self.cursor = self.snap_to_cluster_boundary_at(rec.after_cursor);
         self.selection_anchor = rec
             .after_sel_anchor
@@ -993,32 +1140,57 @@ impl WriterDocumentBuffer {
                 pos
             }
         };
+        if core_x == core_y {
+            return false;
+        }
         let new_cursor = map_pos(self.cursor);
         let new_anchor = self.selection_anchor.map(map_pos);
         let before_snapshot = self.tree.snapshot();
-        let changed = self.replace_range(
-            seg_start,
-            seg_end,
-            &replacement,
-            Some(new_cursor),
-            new_anchor,
-            DocumentEditKind::Atomic,
-        );
-        if changed && self.pending_swaps.len() < MAX_PENDING_SWAPS {
+        let before_cursor = self.cursor;
+        let before_sel_anchor = self.selection_anchor;
+        let before_state_id = self.content_state_id;
+        let after_state_id = self.alloc_state_id();
+
+        self.tree
+            .replace_byte_range(seg_start, seg_end, &replacement);
+        self.record_text_edit(BufferEdit {
+            start_byte: seg_start,
+            old_end_byte: seg_end,
+            new_end_byte: seg_end,
+        });
+        let after_cursor = self.snap_to_cluster_boundary_at(new_cursor.min(self.byte_len()));
+        let after_sel_anchor = new_anchor.map(|a| self.snap_to_cluster_boundary_at(a));
+        self.cursor = after_cursor;
+        self.selection_anchor = after_sel_anchor;
+        self.content_state_id = after_state_id;
+
+        let op = SwapBlocksOp {
+            seg_start: u64::try_from(seg_start).unwrap_or(u64::MAX),
+            x_core_end: u64::try_from(x_core_end).unwrap_or(u64::MAX),
+            y_start: u64::try_from(y_start).unwrap_or(u64::MAX),
+            y_core_end: u64::try_from(y_core_end).unwrap_or(u64::MAX),
+            seg_end: u64::try_from(seg_end).unwrap_or(u64::MAX),
+        };
+        self.push_undo(EditRecord {
+            payload: EditPayload::Swap(op),
+            before_cursor,
+            before_sel_anchor,
+            after_cursor,
+            after_sel_anchor,
+            kind: DocumentEditKind::Atomic,
+            before_state_id,
+            after_state_id,
+        });
+        self.redo_stack.clear();
+        if self.pending_swaps.len() < MAX_PENDING_SWAPS {
             self.pending_swaps.push(PendingBlockSwap {
                 before_snapshot,
-                op: SwapBlocksOp {
-                    seg_start: u64::try_from(seg_start).unwrap_or(u64::MAX),
-                    x_core_end: u64::try_from(x_core_end).unwrap_or(u64::MAX),
-                    y_start: u64::try_from(y_start).unwrap_or(u64::MAX),
-                    y_core_end: u64::try_from(y_core_end).unwrap_or(u64::MAX),
-                    seg_end: u64::try_from(seg_end).unwrap_or(u64::MAX),
-                },
+                op,
                 after_snapshot: self.tree.snapshot(),
                 after_state_id: self.content_state_id,
             });
         }
-        changed
+        true
     }
 
     /// Moves the whole section headed by paragraph `para_idx`
@@ -1148,18 +1320,37 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
     if prev.kind != next.kind {
         return None;
     }
+    // Only plain text replacements coalesce; block swaps never merge
+    // into (or absorb) a neighbouring edit.
+    let (
+        EditPayload::Replace {
+            start: prev_start,
+            removed_text: prev_removed,
+            inserted_text: prev_inserted,
+        },
+        EditPayload::Replace {
+            start: next_start,
+            removed_text: next_removed,
+            inserted_text: next_inserted,
+        },
+    ) = (&prev.payload, &next.payload)
+    else {
+        return None;
+    };
     match prev.kind {
         DocumentEditKind::Insert => {
-            if prev.removed_text.is_empty()
-                && next.removed_text.is_empty()
-                && next.start == prev.start + prev.inserted_text.len()
-                && !next.inserted_text.contains('\n')
-                && cjk_rules::grapheme_count(&prev.inserted_text)
-                    + cjk_rules::grapheme_count(&next.inserted_text)
+            if prev_removed.is_empty()
+                && next_removed.is_empty()
+                && *next_start == *prev_start + prev_inserted.len()
+                && !next_inserted.contains('\n')
+                && cjk_rules::grapheme_count(prev_inserted)
+                    + cjk_rules::grapheme_count(next_inserted)
                     <= MAX_COALESCED_CHARS
             {
                 let mut merged = prev.clone();
-                merged.inserted_text.push_str(&next.inserted_text);
+                if let EditPayload::Replace { inserted_text, .. } = &mut merged.payload {
+                    inserted_text.push_str(next_inserted);
+                }
                 merged.after_cursor = next.after_cursor;
                 merged.after_sel_anchor = next.after_sel_anchor;
                 merged.after_state_id = next.after_state_id;
@@ -1167,17 +1358,23 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
             }
         }
         DocumentEditKind::Backspace => {
-            if prev.inserted_text.is_empty()
-                && next.inserted_text.is_empty()
-                && next.start + next.removed_text.len() == prev.start
-                && !next.removed_text.contains('\n')
-                && cjk_rules::grapheme_count(&prev.removed_text)
-                    + cjk_rules::grapheme_count(&next.removed_text)
+            if prev_inserted.is_empty()
+                && next_inserted.is_empty()
+                && *next_start + next_removed.len() == *prev_start
+                && !next_removed.contains('\n')
+                && cjk_rules::grapheme_count(prev_removed) + cjk_rules::grapheme_count(next_removed)
                     <= MAX_COALESCED_CHARS
             {
                 let mut merged = prev.clone();
-                merged.start = next.start;
-                merged.removed_text = format!("{}{}", next.removed_text, prev.removed_text);
+                if let EditPayload::Replace {
+                    start,
+                    removed_text,
+                    ..
+                } = &mut merged.payload
+                {
+                    *start = *next_start;
+                    *removed_text = format!("{}{}", next_removed, prev_removed);
+                }
                 merged.after_cursor = next.after_cursor;
                 merged.after_sel_anchor = next.after_sel_anchor;
                 merged.after_state_id = next.after_state_id;
@@ -1185,16 +1382,18 @@ fn try_coalesce(prev: &EditRecord, next: &EditRecord) -> Option<EditRecord> {
             }
         }
         DocumentEditKind::DeleteForward
-            if prev.inserted_text.is_empty()
-                && next.inserted_text.is_empty()
-                && next.start == prev.start
-                && !next.removed_text.contains('\n')
-                && cjk_rules::grapheme_count(&prev.removed_text)
-                    + cjk_rules::grapheme_count(&next.removed_text)
+            if prev_inserted.is_empty()
+                && next_inserted.is_empty()
+                && *next_start == *prev_start
+                && !next_removed.contains('\n')
+                && cjk_rules::grapheme_count(prev_removed)
+                    + cjk_rules::grapheme_count(next_removed)
                     <= MAX_COALESCED_CHARS =>
         {
             let mut merged = prev.clone();
-            merged.removed_text.push_str(&next.removed_text);
+            if let EditPayload::Replace { removed_text, .. } = &mut merged.payload {
+                removed_text.push_str(next_removed);
+            }
             merged.after_cursor = next.after_cursor;
             merged.after_sel_anchor = next.after_sel_anchor;
             merged.after_state_id = next.after_state_id;
@@ -1496,11 +1695,33 @@ mod tests {
     }
 
     #[test]
+    fn move_large_section_undo_redo_restores_text_without_retaining_chapters() {
+        let first_body = "あ".repeat(10_000);
+        let second_body = "い".repeat(10_000);
+        let original = format!("# 第一章\n{first_body}\n# 第二章\n{second_body}\n");
+        let swapped = format!("# 第二章\n{second_body}\n# 第一章\n{first_body}\n");
+
+        let mut buf = WriterDocumentBuffer::new(&original);
+        let second = heading_para(&original, "# 第二章");
+        assert_eq!(buf.move_section(second, -1), Some(0));
+        assert_eq!(buf.text().as_ref(), swapped);
+        // The undo record is the 40-byte swap op, not two chapter copies.
+        assert_eq!(buf.undo_bytes, std::mem::size_of::<SwapBlocksOp>());
+
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), original);
+        assert!(buf.redo());
+        assert_eq!(buf.text().as_ref(), swapped);
+        assert_eq!(buf.undo_bytes, std::mem::size_of::<SwapBlocksOp>());
+        assert_metrics_match_text(&buf);
+    }
+
+    #[test]
     fn move_section_down_to_last_chapter_excludes_terminal_empty_para() {
-        // Regression (Phase 4B review P0): with a trailing '\n', the
-        // last chapter's section range includes the terminal empty
-        // paragraph; the reported new heading position must exclude
-        // it, pointing at the heading paragraph itself.
+        // With a trailing '\n', the last chapter's section range
+        // includes the terminal empty paragraph; the reported new
+        // heading position must exclude it, pointing at the heading
+        // paragraph itself.
         let original = "# 第一章\n本文一\n# 第二章\n本文二\n";
         let mut buf = WriterDocumentBuffer::new(original);
         assert_eq!(buf.move_section(0, 1), Some(2));

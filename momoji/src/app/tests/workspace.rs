@@ -2,6 +2,51 @@ use super::super::*;
 use super::*;
 
 #[test]
+fn same_draft_secondary_cursor_translates_through_head_and_tail_edits() {
+    use crate::ime::KeyCode;
+
+    let (mut app, root) = test_app("split_same_doc_two_edits");
+    let initial = format!("{}MID{}", "a".repeat(50), "b".repeat(50));
+    app.doc_buffer_mut().set_text(&initial, None, true);
+    app.update_config(|config| config.ime.japanese_mode = false);
+
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
+        RefreshMode::ForceFull
+    );
+    // Secondary cursor sits mid-file with an anchor at the "MID" start.
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+        RefreshMode::QualityGc16
+    );
+    app.doc_buffer_mut().move_cursor(50, false);
+    app.doc_buffer_mut().move_cursor(53, true);
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+
+    // Two direct buffer edits (head + tail) with no per-edit pane
+    // sync: one merged bounding-box translation would clamp the
+    // mid-file secondary cursor back to the file start.
+    app.doc_buffer_mut().move_cursor(0, false);
+    assert!(app.doc_buffer_mut().insert("XX"));
+    let tail = app.doc_buffer().byte_len();
+    app.doc_buffer_mut().move_cursor(tail, false);
+    assert!(app.doc_buffer_mut().insert("YY"));
+
+    app.workspace.sync_pane_with_document(PaneId::Secondary);
+    let secondary = app.pane(PaneId::Secondary);
+    assert_eq!(secondary.cursor, 55, "only the head insert shifts it");
+    assert_eq!(secondary.selection_anchor, Some(52));
+    assert!(app.doc_buffer().text().starts_with("XX"));
+    assert!(app.doc_buffer().text().ends_with("YY"));
+
+    stop_test_app(app, root);
+}
+
+#[test]
 fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
     use crate::ime::{HardwareKeyStroke, KeyCode};
 

@@ -601,6 +601,26 @@ pub fn grapheme_count(text: &str) -> usize {
     text.graphemes(true).count()
 }
 
+/// Truncates `s` to at most `max_graphemes` extended grapheme
+/// clusters, replacing the overflow with a trailing `…` (so a
+/// truncated result keeps the first `max_graphemes - 1` clusters
+/// intact — never splitting NFD kana, IVS sequences, or ZWJ emoji).
+/// Scans at most `max_graphemes + 1` clusters.
+pub fn truncate_graphemes_with_ellipsis(s: &str, max_graphemes: usize) -> String {
+    let mut out = String::new();
+    for (count, cluster) in s.graphemes(true).enumerate() {
+        if count == max_graphemes {
+            let trimmed: String = out
+                .graphemes(true)
+                .take(max_graphemes.saturating_sub(1))
+                .collect();
+            return format!("{trimmed}…");
+        }
+        out.push_str(cluster);
+    }
+    out
+}
+
 fn is_halfwidth_grapheme(cluster: &str) -> bool {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else {
@@ -790,6 +810,26 @@ pub fn compute_page_numbers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_graphemes_with_ellipsis_never_splits_clusters() {
+        // NFD dakuten, IVS, and ZWJ emoji are single clusters each.
+        let text = "か\u{3099}葛\u{E0100}👨\u{200D}👩あいう";
+        assert_eq!(grapheme_count(text), 6);
+        assert_eq!(
+            truncate_graphemes_with_ellipsis(text, 6),
+            text,
+            "exactly at the limit stays intact"
+        );
+        assert_eq!(
+            truncate_graphemes_with_ellipsis(text, 4),
+            "か\u{3099}葛\u{E0100}👨\u{200D}👩…"
+        );
+        assert_eq!(truncate_graphemes_with_ellipsis(text, 1), "…");
+        assert_eq!(truncate_graphemes_with_ellipsis("", 3), "");
+        assert_eq!(truncate_graphemes_with_ellipsis("短い", 0), "…");
+        assert_eq!(truncate_graphemes_with_ellipsis("短い", 5), "短い");
+    }
 
     #[test]
     fn grapheme_boundaries_handle_nfd_ivs_emoji_flags_and_crlf() {

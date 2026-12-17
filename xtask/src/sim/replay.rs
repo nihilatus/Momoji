@@ -758,10 +758,10 @@ pub fn run_replay_scenario(
                             .iter()
                             .map(|c| c.surface.as_str())
                             .collect();
-                        panic!(
-                            "cycle_candidate_until exceeded max_steps ({}) waiting for {:?}; current candidates: {:?}",
-                            cap, surface, candidates
-                        );
+                        return Err(format!(
+                            "seq {}: cycle_candidate_until exceeded max_steps ({}) waiting for {:?}; current candidates: {:?}",
+                            step.seq, cap, surface, candidates
+                        ));
                     }
                 }
                 ReplayOp::AdvanceTime { ms } => {

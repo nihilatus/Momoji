@@ -17,7 +17,9 @@ mod tests;
 pub(crate) use snapshot_diff::{ByteReplaceOp, SnapshotDiff};
 pub(crate) use stream::{hash_normalized_reader, stream_normalized_paragraphs};
 
-use crate::writer::cjk_rules::{detect_heading_level, measure_single_paragraph};
+use crate::writer::cjk_rules::{
+    detect_heading_level, measure_single_paragraph, truncate_graphemes_with_ellipsis,
+};
 use std::io;
 use std::sync::Arc;
 
@@ -783,14 +785,7 @@ fn truncate_title(s: &str) -> String {
 }
 
 fn truncate_title_to(s: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = chars[..max_chars - 1].iter().collect();
-        out.push('…');
-        out
-    }
+    truncate_graphemes_with_ellipsis(s, max_chars)
 }
 
 pub struct SnapshotChunks<'a> {
