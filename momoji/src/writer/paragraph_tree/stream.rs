@@ -38,27 +38,35 @@ impl<R: io::Read> NormalizedUtf8Stream<R> {
         }
     }
 
-    fn normalize_segment(&mut self, segment: &[u8]) {
-        self.out_buf.clear();
-        self.out_pos = 0;
+    // Split-field form so callers can borrow `read_buf`/`combined`
+    // immutably while normalizing into `out_buf` without copying the
+    // segment into a temporary Vec first.
+    fn normalize_segment_into(
+        out_buf: &mut Vec<u8>,
+        out_pos: &mut usize,
+        skip_leading_lf: &mut bool,
+        segment: &[u8],
+    ) {
+        out_buf.clear();
+        *out_pos = 0;
         // Fast path for the overwhelmingly common pure-LF chunk: copy
         // the validated segment wholesale instead of scanning per byte.
-        if !self.skip_leading_lf && !segment.contains(&b'\r') {
-            self.out_buf.extend_from_slice(segment);
+        if !*skip_leading_lf && !segment.contains(&b'\r') {
+            out_buf.extend_from_slice(segment);
             return;
         }
         for &byte in segment {
-            if self.skip_leading_lf {
-                self.skip_leading_lf = false;
+            if *skip_leading_lf {
+                *skip_leading_lf = false;
                 if byte == b'\n' {
                     continue;
                 }
             }
             if byte == b'\r' {
-                self.out_buf.push(b'\n');
-                self.skip_leading_lf = true;
+                out_buf.push(b'\n');
+                *skip_leading_lf = true;
             } else {
-                self.out_buf.push(byte);
+                out_buf.push(byte);
             }
         }
     }
@@ -90,17 +98,25 @@ impl<R: io::Read> NormalizedUtf8Stream<R> {
             if self.carry.is_empty() {
                 match std::str::from_utf8(&self.read_buf[..n]) {
                     Ok(_) => {
-                        let segment: Vec<u8> = self.read_buf[..n].to_vec();
-                        self.normalize_segment(&segment);
+                        Self::normalize_segment_into(
+                            &mut self.out_buf,
+                            &mut self.out_pos,
+                            &mut self.skip_leading_lf,
+                            &self.read_buf[..n],
+                        );
                     }
                     Err(err) => {
                         if err.error_len().is_some() {
                             return Err(invalid_utf8_error());
                         }
                         let valid_up_to = err.valid_up_to();
-                        let segment: Vec<u8> = self.read_buf[..valid_up_to].to_vec();
                         self.carry.extend_from_slice(&self.read_buf[valid_up_to..n]);
-                        self.normalize_segment(&segment);
+                        Self::normalize_segment_into(
+                            &mut self.out_buf,
+                            &mut self.out_pos,
+                            &mut self.skip_leading_lf,
+                            &self.read_buf[..valid_up_to],
+                        );
                     }
                 }
             } else {
@@ -109,7 +125,12 @@ impl<R: io::Read> NormalizedUtf8Stream<R> {
                 self.carry.clear();
                 combined.extend_from_slice(&self.read_buf[..n]);
                 match std::str::from_utf8(&combined) {
-                    Ok(_) => self.normalize_segment(&combined),
+                    Ok(_) => Self::normalize_segment_into(
+                        &mut self.out_buf,
+                        &mut self.out_pos,
+                        &mut self.skip_leading_lf,
+                        &combined,
+                    ),
                     Err(err) => {
                         if err.error_len().is_some() {
                             return Err(invalid_utf8_error());
@@ -118,7 +139,12 @@ impl<R: io::Read> NormalizedUtf8Stream<R> {
                         let mut remainder = [0u8; 4];
                         let remainder_len = combined.len() - valid_up_to;
                         remainder[..remainder_len].copy_from_slice(&combined[valid_up_to..]);
-                        self.normalize_segment(&combined[..valid_up_to]);
+                        Self::normalize_segment_into(
+                            &mut self.out_buf,
+                            &mut self.out_pos,
+                            &mut self.skip_leading_lf,
+                            &combined[..valid_up_to],
+                        );
                         self.carry.extend_from_slice(&remainder[..remainder_len]);
                     }
                 }

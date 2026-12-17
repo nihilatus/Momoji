@@ -16,35 +16,35 @@ pub(in crate::input) use platform::{
     stat_evdev_rdev, ungrab_evdev_device,
 };
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const EV_SYN: usize = 0x00;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const EV_KEY: usize = 0x01;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const EV_ABS: usize = 0x03;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const EV_MAX: usize = 0x1f;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const ABS_MAX: usize = 0x3f;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const KEY_MAX: usize = 0x2ff;
-#[allow(dead_code)] // used by capability tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by capability tests
 const ABS_X: usize = 0x00;
-#[allow(dead_code)] // used by capability tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by capability tests
 const ABS_Y: usize = 0x01;
-#[allow(dead_code)] // used by capability tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by capability tests
 const ABS_MT_POSITION_X: usize = 0x35;
-#[allow(dead_code)] // used by capability tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by capability tests
 const ABS_MT_POSITION_Y: usize = 0x36;
-#[allow(dead_code)] // used by capability helpers
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by capability helpers
 const KEY_POWER: usize = 116;
-#[allow(dead_code)] // used by capability helpers
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by capability helpers
 const KEY_SLEEP: usize = 142;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const EV_BITS_LEN: usize = EV_MAX / 8 + 1;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const ABS_BITS_LEN: usize = ABS_MAX / 8 + 1;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const KEY_BITS_LEN: usize = KEY_MAX / 8 + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,20 +111,20 @@ struct InputAbsInfo {
 
 // ARMv7 Linux uses the asm-generic ioctl layout: nr/type/size/dir widths are
 // 8/8/14/2 bits, with shifts 0/8/16/30 and READ/WRITE directions 2/1.
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const IOC_NRSHIFT: u32 = 0;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const IOC_TYPESHIFT: u32 = 8;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const IOC_SIZESHIFT: u32 = 16;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const IOC_DIRSHIFT: u32 = 30;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const IOC_WRITE: u32 = 1;
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const IOC_READ: u32 = 2;
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const fn ioc(direction: u32, kind: u8, number: u8, size: usize) -> u32 {
     (direction << IOC_DIRSHIFT)
         | ((kind as u32) << IOC_TYPESHIFT)
@@ -132,12 +132,12 @@ const fn ioc(direction: u32, kind: u8, number: u8, size: usize) -> u32 {
         | ((number as u32) << IOC_NRSHIFT)
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const fn ev_iocgbits(event_type: usize, size: usize) -> u32 {
     ioc(IOC_READ, b'E', (0x20 + event_type) as u8, size)
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const fn ev_iocgabs(axis: u16) -> u32 {
     ioc(
         IOC_READ,
@@ -147,42 +147,42 @@ const fn ev_iocgabs(axis: u16) -> u32 {
     )
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const fn ev_iocgrab() -> u32 {
     ioc(IOC_WRITE, b'E', 0x90, std::mem::size_of::<libc::c_int>())
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 const fn ev_iocgkey(size: usize) -> u32 {
     ioc(IOC_READ, b'E', 0x18, size)
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 fn bit_is_set(bits: &[u8], bit: usize) -> bool {
     bits.get(bit / 8)
         .map(|byte| byte & (1 << (bit % 8)) != 0)
         .unwrap_or(false)
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 fn touch_axes_present(bits: &[u8]) -> bool {
     (bit_is_set(bits, ABS_MT_POSITION_X) && bit_is_set(bits, ABS_MT_POSITION_Y))
         || (bit_is_set(bits, ABS_X) && bit_is_set(bits, ABS_Y))
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 fn touch_capability(event_bits: &[u8], abs_bits: &[u8]) -> bool {
     bit_is_set(event_bits, EV_ABS) && touch_axes_present(abs_bits)
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 fn keyboard_keys_present(bits: &[u8]) -> bool {
     super::REQUIRED_KEYBOARD_KEYS
         .iter()
         .all(|&key| bit_is_set(bits, key))
 }
 
-#[allow(dead_code)] // used by Linux wrappers and cross-platform tests
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by Linux wrappers and cross-platform tests
 fn power_key_present(bits: &[u8]) -> bool {
     bit_is_set(bits, KEY_POWER) || bit_is_set(bits, KEY_SLEEP)
 }
