@@ -186,6 +186,12 @@ fn large_learning_defers_background_flush_to_five_minutes_but_forced_flush_is_im
     assert!(fs::read_to_string(&learned_path)
         .unwrap()
         .contains("よみ追加\t語追加"));
+    // The forced rewrite must retain the entries the 300s autosave wrote:
+    // the two saves interleave without overwriting or losing data.
+    let on_disk = fs::read_to_string(&learned_path).unwrap();
+    assert!(on_disk.contains("よみ2000\t語2000"));
+    assert!(on_disk.contains("よみ追加\t語追加"));
+    assert_eq!(app.ime.kkc_engine.user_store.learned_count(), 2_002);
     stop_test_app(app, root);
 }
 
@@ -233,6 +239,88 @@ fn small_learning_never_triggers_a_background_job_before_its_cooldown() {
     assert!(fs::read_to_string(&learned_path)
         .unwrap()
         .contains("かな\t仮名"));
+    stop_test_app(app, root);
+}
+
+#[test]
+fn small_learning_freq_updates_at_thirty_seconds_not_before() {
+    let (mut app, root) = test_app("small_learning_freq_persist");
+    app.enable_async_autosave();
+    let learned_path = root.root().join("dict").join("learned_freq.tsv");
+
+    // Persist frequency 1 up front.
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("かな", "仮名");
+    assert!(app.flush_and_save_draft_result(false).manuscript_saved());
+    assert!(fs::read_to_string(&learned_path)
+        .unwrap()
+        .contains("かな\t仮名\t1\t"));
+
+    // Second selection of the same word plus a draft edit, both at t=0.
+    app.doc_buffer_mut().insert("本文");
+    app.mark_doc_dirty();
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("かな", "仮名");
+
+    // At t=29s the shared 30s period has not elapsed: the on-disk
+    // frequency must still be 1.
+    app.advance_virtual_time(Duration::from_secs(29));
+    app.tick_timers();
+    assert!(!app.save_worker_is_busy());
+    let on_disk = fs::read_to_string(&learned_path).unwrap();
+    assert!(on_disk.contains("かな\t仮名\t1\t"));
+    assert!(!on_disk.contains("かな\t仮名\t2\t"));
+
+    // At t=31s the draft (and hitchhiking small-store learning) flush:
+    // the persisted frequency becomes 2.
+    app.advance_virtual_time(Duration::from_secs(2));
+    app.tick_timers();
+    assert!(app.save_worker_is_busy());
+    app.drain_in_flight_save();
+    assert!(!app.doc_dirty());
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    let on_disk = fs::read_to_string(&learned_path).unwrap();
+    assert!(on_disk.contains("かな\t仮名\t2\t"));
+    assert!(!on_disk.contains("かな\t仮名\t1\t"));
+    stop_test_app(app, root);
+}
+
+#[test]
+fn repeated_section_moves_persist_byte_for_byte_after_reopen() {
+    let (mut app, root) = test_app("repeated_section_moves_persist");
+    let mut text = String::new();
+    for i in 1..=16 {
+        text.push_str(&format!("# 第{i}章\n本文{i}です。\n"));
+    }
+    app.doc_buffer_mut().set_text(text, None, true);
+    app.mark_doc_dirty();
+
+    // Bubble the last section (heading paragraph 30) to the top with
+    // 15 consecutive moves.
+    let mut target = 30usize;
+    for _ in 0..15 {
+        target = app
+            .doc_buffer_mut()
+            .move_section(target, -1)
+            .expect("section move must succeed");
+    }
+    assert_eq!(target, 0);
+    let expected_text = app.doc_buffer().to_string_full();
+    let expected_hash = app.doc_buffer().paragraph_tree().doc_hash();
+    assert!(expected_text.starts_with("# 第16章\n"));
+
+    assert!(app.flush_and_save_draft_result(false).manuscript_saved());
+    let draft_id = app.current_draft_id().to_string();
+    let drafts_dir = root.root().join("drafts");
+    let repo = crate::writer::DraftRepository::open(&drafts_dir);
+    let rec = repo.load_draft_tree(&draft_id).unwrap();
+    assert_eq!(rec.tree.to_string_full(), expected_text);
+    assert_eq!(rec.tree.doc_hash(), expected_hash);
+    drop(repo);
     stop_test_app(app, root);
 }
 
