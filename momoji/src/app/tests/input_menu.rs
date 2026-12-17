@@ -223,12 +223,12 @@ fn status_screen_renders_multiline_blank_lines_and_empty_messages() {
 #[test]
 fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
-    use crate::display::EinkDisplay;
+    use crate::display::NullDisplay;
     use crate::ime::{HardwareKeyStroke, KeyCode};
     use std::sync::{Arc, Mutex};
 
     let (mut app, root) = test_app("pairing_modal_ack");
-    let fb = EinkDisplay::open().unwrap();
+    let fb = NullDisplay;
     let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
     let actions_cb = Arc::clone(&actions);
     let sink = app.bt.pairing_sink();

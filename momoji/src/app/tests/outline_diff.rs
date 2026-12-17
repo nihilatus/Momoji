@@ -628,7 +628,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     // Touch/keyboard paging sync: after a real render gives both
     // viewports their page metrics, PageDown on the Primary must
     // drag the Secondary viewport to the mapped paragraph.
-    let fb = crate::display::EinkDisplay::open().unwrap();
+    let fb = crate::display::NullDisplay;
     app.doc_buffer_mut().move_cursor(0, false);
     app.viewport_mut().reset_to_cursor();
     app.render_and_flush(&fb, RefreshMode::ForceFull);

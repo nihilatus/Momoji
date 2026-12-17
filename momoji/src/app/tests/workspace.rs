@@ -460,7 +460,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
 
     // Render once so both pane viewports have real page metrics.
-    let fb = crate::display::EinkDisplay::open().unwrap();
+    let fb = crate::display::NullDisplay;
     app.render_and_flush(&fb, RefreshMode::ForceFull);
 
     let (lw, lh) = app

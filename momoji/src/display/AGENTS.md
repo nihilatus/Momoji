@@ -16,10 +16,10 @@
 
 ## 3. `mmap` / `ioctl` Safety Standards
 
-- `fbdev.rs` must consistently use `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`, `std::ptr::NonNull`, `usize::try_from` (including `isize::MAX` bounds checks), and `checked_mul` / `checked_add` to prevent 32-bit truncation and overflow.
+- `fbdev/linux.rs` must consistently use `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`, `std::ptr::NonNull`, `usize::try_from` (including `isize::MAX` bounds checks), and `checked_mul` / `checked_add` to prevent 32-bit truncation and overflow. Shared UAPI structs and pure `blit_gray` logic live in `fbdev/mod.rs`.
 - Every `unsafe` block or impl must carry a `// SAFETY:` comment documenting its preconditions, and `Drop` must call `munmap` before releasing `OwnedFd`.
 
 ## 4. Non-Target Host & Test Behavior
 
-- Under `#[cfg(any(not(target_os = "linux"), test))]`, `display::FbDev` automatically falls back to an in-memory `1072x1448` mock.
+- `display/fbdev/` is split into `mod.rs` (cross-platform UAPI/blitting), `linux.rs` (real `/dev/fb0` `FbDev`), and `stub.rs` (non-Linux in-memory `1072x1448` mock). Linux `linux::FbDev` participates in compilation under `cargo test` as well (no test-exclusion gate); tests must not call `FbDev::open()`/`EinkDisplay::open()` against `/dev/fb0` — use `display::NullDisplay` (test-only) or test `blit_gray`/`validate_gray_buffer` directly.
 - Compiling and running non-test `cargo run -p momoji` on a standard Linux desktop links targets the real `/dev/fb0` + `hwtcon` ioctls and cannot render on desktop (use `cargo xtask sim` for visual verification).

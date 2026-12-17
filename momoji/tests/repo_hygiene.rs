@@ -57,8 +57,9 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
 /// use `println!` because they implement `--probe-hw` reporting.
 /// `main.rs` prints the `[probe]` screen line and delegates to the
 /// `print_probe_*` helpers in the other three files.
-const PRINTLN_ALLOWED_SRC_FILES: [&str; 4] = [
-    "display/fbdev.rs",
+const PRINTLN_ALLOWED_SRC_FILES: [&str; 5] = [
+    "display/fbdev/linux.rs",
+    "display/fbdev/stub.rs",
     "hardware.rs",
     "input/discovery.rs",
     "main.rs",

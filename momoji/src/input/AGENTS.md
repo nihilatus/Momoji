@@ -9,7 +9,7 @@
 
 ## 2. 32-bit ARMv7 vs. 64-bit `evdev` ABI & Safety Standards
 
-- Linux `input_event` is **16 bytes** on 32-bit and **24 bytes** on 64-bit; preserve the `cfg!(target_pointer_width = "32")` branch in `input/evdev.rs`.
+- Linux `input_event` is **16 bytes** on 32-bit and **24 bytes** on 64-bit; preserve the `cfg!(target_pointer_width = "32")` branch in `input/evdev/mod.rs` (Linux syscalls live in `input/evdev/linux.rs`, non-Linux stubs in `input/evdev/stub.rs`).
 - When modifying `#[repr(C)]` structs (`InputAbsInfo`) or `evdev` ioctl numbers, preserve 32/64-bit `size_of` / `align_of` / ioctl value test assertions.
 - Use `OwnedFd` / `BorrowedFd` / `AsFd` and `// SAFETY:` comments consistently for FDs and FFI.
 - Keep Linux-only `evdev`/`mknod` syscalls cleanly gated with `#[cfg(target_os = "linux")]`, and build mock `sysfs` test paths with `std::path::Path`/`PathBuf` (avoiding hardcoded OS separators or symlinks) so Windows 11 host `cargo check` and unit tests stay green.

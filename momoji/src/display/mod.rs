@@ -32,6 +32,44 @@ impl std::fmt::Display for DisplayError {
 
 impl std::error::Error for DisplayError {}
 
+pub(crate) fn validate_gray_buffer(
+    data: &[u8],
+    width: u16,
+    height: u16,
+) -> Result<(), DisplayError> {
+    let required_len = usize::from(width)
+        .checked_mul(usize::from(height))
+        .ok_or(DisplayError::InvalidBuffer)?;
+    if data.len() < required_len {
+        return Err(DisplayError::InvalidBuffer);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub struct NullDisplay;
+
+#[cfg(test)]
+impl DisplayBackend for NullDisplay {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_gray(
+        &self,
+        data: &[u8],
+        width: u16,
+        height: u16,
+        _x: u16,
+        _y: u16,
+        _waveform: Waveform,
+        _is_flashing: bool,
+    ) -> Result<(), DisplayError> {
+        validate_gray_buffer(data, width, height)
+    }
+
+    fn wait_for_complete(&self) -> Result<(), DisplayError> {
+        Ok(())
+    }
+}
+
 pub trait DisplayBackend {
     #[allow(clippy::too_many_arguments)]
     fn draw_gray(
@@ -75,12 +113,7 @@ impl EinkDisplay {
         waveform: Waveform,
         is_flashing: bool,
     ) -> Result<(), DisplayError> {
-        let required_len = usize::from(width)
-            .checked_mul(usize::from(height))
-            .ok_or(DisplayError::InvalidBuffer)?;
-        if data.len() < required_len {
-            return Err(DisplayError::InvalidBuffer);
-        }
+        validate_gray_buffer(data, width, height)?;
 
         self.fb
             .draw_gray(data, width, height, x, y, waveform, is_flashing)
@@ -116,15 +149,24 @@ impl DisplayBackend for EinkDisplay {
 
 #[cfg(test)]
 mod tests {
-    use super::{DisplayError, EinkDisplay, Waveform};
+    use super::{validate_gray_buffer, DisplayBackend, DisplayError, NullDisplay, Waveform};
 
     #[test]
     fn draw_gray_rejects_a_buffer_shorter_than_its_dimensions() {
-        let display = EinkDisplay::open().unwrap();
+        assert_eq!(
+            validate_gray_buffer(&[0; 3], 2, 2),
+            Err(DisplayError::InvalidBuffer)
+        );
+        let display = NullDisplay;
         assert_eq!(
             display.draw_gray(&[0; 3], 2, 2, 0, 0, Waveform::Gc16, false),
             Err(DisplayError::InvalidBuffer)
         );
+        assert_eq!(
+            display.draw_gray(&[0; 4], 2, 2, 0, 0, Waveform::Gc16, false),
+            Ok(())
+        );
+        assert_eq!(display.wait_for_complete(), Ok(()));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::super::*;
 use super::*;
-use crate::display::EinkDisplay;
+use crate::display::NullDisplay;
 use crate::writer::compute_page_numbers;
 use std::fs;
 use std::time::{Duration, Instant};
@@ -44,7 +44,7 @@ fn intermediate_layout_refinement_never_requests_a_repaint() {
         .map(|idx| format!("{idx}:あいうえお\n"))
         .collect::<String>();
     app.doc_buffer_mut().set_text(text, None, true);
-    let display = EinkDisplay::open().unwrap();
+    let display = NullDisplay;
     app.render_and_flush(&display, RefreshMode::ForceFull);
     assert!(app.layout_cache_mut().has_unmeasured());
 
