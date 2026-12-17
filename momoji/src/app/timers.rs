@@ -42,10 +42,10 @@ impl WriterApp {
         }
 
         // 4. Retry pending display update after bounded backoff
-        if let Some(retry_at) = self.display_retry_at {
+        if let Some(retry_at) = self.display.display_retry_at {
             if now >= retry_at {
-                self.display_retry_at = None;
-                refresh = refresh.merge(self.pending_retry_mode);
+                self.display.display_retry_at = None;
+                refresh = refresh.merge(self.display.pending_retry_mode);
             }
         }
 
@@ -310,7 +310,7 @@ impl WriterApp {
                     if prompt.is_some() {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     } else {
-                        self.last_rendered_pairing_prompt_id = None;
+                        self.reset_pairing_modal_state();
                         refresh = refresh.merge(RefreshMode::ForceFull);
                     }
                 }

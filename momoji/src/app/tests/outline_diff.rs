@@ -685,7 +685,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
         .pane(PaneId::Secondary)
         .last_drawn_stamp
         .expect("secondary pane stamped after split render");
-    let rendered_before = app.rendered_native_gray.clone();
+    let rendered_before = app.display.rendered_native_gray.clone();
     let insert_at = primary_text.find("変更後の文です").unwrap() + "変更後の文です".len();
     app.doc_buffer_mut().move_cursor(insert_at, false);
     assert_eq!(
@@ -713,7 +713,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
         "right (Primary) edit version must be in the secondary stamp"
     );
     assert!(stamp_after.diff_enabled);
-    assert_ne!(app.rendered_native_gray, rendered_before);
+    assert_ne!(app.display.rendered_native_gray, rendered_before);
     // The paragraph is still reported Modified after the edit.
     let hunks = app.split_diff_hunks().to_vec();
     assert_eq!(diff_kind_at(&hunks, false, 1), Some(DiffKind::Modified));

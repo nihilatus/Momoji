@@ -100,8 +100,13 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
     assert!(app.outline_focused());
     let mut hw = KoboHardware::detect();
     let tap = |app: &mut WriterApp, hw: &mut KoboHardware, x: f32, y: f32| {
-        let (nx, ny) =
-            logical_to_native_tap(app.config.orientation, app.native_w, app.native_h, x, y);
+        let (nx, ny) = logical_to_native_tap(
+            app.config.orientation,
+            app.display.native_w,
+            app.display.native_h,
+            x,
+            y,
+        );
         app.handle_touch_tap(nx, ny, hw)
     };
     let geometry = |app: &WriterApp| -> OutlineGeometry {
@@ -202,7 +207,7 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
 #[test]
 fn status_screen_renders_multiline_blank_lines_and_empty_messages() {
     let (mut app, root) = test_app("status_screen");
-    let expected_len = app.native_w * app.native_h;
+    let expected_len = app.display.native_w * app.display.native_h;
 
     for message in [
         "First line\nSecond line",
@@ -313,8 +318,13 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     assert_eq!(app.doc_buffer().text(), "");
 
     // Tapping outside the modal must NOT close the underlying overlay menu.
-    let (out_nx, out_ny) =
-        logical_to_native_tap(app.config.orientation, app.native_w, app.native_h, 4.0, 4.0);
+    let (out_nx, out_ny) = logical_to_native_tap(
+        app.config.orientation,
+        app.display.native_w,
+        app.display.native_h,
+        4.0,
+        4.0,
+    );
     assert_eq!(
         app.handle_touch_tap(out_nx, out_ny, &mut hw),
         RefreshMode::None
@@ -326,15 +336,15 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     let (lw, lh) = app
         .config
         .orientation
-        .logical_size(app.native_w, app.native_h);
+        .logical_size(app.display.native_w, app.display.native_h);
     assert_eq!(
         hit_test_pairing_dialog(lw, lh, &prompt, 226.0, 483.0),
         PairingDialogAction::Confirm
     );
     let (conf_nx, conf_ny) = logical_to_native_tap(
         app.config.orientation,
-        app.native_w,
-        app.native_h,
+        app.display.native_w,
+        app.display.native_h,
         226.0,
         483.0,
     );
@@ -356,8 +366,8 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     );
     let (cancel_nx, cancel_ny) = logical_to_native_tap(
         app.config.orientation,
-        app.native_w,
-        app.native_h,
+        app.display.native_w,
+        app.display.native_h,
         574.0,
         483.0,
     );

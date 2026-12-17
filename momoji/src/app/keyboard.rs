@@ -43,7 +43,7 @@ impl WriterApp {
                 && stroke.key == KeyCode::Escape
                 && self.bt.cancel_pairing_prompt(prompt.id)
             {
-                self.last_rendered_pairing_prompt_id = None;
+                self.reset_pairing_modal_state();
                 return RefreshMode::ForceFull;
             }
             return RefreshMode::None;

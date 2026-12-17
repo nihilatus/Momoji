@@ -1,19 +1,20 @@
-use super::{PaneDrawStamp, PaneId, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
+use super::{PaneDrawStamp, PaneId, PaneState, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
 use crate::bluetooth::PairingPrompt;
+use crate::config::{ScreenOrientation, WriterFontFamily};
 use crate::display::{DisplayBackend, Waveform};
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
-use crate::render::{plan_dirty_rects, RectF};
+use crate::render::{plan_dirty_rects, GrayCanvas, RectF};
 use crate::ui::writer_view::{
     compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
 };
 use crate::ui::{
     compute_outline_geometry, compute_split_geometry, render_outline_panel, render_overlay_menu,
     render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
-    render_split_title_bar, render_writer_screen_cached, WriterRenderModel, SPLIT_TITLE_HEIGHT,
-    STATUS_BAR_HEIGHT,
+    render_split_title_bar, render_writer_screen_cached, SplitGeometry, WriterRenderModel,
+    SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
 };
 use crate::writer::{compute_page_numbers, PhantomDeletionGap};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Owned snapshot of the fields a [`WriterRenderModel`] needs from one
 /// pane/document, so the model can borrow this snapshot without holding
@@ -42,16 +43,267 @@ fn split_body_rect(pane_rect: RectF) -> RectF {
     )
 }
 
+/// Display-side state: logical/native frame buffers, refresh-retry
+/// bookkeeping, the rendered pairing-prompt latch, and split-render
+/// incremental tracking (geometry/font-key/config-epoch/overlay plus
+/// the reused scratch canvas).
+pub(super) struct DisplayState {
+    pub(super) logical_canvas: GrayCanvas,
+    pub(super) submitted_native_gray: Vec<u8>,
+    pub(super) rendered_native_gray: Vec<u8>,
+    pub(super) native_w: usize,
+    pub(super) native_h: usize,
+    pub(super) needs_full_refresh: bool,
+    pub(super) pending_retry_mode: RefreshMode,
+    pub(super) display_retry_at: Option<Instant>,
+    pub(super) display_retry_attempts: usize,
+    pub(super) last_rendered_pairing_prompt_id: Option<u64>,
+    pub(super) split_config_epoch: u64,
+    pub(super) split_last_geometry: Option<SplitGeometry>,
+    pub(super) split_last_font_key: Option<(u16, WriterFontFamily, i8)>,
+    pub(super) split_last_config_epoch: u64,
+    pub(super) split_overlay_was_active: bool,
+    /// Reused scratch canvas for split-pane rendering (review P0-3: the
+    /// per-keystroke ~1.5 MB allocation is gone).
+    pub(super) split_scratch_canvas: GrayCanvas,
+}
+
+impl DisplayState {
+    pub(super) fn new(lw: usize, lh: usize, native_w: usize, native_h: usize) -> Self {
+        Self {
+            logical_canvas: GrayCanvas::new(lw, lh),
+            submitted_native_gray: vec![0xFFu8; native_w * native_h],
+            rendered_native_gray: vec![0xFFu8; native_w * native_h],
+            native_w,
+            native_h,
+            needs_full_refresh: true,
+            pending_retry_mode: RefreshMode::None,
+            display_retry_at: None,
+            display_retry_attempts: 0,
+            last_rendered_pairing_prompt_id: None,
+            split_config_epoch: 0,
+            split_last_geometry: None,
+            split_last_font_key: None,
+            split_last_config_epoch: 0,
+            split_overlay_was_active: false,
+            split_scratch_canvas: GrayCanvas::new(0, 0),
+        }
+    }
+
+    /// Clears split-preservation tracking so re-entering split (or any
+    /// preserved split pixels after sleep/wake-style invalidation)
+    /// redraws every pane fully on the next frame.
+    pub(super) fn invalidate_split_cache(&mut self, panes: &mut [PaneState; 2]) {
+        self.split_last_geometry = None;
+        self.split_last_font_key = None;
+        self.split_overlay_was_active = false;
+        for pane in panes.iter_mut() {
+            pane.last_drawn_stamp = None;
+        }
+    }
+
+    pub(super) fn invalidate_display_state(&mut self, panes: &mut [PaneState; 2]) {
+        self.needs_full_refresh = true;
+        self.pending_retry_mode = RefreshMode::None;
+        self.display_retry_at = None;
+        self.display_retry_attempts = 0;
+        // Any preserved split pixels are void after sleep/wake-style
+        // invalidation; force both panes to redraw on the next frame.
+        self.invalidate_split_cache(panes);
+    }
+
+    pub(super) fn bump_config_epoch(&mut self) {
+        self.split_config_epoch = self.split_config_epoch.wrapping_add(1);
+    }
+
+    pub(super) fn reset_pairing_modal_state(&mut self) {
+        self.last_rendered_pairing_prompt_id = None;
+    }
+
+    /// Projects the logical canvas and submits it (full or dirty-rect
+    /// partial) exactly as the single-pane path always has.
+    pub(super) fn flush_rendered_to_display<D: DisplayBackend>(
+        &mut self,
+        fb: &D,
+        mode: RefreshMode,
+        newly_rendered_prompt_id: Option<u64>,
+        orientation: ScreenOrientation,
+        now: impl Fn() -> Instant,
+    ) -> Option<u64> {
+        self.logical_canvas.project_to_native(
+            orientation,
+            self.native_w,
+            self.native_h,
+            &mut self.rendered_native_gray,
+        );
+
+        let effective_mode = mode.merge(self.pending_retry_mode);
+        let full_screen = self.needs_full_refresh || effective_mode == RefreshMode::ForceFull;
+        let mut all_submitted = true;
+
+        if full_screen {
+            let Ok(native_w) = u16::try_from(self.native_w) else {
+                eprintln!("[display] Native width {} exceeds u16::MAX", self.native_w);
+                return None;
+            };
+            let Ok(native_h) = u16::try_from(self.native_h) else {
+                eprintln!("[display] Native height {} exceeds u16::MAX", self.native_h);
+                return None;
+            };
+            match fb.draw_gray(
+                &self.rendered_native_gray,
+                native_w,
+                native_h,
+                0,
+                0,
+                Waveform::Gc16,
+                true, // flashing full refresh
+            ) {
+                Ok(()) => {
+                    self.needs_full_refresh = false;
+                    self.submitted_native_gray
+                        .copy_from_slice(&self.rendered_native_gray);
+                }
+                Err(error) => {
+                    eprintln!("[display] Full-screen update failed: {}", error);
+                    self.needs_full_refresh = true;
+                    all_submitted = false;
+                }
+            }
+        } else {
+            let rects = plan_dirty_rects(
+                &self.submitted_native_gray,
+                &self.rendered_native_gray,
+                self.native_w,
+                self.native_h,
+            );
+            let waveform = match effective_mode {
+                RefreshMode::FastDu => Waveform::Du,
+                _ => Waveform::Gc16, // non-flashing GC16 for sharp text & menus
+            };
+            for r in rects {
+                let slice = r.extract_pixels(&self.rendered_native_gray, self.native_w);
+                match fb.draw_gray(&slice, r.w, r.h, r.x, r.y, waveform, false) {
+                    Ok(()) => {
+                        r.copy_pixels(
+                            &self.rendered_native_gray,
+                            &mut self.submitted_native_gray,
+                            self.native_w,
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[display] Partial update at ({},{}) {}x{} failed: {}",
+                            r.x, r.y, r.w, r.h, error
+                        );
+                        all_submitted = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if all_submitted {
+            self.pending_retry_mode = RefreshMode::None;
+            self.display_retry_at = None;
+            self.display_retry_attempts = 0;
+
+            if let Some(prompt_id) = newly_rendered_prompt_id {
+                if let Err(error) = fb.wait_for_complete() {
+                    eprintln!(
+                        "[display] Pairing modal wait_for_complete failed: {}",
+                        error
+                    );
+                }
+                self.last_rendered_pairing_prompt_id = Some(prompt_id);
+                return Some(prompt_id);
+            }
+        } else {
+            let failed_mode = if full_screen {
+                RefreshMode::ForceFull
+            } else {
+                effective_mode
+            };
+            self.pending_retry_mode = self.pending_retry_mode.merge(failed_mode);
+            if let Some(&delay_ms) = DISPLAY_RETRY_BACKOFFS_MS.get(self.display_retry_attempts) {
+                self.display_retry_attempts += 1;
+                self.display_retry_at = Some(now() + Duration::from_millis(delay_ms));
+            } else {
+                self.display_retry_at = None;
+            }
+        }
+        None
+    }
+}
+
 impl WriterApp {
     /// Clears split-preservation tracking so re-entering split (or any
     /// preserved split pixels after sleep/wake-style invalidation)
     /// redraws every pane fully on the next frame.
     pub(super) fn invalidate_split_cache(&mut self) {
-        self.split_last_geometry = None;
-        self.split_last_font_key = None;
-        self.split_overlay_was_active = false;
-        for pane in &mut self.panes {
-            pane.last_drawn_stamp = None;
+        self.display.invalidate_split_cache(&mut self.panes);
+    }
+
+    pub fn invalidate_display_state(&mut self) {
+        self.display.invalidate_display_state(&mut self.panes);
+    }
+
+    pub fn needs_full_refresh(&self) -> bool {
+        self.display.needs_full_refresh
+    }
+
+    pub fn pending_retry_mode(&self) -> RefreshMode {
+        self.display.pending_retry_mode
+    }
+
+    pub fn has_display_retry_scheduled(&self) -> bool {
+        self.display.display_retry_at.is_some()
+    }
+
+    pub fn display_retry_attempts(&self) -> usize {
+        self.display.display_retry_attempts
+    }
+
+    pub fn submitted_native_gray(&self) -> &[u8] {
+        &self.display.submitted_native_gray
+    }
+
+    pub fn rendered_native_gray(&self) -> &[u8] {
+        &self.display.rendered_native_gray
+    }
+
+    pub fn last_rendered_pairing_prompt_id(&self) -> Option<u64> {
+        self.display.last_rendered_pairing_prompt_id
+    }
+
+    pub fn reset_pairing_modal_state(&mut self) {
+        self.display.reset_pairing_modal_state();
+    }
+
+    pub fn native_size(&self) -> (usize, usize) {
+        (self.display.native_w, self.display.native_h)
+    }
+
+    /// Projects via [`DisplayState`] and notifies the Bluetooth pairing
+    /// sink once a newly rendered prompt has been submitted.
+    fn flush_rendered_to_display<D: DisplayBackend>(
+        &mut self,
+        fb: &D,
+        mode: RefreshMode,
+        newly_rendered_prompt_id: Option<u64>,
+    ) {
+        let orientation = self.config.orientation;
+        // Same clock as `WriterApp::now`, captured by value so the retry
+        // deadline is taken at the failure branch exactly as before.
+        let sim_time_offset = self.sim_time_offset;
+        if let Some(prompt_id) = self.display.flush_rendered_to_display(
+            fb,
+            mode,
+            newly_rendered_prompt_id,
+            orientation,
+            || Instant::now() + sim_time_offset,
+        ) {
+            self.bt.notify_pairing_prompt_rendered(prompt_id);
         }
     }
 
@@ -159,7 +411,7 @@ impl WriterApp {
             show_candidate,
         );
         render_status_bar(
-            &mut self.logical_canvas,
+            &mut self.display.logical_canvas,
             &mut self.fonts,
             &self.panes[pane_id.index()].viewport,
             self.config.direction,
@@ -175,7 +427,7 @@ impl WriterApp {
                 &mut self.fonts,
             );
             if let Some(layout) = layout {
-                render_candidate_bar(&mut self.logical_canvas, &mut self.fonts, &layout);
+                render_candidate_bar(&mut self.display.logical_canvas, &mut self.fonts, &layout);
                 self.last_candidate_bar = Some(layout);
             } else {
                 self.last_candidate_bar = None;
@@ -196,21 +448,25 @@ impl WriterApp {
     ) {
         if self.menu_open {
             let menu_state = self.build_menu_state();
-            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
+            render_overlay_menu(
+                &mut self.display.logical_canvas,
+                &mut self.fonts,
+                &menu_state,
+            );
         } else if let Some(candidate) = self.current_recovery().cloned() {
             render_recovery_dialog(
-                &mut self.logical_canvas,
+                &mut self.display.logical_canvas,
                 &mut self.fonts,
                 &candidate,
                 self.pending_recoveries.len(),
             );
         }
         if let Some(prompt) = active_pairing_prompt {
-            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
+            render_pairing_dialog(&mut self.display.logical_canvas, &mut self.fonts, prompt);
         }
         let newly_rendered_prompt_id = active_pairing_prompt
             .map(|p| p.id)
-            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
+            .filter(|&id| self.display.last_rendered_pairing_prompt_id != Some(id));
         self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
     }
 
@@ -232,8 +488,8 @@ impl WriterApp {
         let (lw, lh) = self
             .config
             .orientation
-            .logical_size(self.native_w, self.native_h);
-        self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
+            .logical_size(self.display.native_w, self.display.native_h);
+        self.display.logical_canvas.resize_and_clear(lw, lh, 0xFF);
 
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
@@ -254,7 +510,7 @@ impl WriterApp {
         );
 
         self.last_candidate_bar = render_writer_screen_cached(
-            &mut self.logical_canvas,
+            &mut self.display.logical_canvas,
             &mut self.fonts,
             &mut self.panes[active_pane_idx].viewport,
             self.config.direction,
@@ -269,118 +525,6 @@ impl WriterApp {
         );
 
         self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
-    }
-
-    /// Projects the logical canvas and submits it (full or dirty-rect
-    /// partial) exactly as the single-pane path always has.
-    fn flush_rendered_to_display<D: DisplayBackend>(
-        &mut self,
-        fb: &D,
-        mode: RefreshMode,
-        newly_rendered_prompt_id: Option<u64>,
-    ) {
-        self.logical_canvas.project_to_native(
-            self.config.orientation,
-            self.native_w,
-            self.native_h,
-            &mut self.rendered_native_gray,
-        );
-
-        let effective_mode = mode.merge(self.pending_retry_mode);
-        let full_screen = self.needs_full_refresh || effective_mode == RefreshMode::ForceFull;
-        let mut all_submitted = true;
-
-        if full_screen {
-            let Ok(native_w) = u16::try_from(self.native_w) else {
-                eprintln!("[display] Native width {} exceeds u16::MAX", self.native_w);
-                return;
-            };
-            let Ok(native_h) = u16::try_from(self.native_h) else {
-                eprintln!("[display] Native height {} exceeds u16::MAX", self.native_h);
-                return;
-            };
-            match fb.draw_gray(
-                &self.rendered_native_gray,
-                native_w,
-                native_h,
-                0,
-                0,
-                Waveform::Gc16,
-                true, // flashing full refresh
-            ) {
-                Ok(()) => {
-                    self.needs_full_refresh = false;
-                    self.submitted_native_gray
-                        .copy_from_slice(&self.rendered_native_gray);
-                }
-                Err(error) => {
-                    eprintln!("[display] Full-screen update failed: {}", error);
-                    self.needs_full_refresh = true;
-                    all_submitted = false;
-                }
-            }
-        } else {
-            let rects = plan_dirty_rects(
-                &self.submitted_native_gray,
-                &self.rendered_native_gray,
-                self.native_w,
-                self.native_h,
-            );
-            let waveform = match effective_mode {
-                RefreshMode::FastDu => Waveform::Du,
-                _ => Waveform::Gc16, // non-flashing GC16 for sharp text & menus
-            };
-            for r in rects {
-                let slice = r.extract_pixels(&self.rendered_native_gray, self.native_w);
-                match fb.draw_gray(&slice, r.w, r.h, r.x, r.y, waveform, false) {
-                    Ok(()) => {
-                        r.copy_pixels(
-                            &self.rendered_native_gray,
-                            &mut self.submitted_native_gray,
-                            self.native_w,
-                        );
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "[display] Partial update at ({},{}) {}x{} failed: {}",
-                            r.x, r.y, r.w, r.h, error
-                        );
-                        all_submitted = false;
-                        break;
-                    }
-                }
-            }
-        }
-
-        if all_submitted {
-            self.pending_retry_mode = RefreshMode::None;
-            self.display_retry_at = None;
-            self.display_retry_attempts = 0;
-
-            if let Some(prompt_id) = newly_rendered_prompt_id {
-                if let Err(error) = fb.wait_for_complete() {
-                    eprintln!(
-                        "[display] Pairing modal wait_for_complete failed: {}",
-                        error
-                    );
-                }
-                self.last_rendered_pairing_prompt_id = Some(prompt_id);
-                self.bt.notify_pairing_prompt_rendered(prompt_id);
-            }
-        } else {
-            let failed_mode = if full_screen {
-                RefreshMode::ForceFull
-            } else {
-                effective_mode
-            };
-            self.pending_retry_mode = self.pending_retry_mode.merge(failed_mode);
-            if let Some(&delay_ms) = DISPLAY_RETRY_BACKOFFS_MS.get(self.display_retry_attempts) {
-                self.display_retry_attempts += 1;
-                self.display_retry_at = Some(self.now() + Duration::from_millis(delay_ms));
-            } else {
-                self.display_retry_at = None;
-            }
-        }
     }
 
     /// Current draw stamp for a pane (see [`PaneDrawStamp`]): everything
@@ -482,7 +626,7 @@ impl WriterApp {
         };
         let body_w = body_rect.width() as usize;
         let body_h = (body_rect.bottom - body_rect.top) as usize;
-        self.split_scratch_canvas.resize_and_clear(
+        self.display.split_scratch_canvas.resize_and_clear(
             body_w,
             body_h + STATUS_BAR_HEIGHT as usize,
             0xFF,
@@ -512,7 +656,7 @@ impl WriterApp {
             None
         };
         crate::ui::render_writer_screen_cached_with_diff(
-            &mut self.split_scratch_canvas,
+            &mut self.display.split_scratch_canvas,
             &mut self.fonts,
             &mut self.panes[pane_idx].viewport,
             direction,
@@ -546,12 +690,13 @@ impl WriterApp {
         // is discarded) into the logical canvas at the body origin.
         let dst_x = body_rect.left as usize;
         let dst_y = body_rect.top as usize;
-        let canvas_w = self.logical_canvas.width;
+        let canvas_w = self.display.logical_canvas.width;
         for row in 0..body_h {
             let src_start = row * body_w;
             let dst_start = (dst_y + row) * canvas_w + dst_x;
-            self.logical_canvas.pixels[dst_start..dst_start + body_w]
-                .copy_from_slice(&self.split_scratch_canvas.pixels[src_start..src_start + body_w]);
+            self.display.logical_canvas.pixels[dst_start..dst_start + body_w].copy_from_slice(
+                &self.display.split_scratch_canvas.pixels[src_start..src_start + body_w],
+            );
         }
     }
 
@@ -565,7 +710,7 @@ impl WriterApp {
         let (lw, lh) = self
             .config
             .orientation
-            .logical_size(self.native_w, self.native_h);
+            .logical_size(self.display.native_w, self.display.native_h);
         let geometry = compute_split_geometry(lw, lh, self.config.direction);
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
@@ -605,12 +750,12 @@ impl WriterApp {
 
         let current_inactive_stamp = self.pane_draw_stamp(inactive_id, inactive_body_rect);
         let can_preserve = mode != RefreshMode::ForceFull
-            && !self.needs_full_refresh
-            && self.split_last_geometry == Some(geometry)
-            && self.split_last_font_key == Some(font_key)
-            && self.split_last_config_epoch == self.split_config_epoch
+            && !self.display.needs_full_refresh
+            && self.display.split_last_geometry == Some(geometry)
+            && self.display.split_last_font_key == Some(font_key)
+            && self.display.split_last_config_epoch == self.display.split_config_epoch
             && !overlay_now
-            && !self.split_overlay_was_active
+            && !self.display.split_overlay_was_active
             && !self.pane(inactive_id).layout_refinement_dirty
             && current_inactive_stamp.is_some()
             && self.pane(inactive_id).last_drawn_stamp == current_inactive_stamp;
@@ -620,16 +765,17 @@ impl WriterApp {
         // pixels exactly where they are — only whiten the active pane
         // rect and the bottom status strip for repainting. No wholesale
         // clear and no copy-out/copy-back of the inactive half.
-        let preserve_inactive =
-            can_preserve && self.logical_canvas.width == lw && self.logical_canvas.height == lh;
+        let preserve_inactive = can_preserve
+            && self.display.logical_canvas.width == lw
+            && self.display.logical_canvas.height == lh;
         if preserve_inactive {
-            self.logical_canvas.fill_rect(active_rect, 0xFF);
-            self.logical_canvas.fill_rect(
+            self.display.logical_canvas.fill_rect(active_rect, 0xFF);
+            self.display.logical_canvas.fill_rect(
                 RectF::new(0.0, lh as f32 - STATUS_BAR_HEIGHT, lw as f32, lh as f32),
                 0xFF,
             );
         } else {
-            self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
+            self.display.logical_canvas.resize_and_clear(lw, lh, 0xFF);
         }
 
         if !preserve_inactive {
@@ -638,7 +784,9 @@ impl WriterApp {
         self.render_split_pane(active_id, active_rect);
 
         // 3px pure-black divider, then both title bars.
-        self.logical_canvas.fill_rect(geometry.divider, 0x00);
+        self.display
+            .logical_canvas
+            .fill_rect(geometry.divider, 0x00);
         let same_doc =
             self.pane(PaneId::Primary).document_id == self.pane(PaneId::Secondary).document_id;
         for pane_id in PaneId::ALL {
@@ -675,7 +823,7 @@ impl WriterApp {
                 total_pages
             );
             render_split_title_bar(
-                &mut self.logical_canvas,
+                &mut self.display.logical_canvas,
                 &mut self.fonts,
                 rect,
                 pane_id == active_id,
@@ -686,10 +834,10 @@ impl WriterApp {
         // Single global status bar (active pane) + candidate bar.
         self.render_global_status_and_candidate_bar(active_id, lw, lh, show_candidate, &ime_state);
 
-        self.split_last_geometry = Some(geometry);
-        self.split_last_font_key = Some(font_key);
-        self.split_last_config_epoch = self.split_config_epoch;
-        self.split_overlay_was_active = overlay_now;
+        self.display.split_last_geometry = Some(geometry);
+        self.display.split_last_font_key = Some(font_key);
+        self.display.split_last_config_epoch = self.display.split_config_epoch;
+        self.display.split_overlay_was_active = overlay_now;
 
         self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
     }
@@ -704,17 +852,19 @@ impl WriterApp {
         let (lw, lh) = self
             .config
             .orientation
-            .logical_size(self.native_w, self.native_h);
+            .logical_size(self.display.native_w, self.display.native_h);
         self.refresh_outline_cache();
         let geometry =
             compute_outline_geometry(lw, lh, self.outline.entries.len(), self.outline.page_start);
         self.outline.page_start = geometry.page_start;
 
-        self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
+        self.display.logical_canvas.resize_and_clear(lw, lh, 0xFF);
         self.render_pane_into_body(PaneId::Primary, geometry.editor, false);
-        self.logical_canvas.fill_rect(geometry.divider, 0x00);
+        self.display
+            .logical_canvas
+            .fill_rect(geometry.divider, 0x00);
         render_outline_panel(
-            &mut self.logical_canvas,
+            &mut self.display.logical_canvas,
             &mut self.fonts,
             &geometry,
             &self.outline.entries,
@@ -742,8 +892,8 @@ impl WriterApp {
 
     pub fn render_sleep_screen(&mut self) -> Vec<u8> {
         render_sleep_screen_native(
-            self.native_w,
-            self.native_h,
+            self.display.native_w,
+            self.display.native_h,
             self.config.orientation,
             self.config.direction,
             self.config.font_family,
@@ -756,7 +906,7 @@ impl WriterApp {
         let (lw, lh) = self
             .config
             .orientation
-            .logical_size(self.native_w, self.native_h);
+            .logical_size(self.display.native_w, self.display.native_h);
         let mut canvas = crate::render::GrayCanvas::new(lw, lh);
         canvas.clear(0xFF);
 
@@ -809,11 +959,11 @@ impl WriterApp {
             }
         }
 
-        let mut native = vec![0xFFu8; self.native_w * self.native_h];
+        let mut native = vec![0xFFu8; self.display.native_w * self.display.native_h];
         canvas.project_to_native(
             self.config.orientation,
-            self.native_w,
-            self.native_h,
+            self.display.native_w,
+            self.display.native_h,
             &mut native,
         );
         native
@@ -944,7 +1094,7 @@ mod tests {
     #[test]
     fn initial_full_refresh_failure_keeps_full_refresh_required_and_recovers() {
         let (mut app, root) = test_app("initial_full_failure");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         fb.push_results([Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
@@ -956,25 +1106,31 @@ mod tests {
             DrawCall {
                 x: 0,
                 y: 0,
-                w: app.native_w as u16,
-                h: app.native_h as u16,
+                w: app.display.native_w as u16,
+                h: app.display.native_h as u16,
                 waveform: Waveform::Gc16,
                 is_flashing: true,
             }
         );
-        assert!(app.needs_full_refresh);
-        assert_eq!(app.pending_retry_mode, RefreshMode::ForceFull);
+        assert!(app.display.needs_full_refresh);
+        assert_eq!(app.display.pending_retry_mode, RefreshMode::ForceFull);
         assert!(fb.panel_pixels().iter().all(|&p| p == 0xAA));
-        assert_ne!(app.submitted_native_gray, app.rendered_native_gray);
+        assert_ne!(
+            app.display.submitted_native_gray,
+            app.display.rendered_native_gray
+        );
 
         app.render_and_flush(&fb, RefreshMode::FastDu);
         let recovery_calls = fb.take_calls();
         assert_eq!(recovery_calls.len(), 1);
         assert_eq!(recovery_calls[0], failed_calls[0]);
-        assert!(!app.needs_full_refresh);
-        assert_eq!(app.pending_retry_mode, RefreshMode::None);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
-        assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
+        assert!(!app.display.needs_full_refresh);
+        assert_eq!(app.display.pending_retry_mode, RefreshMode::None);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
+        assert_eq!(
+            app.display.submitted_native_gray,
+            app.display.rendered_native_gray
+        );
 
         stop_test_app(app, root);
     }
@@ -982,16 +1138,16 @@ mod tests {
     #[test]
     fn sleep_invalidation_and_wake_full_refresh_failure_stays_full_refresh() {
         let (mut app, root) = test_app("sleep_wake_full_failure");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         fb.take_calls();
-        assert!(!app.needs_full_refresh);
+        assert!(!app.display.needs_full_refresh);
 
         // Simulate sleep screen written directly to framebuffer and display state invalidated.
         fb.fill_panel(0x55);
         app.invalidate_display_state();
-        assert!(app.needs_full_refresh);
+        assert!(app.display.needs_full_refresh);
 
         fb.push_results([Err(DisplayError::Os(libc::EAGAIN))]);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
@@ -999,7 +1155,7 @@ mod tests {
         assert_eq!(failed_calls.len(), 1);
         assert!(failed_calls[0].is_flashing);
         assert_eq!(failed_calls[0].waveform, Waveform::Gc16);
-        assert!(app.needs_full_refresh);
+        assert!(app.display.needs_full_refresh);
         assert!(fb.panel_pixels().iter().all(|&p| p == 0x55));
 
         app.render_and_flush(&fb, RefreshMode::FastDu);
@@ -1010,14 +1166,14 @@ mod tests {
             DrawCall {
                 x: 0,
                 y: 0,
-                w: app.native_w as u16,
-                h: app.native_h as u16,
+                w: app.display.native_w as u16,
+                h: app.display.native_h as u16,
                 waveform: Waveform::Gc16,
                 is_flashing: true,
             }
         );
-        assert!(!app.needs_full_refresh);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert!(!app.display.needs_full_refresh);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
 
         stop_test_app(app, root);
     }
@@ -1025,7 +1181,7 @@ mod tests {
     #[test]
     fn partial_refresh_second_rect_failure_commits_first_and_retries_only_second() {
         let (mut app, root) = test_app("partial_second_failure");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         fb.take_calls();
@@ -1054,30 +1210,33 @@ mod tests {
             h: first_calls[1].h,
         };
         assert_eq!(
-            r0.extract_pixels(&app.submitted_native_gray, app.native_w),
-            r0.extract_pixels(&app.rendered_native_gray, app.native_w)
+            r0.extract_pixels(&app.display.submitted_native_gray, app.display.native_w),
+            r0.extract_pixels(&app.display.rendered_native_gray, app.display.native_w)
         );
         assert_eq!(
-            r0.extract_pixels(&fb.panel_pixels(), app.native_w),
-            r0.extract_pixels(&app.rendered_native_gray, app.native_w)
+            r0.extract_pixels(&fb.panel_pixels(), app.display.native_w),
+            r0.extract_pixels(&app.display.rendered_native_gray, app.display.native_w)
         );
         assert_ne!(
-            r1.extract_pixels(&app.submitted_native_gray, app.native_w),
-            r1.extract_pixels(&app.rendered_native_gray, app.native_w)
+            r1.extract_pixels(&app.display.submitted_native_gray, app.display.native_w),
+            r1.extract_pixels(&app.display.rendered_native_gray, app.display.native_w)
         );
         assert_ne!(
-            r1.extract_pixels(&fb.panel_pixels(), app.native_w),
-            r1.extract_pixels(&app.rendered_native_gray, app.native_w)
+            r1.extract_pixels(&fb.panel_pixels(), app.display.native_w),
+            r1.extract_pixels(&app.display.rendered_native_gray, app.display.native_w)
         );
-        assert_eq!(app.pending_retry_mode, RefreshMode::QualityGc16);
+        assert_eq!(app.display.pending_retry_mode, RefreshMode::QualityGc16);
 
         // Even if the next trigger is FastDu, pending QualityGc16 must not be downgraded and r0 is not resent.
         app.render_and_flush(&fb, RefreshMode::FastDu);
         let retry_calls = fb.take_calls();
         assert_eq!(retry_calls, vec![first_calls[1].clone()]);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
-        assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
-        assert_eq!(app.pending_retry_mode, RefreshMode::None);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
+        assert_eq!(
+            app.display.submitted_native_gray,
+            app.display.rendered_native_gray
+        );
+        assert_eq!(app.display.pending_retry_mode, RefreshMode::None);
 
         stop_test_app(app, root);
     }
@@ -1085,7 +1244,7 @@ mod tests {
     #[test]
     fn partial_refresh_first_rect_failure_aborts_second_and_retries_both() {
         let (mut app, root) = test_app("partial_first_failure");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         let before_panel = fb.panel_pixels();
@@ -1100,14 +1259,17 @@ mod tests {
         assert_eq!(failed_calls[0].waveform, Waveform::Du);
         assert!(!failed_calls[0].is_flashing);
         assert_eq!(fb.panel_pixels(), before_panel);
-        assert_eq!(app.submitted_native_gray, before_panel);
+        assert_eq!(app.display.submitted_native_gray, before_panel);
 
         app.render_and_flush(&fb, RefreshMode::FastDu);
         let retry_calls = fb.take_calls();
         assert_eq!(retry_calls.len(), 2);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
-        assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
-        assert_eq!(app.pending_retry_mode, RefreshMode::None);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
+        assert_eq!(
+            app.display.submitted_native_gray,
+            app.display.rendered_native_gray
+        );
+        assert_eq!(app.display.pending_retry_mode, RefreshMode::None);
 
         stop_test_app(app, root);
     }
@@ -1116,54 +1278,57 @@ mod tests {
     fn auto_retry_via_tick_timers_recovers_without_new_input_and_is_bounded() {
         // Part A: transient failure recovers automatically once retry timer fires.
         let (mut app, root) = test_app("auto_retry_transient");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         fb.push_results([Err(DisplayError::Os(libc::EBUSY))]);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
-        assert_eq!(app.display_retry_attempts, 1);
-        assert!(app.display_retry_at.is_some());
+        assert_eq!(app.display.display_retry_attempts, 1);
+        assert!(app.display.display_retry_at.is_some());
         assert_eq!(app.tick_timers(), RefreshMode::None);
 
-        app.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
+        app.display.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
         let retry_mode = app.tick_timers();
         assert_eq!(retry_mode, RefreshMode::ForceFull);
-        assert!(app.display_retry_at.is_none());
+        assert!(app.display.display_retry_at.is_none());
 
         app.render_and_flush(&fb, retry_mode);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
-        assert_eq!(app.display_retry_attempts, 0);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
+        assert_eq!(app.display.display_retry_attempts, 0);
         assert_eq!(app.tick_timers(), RefreshMode::None);
         stop_test_app(app, root);
 
         // Part B: persistent failure stops scheduling background retries after 3 attempts,
         // but still recovers when hardware succeeds on a later user event.
         let (mut app, root) = test_app("auto_retry_bounded");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
         fb.push_results(vec![Err(DisplayError::Os(libc::EIO)); 4]);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
-        assert_eq!(app.display_retry_attempts, 1);
-        assert!(app.display_retry_at.is_some());
+        assert_eq!(app.display.display_retry_attempts, 1);
+        assert!(app.display.display_retry_at.is_some());
 
         for expected_attempt in 2..=DISPLAY_RETRY_BACKOFFS_MS.len() {
-            app.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
+            app.display.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
             let mode = app.tick_timers();
             assert_eq!(mode, RefreshMode::ForceFull);
             app.render_and_flush(&fb, mode);
-            assert_eq!(app.display_retry_attempts, expected_attempt);
-            assert!(app.display_retry_at.is_some());
+            assert_eq!(app.display.display_retry_attempts, expected_attempt);
+            assert!(app.display.display_retry_at.is_some());
         }
 
         // Third retry (4th total attempt) exhausts the backoff table.
-        app.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
+        app.display.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
         let final_retry = app.tick_timers();
         assert_eq!(final_retry, RefreshMode::ForceFull);
         app.render_and_flush(&fb, final_retry);
-        assert_eq!(app.display_retry_attempts, DISPLAY_RETRY_BACKOFFS_MS.len());
-        assert!(app.display_retry_at.is_none());
+        assert_eq!(
+            app.display.display_retry_attempts,
+            DISPLAY_RETRY_BACKOFFS_MS.len()
+        );
+        assert!(app.display.display_retry_at.is_none());
         assert_eq!(app.tick_timers(), RefreshMode::None);
-        assert!(app.needs_full_refresh);
-        assert_eq!(app.pending_retry_mode, RefreshMode::ForceFull);
+        assert!(app.display.needs_full_refresh);
+        assert_eq!(app.display.pending_retry_mode, RefreshMode::ForceFull);
 
         // Once hardware recovers, even a FastDu event triggers the preserved full refresh.
         fb.take_calls();
@@ -1172,15 +1337,15 @@ mod tests {
         assert_eq!(recovery_calls.len(), 1);
         assert!(recovery_calls[0].is_flashing);
         assert_eq!(recovery_calls[0].waveform, Waveform::Gc16);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
-        assert_eq!(app.display_retry_attempts, 0);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
+        assert_eq!(app.display.display_retry_attempts, 0);
         stop_test_app(app, root);
     }
 
     #[test]
     fn pairing_modal_does_not_ack_rendered_when_display_submit_fails() {
         let (mut app, root) = test_app("pairing_modal_fail_no_ack");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         fb.take_calls();
@@ -1212,21 +1377,21 @@ mod tests {
         app.render_and_flush(&fb, refresh);
 
         assert_eq!(fb.wait_calls(), 0);
-        assert_eq!(app.last_rendered_pairing_prompt_id, None);
+        assert_eq!(app.display.last_rendered_pairing_prompt_id, None);
         assert!(actions.lock().unwrap().is_empty());
 
-        app.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
+        app.display.display_retry_at = Some(Instant::now() - Duration::from_millis(1));
         let retry = app.tick_timers();
         assert_eq!(retry, RefreshMode::QualityGc16);
         app.render_and_flush(&fb, retry);
 
         assert_eq!(fb.wait_calls(), 1);
-        assert_eq!(app.last_rendered_pairing_prompt_id, Some(prompt_id));
+        assert_eq!(app.display.last_rendered_pairing_prompt_id, Some(prompt_id));
         assert_eq!(
             actions.lock().unwrap().as_slice(),
             &[PairingUiAction::Rendered { prompt_id }]
         );
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
 
         stop_test_app(app, root);
     }
@@ -1254,7 +1419,7 @@ mod tests {
         assert!(app.set_pane_document(crate::app::PaneId::Secondary, "other.txt", false));
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         fb.take_calls();
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
 
         let geometry = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
         let panel = fb.panel_pixels();
@@ -1305,8 +1470,11 @@ mod tests {
             RefreshMode::ForceFull
         );
         app.render_and_flush(&fb, RefreshMode::ForceFull);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
-        assert_eq!(app.submitted_native_gray, app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
+        assert_eq!(
+            app.display.submitted_native_gray,
+            app.display.rendered_native_gray
+        );
 
         stop_test_app(app, root);
     }
@@ -1358,7 +1526,7 @@ mod tests {
             "direction switch must fully repaint: {calls:?}"
         );
         let panel = fb.panel_pixels();
-        assert_eq!(panel, app.rendered_native_gray);
+        assert_eq!(panel, app.display.rendered_native_gray);
         let geometry = compute_split_geometry(1448, 1072, WritingDirection::VerticalRl);
         let divider_x = geometry.divider.center_x() as usize;
         for y in (0..900).step_by(37) {
@@ -1421,7 +1589,7 @@ mod tests {
             baseline[..],
             "secondary pane must show the newly inserted text, not the stale frame"
         );
-        assert_eq!(panel, app.rendered_native_gray);
+        assert_eq!(panel, app.display.rendered_native_gray);
 
         stop_test_app(app, root);
     }
@@ -1549,7 +1717,7 @@ mod tests {
             panel[secondary_top * 1072..secondary_bottom * 1072] != baseline[..],
             "secondary region must show the newly opened document"
         );
-        assert_eq!(panel, app.rendered_native_gray);
+        assert_eq!(panel, app.display.rendered_native_gray);
 
         stop_test_app(app, root);
     }
@@ -1557,7 +1725,7 @@ mod tests {
     #[test]
     fn normal_typing_stays_asynchronous_without_wait_for_complete() {
         let (mut app, root) = test_app("async_typing");
-        let fb = RecordingDisplay::new(app.native_w, app.native_h, 0xAA);
+        let fb = RecordingDisplay::new(app.display.native_w, app.display.native_h, 0xAA);
 
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         let gc16_mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
@@ -1591,7 +1759,7 @@ mod tests {
         assert!(app.outline_focused());
         app.render_and_flush(&fb, RefreshMode::ForceFull);
         fb.take_calls();
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
 
         let panel_w = 1072usize;
         let panel = fb.panel_pixels();
@@ -1655,7 +1823,7 @@ mod tests {
             RefreshMode::ForceFull
         );
         app.render_and_flush(&fb, RefreshMode::ForceFull);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
         assert_eq!(fb.panel_pixels(), baseline, "menu close left a ghost");
 
         stop_test_app(app, root);
@@ -1692,7 +1860,11 @@ mod tests {
             assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
             app.render_and_flush(&fb, RefreshMode::ForceFull);
             fb.take_calls();
-            assert_eq!(fb.panel_pixels(), app.rendered_native_gray, "shape {index}");
+            assert_eq!(
+                fb.panel_pixels(),
+                app.display.rendered_native_gray,
+                "shape {index}"
+            );
 
             let panel = fb.panel_pixels();
             let geometry = compute_outline_geometry(
@@ -1745,11 +1917,11 @@ mod tests {
         assert_eq!(app.toggle_outline(), RefreshMode::ForceFull);
         assert!(app.outline_entries().is_empty());
         app.render_and_flush(&fb, RefreshMode::ForceFull);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
         // Closing returns to the single-pane layout cleanly.
         assert_eq!(app.close_outline(), RefreshMode::ForceFull);
         app.render_and_flush(&fb, RefreshMode::ForceFull);
-        assert_eq!(fb.panel_pixels(), app.rendered_native_gray);
+        assert_eq!(fb.panel_pixels(), app.display.rendered_native_gray);
 
         stop_test_app(app, root);
     }

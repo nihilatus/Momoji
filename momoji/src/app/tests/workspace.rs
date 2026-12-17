@@ -459,7 +459,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     let (lw, lh) = app
         .config
         .orientation
-        .logical_size(app.native_w, app.native_h);
+        .logical_size(app.display.native_w, app.display.native_h);
     let geometry = crate::ui::compute_split_geometry(lw, lh, WritingDirection::VerticalRl);
     let mut hw = KoboHardware::detect();
 
@@ -477,8 +477,8 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     );
     let (nx, ny) = logical_to_native_tap(
         app.config.orientation,
-        app.native_w,
-        app.native_h,
+        app.display.native_w,
+        app.display.native_h,
         geometry.secondary.center_x(),
         geometry.secondary.center_y(),
     );
@@ -512,8 +512,8 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     let zone_y = geometry.secondary.center_y();
     let (nx, ny) = logical_to_native_tap(
         app.config.orientation,
-        app.native_w,
-        app.native_h,
+        app.display.native_w,
+        app.display.native_h,
         zone_x,
         zone_y,
     );

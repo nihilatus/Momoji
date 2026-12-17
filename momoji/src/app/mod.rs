@@ -7,13 +7,15 @@ mod recovery;
 mod timers;
 mod workspace;
 
+use display::DisplayState;
+
 use crate::bluetooth::{BluetoothService, BtCommand};
-use crate::config::{AppConfig, WriterFontFamily};
+use crate::config::AppConfig;
 use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
 use crate::input::KeyboardLifecycle;
-use crate::render::{GrayCanvas, SwashFontEngine};
-use crate::ui::{CandidateBarLayout, MenuTab, SplitGeometry, WriterViewport};
+use crate::render::SwashFontEngine;
+use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
 use crate::writer::save_worker::{BackgroundSaveWorker, DraftWriteOutcome, SaveJobDone};
 use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{
@@ -214,32 +216,12 @@ pub struct WriterApp {
     pub(super) last_candidate_bar: Option<CandidateBarLayout>,
     pub(super) status_notice: Option<(String, Instant)>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
-    pub(super) last_rendered_pairing_prompt_id: Option<u64>,
     pub(super) flush_retry_after: Option<Instant>,
-    pub(super) logical_canvas: GrayCanvas,
-    pub(super) submitted_native_gray: Vec<u8>,
-    pub(super) rendered_native_gray: Vec<u8>,
-    pub(super) native_w: usize,
-    pub(super) native_h: usize,
-    pub(super) needs_full_refresh: bool,
-    pub(super) pending_retry_mode: RefreshMode,
-    pub(super) display_retry_at: Option<Instant>,
-    pub(super) display_retry_attempts: usize,
     pub(super) sim_time_offset: Duration,
-    // Split-render incremental tracking (Phase 4A): the inactive pane's
-    // pixels are preserved across frames only when geometry, font key,
-    // config epoch, overlay state and the inactive document are unchanged.
     /// Frozen `(user-store learning instant, offset-adjusted instant)` so
     /// virtual-time advances preserve the original shared-flush semantics.
     learning_dirty_cache: Option<(Instant, Instant)>,
-    pub(super) split_config_epoch: u64,
-    pub(super) split_last_geometry: Option<SplitGeometry>,
-    pub(super) split_last_font_key: Option<(u16, WriterFontFamily, i8)>,
-    pub(super) split_last_config_epoch: u64,
-    pub(super) split_overlay_was_active: bool,
-    /// Reused scratch canvas for split-pane rendering (review P0-3: the
-    /// per-keystroke ~1.5 MB allocation is gone).
-    pub(super) split_scratch_canvas: GrayCanvas,
+    display: DisplayState,
 }
 
 impl WriterApp {
@@ -346,25 +328,10 @@ impl WriterApp {
             last_candidate_bar: None,
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
-            last_rendered_pairing_prompt_id: None,
             flush_retry_after: None,
-            logical_canvas: GrayCanvas::new(lw, lh),
-            submitted_native_gray: vec![0xFFu8; native_w * native_h],
-            rendered_native_gray: vec![0xFFu8; native_w * native_h],
-            native_w,
-            native_h,
-            needs_full_refresh: true,
-            pending_retry_mode: RefreshMode::None,
-            display_retry_at: None,
-            display_retry_attempts: 0,
             sim_time_offset: Duration::ZERO,
             learning_dirty_cache: None,
-            split_config_epoch: 0,
-            split_last_geometry: None,
-            split_last_font_key: None,
-            split_last_config_epoch: 0,
-            split_overlay_was_active: false,
-            split_scratch_canvas: GrayCanvas::new(0, 0),
+            display: DisplayState::new(lw, lh, native_w, native_h),
         }
     }
 
@@ -1034,46 +1001,8 @@ impl WriterApp {
         None
     }
 
-    pub fn invalidate_display_state(&mut self) {
-        self.needs_full_refresh = true;
-        self.pending_retry_mode = RefreshMode::None;
-        self.display_retry_at = None;
-        self.display_retry_attempts = 0;
-        // Any preserved split pixels are void after sleep/wake-style
-        // invalidation; force both panes to redraw on the next frame.
-        self.invalidate_split_cache();
-    }
-
     pub fn has_active_pairing_prompt(&self) -> bool {
         self.bt.active_pairing_prompt().is_some()
-    }
-
-    pub fn needs_full_refresh(&self) -> bool {
-        self.needs_full_refresh
-    }
-
-    pub fn pending_retry_mode(&self) -> RefreshMode {
-        self.pending_retry_mode
-    }
-
-    pub fn has_display_retry_scheduled(&self) -> bool {
-        self.display_retry_at.is_some()
-    }
-
-    pub fn display_retry_attempts(&self) -> usize {
-        self.display_retry_attempts
-    }
-
-    pub fn submitted_native_gray(&self) -> &[u8] {
-        &self.submitted_native_gray
-    }
-
-    pub fn rendered_native_gray(&self) -> &[u8] {
-        &self.rendered_native_gray
-    }
-
-    pub fn last_rendered_pairing_prompt_id(&self) -> Option<u64> {
-        self.last_rendered_pairing_prompt_id
     }
 
     pub fn config_dirty(&self) -> bool {
@@ -1086,10 +1015,6 @@ impl WriterApp {
 
     pub fn exit_save_failure_confirmed(&self) -> bool {
         self.exit_save_failure_confirmed
-    }
-
-    pub fn reset_pairing_modal_state(&mut self) {
-        self.last_rendered_pairing_prompt_id = None;
     }
 
     pub fn clear_transient_notice(&mut self) {
@@ -1117,7 +1042,7 @@ impl WriterApp {
         let before = self.config.clone();
         update(&mut self.config);
         if self.config != before {
-            self.split_config_epoch = self.split_config_epoch.wrapping_add(1);
+            self.display.bump_config_epoch();
         }
         if self.config != self.last_saved_config {
             self.mark_config_dirty();
@@ -1170,10 +1095,6 @@ impl WriterApp {
         {
             self.exit_save_failure_confirmed = false;
         }
-    }
-
-    pub fn native_size(&self) -> (usize, usize) {
-        (self.native_w, self.native_h)
     }
 
     /// Freezes the user-store learning instant into sim-time coordinates

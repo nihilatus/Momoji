@@ -49,11 +49,11 @@ impl WriterApp {
         let (lw, lh) = self
             .config
             .orientation
-            .logical_size(self.native_w, self.native_h);
+            .logical_size(self.display.native_w, self.display.native_h);
         let (lx, ly) = native_touch_to_logical(
             self.config.orientation,
-            self.native_w as u16,
-            self.native_h as u16,
+            self.display.native_w as u16,
+            self.display.native_h as u16,
             nx,
             ny,
         );
@@ -69,7 +69,7 @@ impl WriterApp {
                 }
                 PairingDialogAction::Cancel => {
                     if self.bt.cancel_pairing_prompt(prompt.id) {
-                        self.last_rendered_pairing_prompt_id = None;
+                        self.reset_pairing_modal_state();
                         RefreshMode::ForceFull
                     } else {
                         RefreshMode::None

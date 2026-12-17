@@ -9,7 +9,7 @@ impl WriterApp {
     fn outline_logical_size(&self) -> (usize, usize) {
         self.config
             .orientation
-            .logical_size(self.native_w, self.native_h)
+            .logical_size(self.display.native_w, self.display.native_h)
     }
 
     fn outline_per_page(&self) -> usize {
