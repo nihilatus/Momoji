@@ -3,11 +3,17 @@
 //! This integration test uses only the standard library. It scans every
 //! `.rs` file under `src/` (including `#[cfg(test)]` code), ignores
 //! comments and string literals, and fails when a module uses a forbidden
-//! `crate::<module>` edge. Most modules use a `DepRule::Forbid` blacklist,
-//! while the pure core modules `sys_util` (no cross-module edges) and
-//! `ime` (only `sys_util`, plus self-references) use a `DepRule::Allow`
-//! allowlist. Paths are built from `CARGO_MANIFEST_DIR` with
-//! `Path`/`PathBuf`, so the test works on Windows and Linux.
+//! `crate::<module>` or `momoji::<module>` edge (grouped imports such as
+//! `crate::{a, b}` / `momoji::{a, b}` included). It also checks
+//! `super::<module>` edges, but only for module files directly under
+//! `src/` (`src/<mod>.rs` and `src/<mod>/mod.rs`), where `super::` denotes
+//! the crate root; in deeper submodules `super::` denotes the parent
+//! module, so those references are never flagged. Most modules use a
+//! `DepRule::Forbid` blacklist, while the pure core modules `sys_util`
+//! (no cross-module edges) and `ime` (only `sys_util`, plus
+//! self-references) use a `DepRule::Allow` allowlist. Paths are built
+//! from `CARGO_MANIFEST_DIR` with `Path`/`PathBuf`, so the test works on
+//! Windows and Linux.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -312,14 +318,15 @@ fn scan_string_literal(chars: &[char], start: usize, prev_is_ident: bool) -> Opt
     Some(len)
 }
 
-/// Find `(module, line)` for every `crate::<module>` reference in stripped
-/// code. Handles plain paths (`crate::ui::Foo`), inline paths, and grouped
-/// imports (`crate::{ui::Foo, writer::Bar}` and `crate::{ui::{...}, ...}`).
-/// `pub(crate)` is not a path and is ignored.
-fn find_crate_module_refs(stripped: &str) -> Vec<(String, usize)> {
+/// Find `(prefix, module, line)` for every `<prefix>::<module>` reference
+/// in stripped code, for each prefix in `prefixes` (for example `crate`,
+/// `momoji`, or `super`). Handles plain paths (`crate::ui::Foo`), inline
+/// paths, and grouped imports (`crate::{ui::Foo, writer::Bar}` and
+/// `crate::{ui::{...}, ...}`). `pub(crate)` is not a path and is ignored.
+fn find_prefixed_module_refs(stripped: &str, prefixes: &[&str]) -> Vec<(String, String, usize)> {
     let chars: Vec<char> = stripped.chars().collect();
     let len = chars.len();
-    let mut refs: Vec<(String, usize)> = Vec::new();
+    let mut refs: Vec<(String, String, usize)> = Vec::new();
     let mut i = 0usize;
     let mut line = 1usize;
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -331,20 +338,20 @@ fn find_crate_module_refs(stripped: &str) -> Vec<(String, usize)> {
             continue;
         }
 
-        let starts_crate = i + 5 <= len
-            && chars[i] == 'c'
-            && chars[i + 1] == 'r'
-            && chars[i + 2] == 'a'
-            && chars[i + 3] == 't'
-            && chars[i + 4] == 'e';
         let prev_is_ident = i > 0 && is_ident(chars[i - 1]);
-        let next_is_ident = i + 5 < len && is_ident(chars[i + 5]);
-        if !starts_crate || prev_is_ident || next_is_ident {
+        if prev_is_ident || !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
             i += 1;
             continue;
         }
-
-        i += 5;
+        let word_start = i;
+        while i < len && is_ident(chars[i]) {
+            i += 1;
+        }
+        let word: String = chars[word_start..i].iter().collect();
+        if !prefixes.contains(&word.as_str()) {
+            continue;
+        }
+        let prefix = word;
         while i < len && chars[i].is_whitespace() {
             if chars[i] == '\n' {
                 line += 1;
@@ -387,7 +394,7 @@ fn find_crate_module_refs(stripped: &str) -> Vec<(String, usize)> {
                     i += 1;
                     if depth == 0 {
                         if let Some(done) = entry.take() {
-                            refs.push(done);
+                            refs.push((prefix.clone(), done.0, done.1));
                         }
                         break;
                     }
@@ -395,7 +402,7 @@ fn find_crate_module_refs(stripped: &str) -> Vec<(String, usize)> {
                 }
                 if depth == 1 && c == ',' {
                     if let Some(done) = entry.take() {
-                        refs.push(done);
+                        refs.push((prefix.clone(), done.0, done.1));
                     }
                     i += 1;
                     continue;
@@ -436,12 +443,67 @@ fn find_crate_module_refs(stripped: &str) -> Vec<(String, usize)> {
                 name.push(chars[i]);
                 i += 1;
             }
-            refs.push((name, mod_line));
+            refs.push((prefix.clone(), name, mod_line));
             continue;
         }
-        // `crate::` followed by something else: not a module reference.
+        // `<prefix>::` followed by something else: not a module reference.
     }
     refs
+}
+
+/// Find `(module, line)` for every `crate::<module>` reference.
+fn find_crate_module_refs(stripped: &str) -> Vec<(String, usize)> {
+    find_prefixed_module_refs(stripped, &["crate"])
+        .into_iter()
+        .map(|(_, module, line)| (module, line))
+        .collect()
+}
+
+/// Find `(module, line)` for every `momoji::<module>` reference.
+///
+/// The crate can refer to itself by its external crate name, so these
+/// references must obey exactly the same rules as `crate::` references.
+fn find_momoji_module_refs(stripped: &str) -> Vec<(String, usize)> {
+    find_prefixed_module_refs(stripped, &["momoji"])
+        .into_iter()
+        .map(|(_, module, line)| (module, line))
+        .collect()
+}
+
+/// Find `(module, line)` for every `super::<module>` reference.
+///
+/// Callers must only apply these references to first-layer module files
+/// (see [`is_first_layer_module_file`]); deeper files are filtered out by
+/// the integration test below.
+fn find_super_module_refs(stripped: &str) -> Vec<(String, usize)> {
+    find_prefixed_module_refs(stripped, &["super"])
+        .into_iter()
+        .map(|(_, module, line)| (module, line))
+        .collect()
+}
+
+/// Returns `true` when `file` is a module file directly under `src/`:
+/// either `src/<mod>.rs` or `src/<mod>/mod.rs`. Only in those files does
+/// `super::` denote the crate root, so only there can `super::<module>`
+/// bypass the `crate::` / `momoji::` dependency rules. In deeper
+/// submodules (for example `src/bluetooth/mtk/connect.rs`) `super::`
+/// denotes the parent module and must never be flagged.
+fn is_first_layer_module_file(file: &Path, src_root: &Path) -> bool {
+    let Ok(relative) = file.strip_prefix(src_root) else {
+        return false;
+    };
+    let components: Vec<String> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    match components.as_slice() {
+        [file] => file.ends_with(".rs"),
+        [_, file] => file == "mod.rs",
+        _ => false,
+    }
 }
 
 #[test]
@@ -471,7 +533,24 @@ fn top_level_modules_respect_dependency_rules() {
                 let content = fs::read_to_string(file)
                     .unwrap_or_else(|err| panic!("failed to read {}: {err}", file.display()));
                 let stripped = strip_comments_and_strings(&content);
-                for (target, line_no) in find_crate_module_refs(&stripped) {
+                // `crate::` and the self-referential `momoji::` spellings
+                // obey identical rules in every file.
+                let mut all_refs = find_crate_module_refs(&stripped);
+                all_refs.extend(find_momoji_module_refs(&stripped));
+                // `super::` only reaches the crate root from first-layer
+                // module files; deeper submodules are exempt because
+                // their `super::` denotes the parent module. Restrict to
+                // registered top-level modules so an ordinary
+                // `super::SomeType` re-export path is not mistaken for a
+                // module edge.
+                if is_first_layer_module_file(file, &src_root) {
+                    all_refs.extend(
+                        find_super_module_refs(&stripped)
+                            .into_iter()
+                            .filter(|(target, _)| TOP_LEVEL_MODULES.contains(&target.as_str())),
+                    );
+                }
+                for (target, line_no) in all_refs {
                     if let Some(message) = violation_message(&source, &target) {
                         violations.push(format!(
                             "{}:{} {}",
@@ -505,12 +584,21 @@ mod parser_tests {
     use std::path::PathBuf;
 
     use super::{
-        dep_rule, find_crate_module_refs, is_forbidden_edge, source_module_for,
+        dep_rule, find_crate_module_refs, find_momoji_module_refs, find_super_module_refs,
+        is_first_layer_module_file, is_forbidden_edge, source_module_for,
         strip_comments_and_strings, violation_message, DepRule, SourceModule, TOP_LEVEL_MODULES,
     };
 
     fn deps(source: &str) -> Vec<(String, usize)> {
         find_crate_module_refs(&strip_comments_and_strings(source))
+    }
+
+    fn momoji_deps(source: &str) -> Vec<(String, usize)> {
+        find_momoji_module_refs(&strip_comments_and_strings(source))
+    }
+
+    fn super_deps(source: &str) -> Vec<(String, usize)> {
+        find_super_module_refs(&strip_comments_and_strings(source))
     }
 
     #[test]
@@ -556,6 +644,125 @@ mod parser_tests {
         let source = "// use crate::ui::FromLineComment;\n/* crate::app::FromBlockComment\n   /* crate::bluetooth::Nested */ crate::ui::StillComment */\nlet text = \"crate::ui::FromString\";\nlet raw = r#\"crate::ui::FromRawString\"#;\nlet quote = '\"';\ncrate::writer::Real;";
         assert_eq!(deps(source), vec![("writer".to_string(), 7usize)]);
         assert!(deps("pub(crate) fn f() {}").is_empty());
+    }
+
+    #[test]
+    fn detects_momoji_plain_grouped_and_inline_paths() {
+        assert_eq!(
+            momoji_deps("use momoji::ui::Foo;"),
+            vec![("ui".to_string(), 1usize)]
+        );
+        assert_eq!(
+            momoji_deps("pub use momoji::bluetooth::Bar as Baz;"),
+            vec![("bluetooth".to_string(), 1usize)]
+        );
+        assert_eq!(
+            momoji_deps("let value = momoji::writer::Draft::new();"),
+            vec![("writer".to_string(), 1usize)]
+        );
+        assert_eq!(
+            momoji_deps("use momoji::{config::AppConfig, ui::{Foo, Bar}};"),
+            vec![("config".to_string(), 1usize), ("ui".to_string(), 1usize),]
+        );
+        assert_eq!(
+            momoji_deps("use momoji::{\n    config::AppConfig,\n    ui::Foo,\n};"),
+            vec![("config".to_string(), 2usize), ("ui".to_string(), 3usize),]
+        );
+        // `momoji::` inside comments or strings is not a reference, and
+        // merely similar identifiers are not the crate-name prefix.
+        assert!(momoji_deps("// momoji::ui::FromComment\nlet t = \"momoji::ui\";").is_empty());
+        assert!(momoji_deps("use momoji_extra::ui::Foo;").is_empty());
+        assert!(momoji_deps("use crate::ui::Foo;").is_empty());
+    }
+
+    #[test]
+    fn detects_super_plain_grouped_and_inline_paths() {
+        assert_eq!(
+            super_deps("use super::ui::Foo;"),
+            vec![("ui".to_string(), 1usize)]
+        );
+        assert_eq!(
+            super_deps("let value = super::writer::Draft::new();"),
+            vec![("writer".to_string(), 1usize)]
+        );
+        assert_eq!(
+            super_deps("use super::{config::AppConfig, ui::{Foo, Bar}};"),
+            vec![("config".to_string(), 1usize), ("ui".to_string(), 1usize),]
+        );
+        assert_eq!(
+            super_deps("use super::{\n    config::AppConfig,\n    ui::Foo,\n};"),
+            vec![("config".to_string(), 2usize), ("ui".to_string(), 3usize),]
+        );
+        // A glob re-export names no module, and comments/strings are ignored.
+        assert!(super_deps("use super::*;").is_empty());
+        assert!(super_deps("// super::ui::FromComment\nlet t = \"super::ui\";").is_empty());
+        assert!(super_deps("use crate::ui::Foo;").is_empty());
+        // The generic finder also reports non-module items; the
+        // integration test filters those to registered top-level modules.
+        assert_eq!(
+            super_deps("use super::{DisplayError, Waveform};"),
+            vec![
+                ("DisplayError".to_string(), 1usize),
+                ("Waveform".to_string(), 1usize),
+            ]
+        );
+    }
+
+    #[test]
+    fn super_rules_apply_only_to_first_layer_module_files() {
+        let src_root = PathBuf::from("src");
+        let is_first = |parts: &[&str]| {
+            let mut path = src_root.clone();
+            for part in parts {
+                path.push(part);
+            }
+            is_first_layer_module_file(&path, &src_root)
+        };
+
+        // `src/<mod>.rs` and `src/<mod>/mod.rs`: `super::` is the crate root.
+        assert!(is_first(&["config.rs"]));
+        assert!(is_first(&["sys_util.rs"]));
+        assert!(is_first(&["display", "mod.rs"]));
+        assert!(is_first(&["ui", "mod.rs"]));
+
+        // Deeper submodules: `super::` is the parent module, never the
+        // crate root, so these must not be flagged even when the finder
+        // sees a `super::<top-level>` spelling.
+        assert!(!is_first(&["bluetooth", "mtk", "connect.rs"]));
+        assert!(!is_first(&["bluetooth", "agent.rs"]));
+        assert!(!is_first(&["ui", "overlay_menu", "tab_basic.rs"]));
+        assert!(!is_first(&["ui", "overlay_menu", "mod.rs"]));
+        assert!(!is_first(&["input", "evdev.rs"]));
+
+        // A path outside `src/` is never a first-layer module file.
+        let outside = PathBuf::from("tests").join("arch_deps.rs");
+        assert!(!is_first_layer_module_file(&outside, &src_root));
+    }
+
+    #[test]
+    fn deep_submodule_super_refs_do_not_become_top_level_edges() {
+        // `src/bluetooth/mtk/connect.rs` belongs to the `bluetooth`
+        // top-level module, but its `super::` is `bluetooth::mtk`, not
+        // the crate root. The integration test therefore ignores the
+        // `super::ui` spelling below instead of reporting a forbidden
+        // `bluetooth -> ui` edge.
+        let src_root = PathBuf::from("src");
+        let deep = src_root.join("bluetooth").join("mtk").join("connect.rs");
+        assert_eq!(
+            source_module_for(&deep, &src_root),
+            SourceModule::Registered("bluetooth".to_string())
+        );
+        assert!(!is_first_layer_module_file(&deep, &src_root));
+        assert_eq!(
+            super_deps("use super::ui::Foo;"),
+            vec![("ui".to_string(), 1usize)]
+        );
+        assert!(is_forbidden_edge("bluetooth", "ui"));
+
+        // The same spelling in a first-layer file (`src/display/mod.rs`)
+        // does denote the crate root and is subject to the rules.
+        let first = src_root.join("display").join("mod.rs");
+        assert!(is_first_layer_module_file(&first, &src_root));
     }
 
     #[test]

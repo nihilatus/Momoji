@@ -1,0 +1,324 @@
+//! Single verification entry point: `cargo xtask verify`.
+//!
+//! Modes:
+//! - `--fast` (default): formatting, type check, clippy (warnings are not
+//!   promoted to errors yet), the `arch_deps` / `repo_hygiene` guard
+//!   tests, and a normal-dependency tree ban check.
+//! - `--host`: `--fast` plus the full workspace test suite and the
+//!   empty-assets simulator regression.
+//! - `--ci`: `--fast` plus the workspace tests with real assets required
+//!   (`MOMOJI_REQUIRE_REAL_ASSETS=1`) and the real-assets simulator.
+//!
+//! All cargo invocations go through `std::process::Command` using the
+//! `CARGO` environment variable (default `cargo`), so no shell syntax is
+//! assumed on Windows PowerShell or Linux Bash.
+
+use std::env;
+use std::ffi::OsString;
+use std::process::Command;
+
+const BANNED_TREE_CRATES: [&str; 9] = [
+    "tokio",
+    "serde",
+    "clap",
+    "anyhow",
+    "tracing",
+    "libdbus-sys",
+    "freetype-sys",
+    "openssl-sys",
+    "rusqlite",
+];
+
+/// Crates that the approved `zbus` stack itself pulls in transitively
+/// (`zvariant` / `zbus_names` / `ordered-stream` depend on `serde`, and
+/// `zbus` depends on `tracing`) even with the mandated
+/// `default-features = false` + `async-io`/`blocking-api` configuration.
+/// A literal full-tree ban on these two would therefore fail on the
+/// current, approved dependency graph. They are exempt only at
+/// transitive depth: adding either as a direct `momoji` dependency is
+/// still caught by the depth-1 tree check below and by the
+/// `repo_hygiene` direct-dependency allowlist. Every other banned crate
+/// (notably `tokio`, which a `zbus` default-features regression would
+/// introduce) fails the check at any depth.
+const TRANSITIVE_ALLOWED_VIA_ZBUS: [&str; 2] = ["serde", "tracing"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerifyMode {
+    Fast,
+    Host,
+    Ci,
+}
+
+impl VerifyMode {
+    fn label(self) -> &'static str {
+        match self {
+            VerifyMode::Fast => "--fast",
+            VerifyMode::Host => "--host",
+            VerifyMode::Ci => "--ci",
+        }
+    }
+}
+
+pub fn run_cli(args: &[String]) {
+    if let Err(code) = run_cli_inner(args) {
+        std::process::exit(code);
+    }
+}
+
+fn print_verify_help() {
+    eprintln!("Usage:");
+    eprintln!("  cargo xtask verify [--fast]   Formatting, checks, guard tests, tree ban check");
+    eprintln!("  cargo xtask verify --host     --fast + workspace tests + empty-assets simulator");
+    eprintln!("  cargo xtask verify --ci       --fast + real-asset tests + real-asset simulator");
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  -h, --help                    Show this help");
+}
+
+fn run_cli_inner(args: &[String]) -> Result<(), i32> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print_verify_help();
+        return Ok(());
+    }
+    let mode = match parse_mode(args) {
+        Ok(mode) => mode,
+        Err(message) => {
+            eprintln!("[xtask verify] {message}");
+            print_verify_help();
+            return Err(1);
+        }
+    };
+    println!(
+        "[xtask verify] mode={} cargo={}",
+        mode.label(),
+        cargo_program().to_string_lossy()
+    );
+    if let Err(message) = run_steps(mode) {
+        eprintln!("[xtask verify] FAILED: {message}");
+        return Err(1);
+    }
+    println!("[xtask verify] OK ({})", mode.label());
+    Ok(())
+}
+
+fn parse_mode(args: &[String]) -> Result<VerifyMode, String> {
+    let mut host = false;
+    let mut ci = false;
+    for arg in args {
+        match arg.as_str() {
+            "--fast" | "--help" | "-h" => {}
+            "--host" => host = true,
+            "--ci" => ci = true,
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    if host && ci {
+        return Err("`--host` and `--ci` are mutually exclusive".to_string());
+    }
+    Ok(if ci {
+        VerifyMode::Ci
+    } else if host {
+        VerifyMode::Host
+    } else {
+        VerifyMode::Fast
+    })
+}
+
+fn cargo_program() -> OsString {
+    env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
+}
+
+fn run_step(label: &str, args: &[&str]) -> Result<(), String> {
+    let cargo = cargo_program();
+    println!(
+        "[xtask verify] {label}: {} {}",
+        cargo.to_string_lossy(),
+        args.join(" ")
+    );
+    match Command::new(&cargo).args(args).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("`{label}` failed with {status}")),
+        Err(err) => Err(format!("`{label}` could not be started: {err}")),
+    }
+}
+
+fn run_workspace_tests_with_real_assets() -> Result<(), String> {
+    let cargo = cargo_program();
+    println!(
+        "[xtask verify] workspace tests (real assets required): \
+         {} MOMOJI_REQUIRE_REAL_ASSETS=1 test --workspace",
+        cargo.to_string_lossy()
+    );
+    match Command::new(&cargo)
+        .args(["test", "--workspace"])
+        .env("MOMOJI_REQUIRE_REAL_ASSETS", "1")
+        .status()
+    {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!(
+            "`workspace tests (real assets required)` failed with {status}"
+        )),
+        Err(err) => Err(format!(
+            "`workspace tests (real assets required)` could not be started: {err}"
+        )),
+    }
+}
+
+fn cargo_tree_output(args: &[&str]) -> Result<String, String> {
+    let cargo = cargo_program();
+    println!(
+        "[xtask verify] forbidden runtime dependency check: {} {}",
+        cargo.to_string_lossy(),
+        args.join(" ")
+    );
+    let output = Command::new(&cargo)
+        .args(args)
+        .output()
+        .map_err(|err| format!("`cargo tree` could not be started: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`cargo tree` failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn run_tree_ban_check() -> Result<(), String> {
+    // Full transitive graph: ban every listed crate at any depth, except
+    // the two documented `zbus`-internal transitives (see
+    // `TRANSITIVE_ALLOWED_VIA_ZBUS`).
+    let full_args = ["tree", "-p", "momoji", "-e", "normal", "--prefix", "none"];
+    let full_output = cargo_tree_output(&full_args)?;
+    let transitive_banned: Vec<&str> = BANNED_TREE_CRATES
+        .iter()
+        .copied()
+        .filter(|name| !TRANSITIVE_ALLOWED_VIA_ZBUS.contains(name))
+        .collect();
+    let banned = find_banned_tree_crates(&full_output, &transitive_banned);
+    if !banned.is_empty() {
+        return Err(format!(
+            "forbidden crates present in `cargo tree -p momoji -e normal`: {}",
+            banned.join(", ")
+        ));
+    }
+    // Direct (`momoji`) dependencies: ban the full list, `serde` and
+    // `tracing` included.
+    let direct_args = [
+        "tree", "-p", "momoji", "-e", "normal", "--depth", "1", "--prefix", "none",
+    ];
+    let direct_output = cargo_tree_output(&direct_args)?;
+    let banned = find_banned_tree_crates(&direct_output, &BANNED_TREE_CRATES);
+    if banned.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "forbidden direct dependencies of `momoji`: {}",
+            banned.join(", ")
+        ))
+    }
+}
+
+/// Report banned crates found in `cargo tree --prefix none` output.
+/// Each line starts with the crate name (`name version ...`), so comparing
+/// the first whitespace-delimited field matches crate names at a boundary
+/// and never substring-matches (for example `tokio-util` is not `tokio`).
+fn find_banned_tree_crates(output: &str, banned: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let Some(first) = line.split_whitespace().next() else {
+            continue;
+        };
+        if banned.contains(&first) && !found.iter().any(|name| name == first) {
+            found.push(first.to_string());
+        }
+    }
+    found
+}
+
+fn run_steps(mode: VerifyMode) -> Result<(), String> {
+    run_step("formatting check", &["fmt", "--all", "--", "--check"])?;
+    run_step(
+        "workspace check",
+        &["check", "--workspace", "--all-targets"],
+    )?;
+    // Clippy warnings are reported but not promoted to errors yet, so
+    // pre-existing Linux-only warnings cannot block verification.
+    run_step("clippy", &["clippy", "--workspace", "--all-targets"])?;
+    run_step(
+        "architecture and hygiene guards",
+        &[
+            "test",
+            "-p",
+            "momoji",
+            "--test",
+            "arch_deps",
+            "--test",
+            "repo_hygiene",
+        ],
+    )?;
+    run_tree_ban_check()?;
+
+    match mode {
+        VerifyMode::Fast => Ok(()),
+        VerifyMode::Host => {
+            run_step("workspace tests", &["test", "--workspace"])?;
+            run_step(
+                "simulator (empty assets)",
+                &["xtask", "sim", "--allow-empty-assets", "--no-png"],
+            )
+        }
+        VerifyMode::Ci => {
+            run_workspace_tests_with_real_assets()?;
+            run_step("simulator (real assets)", &["xtask", "sim", "--no-png"])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_banned_tree_crates, parse_mode, VerifyMode, BANNED_TREE_CRATES};
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn mode_parsing_defaults_to_fast_and_rejects_conflicts() {
+        assert_eq!(parse_mode(&[]), Ok(VerifyMode::Fast));
+        assert_eq!(parse_mode(&args(&["--fast"])), Ok(VerifyMode::Fast));
+        assert_eq!(parse_mode(&args(&["--host"])), Ok(VerifyMode::Host));
+        assert_eq!(parse_mode(&args(&["--ci"])), Ok(VerifyMode::Ci));
+        assert_eq!(
+            parse_mode(&args(&["--fast", "--host"])),
+            Ok(VerifyMode::Host)
+        );
+        assert!(parse_mode(&args(&["--host", "--ci"])).is_err());
+        assert!(parse_mode(&args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn tree_ban_check_matches_crate_names_at_boundaries() {
+        let output = "\
+momoji v0.7.0 (/workspace/momoji)\n\
+libc v0.2.0\n\
+tokio-util v0.7.0\n\
+serde_json v1.0.0\n\
+tokio v1.0.0\n\
+serde v1.0.0\n\
+tokio v1.0.0\n\
+rusqlite v0.31.0\n";
+        assert_eq!(
+            find_banned_tree_crates(output, &BANNED_TREE_CRATES),
+            vec![
+                "tokio".to_string(),
+                "serde".to_string(),
+                "rusqlite".to_string()
+            ]
+        );
+        let clean = "momoji v0.7.0\nzbus v5.0.0\nasync-io v2.0.0\n";
+        assert!(find_banned_tree_crates(clean, &BANNED_TREE_CRATES).is_empty());
+        assert!(find_banned_tree_crates("", &BANNED_TREE_CRATES).is_empty());
+    }
+}

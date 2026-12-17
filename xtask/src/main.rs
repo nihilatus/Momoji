@@ -1,4 +1,5 @@
 mod sim;
+mod verify;
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -90,6 +91,11 @@ fn main() {
         return;
     }
 
+    if cmd == "verify" {
+        verify::run_cli(&args[1..]);
+        return;
+    }
+
     let mut out_dir = PathBuf::from("target/momoji-assets");
     let mut cache_dir = PathBuf::from("target/asset-cache");
 
@@ -132,6 +138,9 @@ fn main() {
                 "  cargo run -p xtask -- compile-mozc   [--out-dir <dir>] [--cache-dir <dir>]"
             );
             eprintln!("  cargo xtask sim [options]            (pass --help for simulator options)");
+            eprintln!(
+                "  cargo xtask verify [--fast|--host|--ci]  (pass --help for verifier options)"
+            );
             std::process::exit(1);
         }
     }

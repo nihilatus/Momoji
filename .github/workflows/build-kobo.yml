@@ -5,6 +5,8 @@ on:
     paths:
       - ".cargo/config.toml"
       - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "momoji/**"
       - "xtask/**"
       - "tests/**"
@@ -14,6 +16,8 @@ on:
     paths:
       - ".cargo/config.toml"
       - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "momoji/**"
       - "xtask/**"
       - "tests/**"
@@ -55,10 +59,8 @@ jobs:
             rm -rf target/momoji-assets
           fi
           cargo run --release -p xtask -- prepare-assets
-      - name: Run Rust workspace unit & real-asset tests
-        run: MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
-      - name: Run headless simulator scenarios (real assets)
-        run: cargo xtask sim --no-png
+      - name: Verify workspace (real assets, CI gate)
+        run: cargo xtask verify --ci
 
   build-kobo-armv7:
     name: Build Standalone Release (ARMv7 Static + Fonts + Mozc Dict)

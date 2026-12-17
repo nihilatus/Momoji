@@ -124,11 +124,12 @@ https://github.com/nihilatus/Momoji
 ```text
 momoji/
 ├── AGENTS.md                 # AI 開發護欄、硬體實測紅線與架構標準
-├── Cargo.toml                # Rust Workspace (momoji + xtask)
+├── Cargo.toml                # Rust Workspace (momoji + xtask + tests/support)
 ├── .github/workflows/
 │   └── build-kobo.yml        # GitHub Actions 雲端測試 + 編譯辭典字型 + ARMv7 靜態打包
 ├── docs/hardware/
 │   └── kobo-clara-bw.md      # Kobo Clara BW 實機硬體與系統規格基準
+├── tests/                    # 共享測試支援與重放資料（support crate、replay fixtures 與驗證腳本）
 ├── xtask/                    # 離線資產建置工具（驗證下載日文字型 + 編譯 mmap Mozc 辭典）
 └── momoji/                   # Kobo 原生單機 Writer Deck (Rust + swash + MTK BT)
     ├── scripts/              # NickelMenu 設定與免 Wi-Fi 啟動腳本
@@ -143,7 +144,9 @@ momoji/
         ├── writer/           # 原稿緩衝區、禁則與英文換行、PhantomDeletionGap、原子草稿庫
         ├── config.rs         # momoji.conf 設定解析與 FAT32 原子存檔
         ├── hardware.rs       # LM3630A 前光亮度／色溫、電量監控與 Suspend-to-RAM
-        └── main.rs           # 主事件迴圈（佇列合併零過衝、休眠喚醒與安全退出）
+        ├── lib.rs            # library crate 入口（模組公開介面，供 xtask 與整合測試使用）
+        ├── main.rs           # 主事件迴圈（佇列合併零過衝、休眠喚醒與安全退出）
+        └── sys_util.rs       # 跨模組共用工具（FAT32 原子寫入、同步與布林解析等純核心模組）
 ```
 
 </details>
