@@ -73,20 +73,20 @@ pub struct WriterApp {
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
-    pub(super) active_keyboard_name: Option<String>,
-    pub(super) device_state: DeviceState,
-    pub(super) exit_requested: bool,
-    pub(super) exit_reason: Option<ExitReason>,
-    pub(super) last_candidate_bar: Option<CandidateBarLayout>,
-    pub(super) status_notice: Option<(String, Instant)>,
-    pub(super) pending_recoveries: Vec<RecoveryCandidate>,
-    pub(super) sim_time_offset: Duration,
+    active_keyboard_name: Option<String>,
+    device_state: DeviceState,
+    exit_requested: bool,
+    exit_reason: Option<ExitReason>,
+    last_candidate_bar: Option<CandidateBarLayout>,
+    status_notice: Option<(String, Instant)>,
+    pending_recoveries: Vec<RecoveryCandidate>,
+    sim_time_offset: Duration,
     /// Optional frozen real-time base for `now()` (test mode only, via
     /// `freeze_sim_clock`): when set, `now()` is `base + offset` and
     /// advances only through `advance_virtual_time`, so virtual-time
     /// boundary checks (e.g. the 100 ms display-retry backoff against
     /// a 99 ms advance) are deterministic under machine load.
-    pub(super) sim_frozen_base: Option<Instant>,
+    sim_frozen_base: Option<Instant>,
     display: DisplayState,
     persistence: PersistenceState,
     workspace: Workspace,
