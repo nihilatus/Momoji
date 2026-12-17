@@ -14,7 +14,7 @@ use crate::bluetooth::{
     AutoReconnectOutcome, BluetoothBackend, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
     PairingSink, WakeHealthReport, BT_STATUS_IDLE,
 };
-use dbus_cli::{dbus_call_cancellable, ADAPTER_PATH};
+use dbus_cli::{dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;
 use std::collections::HashMap;
@@ -107,19 +107,19 @@ impl MtkBluedroidBackend {
             .unwrap_or(false)
     }
 
-    pub(super) fn dbus_call_bounded(
+    fn dbus_call_bounded(
         &self,
         object_path: &str,
         method: &str,
         extra_args: &[&str],
         max_timeout_ms: u32,
         deadline: Option<Instant>,
-    ) -> Result<String, String> {
+    ) -> Result<String, DbusError> {
         if self.is_cancelled() {
-            return Err("キャンセルされました".to_string());
+            return Err(DbusError::Cancelled);
         }
         let Some(timeout_ms) = remaining_budget_ms(deadline, max_timeout_ms) else {
-            return Err("タイムアウト".to_string());
+            return Err(DbusError::Timeout(None));
         };
         dbus_call_cancellable(
             object_path,
@@ -174,6 +174,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
     fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
         self.connect_device_inner(mac, CONNECT_TIMEOUT_MS, BLE_CONNECT_TIMEOUT_MS)
+            .map_err(|e| e.to_user_message())
     }
 
     fn auto_reconnect_device(
@@ -288,7 +289,8 @@ mod tests {
                 Some(Instant::now() + Duration::from_secs(5)),
             )
             .unwrap_err();
-        assert_eq!(err, "キャンセルされました");
+        assert_eq!(err, DbusError::Cancelled);
+        assert_eq!(err.to_user_message(), "キャンセルされました");
 
         cancel.store(false, Ordering::SeqCst);
         let expired = Instant::now() - Duration::from_millis(1);
@@ -301,6 +303,8 @@ mod tests {
                 Some(expired),
             )
             .unwrap_err();
-        assert_eq!(err, "タイムアウト");
+        assert_eq!(err, DbusError::Timeout(None));
+        assert_eq!(err.to_string(), "timeout (local deadline)");
+        assert_eq!(err.to_user_message(), "タイムアウト");
     }
 }

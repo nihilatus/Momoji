@@ -1,4 +1,4 @@
-use super::dbus_cli::{dbus_call, ADAPTER_PATH};
+use super::dbus_cli::{dbus_call, DbusError, ADAPTER_PATH};
 use super::parser::extract_quoted_string;
 use std::fs;
 use std::process::Command;
@@ -103,7 +103,7 @@ pub(super) fn log_device_introspection_once(dev_path: &str) {
     }
 }
 
-pub(super) fn log_device_props(tag: &str, dev_path: &str) -> Result<String, String> {
+pub(super) fn log_device_props(tag: &str, dev_path: &str) -> Result<String, DbusError> {
     match dbus_call(
         dev_path,
         "org.freedesktop.DBus.Properties.GetAll",

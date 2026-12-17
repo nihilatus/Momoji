@@ -73,11 +73,6 @@ pub(super) fn short_err(e: &str) -> String {
     first.chars().take(60).collect()
 }
 
-pub(super) fn is_timeout_err(err: &str) -> bool {
-    let lo = err.to_ascii_lowercase();
-    lo.contains("タイムアウト") || lo.contains("noreply") || lo.contains("timed out")
-}
-
 /// Identifies permanent bond/key mismatch errors where retrying auto-reconnect is futile
 /// until the user removes the stale bond and pairs again.
 pub(crate) fn is_auth_failure(err: &str) -> bool {

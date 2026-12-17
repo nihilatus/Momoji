@@ -1,10 +1,10 @@
+use super::connect::ConnectError;
 use super::dbus_cli::{
-    dbus_call, dbus_call_cancellable, dbus_call_cancellable_until, dbus_call_timeout,
+    dbus_call, dbus_call_cancellable, dbus_call_cancellable_until, dbus_call_timeout, DbusError,
 };
 use super::diag::log_device_props;
 use super::parser::{
-    find_newly_paired_candidate, is_timeout_err, parse_managed_objects, short_err,
-    DeviceConnectInfo,
+    find_newly_paired_candidate, parse_managed_objects, short_err, DeviceConnectInfo,
 };
 use super::{
     MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
@@ -52,7 +52,11 @@ impl MtkBluedroidBackend {
             Some(CANCEL_PAIR_TIMEOUT_MS),
         ) {
             Ok(_) => eprintln!("[bt-mtk] CancelPairing({}) -> OK", dev_path),
-            Err(e) => eprintln!("[bt-mtk] CancelPairing({}) -> {}", dev_path, short_err(&e)),
+            Err(e) => eprintln!(
+                "[bt-mtk] CancelPairing({}) -> {}",
+                dev_path,
+                short_err(&e.to_string())
+            ),
         }
     }
 
@@ -73,7 +77,7 @@ impl MtkBluedroidBackend {
             Err(e) => eprintln!(
                 "[bt-mtk] Abort-Connect Disconnect({}) -> {}",
                 dev_path,
-                short_err(&e)
+                short_err(&e.to_string())
             ),
         }
     }
@@ -214,7 +218,7 @@ impl MtkBluedroidBackend {
         dev_path: &str,
         info: &DeviceConnectInfo,
         connect_timeout_ms: u32,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ConnectError> {
         let is_ble_hid = info.is_ble_hid();
         if !is_ble_hid || info.paired || self.get_device_bool(dev_path, "Paired") {
             return Ok(false);
@@ -235,14 +239,14 @@ impl MtkBluedroidBackend {
             self.abort_pending_connect(dev_path);
             self.clear_pairing_prompt();
             self.status_text = "接続を中止しました".to_string();
-            return Err("キャンセルされました".to_string());
+            return Err(ConnectError::Cancelled);
         }
         let direct_timed_out = match &direct_res {
             Ok(_) => {
                 eprintln!("[bt-mtk] Direct BLE Connect({}) OK", mac);
                 false
             }
-            Err(e) if e.contains("AlreadyConnected") => {
+            Err(DbusError::AlreadyConnected) => {
                 eprintln!(
                     "[bt-mtk] Direct BLE Connect({}) returned AlreadyConnected",
                     mac
@@ -253,9 +257,9 @@ impl MtkBluedroidBackend {
                 eprintln!(
                     "[bt-mtk] Direct BLE Connect({}) returned: {}",
                     mac,
-                    short_err(e)
+                    short_err(&e.to_string())
                 );
-                is_timeout_err(e)
+                matches!(e, DbusError::Timeout(_))
             }
         };
         let direct_ok = self.wait_device_bool(dev_path, "Connected", Duration::from_secs(5));
@@ -274,7 +278,7 @@ impl MtkBluedroidBackend {
                     self.abort_pending_connect(dev_path);
                     self.clear_pairing_prompt();
                     self.status_text = "接続を中止しました".to_string();
-                    return Err("キャンセルされました".to_string());
+                    return Err(ConnectError::Cancelled);
                 }
                 if !self.get_device_bool(dev_path, "Connected") {
                     eprintln!(
@@ -304,7 +308,7 @@ impl MtkBluedroidBackend {
         mac: &str,
         dev_path: &str,
         pre_pair_paired: &HashSet<String>,
-    ) -> Result<PairOutcome, String> {
+    ) -> Result<PairOutcome, ConnectError> {
         if !self.get_device_bool(dev_path, "Paired") {
             self.status_text = format!("ペアリング中 ({})...", mac);
             let pair_t0 = Instant::now();
@@ -342,7 +346,7 @@ impl MtkBluedroidBackend {
                     );
                     None
                 }
-                Err(e) if e.contains("AlreadyExists") => {
+                Err(DbusError::AlreadyExists) => {
                     eprintln!(
                         "[bt-mtk] Pair({}) returned AlreadyExists after {:.2}s",
                         mac,
@@ -364,7 +368,7 @@ impl MtkBluedroidBackend {
                 self.cancel_pairing(dev_path);
                 self.clear_pairing_prompt();
                 self.status_text = "接続を中止しました".to_string();
-                return Err("キャンセルされました".to_string());
+                return Err(ConnectError::Cancelled);
             }
             let completion = if early_completion != PairCompletion::Pending {
                 early_completion.clone()
@@ -377,9 +381,19 @@ impl MtkBluedroidBackend {
                 let _ = log_device_props("pair-failed", dev_path);
                 self.clear_pairing_prompt();
                 self.cancel_pairing(dev_path);
-                let reason = pair_err.unwrap_or_else(|| "Paired=false".to_string());
+                let err = match pair_err {
+                    Some(DbusError::AuthFailed(raw_reason)) => ConnectError::AuthFailed {
+                        context: "ペアリング失敗",
+                        raw_reason,
+                    },
+                    Some(other) => ConnectError::Other(format!(
+                        "ペアリング失敗: {}",
+                        short_err(&other.to_user_message())
+                    )),
+                    None => ConnectError::Other("ペアリング失敗: Paired=false".to_string()),
+                };
                 self.status_text = format!("ペアリング失敗 ({})", mac);
-                return Err(format!("ペアリング失敗: {}", short_err(&reason)));
+                return Err(err);
             }
             let resolved_mac = match completion {
                 PairCompletion::OriginalDevice => None,
@@ -390,7 +404,7 @@ impl MtkBluedroidBackend {
             let _ = log_device_props("post-pair", dev_path);
             if self.is_cancelled() {
                 self.status_text = "接続を中止しました".to_string();
-                return Err("キャンセルされました".to_string());
+                return Err(ConnectError::Cancelled);
             }
             return Ok(PairOutcome {
                 just_paired: true,
@@ -411,7 +425,7 @@ impl MtkBluedroidBackend {
         mac: &str,
         dev_path: &str,
         connect_timeout_ms: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), ConnectError> {
         eprintln!(
             "[bt-mtk] /dev/uhid exists={}",
             Path::new("/dev/uhid").exists()
@@ -419,7 +433,7 @@ impl MtkBluedroidBackend {
 
         // 2) Connect device (never use unsupported ConnectProfile).
         self.status_text = format!("接続中 ({})...", mac);
-        let mut connect_err: Option<String> = None;
+        let mut connect_err: Option<DbusError> = None;
         match dbus_call_cancellable(
             dev_path,
             "org.bluez.Device1.Connect",
@@ -428,7 +442,7 @@ impl MtkBluedroidBackend {
             self.cancel.as_deref(),
         ) {
             Ok(_) => eprintln!("[bt-mtk] Connect({}) OK", mac),
-            Err(e) if e.contains("AlreadyConnected") => {
+            Err(DbusError::AlreadyConnected) => {
                 eprintln!("[bt-mtk] Connect({}) returned AlreadyConnected", mac);
             }
             Err(e) => {
@@ -440,19 +454,33 @@ impl MtkBluedroidBackend {
         if self.is_cancelled() {
             self.abort_pending_connect(dev_path);
             self.status_text = "接続を中止しました".to_string();
-            return Err("キャンセルされました".to_string());
+            return Err(ConnectError::Cancelled);
         }
 
         let connected = self.wait_device_bool(dev_path, "Connected", Duration::from_secs(6));
         if !connected {
-            if connect_err.as_deref().map(is_timeout_err).unwrap_or(false) {
+            if matches!(connect_err, Some(DbusError::Timeout(_))) {
                 self.abort_pending_connect(dev_path);
             }
             let _ = self.resolve_post_pair_mac(mac, &HashSet::new());
-            let reason = connect_err.unwrap_or_else(|| "Connected=false".to_string());
+            let reason = match &connect_err {
+                Some(e) => e.to_string(),
+                None => "Connected=false".to_string(),
+            };
             eprintln!("[bt-mtk] Connect({}) not established: {}", mac, reason);
+            let err = match connect_err {
+                Some(DbusError::AuthFailed(raw_reason)) => ConnectError::AuthFailed {
+                    context: "接続できません",
+                    raw_reason,
+                },
+                Some(other) => ConnectError::Other(format!(
+                    "接続できません: {}",
+                    short_err(&other.to_user_message())
+                )),
+                None => ConnectError::Other("接続できません: Connected=false".to_string()),
+            };
             self.status_text = format!("接続できません ({})", mac);
-            return Err(format!("接続できません: {}", short_err(&reason)));
+            return Err(err);
         }
         Ok(())
     }

@@ -39,7 +39,8 @@ impl MtkBluedroidBackend {
             ],
             3_000,
             None,
-        )?;
+        )
+        .map_err(|e| e.to_user_message())?;
         Ok(())
     }
 
@@ -383,7 +384,8 @@ impl MtkBluedroidBackend {
             self.ensure_agent();
             self.set_adapter_bool("Pairable", true);
             self.set_adapter_bool("Discoverable", true);
-            dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StartDiscovery", &[])?;
+            dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StartDiscovery", &[])
+                .map_err(|e| e.to_user_message())?;
             self.scanning = true;
             self.status_text = "周辺キーボードを検索中（検出可能）...".to_string();
         } else {

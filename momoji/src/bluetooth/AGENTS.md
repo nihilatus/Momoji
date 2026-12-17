@@ -10,6 +10,7 @@
 ## 2. MTK Bluedroid Guardrails
 
 - **No raw HCI or `org.bluez`**: Always communicate with `com.kobo.mtk.bluedroid` over the **system** D-Bus.
+- **Typed internal errors only**: Drive `mtk/` control flow with typed errors, never UI copy or truncated strings; variants merging multiple hardware failure causes must retain the untruncated raw `stderr` for `eprintln!` (`Display`) diagnostics, converting via `to_user_message()` only at outward boundaries.
 - **Cold-start WMT & Wi-Fi-off protection**: When `/dev/stpbt` is missing, `mtk/radio.rs` loads WMT and completes the handshake (briefly writing `1` to `/dev/wmtWifi` to wake connsys). **On completion or error, you MUST write `0` back via `WifiOffGuard` / error paths to ensure Wi-Fi stays off.** If `mtkbtd` fails while a stale `btservice` leaves `Powered == false`, stop both daemons and retry D-Bus activation.
 - **Strict `GetManagedObjects` filtering**: When filtering remote devices, strictly require object paths to start with `/org/bluez/hci0/dev_` **with no subsequent `/`** (excluding `/org/bluez/hci0` mislabeled under `Device1` and GATT child paths).
 - **Never rely on unreliable properties or unsupported methods**:
