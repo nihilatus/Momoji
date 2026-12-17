@@ -29,9 +29,9 @@ pub(crate) fn validate_mmap_len(file_len: u64) -> io::Result<usize> {
 }
 
 #[derive(Debug)]
-pub(crate) struct LruEntry<K, V> {
-    pub(crate) key: K,
-    pub(crate) value: V,
+struct LruEntry<K, V> {
+    key: K,
+    value: V,
     prev: Option<usize>,
     next: Option<usize>,
 }
@@ -40,8 +40,8 @@ pub(crate) struct LruEntry<K, V> {
 /// The head is the most recently used entry and the tail is the eviction candidate.
 #[derive(Debug)]
 pub(crate) struct LruCache<K, V> {
-    pub(crate) entries: Vec<Option<LruEntry<K, V>>>,
-    pub(crate) indices: HashMap<K, usize>,
+    entries: Vec<Option<LruEntry<K, V>>>,
+    indices: HashMap<K, usize>,
     free: Vec<usize>,
     head: Option<usize>,
     tail: Option<usize>,
@@ -140,6 +140,20 @@ impl<K: Copy + Eq + Hash, V> LruCache<K, V> {
     pub(crate) fn peek(&self, key: &K) -> Option<&V> {
         let index = self.indices.get(key).copied()?;
         self.entries[index].as_ref().map(|entry| &entry.value)
+    }
+
+    /// Iterates live keys in slot order (not recency order).
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.as_ref().map(|entry| &entry.key))
+    }
+
+    /// Combined allocated capacity of the entry/index storage.
+    #[cfg(test)]
+    pub(crate) fn total_capacity(&self) -> usize {
+        self.entries.capacity() + self.indices.capacity()
     }
 
     fn touch(&mut self, index: usize) {

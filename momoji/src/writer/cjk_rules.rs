@@ -608,15 +608,19 @@ pub fn grapheme_count(text: &str) -> usize {
 /// Scans at most `max_graphemes + 1` clusters.
 pub fn truncate_graphemes_with_ellipsis(s: &str, max_graphemes: usize) -> String {
     let mut out = String::new();
+    // Byte length of the first `max_graphemes - 1` clusters, recorded
+    // during the single scan so overflow truncates without rescanning.
+    let mut keep_len = 0usize;
     for (count, cluster) in s.graphemes(true).enumerate() {
         if count == max_graphemes {
-            let trimmed: String = out
-                .graphemes(true)
-                .take(max_graphemes.saturating_sub(1))
-                .collect();
-            return format!("{trimmed}…");
+            out.truncate(keep_len);
+            out.push('…');
+            return out;
         }
         out.push_str(cluster);
+        if count + 1 == max_graphemes.saturating_sub(1) {
+            keep_len = out.len();
+        }
     }
     out
 }

@@ -369,11 +369,7 @@ impl SwashFontEngine {
 
     #[cfg(test)]
     pub(crate) fn cached_glyphs(&self) -> Vec<ResolvedGlyph> {
-        self.glyph_cache
-            .entries
-            .iter()
-            .filter_map(|entry| entry.as_ref().map(|entry| entry.key.glyph))
-            .collect()
+        self.glyph_cache.keys().map(|key| key.glyph).collect()
     }
 
     pub fn measure_text(
@@ -1093,10 +1089,8 @@ mod tests {
     #[test]
     fn empty_engine_does_not_preallocate_lru_caches() {
         let fonts = SwashFontEngine::empty();
-        assert_eq!(fonts.advance_cache.entries.capacity(), 0);
-        assert_eq!(fonts.advance_cache.indices.capacity(), 0);
-        assert_eq!(fonts.glyph_cache.entries.capacity(), 0);
-        assert_eq!(fonts.glyph_cache.indices.capacity(), 0);
+        assert_eq!(fonts.advance_cache.total_capacity(), 0);
+        assert_eq!(fonts.glyph_cache.total_capacity(), 0);
         assert!(fonts.advance_cache.is_empty());
         assert!(fonts.glyph_cache.is_empty());
     }

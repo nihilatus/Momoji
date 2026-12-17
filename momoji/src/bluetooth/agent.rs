@@ -21,10 +21,10 @@ use std::fs::File;
 use std::future::poll_fn;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zbus::blocking::{connection, Connection, Proxy};
 use zbus::interface;
 use zbus::object_server::SignalEmitter;
@@ -64,24 +64,42 @@ enum BroadcastReply {
 /// `Waker`; UI confirm/cancel, prompt replacement, `Agent1.Cancel()`
 /// (via the sink's `Cleared` dispatch) and the timeout thread all
 /// complete it through [`complete_confirm_wait`], so the D-Bus
-/// dispatch executor is never blocked waiting for the user.
+/// dispatch executor is never blocked waiting for the user. The
+/// timeout thread waits on `finished`, so any completion notifies it
+/// to exit immediately instead of sleeping out the full confirm
+/// window while holding the coordinator `Arc`.
 #[derive(Default)]
-struct ConfirmWaitState {
+struct ConfirmWaitInner {
     result: Option<bool>,
     waker: Option<Waker>,
 }
 
-type ConfirmWait = Arc<Mutex<ConfirmWaitState>>;
+struct ConfirmWaitState {
+    inner: Mutex<ConfirmWaitInner>,
+    finished: Condvar,
+}
+
+impl ConfirmWaitState {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(ConfirmWaitInner::default()),
+            finished: Condvar::new(),
+        }
+    }
+}
+
+type ConfirmWait = Arc<ConfirmWaitState>;
 
 fn complete_confirm_wait(wait: &ConfirmWait, accepted: bool) {
     let waker = {
-        let mut guard = wait.lock().unwrap();
+        let mut guard = wait.inner.lock().unwrap();
         if guard.result.is_some() {
             return;
         }
         guard.result = Some(accepted);
         guard.waker.take()
     };
+    wait.finished.notify_all();
     if let Some(waker) = waker {
         waker.wake();
     }
@@ -292,7 +310,7 @@ impl PairingCoordinator {
                 if existing.confirmed {
                     return Ok(());
                 }
-                wait = Arc::new(Mutex::new(ConfirmWaitState::default()));
+                wait = Arc::new(ConfirmWaitState::new());
                 if let Some(prev_wait) = existing.agent1_wait.replace(Arc::clone(&wait)) {
                     stale_waits.push(prev_wait);
                 }
@@ -302,7 +320,7 @@ impl PairingCoordinator {
                     stale_waits.push(prev_wait);
                 }
                 prompt_id = self.sink.next_prompt_id();
-                wait = Arc::new(Mutex::new(ConfirmWaitState::default()));
+                wait = Arc::new(ConfirmWaitState::new());
                 *guard = Some(PendingPrompt {
                     id: prompt_id,
                     kind: PairingPromptKind::ConfirmPasskey,
@@ -325,23 +343,51 @@ impl PairingCoordinator {
             self.sink.show(prompt);
         }
 
-        // Timeout thread: wakes the future after the confirm window so
-        // an unanswered prompt still rejects instead of hanging.
+        // Timeout thread: waits on the completion Condvar so it
+        // wakes the future after the confirm window, yet exits
+        // immediately when the user (or a replacement/cancel)
+        // completes the wait first.
         {
             let coord = Arc::clone(self);
             let timeout_wait = Arc::clone(&wait);
             let timeout = self.agent_confirm_timeout;
             thread::spawn(move || {
-                thread::sleep(timeout);
+                let deadline = Instant::now() + timeout;
+                let mut guard = timeout_wait.inner.lock().unwrap();
+                while guard.result.is_none() {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    guard = timeout_wait
+                        .finished
+                        .wait_timeout(guard, remaining)
+                        .unwrap()
+                        .0;
+                }
+                if guard.result.is_some() {
+                    // Completed elsewhere; that path owns pending cleanup.
+                    return;
+                }
+                // Deadline expired, still holding the lock: claim the
+                // timeout result atomically against a racing confirm.
+                guard.result = Some(false);
+                let waker = guard.waker.take();
+                drop(guard);
+                timeout_wait.finished.notify_all();
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
                 let mut timed_out_own = false;
                 {
-                    let mut guard = coord.pending.lock().unwrap();
-                    if guard.as_ref().is_some_and(|p| p.id == prompt_id) {
-                        guard.take();
+                    let mut pending_guard = coord.pending.lock().unwrap();
+                    if pending_guard.as_ref().is_some_and(|p| p.id == prompt_id) {
+                        pending_guard.take();
                         timed_out_own = true;
                     }
                 }
-                complete_confirm_wait(&timeout_wait, false);
                 if timed_out_own {
                     coord.sink.clear();
                 }
@@ -349,7 +395,7 @@ impl PairingCoordinator {
         }
 
         let accepted = poll_fn(|cx| {
-            let mut guard = wait.lock().unwrap();
+            let mut guard = wait.inner.lock().unwrap();
             match guard.result {
                 Some(result) => Poll::Ready(result),
                 None => {
@@ -1311,6 +1357,7 @@ fn emit_broadcast_pin_displayed(
 mod tests {
     use super::{BroadcastReply, PairingCoordinator, KOBO_AGENT_PATH, STALE_AGENT_PATHS};
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
     use zbus::zvariant::OwnedObjectPath;
@@ -1342,6 +1389,23 @@ mod tests {
             coord_for_ui.handle_ui_action(action);
         }));
         (sink, prompt_rx, reply_rx, coord)
+    }
+
+    /// Waker that records every `wake()` call, so tests can prove the
+    /// completion path actually wakes the waiting future (a plain
+    /// `Waker::noop()` + re-poll would pass even if `wake()` were lost).
+    struct CountingWaker(Arc<AtomicUsize>);
+
+    impl std::task::Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn counting_waker() -> (std::task::Waker, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let waker = std::task::Waker::from(Arc::new(CountingWaker(Arc::clone(&count))));
+        (waker, count)
     }
 
     #[test]
@@ -1478,21 +1542,27 @@ mod tests {
             .expect("confirm prompt");
 
         use std::future::Future;
-        use std::task::{Context, Poll, Waker};
+        use std::task::{Context, Poll};
 
+        let (waker, wakes) = counting_waker();
         let mut fut = Box::pin(coord.on_agent1_request_confirmation(dev.clone(), 12_345));
         assert!(matches!(
-            fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            fut.as_mut().poll(&mut Context::from_waker(&waker)),
             Poll::Pending
         ));
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
         // Merged with existing broadcast prompt, so no duplicate prompt was emitted.
         assert!(prompt_rx.try_recv().is_err());
 
         sink.dispatch_ui_action(PairingUiAction::Confirm {
             prompt_id: prompt.id,
         });
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "confirm must wake the waiting future"
+        );
         assert!(matches!(
-            fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            fut.as_mut().poll(&mut Context::from_waker(&waker)),
             Poll::Ready(Ok(()))
         ));
         assert_eq!(
@@ -1506,11 +1576,13 @@ mod tests {
         // Standalone Agent1 confirmation rejects when cancelled or cleared.
         sink.clear();
         let _ = prompt_rx.recv_timeout(Duration::from_millis(200)).unwrap();
+        let (waker2, wakes2) = counting_waker();
         let mut fut2 = Box::pin(coord.on_agent1_request_confirmation(dev.clone(), 999_999));
         assert!(matches!(
-            fut2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            fut2.as_mut().poll(&mut Context::from_waker(&waker2)),
             Poll::Pending
         ));
+        assert_eq!(wakes2.load(Ordering::SeqCst), 0);
         let prompt2 = prompt_rx
             .recv_timeout(Duration::from_millis(200))
             .unwrap()
@@ -1518,27 +1590,63 @@ mod tests {
         sink.dispatch_ui_action(PairingUiAction::Cancel {
             prompt_id: prompt2.id,
         });
+        assert!(
+            wakes2.load(Ordering::SeqCst) >= 1,
+            "cancel must wake the waiting future"
+        );
         // Ready on the very next poll: cancellation wakes the waiter
         // immediately instead of waiting out the 5s confirm timeout.
         assert!(matches!(
-            fut2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            fut2.as_mut().poll(&mut Context::from_waker(&waker2)),
             Poll::Ready(Err(_))
         ));
 
         // `Agent1.Cancel()` clears the sink, which must likewise wake
         // a pending confirmation immediately.
+        let (waker3, wakes3) = counting_waker();
         let mut fut3 = Box::pin(coord.on_agent1_request_confirmation(dev, 888_888));
         assert!(matches!(
-            fut3.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            fut3.as_mut().poll(&mut Context::from_waker(&waker3)),
             Poll::Pending
         ));
+        assert_eq!(wakes3.load(Ordering::SeqCst), 0);
         let _prompt3 = prompt_rx
             .recv_timeout(Duration::from_millis(200))
             .unwrap()
             .expect("agent1 confirm prompt 3");
         sink.clear();
+        assert!(
+            wakes3.load(Ordering::SeqCst) >= 1,
+            "Agent1.Cancel (sink clear) must wake the waiting future"
+        );
         assert!(matches!(
-            fut3.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            fut3.as_mut().poll(&mut Context::from_waker(&waker3)),
+            Poll::Ready(Err(_))
+        ));
+
+        // Timeout path: with no user action, the Condvar timeout
+        // thread claims the result at the deadline and wakes the future.
+        let (_sink_to, prompt_rx_to, _reply_to, coord_to) =
+            setup_coordinator(Duration::from_millis(250), Duration::from_millis(50));
+        let (waker_to, wakes_to) = counting_waker();
+        let mut fut_to = Box::pin(
+            coord_to.on_agent1_request_confirmation(dev_path("AA_00_BB_11_CC_22"), 111_111),
+        );
+        assert!(matches!(
+            fut_to.as_mut().poll(&mut Context::from_waker(&waker_to)),
+            Poll::Pending
+        ));
+        let _prompt_to = prompt_rx_to
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap()
+            .expect("timeout confirm prompt");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            wakes_to.load(Ordering::SeqCst) >= 1,
+            "timeout must wake the waiting future"
+        );
+        assert!(matches!(
+            fut_to.as_mut().poll(&mut Context::from_waker(&waker_to)),
             Poll::Ready(Err(_))
         ));
     }

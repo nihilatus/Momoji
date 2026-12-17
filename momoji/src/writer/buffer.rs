@@ -345,7 +345,7 @@ impl WriterDocumentBuffer {
 
     /// Returns the exact merged edit since `since_version`, or `Err(())` when
     /// the requested history has fallen outside the bounded edit window.
-    #[allow(clippy::result_unit_err)]
+    #[allow(clippy::result_unit_err)] // `Err(())` is the window-miss signal for edit-version sync callers
     pub fn merged_edit_since(&self, since_version: u64) -> Result<Option<BufferEdit>, ()> {
         if since_version == self.edit_version {
             return Ok(None);
@@ -387,7 +387,7 @@ impl WriterDocumentBuffer {
     /// Returns every edit since `since_version`, in version order, or
     /// `Err(())` when the requested history has fallen outside the
     /// bounded edit window.
-    #[allow(clippy::result_unit_err)]
+    #[allow(clippy::result_unit_err)] // `Err(())` is the window-miss signal for edit-version sync callers
     pub fn edits_since(&self, since_version: u64) -> Result<Vec<BufferEdit>, ()> {
         if since_version == self.edit_version {
             return Ok(Vec::new());

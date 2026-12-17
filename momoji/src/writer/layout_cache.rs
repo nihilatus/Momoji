@@ -487,8 +487,7 @@ impl BlockedParagraphIndex {
         // Final-coordinate paragraph span: the start shifts by every
         // edit before this segment, and the end is the segment's
         // final end plus the unchanged suffix of the paragraph span.
-        let new_span_start =
-            usize::try_from(new_start as i64 - (old_start - old_span_start) as i64).unwrap_or(0);
+        let new_span_start = new_start - (old_start - old_span_start);
         let new_span_end = new_end + (old_span_end - old_end);
         debug_assert!(old_span_start <= old_start);
         debug_assert!(new_span_start <= new_start);
@@ -575,10 +574,7 @@ impl BlockedParagraphIndex {
         fn map_back(mut pos: usize, prev_edits: &[BufferEdit]) -> usize {
             for edit in prev_edits.iter().rev() {
                 if pos >= edit.new_end_byte {
-                    pos = usize::try_from(
-                        pos as i64 + edit.old_end_byte as i64 - edit.new_end_byte as i64,
-                    )
-                    .unwrap_or(0);
+                    pos = (pos - edit.new_end_byte) + edit.old_end_byte;
                 } else if pos > edit.start_byte {
                     pos = edit.start_byte;
                 }
