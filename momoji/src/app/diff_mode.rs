@@ -7,12 +7,74 @@
 //! to the current manuscript read as `Inserted` on the Primary side and
 //! paragraphs removed from it read as `Deleted` on the Secondary side.
 
-use super::{PaneId, RefreshMode, WriterApp};
+use super::{DocumentId, PaneId, RefreshMode, WriterApp};
 use crate::ime::{HardwareKeyStroke, KeyCode};
-use crate::writer::{diff_hunk_index_at, diff_paragraph_trees, map_para_across_diff, DiffHunk};
+use crate::writer::{
+    diff_hunk_index_at, diff_paragraph_trees, map_para_across_diff, next_diff_hunk, prev_diff_hunk,
+    DiffHunk, DiffKind,
+};
 
 /// Japanese notice shown when `Ctrl+B` finds no `.bak` backup.
 pub(super) const NO_BACKUP_NOTICE: &str = "バックアップ(.bak)がありません";
+
+/// Which end of the non-Equal hunk list a diff jump ran into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundaryEdge {
+    First,
+    Last,
+}
+
+/// Jump origin as a position in the non-Equal hunk list, before stepping.
+enum DiffAnchor {
+    /// Previous jump's hunk: always step.
+    Current(usize),
+    /// Inside a changed hunk: stay on it, except forward from
+    /// inside it / backward from its start, which step away.
+    Containing { pos: usize, at_start: bool },
+    /// Outside any changed hunk: nearest changed hunk, if any.
+    Fallback(Option<usize>),
+}
+
+/// Pure Alt+PageUp/Down stepping: anchor position in the non-Equal
+/// hunk list (`total` entries) -> target position or hit boundary.
+fn resolve_diff_target_pos(
+    total: usize,
+    forward: bool,
+    anchor: DiffAnchor,
+) -> Result<usize, BoundaryEdge> {
+    let step = |pos: usize| match (forward, pos) {
+        (true, p) if p + 1 < total => Ok(p + 1),
+        (true, _) => Err(BoundaryEdge::Last),
+        (false, 0) => Err(BoundaryEdge::First),
+        (false, p) => Ok(p - 1),
+    };
+    let boundary = if forward {
+        BoundaryEdge::Last
+    } else {
+        BoundaryEdge::First
+    };
+    match anchor {
+        DiffAnchor::Current(pos) => step(pos),
+        DiffAnchor::Containing { pos, at_start } => {
+            if at_start {
+                // At hunk start: forward lands here; backward steps to previous.
+                if forward {
+                    Ok(pos)
+                } else {
+                    step(pos)
+                }
+            } else {
+                // Inside hunk: forward steps to next; backward rewinds to start.
+                if forward {
+                    step(pos)
+                } else {
+                    Ok(pos)
+                }
+            }
+        }
+        DiffAnchor::Fallback(pos) => pos.ok_or(boundary),
+    }
+}
 
 impl WriterApp {
     /// True only in the fully-active split-diff configuration: split on,
@@ -204,6 +266,20 @@ impl WriterApp {
         Some(self.jump_to_diff_hunk(forward))
     }
 
+    /// Start byte of paragraph `para_idx` in document `doc_id`
+    /// (byte length for a past-end paragraph, 0 for a missing document).
+    fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> usize {
+        let Some(doc_idx) = self.document_index(doc_id) else {
+            return 0;
+        };
+        let tree = self.documents[doc_idx].buffer.paragraph_tree();
+        if para_idx >= tree.para_count() {
+            tree.byte_len()
+        } else {
+            tree.paragraph_meta(para_idx).0
+        }
+    }
+
     fn diff_hunk_source_start_byte(&self, hunk: &DiffHunk, from_left: bool) -> usize {
         let (doc_id, para_idx) = if from_left {
             (
@@ -216,15 +292,7 @@ impl WriterApp {
                 hunk.right_paras.start,
             )
         };
-        let Some(doc_idx) = self.document_index(doc_id) else {
-            return 0;
-        };
-        let tree = self.documents[doc_idx].buffer.paragraph_tree();
-        if para_idx >= tree.para_count() {
-            tree.byte_len()
-        } else {
-            tree.paragraph_meta(para_idx).0
-        }
+        self.doc_para_start_byte(doc_id, para_idx)
     }
 
     fn jump_to_diff_hunk(&mut self, forward: bool) -> RefreshMode {
@@ -234,7 +302,7 @@ impl WriterApp {
             .hunks
             .iter()
             .enumerate()
-            .filter_map(|(idx, hunk)| (hunk.kind != crate::writer::DiffKind::Equal).then_some(idx))
+            .filter_map(|(idx, hunk)| (hunk.kind != DiffKind::Equal).then_some(idx))
             .collect();
         if diff_indices.is_empty() {
             self.diff_current_hunk = None;
@@ -242,112 +310,54 @@ impl WriterApp {
             return RefreshMode::QualityGc16;
         }
         let total = diff_indices.len();
-
-        let active_id = self.active_pane;
-        let from_left = active_id == PaneId::Secondary;
+        let from_left = self.active_pane == PaneId::Secondary;
         let cursor_byte = self.doc_buffer().cursor();
-        let active_tree_para = {
-            let doc_id = self.active_document_id();
-            let doc_idx = self
-                .document_index(doc_id)
-                .expect("active document must be open");
-            self.documents[doc_idx]
-                .buffer
-                .paragraph_tree()
-                .para_idx_at_byte(cursor_byte)
+        let tree = self.doc_buffer().paragraph_tree();
+        let active_tree_para = tree.para_idx_at_byte(cursor_byte);
+        // Stateful anchor: cursor still at the previous jump's hunk start.
+        let pos_of = |idx: usize| diff_indices.iter().position(|&d| d == idx);
+        let at_hunk_start = |idx: usize| {
+            let hunk = &self.diff_cache.hunks[idx];
+            cursor_byte == self.diff_hunk_source_start_byte(hunk, from_left)
+        };
+        let current_pos = self
+            .diff_current_hunk
+            .and_then(pos_of)
+            .filter(|&pos| at_hunk_start(diff_indices[pos]));
+        let containing = diff_hunk_index_at(&self.diff_cache.hunks, from_left, active_tree_para)
+            .filter(|&idx| self.diff_cache.hunks[idx].kind != DiffKind::Equal);
+        let anchor = if let Some(pos) = current_pos {
+            DiffAnchor::Current(pos)
+        } else if let Some(idx) = containing {
+            DiffAnchor::Containing {
+                pos: pos_of(idx).unwrap_or(0),
+                at_start: at_hunk_start(idx),
+            }
+        } else {
+            let fallback = if forward {
+                next_diff_hunk(&self.diff_cache.hunks, from_left, active_tree_para)
+            } else {
+                prev_diff_hunk(&self.diff_cache.hunks, from_left, active_tree_para)
+            };
+            DiffAnchor::Fallback(fallback.and_then(pos_of))
         };
 
-        // Stateful step: when the cursor still sits exactly at the hunk a
-        // previous jump landed on, advance/retreat through the diff list.
-        let mut target: Option<usize> = None;
-        if let Some(current) = self.diff_current_hunk {
-            if let Some(pos) = diff_indices.iter().position(|&idx| idx == current) {
-                let hunk = self.diff_cache.hunks[current].clone();
-                if cursor_byte == self.diff_hunk_source_start_byte(&hunk, from_left) {
-                    if forward {
-                        if pos + 1 < total {
-                            target = Some(diff_indices[pos + 1]);
-                        } else {
-                            self.set_notice(format!("差分 {total}/{total}"));
-                            return RefreshMode::QualityGc16;
-                        }
-                    } else if pos > 0 {
-                        target = Some(diff_indices[pos - 1]);
-                    } else {
-                        self.set_notice(format!("差分 1/{total}"));
-                        return RefreshMode::QualityGc16;
-                    }
-                }
+        let target_pos = match resolve_diff_target_pos(total, forward, anchor) {
+            Ok(pos) => pos,
+            Err(edge) => {
+                let ordinal = match edge {
+                    BoundaryEdge::First => 1,
+                    BoundaryEdge::Last => total,
+                };
+                self.set_notice(format!("差分 {ordinal}/{total}"));
+                return RefreshMode::QualityGc16;
             }
-        }
-        if target.is_none() {
-            // Fresh positioning from the cursor (byte-offset bridged).
-            let containing =
-                diff_hunk_index_at(&self.diff_cache.hunks, from_left, active_tree_para).filter(
-                    |&idx| self.diff_cache.hunks[idx].kind != crate::writer::DiffKind::Equal,
-                );
-            match containing {
-                Some(idx) => {
-                    let hunk = self.diff_cache.hunks[idx].clone();
-                    let at_start =
-                        cursor_byte == self.diff_hunk_source_start_byte(&hunk, from_left);
-                    let pos = diff_indices.iter().position(|&d| d == idx).unwrap_or(0);
-                    if forward {
-                        if at_start {
-                            target = Some(idx);
-                        } else if pos + 1 < total {
-                            target = Some(diff_indices[pos + 1]);
-                        } else {
-                            self.set_notice(format!("差分 {total}/{total}"));
-                            return RefreshMode::QualityGc16;
-                        }
-                    } else if at_start {
-                        if pos > 0 {
-                            target = Some(diff_indices[pos - 1]);
-                        } else {
-                            self.set_notice(format!("差分 1/{total}"));
-                            return RefreshMode::QualityGc16;
-                        }
-                    } else {
-                        target = Some(idx);
-                    }
-                }
-                None => {
-                    target = if forward {
-                        crate::writer::next_diff_hunk(
-                            &self.diff_cache.hunks,
-                            from_left,
-                            active_tree_para,
-                        )
-                    } else {
-                        crate::writer::prev_diff_hunk(
-                            &self.diff_cache.hunks,
-                            from_left,
-                            active_tree_para,
-                        )
-                    };
-                    if target.is_none() {
-                        self.set_notice(if forward {
-                            format!("差分 {total}/{total}")
-                        } else {
-                            format!("差分 1/{total}")
-                        });
-                        return RefreshMode::QualityGc16;
-                    }
-                }
-            }
-        }
-
-        let target = target.expect("diff navigation target resolved");
+        };
+        let target = diff_indices[target_pos];
         let hunk = self.diff_cache.hunks[target].clone();
         self.jump_both_panes_to_hunk(&hunk);
         self.diff_current_hunk = Some(target);
-        let ordinal = diff_indices
-            .iter()
-            .position(|&idx| idx == target)
-            .unwrap_or(0)
-            + 1;
-        self.set_notice(format!("差分 {ordinal}/{total}"));
+        self.set_notice(format!("差分 {}/{total}", target_pos + 1));
         RefreshMode::QualityGc16
     }
 
@@ -436,17 +446,10 @@ impl WriterApp {
         let mapped_para = map_para_across_diff(&self.diff_cache.hunks, from_left, active_tree_para);
 
         let other_doc_id = self.pane(other_id).document_id;
-        let Some(other_doc_idx) = self.document_index(other_doc_id) else {
+        if self.document_index(other_doc_id).is_none() {
             return;
-        };
-        let other_byte = {
-            let tree = self.documents[other_doc_idx].buffer.paragraph_tree();
-            if mapped_para >= tree.para_count() {
-                tree.byte_len()
-            } else {
-                tree.paragraph_meta(mapped_para).0
-            }
-        };
+        }
+        let other_byte = self.doc_para_start_byte(other_doc_id, mapped_para);
         let other_idx = other_id.index();
         let (layout_para, _) = self.panes[other_idx].layout_cache.byte_to_para(other_byte);
         if let Some(info) = self.panes[other_idx]
@@ -456,6 +459,36 @@ impl WriterApp {
             self.panes[other_idx]
                 .viewport
                 .set_manual_start_unit(info.para_start_unit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_diff_target_pos_covers_current_containing_and_fallback() {
+        let containing = |pos: usize, at_start: bool| DiffAnchor::Containing { pos, at_start };
+        let cases = [
+            (true, DiffAnchor::Current(0), Ok(1)),
+            (true, DiffAnchor::Current(2), Err(BoundaryEdge::Last)),
+            (false, DiffAnchor::Current(2), Ok(1)),
+            (false, DiffAnchor::Current(0), Err(BoundaryEdge::First)),
+            (true, containing(1, true), Ok(1)),
+            (true, containing(1, false), Ok(2)),
+            (true, containing(2, false), Err(BoundaryEdge::Last)),
+            (false, containing(1, false), Ok(1)),
+            (false, containing(1, true), Ok(0)),
+            (false, containing(0, true), Err(BoundaryEdge::First)),
+            (true, DiffAnchor::Fallback(Some(0)), Ok(0)),
+            (true, DiffAnchor::Fallback(Some(2)), Ok(2)),
+            (true, DiffAnchor::Fallback(None), Err(BoundaryEdge::Last)),
+            (false, DiffAnchor::Fallback(Some(0)), Ok(0)),
+            (false, DiffAnchor::Fallback(None), Err(BoundaryEdge::First)),
+        ];
+        for (forward, anchor, expected) in cases {
+            assert_eq!(resolve_diff_target_pos(3, forward, anchor), expected);
         }
     }
 }
