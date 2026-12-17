@@ -6,6 +6,7 @@ MOMOJI_DIR="/mnt/onboard/.adds/momoji"
 APP_BIN="$MOMOJI_DIR/momoji"
 LOG_FILE="/tmp/momoji.log"
 PERSIST_LOG_FILE="$MOMOJI_DIR/momoji.log"
+PREV_LOG_FILE="$MOMOJI_DIR/momoji.log.prev"
 PID_FILE="/tmp/momoji.pid"
 
 trap '' HUP
@@ -59,9 +60,14 @@ finish() {
     fi
     FINISHED=1
 
+    echo "[exit] rc=$APP_RC $(date 2>/dev/null)" >> "$LOG_FILE" 2>/dev/null
+
     if [ -f "$LOG_FILE" ]; then
         if tail -n 500 "$LOG_FILE" > "$LOG_FILE.restore" 2>/dev/null; then
             if [ -f "$LOG_FILE.restore" ]; then
+                if [ -f "$PERSIST_LOG_FILE" ]; then
+                    mv -f "$PERSIST_LOG_FILE" "$PREV_LOG_FILE" 2>/dev/null || cp -f "$PERSIST_LOG_FILE" "$PREV_LOG_FILE" 2>/dev/null
+                fi
                 cat "$LOG_FILE.restore" > "$PERSIST_LOG_FILE" 2>/dev/null
                 rm -f "$LOG_FILE.restore"
             fi
@@ -112,7 +118,7 @@ APP_PID=
 FINISHED=0
 trap 'APP_RC=$?; finish' EXIT
 
-MOMOJI_HOME="$MOMOJI_DIR" MOMOJI_MANAGED_LAUNCHER=1 "$APP_BIN" >>"$LOG_FILE" 2>&1 &
+RUST_BACKTRACE=1 MOMOJI_HOME="$MOMOJI_DIR" MOMOJI_MANAGED_LAUNCHER=1 "$APP_BIN" >>"$LOG_FILE" 2>&1 &
 APP_PID=$!
 echo "$APP_PID" > "$PID_FILE"
 trap 'handle_signal' INT TERM

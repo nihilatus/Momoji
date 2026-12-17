@@ -141,7 +141,7 @@ jobs:
           cp momoji/scripts/start_momoji.sh dist/.adds/momoji/
           cp momoji/scripts/debug_momoji.sh dist/.adds/momoji/
           cp momoji/scripts/nickelmenu_config dist/.adds/nm/momoji
-          chmod +x dist/.adds/momoji/momoji dist/.adds/momoji/start_momoji.sh
+          chmod +x dist/.adds/momoji/momoji dist/.adds/momoji/start_momoji.sh dist/.adds/momoji/debug_momoji.sh
           ls -lh dist/.adds/momoji/ dist/.adds/momoji/assets/fonts/ dist/.adds/momoji/assets/ime/
 
       - name: Upload Momoji Standalone Release Artifact

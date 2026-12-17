@@ -11,3 +11,4 @@ menu_item :main :硬體與鍵盤 Probe :cmd_output :8000:/mnt/onboard/.adds/momo
 # menu_item :main :查看 Momoji Log :cmd_output :2000:/bin/sh -c "if [ -f /tmp/momoji.log ]; then tail -n 25 /tmp/momoji.log; else tail -n 25 /mnt/onboard/.adds/momoji/momoji.log; fi"
 
 menu_item :main :重啟 Kobo :power :reboot
+
