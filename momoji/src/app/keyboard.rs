@@ -270,13 +270,6 @@ impl WriterApp {
             return self.reject_if_read_only(false);
         }
 
-        if let Some(mode) = self.handle_common_ctrl_shortcut(stroke.key) {
-            if sync_snapshot != self.split_diff_sync_snapshot() {
-                self.sync_split_diff_other_viewport();
-            }
-            return Some(mode);
-        }
-
         let mode = match stroke.key {
             KeyCode::N => {
                 if self.create_and_switch_new_draft() {
@@ -379,7 +372,7 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            _ => return None,
+            _ => self.handle_common_ctrl_shortcut(stroke.key)?,
         };
         // Split-diff sync for genuine edits/moves through Ctrl shortcuts
         // (cut/paste/undo/redo/select-all). Excluded: Ctrl+W pane

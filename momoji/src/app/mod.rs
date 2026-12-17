@@ -859,11 +859,10 @@ impl WriterApp {
     pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
         self.pane_mut(pane_id).clear_phantom();
         self.sync_pane_with_document(pane_id);
-        let (cursor, anchor) = {
+        let (doc_id, cursor, anchor) = {
             let pane = self.pane(pane_id);
-            (pane.cursor, pane.selection_anchor)
+            (pane.document_id, pane.cursor, pane.selection_anchor)
         };
-        let doc_id = self.pane(pane_id).document_id;
         if let Some(doc_idx) = self.document_index(doc_id) {
             self.documents[doc_idx]
                 .buffer

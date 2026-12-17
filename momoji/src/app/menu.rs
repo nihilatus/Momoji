@@ -1,4 +1,4 @@
-use super::{PaneId, RefreshMode, WriterApp, READ_ONLY_NOTICE};
+use super::{PaneId, RefreshMode, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::ime::WritingDirection;
@@ -121,9 +121,8 @@ impl WriterApp {
             {
                 match tap {
                     CandidateTapAction::PickCandidate(idx) => {
-                        if self.active_document().read_only {
-                            self.set_notice(READ_ONLY_NOTICE);
-                            return RefreshMode::QualityGc16;
+                        if let Some(mode) = self.reject_if_read_only(false) {
+                            return mode;
                         }
                         if let Some(committed) = self.ime.pick_candidate_by_index(idx) {
                             if !committed.is_empty() {

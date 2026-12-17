@@ -267,16 +267,14 @@ impl WriterApp {
     }
 
     /// Start byte of paragraph `para_idx` in document `doc_id`
-    /// (byte length for a past-end paragraph, 0 for a missing document).
-    fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> usize {
-        let Some(doc_idx) = self.document_index(doc_id) else {
-            return 0;
-        };
+    /// (byte length for a past-end paragraph; `None` for a missing document).
+    fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> Option<usize> {
+        let doc_idx = self.document_index(doc_id)?;
         let tree = self.documents[doc_idx].buffer.paragraph_tree();
         if para_idx >= tree.para_count() {
-            tree.byte_len()
+            Some(tree.byte_len())
         } else {
-            tree.paragraph_meta(para_idx).0
+            Some(tree.paragraph_meta(para_idx).0)
         }
     }
 
@@ -292,7 +290,7 @@ impl WriterApp {
                 hunk.right_paras.start,
             )
         };
-        self.doc_para_start_byte(doc_id, para_idx)
+        self.doc_para_start_byte(doc_id, para_idx).unwrap_or(0)
     }
 
     fn jump_to_diff_hunk(&mut self, forward: bool) -> RefreshMode {
@@ -324,11 +322,12 @@ impl WriterApp {
             .diff_current_hunk
             .and_then(pos_of)
             .filter(|&pos| at_hunk_start(diff_indices[pos]));
-        let containing = diff_hunk_index_at(&self.diff_cache.hunks, from_left, active_tree_para)
-            .filter(|&idx| self.diff_cache.hunks[idx].kind != DiffKind::Equal);
         let anchor = if let Some(pos) = current_pos {
             DiffAnchor::Current(pos)
-        } else if let Some(idx) = containing {
+        } else if let Some(idx) =
+            diff_hunk_index_at(&self.diff_cache.hunks, from_left, active_tree_para)
+                .filter(|&idx| self.diff_cache.hunks[idx].kind != DiffKind::Equal)
+        {
             DiffAnchor::Containing {
                 pos: pos_of(idx).unwrap_or(0),
                 at_start: at_hunk_start(idx),
@@ -446,10 +445,9 @@ impl WriterApp {
         let mapped_para = map_para_across_diff(&self.diff_cache.hunks, from_left, active_tree_para);
 
         let other_doc_id = self.pane(other_id).document_id;
-        if self.document_index(other_doc_id).is_none() {
+        let Some(other_byte) = self.doc_para_start_byte(other_doc_id, mapped_para) else {
             return;
-        }
-        let other_byte = self.doc_para_start_byte(other_doc_id, mapped_para);
+        };
         let other_idx = other_id.index();
         let (layout_para, _) = self.panes[other_idx].layout_cache.byte_to_para(other_byte);
         if let Some(info) = self.panes[other_idx]
@@ -489,6 +487,22 @@ mod tests {
         ];
         for (forward, anchor, expected) in cases {
             assert_eq!(resolve_diff_target_pos(3, forward, anchor), expected);
+        }
+        // Single diff hunk: it is both the first and the last boundary.
+        let single_cases = [
+            (true, DiffAnchor::Current(0), Err(BoundaryEdge::Last)),
+            (false, DiffAnchor::Current(0), Err(BoundaryEdge::First)),
+            (true, containing(0, true), Ok(0)),
+            (true, containing(0, false), Err(BoundaryEdge::Last)),
+            (false, containing(0, true), Err(BoundaryEdge::First)),
+            (false, containing(0, false), Ok(0)),
+            (true, DiffAnchor::Fallback(Some(0)), Ok(0)),
+            (false, DiffAnchor::Fallback(Some(0)), Ok(0)),
+            (true, DiffAnchor::Fallback(None), Err(BoundaryEdge::Last)),
+            (false, DiffAnchor::Fallback(None), Err(BoundaryEdge::First)),
+        ];
+        for (forward, anchor, expected) in single_cases {
+            assert_eq!(resolve_diff_target_pos(1, forward, anchor), expected);
         }
     }
 }
