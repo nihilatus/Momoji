@@ -1,6 +1,7 @@
 use super::{PaneDrawStamp, PaneId, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
+use crate::bluetooth::PairingPrompt;
 use crate::display::{DisplayBackend, Waveform};
-use crate::ime::{ImePhase, ImeRenderState};
+use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
 use crate::render::{plan_dirty_rects, RectF};
 use crate::ui::writer_view::{
     compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
@@ -11,8 +12,23 @@ use crate::ui::{
     render_split_title_bar, render_writer_screen_cached, WriterRenderModel, SPLIT_TITLE_HEIGHT,
     STATUS_BAR_HEIGHT,
 };
-use crate::writer::compute_page_numbers;
+use crate::writer::{compute_page_numbers, PhantomDeletionGap};
 use std::time::Duration;
+
+/// Owned snapshot of the fields a [`WriterRenderModel`] needs from one
+/// pane/document, so the model can borrow this snapshot without holding
+/// a borrow on `WriterApp` while the canvas/fonts are mutated.
+struct PaneRenderSnapshot {
+    file_name: String,
+    notice_owned: Option<String>,
+    phantom_owned: Option<PhantomDeletionGap>,
+    cursor_byte: usize,
+    selection_start_byte: Option<usize>,
+    selection_end_byte: Option<usize>,
+    doc_dirty: bool,
+    committed_char_count: usize,
+    committed_genko_cells: usize,
+}
 
 /// Body rect of a split pane: the pane rect minus its top title bar
 /// (review P0-3 — the renderer must neither draw under the title bar nor
@@ -27,6 +43,177 @@ fn split_body_rect(pane_rect: RectF) -> RectF {
 }
 
 impl WriterApp {
+    /// Clears split-preservation tracking so re-entering split (or any
+    /// preserved split pixels after sleep/wake-style invalidation)
+    /// redraws every pane fully on the next frame.
+    pub(super) fn invalidate_split_cache(&mut self) {
+        self.split_last_geometry = None;
+        self.split_last_font_key = None;
+        self.split_overlay_was_active = false;
+        for pane in &mut self.panes {
+            pane.last_drawn_stamp = None;
+        }
+    }
+
+    fn owned_status_notice(&self) -> Option<String> {
+        self.status_notice
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .or_else(|| self.save_error_notice().map(str::to_string))
+    }
+
+    /// Snapshot core: file name / dirty / metrics come from document
+    /// `doc_idx`; cursor, selection, phantom gap and notice are passed
+    /// explicitly because split-pane scratch rendering derives them
+    /// from the pane (not the shared buffer, and with no notice).
+    fn snapshot_for_document(
+        &self,
+        doc_idx: usize,
+        cursor_byte: usize,
+        selection_range: Option<(usize, usize)>,
+        phantom_owned: Option<PhantomDeletionGap>,
+        notice_owned: Option<String>,
+    ) -> PaneRenderSnapshot {
+        let doc = &self.documents[doc_idx];
+        let metrics = doc.buffer.text_metrics();
+        let (selection_start_byte, selection_end_byte) =
+            selection_range.map_or((None, None), |(s, e)| (Some(s), Some(e)));
+        PaneRenderSnapshot {
+            file_name: doc.draft_id.clone(),
+            notice_owned,
+            phantom_owned,
+            cursor_byte,
+            selection_start_byte,
+            selection_end_byte,
+            doc_dirty: doc.dirty,
+            committed_char_count: metrics.visible_grapheme_count,
+            committed_genko_cells: metrics.genko_cells,
+        }
+    }
+
+    /// Snapshot for the single-pane / global status-bar model of
+    /// `pane_id`'s document: buffer cursor/selection, that pane's
+    /// phantom gap and the current status notice. `doc_idx` is the
+    /// caller's resolved index of the pane's document.
+    fn pane_render_snapshot(&self, pane_id: PaneId, doc_idx: usize) -> PaneRenderSnapshot {
+        let doc = &self.documents[doc_idx];
+        self.snapshot_for_document(
+            doc_idx,
+            doc.buffer.cursor(),
+            doc.buffer.selection_range(),
+            self.panes[pane_id.index()].phantom_gap.clone(),
+            self.owned_status_notice(),
+        )
+    }
+
+    fn build_writer_render_model<'a>(
+        &self,
+        snapshot: &'a PaneRenderSnapshot,
+        candidates: &'a [KkcCandidate],
+        selected_candidate_index: usize,
+        show_candidate_bar: bool,
+    ) -> WriterRenderModel<'a> {
+        WriterRenderModel {
+            // The cached renderer reads visible paragraphs via slice_cow on
+            // the buffer; the legacy fallback overrides `content` itself.
+            content: "",
+            cursor_byte: snapshot.cursor_byte,
+            clause_spans: &[],
+            selection_start_byte: snapshot.selection_start_byte,
+            selection_end_byte: snapshot.selection_end_byte,
+            file_name: &snapshot.file_name,
+            doc_dirty: snapshot.doc_dirty,
+            committed_char_count: snapshot.committed_char_count,
+            committed_genko_cells: snapshot.committed_genko_cells,
+            ime_mode_badge: self.config.ime.mode_badge(),
+            draft_focus_mode: self.config.draft_focus_mode,
+            battery_pct: self.device_state.battery_pct,
+            is_charging: self.device_state.is_charging,
+            bt_keyboard_connected: self.active_keyboard_name.is_some(),
+            status_notice: snapshot.notice_owned.as_deref(),
+            phantom_gap: snapshot.phantom_owned.as_ref(),
+            show_candidate_bar,
+            candidates,
+            selected_candidate_index,
+        }
+    }
+
+    /// Single global status bar (for `pane_id`) + candidate bar, shared
+    /// by split and outline rendering.
+    fn render_global_status_and_candidate_bar(
+        &mut self,
+        pane_id: PaneId,
+        lw: usize,
+        lh: usize,
+        show_candidate: bool,
+        ime_state: &ImeRenderState,
+    ) {
+        let doc_idx = self
+            .document_index(self.pane(pane_id).document_id)
+            .expect("pane document must be open");
+        let snapshot = self.pane_render_snapshot(pane_id, doc_idx);
+        let global_model = self.build_writer_render_model(
+            &snapshot,
+            &ime_state.active_candidates,
+            ime_state.selected_candidate_index,
+            show_candidate,
+        );
+        render_status_bar(
+            &mut self.logical_canvas,
+            &mut self.fonts,
+            &self.panes[pane_id.index()].viewport,
+            self.config.direction,
+            &global_model,
+        );
+        if show_candidate && !ime_state.active_candidates.is_empty() {
+            let layout = compute_candidate_bar_layout(
+                lw,
+                lh,
+                &ime_state.active_candidates,
+                ime_state.selected_candidate_index,
+                self.config.font_size_px as f32,
+                &mut self.fonts,
+            );
+            if let Some(layout) = layout {
+                render_candidate_bar(&mut self.logical_canvas, &mut self.fonts, &layout);
+                self.last_candidate_bar = Some(layout);
+            } else {
+                self.last_candidate_bar = None;
+            }
+        } else {
+            self.last_candidate_bar = None;
+        }
+    }
+
+    /// Menu / recovery / pairing overlays, then flush. Shared tail of
+    /// the single-pane, split and outline paths so a new overlay cannot
+    /// be forgotten on one path.
+    fn render_overlays_and_flush<D: DisplayBackend>(
+        &mut self,
+        fb: &D,
+        mode: RefreshMode,
+        active_pairing_prompt: Option<&PairingPrompt>,
+    ) {
+        if self.menu_open {
+            let menu_state = self.build_menu_state();
+            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
+        } else if let Some(candidate) = self.current_recovery().cloned() {
+            render_recovery_dialog(
+                &mut self.logical_canvas,
+                &mut self.fonts,
+                &candidate,
+                self.pending_recoveries.len(),
+            );
+        }
+        if let Some(prompt) = active_pairing_prompt {
+            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
+        }
+        let newly_rendered_prompt_id = active_pairing_prompt
+            .map(|p| p.id)
+            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
+        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+    }
+
     pub fn render_and_flush<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
         if mode == RefreshMode::None {
             return;
@@ -41,12 +228,7 @@ impl WriterApp {
         }
         // Single-pane path (Phase 3 behaviour, unchanged): invalidate any
         // split-preservation tracking so re-enabling split redraws fully.
-        self.split_last_geometry = None;
-        self.split_last_font_key = None;
-        self.split_overlay_was_active = false;
-        for pane in &mut self.panes {
-            pane.last_drawn_stamp = None;
-        }
+        self.invalidate_split_cache();
         let (lw, lh) = self
             .config
             .orientation
@@ -54,51 +236,22 @@ impl WriterApp {
         self.logical_canvas.resize_and_clear(lw, lh, 0xFF);
 
         let ime_state = self.ime.render_state();
-        let metrics = self.doc_buffer().text_metrics();
-        let notice_owned: Option<String> = self
-            .status_notice
-            .as_ref()
-            .map(|(s, _)| s.clone())
-            .or_else(|| self.save_error_notice().map(str::to_string));
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
-
-        let (selection_start, selection_end) = self
-            .doc_buffer()
-            .selection_range()
-            .map_or((None, None), |(start, end)| (Some(start), Some(end)));
-        let file_name = self.current_draft_id().to_string();
-        let phantom_owned = self.active_pane().phantom_gap.clone();
         let active_pane_idx = self.active_pane.index();
         let active_doc_id = self.panes[active_pane_idx].document_id;
         let active_doc_idx = self
             .document_index(active_doc_id)
             .expect("active pane document must be open");
-        let model = WriterRenderModel {
-            // The cached renderer reads visible paragraphs via slice_cow on
-            // the buffer; the legacy fallback overrides `content` itself.
-            content: "",
-            cursor_byte: self.documents[active_doc_idx].buffer.cursor(),
-            clause_spans: &[],
-            selection_start_byte: selection_start,
-            selection_end_byte: selection_end,
-            file_name: &file_name,
-            doc_dirty: self.documents[active_doc_idx].dirty,
-            committed_char_count: metrics.visible_grapheme_count,
-            committed_genko_cells: metrics.genko_cells,
-            ime_mode_badge: self.config.ime.mode_badge(),
-            draft_focus_mode: self.config.draft_focus_mode,
-            battery_pct: self.device_state.battery_pct,
-            is_charging: self.device_state.is_charging,
-            bt_keyboard_connected: self.active_keyboard_name.is_some(),
-            status_notice: notice_owned.as_deref(),
-            phantom_gap: phantom_owned.as_ref(),
-            show_candidate_bar: !self.menu_open
+        let snapshot = self.pane_render_snapshot(self.active_pane, active_doc_idx);
+        let model = self.build_writer_render_model(
+            &snapshot,
+            &ime_state.active_candidates,
+            ime_state.selected_candidate_index,
+            !self.menu_open
                 && !self.has_pending_recovery()
                 && active_pairing_prompt.is_none()
                 && ime_state.show_candidate_bar(),
-            candidates: &ime_state.active_candidates,
-            selected_candidate_index: ime_state.selected_candidate_index,
-        };
+        );
 
         self.last_candidate_bar = render_writer_screen_cached(
             &mut self.logical_canvas,
@@ -111,31 +264,11 @@ impl WriterApp {
             &model,
             &self.documents[active_doc_idx].buffer,
             &ime_state,
-            phantom_owned.as_ref(),
+            snapshot.phantom_owned.as_ref(),
             &mut self.panes[active_pane_idx].layout_cache,
         );
 
-        if self.menu_open {
-            let menu_state = self.build_menu_state();
-            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
-        } else if let Some(candidate) = self.current_recovery().cloned() {
-            render_recovery_dialog(
-                &mut self.logical_canvas,
-                &mut self.fonts,
-                &candidate,
-                self.pending_recoveries.len(),
-            );
-        }
-
-        if let Some(ref prompt) = active_pairing_prompt {
-            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
-        }
-        let newly_rendered_prompt_id = active_pairing_prompt
-            .as_ref()
-            .map(|p| p.id)
-            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
-
-        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+        self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
     }
 
     /// Projects the logical canvas and submits it (full or dirty-rect
@@ -322,19 +455,19 @@ impl WriterApp {
             None
         };
 
-        let file_name = self.documents[doc_idx].draft_id.clone();
-        let metrics = self.documents[doc_idx].buffer.text_metrics();
-        let (sel_start, sel_end) = match pane_anchor {
+        let selection_range = match pane_anchor {
             Some(anchor) if anchor != pane_cursor => {
-                (Some(anchor.min(pane_cursor)), Some(anchor.max(pane_cursor)))
+                Some((anchor.min(pane_cursor), anchor.max(pane_cursor)))
             }
-            _ => (None, None),
+            _ => None,
         };
         let phantom_owned = if is_active {
             self.panes[pane_idx].phantom_gap.clone()
         } else {
             None
         };
+        let snapshot =
+            self.snapshot_for_document(doc_idx, pane_cursor, selection_range, phantom_owned, None);
         let ime_pane = if is_active {
             self.ime.render_state()
         } else {
@@ -354,27 +487,7 @@ impl WriterApp {
             body_h + STATUS_BAR_HEIGHT as usize,
             0xFF,
         );
-        let model = WriterRenderModel {
-            content: "",
-            cursor_byte: pane_cursor,
-            clause_spans: &[],
-            selection_start_byte: sel_start,
-            selection_end_byte: sel_end,
-            file_name: &file_name,
-            doc_dirty: self.documents[doc_idx].dirty,
-            committed_char_count: metrics.visible_grapheme_count,
-            committed_genko_cells: metrics.genko_cells,
-            ime_mode_badge: self.config.ime.mode_badge(),
-            draft_focus_mode: self.config.draft_focus_mode,
-            battery_pct: self.device_state.battery_pct,
-            is_charging: self.device_state.is_charging,
-            bt_keyboard_connected: self.active_keyboard_name.is_some(),
-            status_notice: None,
-            phantom_gap: phantom_owned.as_ref(),
-            show_candidate_bar: false,
-            candidates: &[],
-            selected_candidate_index: 0,
-        };
+        let model = self.build_writer_render_model(&snapshot, &[], 0, false);
         let direction = self.config.direction;
         let font_family = self.config.font_family;
         let font_size_px = self.config.font_size_px as f32;
@@ -409,7 +522,7 @@ impl WriterApp {
             &model,
             &self.documents[doc_idx].buffer,
             &ime_pane,
-            phantom_owned.as_ref(),
+            snapshot.phantom_owned.as_ref(),
             &mut self.panes[pane_idx].layout_cache,
             diff_ctx,
         );
@@ -471,7 +584,6 @@ impl WriterApp {
         );
         let active_id = self.active_pane;
         let inactive_id = active_id.other();
-        let active_doc_id = self.pane(active_id).document_id;
 
         let inactive_rect = geometry.pane_rect(inactive_id == PaneId::Primary);
         let active_rect = geometry.pane_rect(active_id == PaneId::Primary);
@@ -572,93 +684,14 @@ impl WriterApp {
         }
 
         // Single global status bar (active pane) + candidate bar.
-        let notice_owned: Option<String> = self
-            .status_notice
-            .as_ref()
-            .map(|(s, _)| s.clone())
-            .or_else(|| self.save_error_notice().map(str::to_string));
-        let active_doc_idx = self
-            .document_index(active_doc_id)
-            .expect("active pane document must be open");
-        let metrics = self.documents[active_doc_idx].buffer.text_metrics();
-        let (sel_start, sel_end) = self.documents[active_doc_idx]
-            .buffer
-            .selection_range()
-            .map_or((None, None), |(s, e)| (Some(s), Some(e)));
-        let file_name = self.documents[active_doc_idx].draft_id.clone();
-        let phantom_owned = self.panes[active_id.index()].phantom_gap.clone();
-        let global_model = WriterRenderModel {
-            content: "",
-            cursor_byte: self.documents[active_doc_idx].buffer.cursor(),
-            clause_spans: &[],
-            selection_start_byte: sel_start,
-            selection_end_byte: sel_end,
-            file_name: &file_name,
-            doc_dirty: self.documents[active_doc_idx].dirty,
-            committed_char_count: metrics.visible_grapheme_count,
-            committed_genko_cells: metrics.genko_cells,
-            ime_mode_badge: self.config.ime.mode_badge(),
-            draft_focus_mode: self.config.draft_focus_mode,
-            battery_pct: self.device_state.battery_pct,
-            is_charging: self.device_state.is_charging,
-            bt_keyboard_connected: self.active_keyboard_name.is_some(),
-            status_notice: notice_owned.as_deref(),
-            phantom_gap: phantom_owned.as_ref(),
-            show_candidate_bar: show_candidate,
-            candidates: &ime_state.active_candidates,
-            selected_candidate_index: ime_state.selected_candidate_index,
-        };
-        render_status_bar(
-            &mut self.logical_canvas,
-            &mut self.fonts,
-            &self.panes[active_id.index()].viewport,
-            self.config.direction,
-            &global_model,
-        );
-        if show_candidate && !ime_state.active_candidates.is_empty() {
-            let layout = compute_candidate_bar_layout(
-                lw,
-                lh,
-                &ime_state.active_candidates,
-                ime_state.selected_candidate_index,
-                self.config.font_size_px as f32,
-                &mut self.fonts,
-            );
-            if let Some(layout) = layout {
-                render_candidate_bar(&mut self.logical_canvas, &mut self.fonts, &layout);
-                self.last_candidate_bar = Some(layout);
-            } else {
-                self.last_candidate_bar = None;
-            }
-        } else {
-            self.last_candidate_bar = None;
-        }
-
-        if self.menu_open {
-            let menu_state = self.build_menu_state();
-            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
-        } else if let Some(candidate) = self.current_recovery().cloned() {
-            render_recovery_dialog(
-                &mut self.logical_canvas,
-                &mut self.fonts,
-                &candidate,
-                self.pending_recoveries.len(),
-            );
-        }
-        if let Some(ref prompt) = active_pairing_prompt {
-            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
-        }
-        let newly_rendered_prompt_id = active_pairing_prompt
-            .as_ref()
-            .map(|p| p.id)
-            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
+        self.render_global_status_and_candidate_bar(active_id, lw, lh, show_candidate, &ime_state);
 
         self.split_last_geometry = Some(geometry);
         self.split_last_font_key = Some(font_key);
         self.split_last_config_epoch = self.split_config_epoch;
         self.split_overlay_was_active = overlay_now;
 
-        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+        self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
     }
 
     /// Phase 4B outline rendering: the primary editor pane is drawn
@@ -667,12 +700,7 @@ impl WriterApp {
     /// whole frame is composed fresh onto the cleared logical canvas,
     /// so menu/dialog/candidate overlays can never leave ghosts.
     fn render_and_flush_outline<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
-        self.split_last_geometry = None;
-        self.split_last_font_key = None;
-        self.split_overlay_was_active = false;
-        for pane in &mut self.panes {
-            pane.last_drawn_stamp = None;
-        }
+        self.invalidate_split_cache();
         let (lw, lh) = self
             .config
             .orientation
@@ -702,89 +730,14 @@ impl WriterApp {
             && !self.has_pending_recovery()
             && active_pairing_prompt.is_none()
             && ime_state.show_candidate_bar();
-        let notice_owned: Option<String> = self
-            .status_notice
-            .as_ref()
-            .map(|(s, _)| s.clone())
-            .or_else(|| self.save_error_notice().map(str::to_string));
-        let primary_doc_id = self.pane(PaneId::Primary).document_id;
-        let primary_doc_idx = self
-            .document_index(primary_doc_id)
-            .expect("primary pane document must be open");
-        let metrics = self.documents[primary_doc_idx].buffer.text_metrics();
-        let (sel_start, sel_end) = self.documents[primary_doc_idx]
-            .buffer
-            .selection_range()
-            .map_or((None, None), |(s, e)| (Some(s), Some(e)));
-        let file_name = self.documents[primary_doc_idx].draft_id.clone();
-        let phantom_owned = self.panes[PaneId::Primary.index()].phantom_gap.clone();
-        let global_model = WriterRenderModel {
-            content: "",
-            cursor_byte: self.documents[primary_doc_idx].buffer.cursor(),
-            clause_spans: &[],
-            selection_start_byte: sel_start,
-            selection_end_byte: sel_end,
-            file_name: &file_name,
-            doc_dirty: self.documents[primary_doc_idx].dirty,
-            committed_char_count: metrics.visible_grapheme_count,
-            committed_genko_cells: metrics.genko_cells,
-            ime_mode_badge: self.config.ime.mode_badge(),
-            draft_focus_mode: self.config.draft_focus_mode,
-            battery_pct: self.device_state.battery_pct,
-            is_charging: self.device_state.is_charging,
-            bt_keyboard_connected: self.active_keyboard_name.is_some(),
-            status_notice: notice_owned.as_deref(),
-            phantom_gap: phantom_owned.as_ref(),
-            show_candidate_bar: show_candidate,
-            candidates: &ime_state.active_candidates,
-            selected_candidate_index: ime_state.selected_candidate_index,
-        };
-        render_status_bar(
-            &mut self.logical_canvas,
-            &mut self.fonts,
-            &self.panes[PaneId::Primary.index()].viewport,
-            self.config.direction,
-            &global_model,
+        self.render_global_status_and_candidate_bar(
+            PaneId::Primary,
+            lw,
+            lh,
+            show_candidate,
+            &ime_state,
         );
-        if show_candidate && !ime_state.active_candidates.is_empty() {
-            let layout = compute_candidate_bar_layout(
-                lw,
-                lh,
-                &ime_state.active_candidates,
-                ime_state.selected_candidate_index,
-                self.config.font_size_px as f32,
-                &mut self.fonts,
-            );
-            if let Some(layout) = layout {
-                render_candidate_bar(&mut self.logical_canvas, &mut self.fonts, &layout);
-                self.last_candidate_bar = Some(layout);
-            } else {
-                self.last_candidate_bar = None;
-            }
-        } else {
-            self.last_candidate_bar = None;
-        }
-
-        if self.menu_open {
-            let menu_state = self.build_menu_state();
-            render_overlay_menu(&mut self.logical_canvas, &mut self.fonts, &menu_state);
-        } else if let Some(candidate) = self.current_recovery().cloned() {
-            render_recovery_dialog(
-                &mut self.logical_canvas,
-                &mut self.fonts,
-                &candidate,
-                self.pending_recoveries.len(),
-            );
-        }
-        if let Some(ref prompt) = active_pairing_prompt {
-            render_pairing_dialog(&mut self.logical_canvas, &mut self.fonts, prompt);
-        }
-        let newly_rendered_prompt_id = active_pairing_prompt
-            .as_ref()
-            .map(|p| p.id)
-            .filter(|&id| self.last_rendered_pairing_prompt_id != Some(id));
-
-        self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
+        self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
     }
 
     pub fn render_sleep_screen(&mut self) -> Vec<u8> {

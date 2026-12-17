@@ -1037,12 +1037,7 @@ impl WriterApp {
         self.display_retry_attempts = 0;
         // Any preserved split pixels are void after sleep/wake-style
         // invalidation; force both panes to redraw on the next frame.
-        self.split_last_geometry = None;
-        self.split_last_font_key = None;
-        self.split_overlay_was_active = false;
-        for pane in &mut self.panes {
-            pane.last_drawn_stamp = None;
-        }
+        self.invalidate_split_cache();
     }
 
     pub fn has_active_pairing_prompt(&self) -> bool {
