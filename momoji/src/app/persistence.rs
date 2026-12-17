@@ -307,6 +307,28 @@ impl WriterApp {
         earliest
     }
 
+    /// Maps a real-clock instant (user-store timestamps are recorded
+    /// with `Instant::now`) into `now()` coordinates. Unfrozen this is
+    /// `real + sim_time_offset` (unchanged legacy behavior). With a
+    /// frozen clock base the real elapsed since `real` is subtracted
+    /// from the frozen now, so the result never lands ahead of the
+    /// frozen clock (which would break `duration_since` gates).
+    pub(super) fn adjust_real_instant(&self, real: Instant) -> Instant {
+        match self.sim_frozen_base {
+            Some(base) => {
+                let frozen_now = base + self.sim_time_offset;
+                let real_now = Instant::now();
+                let elapsed = if real_now >= real {
+                    real_now.duration_since(real)
+                } else {
+                    Duration::ZERO
+                };
+                frozen_now.checked_sub(elapsed).unwrap_or(frozen_now)
+            }
+            None => real + self.sim_time_offset,
+        }
+    }
+
     /// Learning dirty-since in `now()` coordinates (virtual-time frozen
     /// cache aware), shared by `effective_dirty_since` and the timer's
     /// learning-due check so `advance_virtual_time` semantics agree.
@@ -314,7 +336,7 @@ impl WriterApp {
         let learning_since = self.ime.kkc_engine.user_store.learning_dirty_since()?;
         Some(match self.persistence.learning_dirty_cache {
             Some((source, adjusted)) if source == learning_since => adjusted,
-            _ => learning_since + self.sim_time_offset,
+            _ => self.adjust_real_instant(learning_since),
         })
     }
 
@@ -331,8 +353,8 @@ impl WriterApp {
                     .learning_dirty_cache
                     .is_none_or(|(cached_source, _)| cached_source != source);
                 if stale {
-                    self.persistence.learning_dirty_cache =
-                        Some((source, source + self.sim_time_offset));
+                    let adjusted = self.adjust_real_instant(source);
+                    self.persistence.learning_dirty_cache = Some((source, adjusted));
                 }
             }
         }

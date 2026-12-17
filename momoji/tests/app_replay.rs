@@ -385,7 +385,7 @@ fn run_app_replay(relative_path: &str) {
                     last_draft_id,
                     ..AppConfig::default()
                 };
-                let app = WriterApp::new(
+                let mut app = WriterApp::new(
                     config,
                     root.join("momoji.conf"),
                     ime,
@@ -396,6 +396,11 @@ fn run_app_replay(relative_path: &str) {
                     600,
                     800,
                 );
+                // Frozen base clock: virtual-time boundaries (display
+                // retry backoff, autosave gates) must depend only on
+                // `advance_time` steps, never on real time leaking
+                // between replay steps under load.
+                app.freeze_sim_clock();
                 let fb = RecordingDisplay::new(600, 800, display_sentinel.unwrap_or(0xFF));
                 sess = Some(AppReplaySession {
                     app,

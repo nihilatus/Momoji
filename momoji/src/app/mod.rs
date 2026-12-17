@@ -81,6 +81,12 @@ pub struct WriterApp {
     pub(super) status_notice: Option<(String, Instant)>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
     pub(super) sim_time_offset: Duration,
+    /// Optional frozen real-time base for `now()` (test mode only, via
+    /// `freeze_sim_clock`): when set, `now()` is `base + offset` and
+    /// advances only through `advance_virtual_time`, so virtual-time
+    /// boundary checks (e.g. the 100 ms display-retry backoff against
+    /// a 99 ms advance) are deterministic under machine load.
+    pub(super) sim_frozen_base: Option<Instant>,
     display: DisplayState,
     persistence: PersistenceState,
     workspace: Workspace,
@@ -168,6 +174,7 @@ impl WriterApp {
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
             sim_time_offset: Duration::ZERO,
+            sim_frozen_base: None,
             display: DisplayState::new(lw, lh, native_w, native_h),
             persistence: PersistenceState::new(config_path, last_saved_config),
             workspace: Workspace::new(documents, [primary_pane, secondary_pane]),
@@ -230,7 +237,20 @@ impl WriterApp {
     }
 
     pub(super) fn now(&self) -> Instant {
-        Instant::now() + self.sim_time_offset
+        match self.sim_frozen_base {
+            Some(base) => base + self.sim_time_offset,
+            None => Instant::now() + self.sim_time_offset,
+        }
+    }
+
+    /// Freezes the real-time base of `now()` at the current instant
+    /// (test mode only; production never calls this). Afterwards
+    /// `now()` advances exclusively through `advance_virtual_time`,
+    /// making virtual-time boundary checks deterministic regardless
+    /// of how much real time passes between test steps. Call once,
+    /// right after construction.
+    pub fn freeze_sim_clock(&mut self) {
+        self.sim_frozen_base = Some(Instant::now());
     }
 
     pub fn advance_virtual_time(&mut self, delta: Duration) {

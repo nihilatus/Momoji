@@ -295,15 +295,20 @@ impl WriterApp {
         newly_rendered_prompt_id: Option<u64>,
     ) {
         let orientation = self.config.orientation;
-        // Same clock as `WriterApp::now`, captured by value so the retry
-        // deadline is taken at the failure branch exactly as before.
+        // Same clock as `WriterApp::now` (frozen base included),
+        // captured by value so the retry deadline is taken at the
+        // failure branch exactly as before.
         let sim_time_offset = self.sim_time_offset;
+        let sim_frozen_base = self.sim_frozen_base;
         if let Some(prompt_id) = self.display.flush_rendered_to_display(
             fb,
             mode,
             newly_rendered_prompt_id,
             orientation,
-            || Instant::now() + sim_time_offset,
+            || match sim_frozen_base {
+                Some(base) => base + sim_time_offset,
+                None => Instant::now() + sim_time_offset,
+            },
         ) {
             self.bt.notify_pairing_prompt_rendered(prompt_id);
         }
