@@ -2263,7 +2263,7 @@ mod tests {
         let mut reference = String::from("a\n");
         for _ in 0..5 {
             tree.replace_byte_range(0, 0, "x");
-            reference.insert_str(0, "x");
+            reference.insert(0, 'x');
             assert_eq!(tree.para_count(), 2);
             assert_tree_matches(&tree, &reference);
         }

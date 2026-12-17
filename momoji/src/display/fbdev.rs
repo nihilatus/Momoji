@@ -287,11 +287,13 @@ fn blit_gray(
                     .get_mut(dest_start..dest_end)
                     .ok_or(DisplayError::InvalidLayout)?;
                 if standard_rgba {
-                    for (dst_pixel, &gray) in dst_row.chunks_exact_mut(4).zip(src_row) {
+                    for (dst_pixel, &gray) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row)
+                    {
                         dst_pixel.copy_from_slice(&[gray, gray, gray, 0xff]);
                     }
                 } else {
-                    for (dst_pixel, &gray) in dst_row.chunks_exact_mut(4).zip(src_row) {
+                    for (dst_pixel, &gray) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row)
+                    {
                         dst_pixel.copy_from_slice(&pack_gray_pixel(gray, info)?);
                     }
                 }
@@ -487,6 +489,8 @@ impl FbDev {
     }
 
     pub fn print_probe_info(&self) {
+        // c_char is i8 on x86_64 Linux and u8 on ARMv7 Linux.
+        #[allow(clippy::unnecessary_cast)]
         let id = self
             .finfo
             .id
@@ -644,6 +648,8 @@ impl FbDev {
 mod tests {
     use super::*;
 
+    // Test helper mirroring the framebuffer geometry/channel fields.
+    #[allow(clippy::too_many_arguments)]
     fn info32(
         xres: usize,
         yres: usize,

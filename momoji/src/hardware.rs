@@ -820,6 +820,10 @@ fn snapshot_lm3630a_raw(snap: FrontlightSnapshot, max_leda: i32, max_ledb: i32) 
     )
 }
 
+// The three sysfs paths and the current/target register values are
+// written in a fixed hardware order; grouping them would not simplify
+// the single ordered-write call site.
+#[allow(clippy::too_many_arguments)]
 fn write_lm3630a_ordered<F>(
     led_path: &Path,
     leda_path: &Path,

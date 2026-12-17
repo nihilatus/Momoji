@@ -210,6 +210,9 @@ impl GrayCanvas {
     }
 
     /// Blits an 8-bit alpha glyph bitmap onto the canvas at `(dst_x, dst_y)` with optional clipping.
+    // Bitmap size, destination, foreground gray, and clip rect are
+    // independent blit parameters; bundling them would obscure call sites.
+    #[allow(clippy::too_many_arguments)]
     pub fn blit_alpha_bitmap(
         &mut self,
         bitmap: &[u8],

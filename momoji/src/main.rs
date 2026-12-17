@@ -561,6 +561,9 @@ fn main() {
     let _ = Command::new("sync").status();
     thread::sleep(Duration::from_millis(300));
 
+    // On Linux `EinkDisplay` owns the real fbdev mapping and must be
+    // released explicitly; the non-Linux stub does not implement `Drop`.
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::drop_non_drop))]
     drop(fb);
 
     if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {

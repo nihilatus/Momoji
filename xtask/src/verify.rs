@@ -1,9 +1,9 @@
 //! Single verification entry point: `cargo xtask verify`.
 //!
 //! Modes:
-//! - `--fast` (default): formatting, type check, clippy (warnings are not
-//!   promoted to errors yet), the `arch_deps` / `repo_hygiene` guard
-//!   tests, and a normal-dependency tree ban check.
+//! - `--fast` (default): formatting, type check, clippy with
+//!   `-D warnings` (zero-warning hard gate), the `arch_deps` /
+//!   `repo_hygiene` guard tests, and a normal-dependency tree ban check.
 //! - `--host`: `--fast` plus the full workspace test suite and the
 //!   empty-assets simulator regression.
 //! - `--ci`: `--fast` plus the workspace tests with real assets required
@@ -243,9 +243,19 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
         "workspace check",
         &["check", "--workspace", "--all-targets"],
     )?;
-    // Clippy warnings are reported but not promoted to errors yet, so
-    // pre-existing Linux-only warnings cannot block verification.
-    run_step("clippy", &["clippy", "--workspace", "--all-targets"])?;
+    // Clippy warnings are promoted to errors (`-D warnings`): the
+    // workspace must stay at zero warnings on both Windows and Linux.
+    run_step(
+        "clippy",
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
     run_step(
         "architecture and hygiene guards",
         &[

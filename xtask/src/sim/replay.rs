@@ -934,7 +934,7 @@ fn run_assert_state(
             let saved_path = s
                 .sandbox_dir()
                 .join("drafts")
-                .join(&s.app.current_draft_id());
+                .join(s.app.current_draft_id());
             let disk_text = fs::read_to_string(&saved_path).map_err(|e| {
                 format!("failed reading saved draft {}: {}", saved_path.display(), e)
             })?;

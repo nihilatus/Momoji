@@ -336,10 +336,12 @@ mod tests {
 
     #[test]
     fn config_string_filters_line_breaks_from_string_values() {
-        let mut config = AppConfig::default();
-        config.last_draft_id = Some("draft\r\nbt_auto_connect=false".to_string());
-        config.bt_last_mac = Some("AA:BB\ninjected=value".to_string());
-        config.bt_last_name = Some("keyboard\r\norientation=0".to_string());
+        let config = AppConfig {
+            last_draft_id: Some("draft\r\nbt_auto_connect=false".to_string()),
+            bt_last_mac: Some("AA:BB\ninjected=value".to_string()),
+            bt_last_name: Some("keyboard\r\norientation=0".to_string()),
+            ..Default::default()
+        };
 
         let serialized = config.to_conf_string();
 

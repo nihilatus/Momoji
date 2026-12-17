@@ -205,7 +205,7 @@ mod tests {
             is_keyboard_hint: true,
         };
         let nodes = [keyboard_node("Current Keyboard", Some("11:22:33:44:55:66"))];
-        let adopted = st.adopt_connected_device(&[live.clone()], &nodes);
+        let adopted = st.adopt_connected_device(std::slice::from_ref(&live), &nodes);
 
         assert_eq!(adopted, Some(live));
         assert_eq!(st.want_mac.as_deref(), Some("11:22:33:44:55:66"));
@@ -232,7 +232,7 @@ mod tests {
         )];
 
         assert_eq!(
-            st.adopt_connected_device(&[keyboard.clone()], &nodes),
+            st.adopt_connected_device(std::slice::from_ref(&keyboard), &nodes),
             Some(keyboard)
         );
     }
@@ -320,7 +320,7 @@ mod tests {
             is_keyboard_hint: true,
         };
         let nodes = [keyboard_node("Fallback Keyboard", None)];
-        let adopted = st.adopt_connected_device(&[keyboard.clone()], &nodes);
+        let adopted = st.adopt_connected_device(std::slice::from_ref(&keyboard), &nodes);
         assert_eq!(adopted, Some(keyboard));
     }
 
