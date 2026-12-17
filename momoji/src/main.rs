@@ -126,7 +126,8 @@ fn run_sleep_cycle(
 ) -> Instant {
     eprintln!("[sleep] Entering Momoji sleep...");
     if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {
-        if let Err(e) = trim_tmp_log_if_needed(Path::new("/tmp/momoji.log"), 512 * 1024, 300) {
+        if let Err(e) = trim_tmp_log_if_needed(Path::new("/tmp/momoji.log"), 2 * 1024 * 1024, 1000)
+        {
             eprintln!("[sleep] Could not trim /tmp/momoji.log: {}", e);
         }
     }

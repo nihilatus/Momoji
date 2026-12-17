@@ -6,7 +6,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const MAX_LEARNING_ENTRIES: usize = 2000;
+const MAX_LEARNING_ENTRIES: usize = 12_000;
 const BASE_LEARNING_BOOST: i32 = 2600;
 const PER_HIT_BOOST: i32 = 350;
 const MAX_HIT_BONUS_STEPS: i32 = 8;
@@ -145,6 +145,10 @@ impl UserDictionaryStore {
         self.total_user_words
     }
 
+    pub fn learned_count(&self) -> usize {
+        self.learned_count
+    }
+
     pub fn is_learning_dirty(&self) -> bool {
         self.learning_dirty
     }
@@ -179,6 +183,8 @@ impl UserDictionaryStore {
                 self.learned.clear();
                 self.learned_count = 0;
                 self.sequence_counter = 0;
+                self.learned
+                    .reserve((content.len() / 40).min(MAX_LEARNING_ENTRIES));
                 for line in content.lines() {
                     let mut parts = line.split('\t');
                     let Some(yomi) = parts.next() else { continue };
@@ -300,7 +306,7 @@ impl UserDictionaryStore {
         let Some(path) = self.learning_file.clone() else {
             return LearningSaveSnapshot::NoBackingFile;
         };
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(self.learned_count.saturating_mul(36));
         let _ = self.write_learned_entries(&mut bytes);
         LearningSaveSnapshot::Ready {
             path,
@@ -460,19 +466,36 @@ impl UserDictionaryStore {
         imported
     }
 
+    /// High-water batch eviction: at capacity, drop the oldest 10% by
+    /// `last_seq` in one partition pass instead of rescanning the whole
+    /// table for every new selection.
     fn evict_oldest_learned(&mut self) {
-        let oldest = self
-            .learned
+        if self.learned_count == 0 {
+            return;
+        }
+        let target = MAX_LEARNING_ENTRIES - MAX_LEARNING_ENTRIES / 10;
+        let n = self
+            .learned_count
+            .saturating_sub(target)
+            .max(1)
+            .min(self.learned_count);
+        let mut refs: Vec<(u64, &str, &str)> = Vec::with_capacity(self.learned_count);
+        for (yomi, entries) in &self.learned {
+            for entry in entries {
+                refs.push((entry.last_seq, yomi.as_str(), entry.surface.as_str()));
+            }
+        }
+        if refs.is_empty() {
+            return;
+        }
+        let n = n.min(refs.len());
+        refs.select_nth_unstable_by_key(n - 1, |(last_seq, _, _)| *last_seq);
+        let evict: Vec<(String, String)> = refs[..n]
             .iter()
-            .flat_map(|(yomi, entries)| {
-                entries
-                    .iter()
-                    .map(move |entry| (entry.last_seq, yomi.as_str(), entry.surface.as_str()))
-            })
-            .min_by_key(|(last_seq, _, _)| *last_seq);
-        if let Some((_, yomi, surface)) = oldest {
-            let (yomi, surface) = (yomi.to_string(), surface.to_string());
-            self.remove_learned_entry(&yomi, &surface);
+            .map(|(_, yomi, surface)| (yomi.to_string(), surface.to_string()))
+            .collect();
+        for (yomi, surface) in &evict {
+            self.remove_learned_entry(yomi, surface);
         }
     }
 
@@ -552,19 +575,33 @@ mod tests {
     }
 
     #[test]
-    fn learning_evicts_oldest_last_seq_at_capacity() {
+    fn learning_evicts_oldest_ten_percent_at_capacity() {
         let mut store = UserDictionaryStore::in_memory();
         for i in 0..super::MAX_LEARNING_ENTRIES + 1 {
             store.record_selection(&format!("よみ{i}"), &format!("語{i}"));
         }
-        assert_eq!(store.learned_count, super::MAX_LEARNING_ENTRIES);
-        // Distinct readings: the evicted oldest bucket is gone entirely.
-        assert_eq!(store.learned.len(), super::MAX_LEARNING_ENTRIES);
+        // The 12,001st distinct selection triggers one batch eviction of
+        // the oldest 10% (1,200 entries), then inserts itself.
+        let evicted = super::MAX_LEARNING_ENTRIES / 10;
+        let expected = super::MAX_LEARNING_ENTRIES - evicted + 1;
+        assert_eq!(store.learned_count(), expected);
+        assert_eq!(store.learned_count, expected);
+        // The tracked count must match the actual bucket total.
+        assert_eq!(
+            store.learned.values().map(Vec::len).sum::<usize>(),
+            expected
+        );
+        // Distinct readings: evicted buckets are gone entirely.
+        assert_eq!(store.learned.len(), expected);
         assert!(
             !store.is_learned("よみ0", "語0"),
             "oldest entry must be evicted"
         );
-        assert!(store.is_learned("よみ1", "語1"));
+        assert!(!store.is_learned(
+            &format!("よみ{}", evicted - 1),
+            &format!("語{}", evicted - 1)
+        ));
+        assert!(store.is_learned(&format!("よみ{evicted}"), &format!("語{evicted}")));
         assert!(store.is_learned(
             &format!("よみ{}", super::MAX_LEARNING_ENTRIES),
             &format!("語{}", super::MAX_LEARNING_ENTRIES)

@@ -18,8 +18,8 @@ use crate::render::RectF;
 use crate::ui::WriterViewport;
 use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{
-    translate_position_through_edit, DiffHunk, DocHash, DocumentSnapshot, OutlineEntry,
-    PaneLayoutCache, ParagraphTree, PhantomDeletionGap, WriterDocumentBuffer,
+    translate_position_through_edit, DiffHunk, DocHash, DocumentSnapshot, InlineDiffCache,
+    OutlineEntry, PaneLayoutCache, ParagraphTree, PhantomDeletionGap, WriterDocumentBuffer,
 };
 use std::time::Instant;
 
@@ -573,6 +573,10 @@ pub enum WorkspaceMode {
 pub struct DiffCache {
     pub key: Option<(DocumentId, u64, u64, DocumentId, u64, u64)>,
     pub hunks: Vec<DiffHunk>,
+    /// Tier-2 inline-diff memo (64 entries, self-keyed by paragraph
+    /// hashes); cleared together with the Tier-1 hunks. Boxed so
+    /// `WorkspaceMode::Split` stays small.
+    pub inline_cache: Box<InlineDiffCache>,
     /// Bumped whenever the cache is rebuilt or diff mode toggles; part of
     /// the draw-stamp invalidation story alongside `key`.
     pub version: u64,
@@ -586,6 +590,7 @@ impl DiffCache {
     pub fn clear(&mut self) {
         self.key = None;
         self.hunks.clear();
+        self.inline_cache.clear();
         self.version = self.version.wrapping_add(1);
     }
 }
@@ -701,6 +706,7 @@ impl Workspace {
                     cache: DiffCache {
                         key: None,
                         hunks: Vec::new(),
+                        inline_cache: Box::new(InlineDiffCache::default()),
                         version: self.diff_version,
                     },
                     current_hunk: None,

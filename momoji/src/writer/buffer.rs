@@ -7,12 +7,12 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
 
-const MAX_UNDO_STEPS: usize = 500;
+const MAX_UNDO_STEPS: usize = 1_000;
 pub(crate) const MAX_UNDO_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MIN_GUARANTEED_UNDO_STEPS: usize = 4;
 const MAX_COALESCED_CHARS: usize = 32;
-const MAX_RECENT_EDITS: usize = 64;
-pub(crate) const MAX_PENDING_SWAPS: usize = 8;
+const MAX_RECENT_EDITS: usize = 256;
+pub(crate) const MAX_PENDING_SWAPS: usize = 32;
 
 /// A captured whole-section block swap (outline `move_section`),
 /// recorded so the background saver can emit an O(1) `SwapBlocks`

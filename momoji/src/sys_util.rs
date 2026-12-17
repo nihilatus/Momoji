@@ -137,6 +137,14 @@ impl<K: Copy + Eq + Hash, V> LruCache<K, V> {
         self.remove(&key)
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.indices.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
+    }
+
     pub(crate) fn peek(&self, key: &K) -> Option<&V> {
         let index = self.indices.get(key).copied()?;
         self.entries[index].as_ref().map(|entry| &entry.value)

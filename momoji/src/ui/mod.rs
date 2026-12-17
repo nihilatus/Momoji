@@ -703,6 +703,7 @@ mod tests {
                                 hunks: &hunks,
                                 from_left,
                                 other_tree,
+                                inline_cache: None,
                             }),
                         },
                     );

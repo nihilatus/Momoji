@@ -10,8 +10,8 @@ use swash::{tag_from_bytes, FontRef, TableProvider};
 use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_ADVANCE_CACHE_ENTRIES: usize = 16_384;
-const MAX_BITMAP_CACHE_ENTRIES: usize = 4096;
-const MAX_BITMAP_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BITMAP_CACHE_ENTRIES: usize = 8192;
+const MAX_BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResolvedGlyph {
