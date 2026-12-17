@@ -132,6 +132,7 @@ struct BtWorker {
     done_tx: Option<mpsc::Sender<()>>,
     scanning: bool,
     scan_started: Option<Instant>,
+    scan_poll_interval: Duration,
     last_devices: Vec<BtDeviceRow>,
     reconnect: ReconnectState,
     keyboard_nodes_fn: KeyboardNodesProvider,
@@ -336,17 +337,27 @@ impl BtWorker {
                     Err(_) => break,
                 }
             } else if self.scanning {
-                match self.cmd_rx.recv_timeout(SCAN_POLL_INTERVAL) {
+                let cmd_epoch = self.ctrl.current_cancel_epoch();
+                match self.cmd_rx.recv_timeout(self.scan_poll_interval) {
                     Ok(cmd) => cmd,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !self.ctrl.begin_cancellable_op(cmd_epoch) {
+                            continue;
+                        }
                         let expired = self
                             .scan_started
                             .map(|t| t.elapsed() >= SCAN_MAX_DURATION)
                             .unwrap_or(false);
                         if expired {
                             let _ = self.backend.set_scanning(false);
+                            if self.ctrl.is_superseded(cmd_epoch) {
+                                continue;
+                            }
                         }
                         let snap = self.backend.refresh_status();
+                        if self.ctrl.is_superseded(cmd_epoch) {
+                            continue;
+                        }
                         self.scanning = snap.scanning;
                         if !self.scanning {
                             self.scan_started = None;
@@ -661,8 +672,28 @@ impl BluetoothService {
     }
 
     fn spawn_inner(
+        backend: Box<dyn BluetoothBackend>,
+        keyboard_nodes_fn: KeyboardNodesProvider,
+    ) -> Self {
+        Self::spawn_inner_with_scan_poll_interval(backend, keyboard_nodes_fn, SCAN_POLL_INTERVAL)
+    }
+
+    #[cfg(test)]
+    fn spawn_with_scan_poll_interval_for_test(
+        backend: Box<dyn BluetoothBackend>,
+        scan_poll_interval: Duration,
+    ) -> Self {
+        Self::spawn_inner_with_scan_poll_interval(
+            backend,
+            Box::new(uhid_keyboard_nodes),
+            scan_poll_interval,
+        )
+    }
+
+    fn spawn_inner_with_scan_poll_interval(
         mut backend: Box<dyn BluetoothBackend>,
         keyboard_nodes_fn: KeyboardNodesProvider,
+        scan_poll_interval: Duration,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<QueuedCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BtEvent>();
@@ -682,6 +713,7 @@ impl BluetoothService {
             done_tx: Some(done_tx),
             scanning: false,
             scan_started: None,
+            scan_poll_interval,
             last_devices: Vec::new(),
             reconnect: ReconnectState::default(),
             keyboard_nodes_fn,
@@ -957,6 +989,8 @@ mod tests {
         devices: Vec<BtDeviceRow>,
         cancel_flag: Option<Arc<AtomicBool>>,
         refresh_gate: Option<Gate>,
+        refresh_gate_skip: usize,
+        gated_refresh_snapshot: Option<BtStatusSnapshot>,
         connect_gate: Option<Gate>,
         dropped: Option<Arc<AtomicBool>>,
     }
@@ -991,6 +1025,8 @@ mod tests {
                 devices: Vec::new(),
                 cancel_flag: None,
                 refresh_gate: None,
+                refresh_gate_skip: 0,
+                gated_refresh_snapshot: None,
                 connect_gate: None,
                 dropped: None,
             };
@@ -1012,6 +1048,7 @@ mod tests {
                 done_tx: None,
                 scanning: false,
                 scan_started: None,
+                scan_poll_interval: SCAN_POLL_INTERVAL,
                 last_devices: Vec::new(),
                 reconnect: ReconnectState::default(),
                 keyboard_nodes_fn: Box::new(uhid_keyboard_nodes),
@@ -1026,12 +1063,17 @@ mod tests {
         }
         fn refresh_status(&mut self) -> BtStatusSnapshot {
             self.refresh_calls.fetch_add(1, Ordering::SeqCst);
-            if let Some(mut gate) = self.refresh_gate.take() {
+            if self.refresh_gate_skip > 0 {
+                self.refresh_gate_skip -= 1;
+            } else if let Some(mut gate) = self.refresh_gate.take() {
                 if let Some(tx) = gate.entered_tx.take() {
                     let _ = tx.send(());
                 }
                 if let Some(rx) = gate.release_rx.take() {
                     let _ = rx.recv();
+                }
+                if let Some(snap) = self.gated_refresh_snapshot.take() {
+                    return snap;
                 }
             }
             BtStatusSnapshot {
@@ -1639,6 +1681,143 @@ mod tests {
         assert_eq!(
             reconnect_mac.lock().unwrap().as_deref(),
             Some("AA:BB:CC:DD:EE:FF")
+        );
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn scan_poll_cancelled_by_cancel_op_does_not_publish_stale_snapshot() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        backend.devices = vec![BtDeviceRow {
+            mac: "AA:BB:CC:DD:EE:FF".into(),
+            name: "KB".into(),
+            paired: false,
+            connected: false,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
+        }];
+        // Skip the ToggleScan publish refresh so the gate fires on the
+        // first scan-poll refresh, which returns the cancelled snapshot.
+        backend.refresh_gate_skip = 1;
+        backend.gated_refresh_snapshot = Some(BtStatusSnapshot {
+            powered: false,
+            scanning: false,
+            devices: Vec::new(),
+            ..BtStatusSnapshot::default()
+        });
+        backend.refresh_gate = Some(Gate {
+            entered_tx: Some(entered_tx),
+            release_rx: Some(release_rx),
+        });
+
+        let mut svc = BluetoothService::spawn_with_scan_poll_interval_for_test(
+            Box::new(backend),
+            Duration::from_millis(10),
+        );
+        svc.send(BtCommand::ToggleScan);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered scan-poll refresh");
+        // Drain the ToggleScan StatusUpdated so only post-gate events are asserted on.
+        let _ = svc.poll_events();
+
+        svc.send(BtCommand::CancelOp);
+        release_tx.send(()).unwrap();
+
+        let mut events = Vec::new();
+        let mut saw_cancel_notice = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !saw_cancel_notice {
+            for ev in svc.poll_events() {
+                if matches!(ev, BtEvent::Notice(ref msg) if msg == "接続を中止しました") {
+                    saw_cancel_notice = true;
+                }
+                events.push(ev);
+            }
+            if !saw_cancel_notice {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(
+            saw_cancel_notice,
+            "CancelOp must be processed after the gated scan poll: {:?}",
+            events
+        );
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                BtEvent::StatusUpdated(snap) if !snap.powered && snap.devices.is_empty()
+            )),
+            "cancelled scan-poll snapshot must not be published: {:?}",
+            events
+        );
+        svc.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn scan_poll_cancelled_by_prepare_suspend_does_not_publish_stale_snapshot() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (mut backend, _, _, suspend_calls) =
+            FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+        backend.devices = vec![BtDeviceRow {
+            mac: "AA:BB:CC:DD:EE:FF".into(),
+            name: "KB".into(),
+            paired: false,
+            connected: false,
+            is_hid_candidate: true,
+            is_keyboard_hint: true,
+        }];
+        // Skip the ToggleScan publish refresh so the gate fires on the
+        // first scan-poll refresh, which returns the cancelled snapshot.
+        backend.refresh_gate_skip = 1;
+        backend.gated_refresh_snapshot = Some(BtStatusSnapshot {
+            powered: false,
+            scanning: false,
+            devices: Vec::new(),
+            ..BtStatusSnapshot::default()
+        });
+        backend.refresh_gate = Some(Gate {
+            entered_tx: Some(entered_tx),
+            release_rx: Some(release_rx),
+        });
+
+        let mut svc = BluetoothService::spawn_with_scan_poll_interval_for_test(
+            Box::new(backend),
+            Duration::from_millis(10),
+        );
+        let ctrl = Arc::clone(&svc.ctrl);
+        svc.send(BtCommand::ToggleScan);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker entered scan-poll refresh");
+        // Drain the ToggleScan StatusUpdated so only post-gate events are asserted on.
+        let _ = svc.poll_events();
+
+        let unblocker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && ctrl.current_sleep_epoch() == 0 {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let _ = release_tx.send(());
+        });
+
+        assert_eq!(
+            svc.prepare_suspend(Duration::from_secs(2)),
+            SuspendAck::Acked
+        );
+        unblocker.join().unwrap();
+        assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
+        let events = svc.poll_events();
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                BtEvent::StatusUpdated(snap) if !snap.powered && snap.devices.is_empty()
+            )),
+            "cancelled scan-poll snapshot must not be published: {:?}",
+            events
         );
         svc.shutdown(Duration::from_secs(2));
     }
