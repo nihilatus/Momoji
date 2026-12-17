@@ -61,27 +61,23 @@ impl WriterApp {
                         let recovered_snapshot = rec.tree.snapshot();
                         doc.buffer.set_tree(rec.tree, None);
                         doc.mark_compacted(recovered_snapshot);
-                        doc.dirty = false;
-                        doc.dirty_since = None;
-                        doc.last_edit_at = None;
-                        doc.save_error_notice = None;
+                        doc.mark_clean_and_clear_error();
                     }
                     existing_id
                 } else {
-                    self.create_document_state_from_tree(
+                    self.workspace.add_clean_document_from_tree(
                         recovered_id.clone(),
                         rec.tree,
                         false,
-                        false,
-                        None,
                     )
                 };
                 let active = self.workspace.active_pane;
-                self.assign_document_to_pane(active, document_id);
+                self.workspace.assign_document_to_pane(active, document_id);
                 // assign resets cursor from buffer (end of recovered text),
                 // matching the legacy set_text(None) behaviour.
                 self.viewport_mut().reset_to_cursor();
-                self.close_unreferenced_documents();
+                self.workspace.close_unreferenced_documents();
+                self.clear_exit_save_failure_if_no_errors();
                 self.update_last_draft_config();
                 let notice = match flush.auxiliary_failure_label() {
                     Some(aux_label) => format!("復旧しました: {}（{}）", recovered_id, aux_label),
@@ -93,7 +89,8 @@ impl WriterApp {
             Err(err) => {
                 eprintln!("[recovery] Failed to apply {}: {}", candidate.draft_id, err);
                 let msg = format!("復旧失敗: {}", err);
-                self.active_document_mut().save_error_notice = Some(msg.clone());
+                self.active_document_mut()
+                    .set_save_error_notice(msg.clone());
                 self.set_notice(msg);
                 false
             }

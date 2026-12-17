@@ -7,9 +7,8 @@ use crate::ui::compute_outline_geometry;
 
 impl WriterApp {
     fn outline_logical_size(&self) -> (usize, usize) {
-        self.config
-            .orientation
-            .logical_size(self.display.native_w, self.display.native_h)
+        let (native_w, native_h) = self.native_size();
+        self.config.orientation.logical_size(native_w, native_h)
     }
 
     fn outline_per_page(&self) -> usize {
@@ -28,7 +27,7 @@ impl WriterApp {
     /// and refocusing reuse the cache untouched.
     pub(super) fn refresh_outline_cache(&mut self) {
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
-        let Some(doc_idx) = self.document_index(primary_doc_id) else {
+        let Some(doc_idx) = self.workspace.document_index(primary_doc_id) else {
             return;
         };
         let (generation, version) = {
@@ -116,13 +115,15 @@ impl WriterApp {
             return RefreshMode::QualityGc16;
         }
         if self.workspace.active_pane != PaneId::Primary {
-            self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+            self.workspace
+                .save_pane_cursor_from_buffer(self.workspace.active_pane);
             self.workspace.active_pane = PaneId::Primary;
-            self.restore_pane_cursor_to_buffer(PaneId::Primary);
+            self.workspace
+                .restore_pane_cursor_to_buffer(PaneId::Primary);
         }
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.sync_active_pane_from_buffer();
+        self.workspace.sync_active_pane_from_buffer();
         self.workspace.enter_outline(false);
         self.refresh_outline_cache();
         self.sync_outline_selection_to_cursor();
@@ -160,7 +161,7 @@ impl WriterApp {
         }
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.sync_active_pane_from_buffer();
+        self.workspace.sync_active_pane_from_buffer();
         self.refresh_outline_cache();
         self.sync_outline_selection_to_cursor();
         self.workspace.set_outline_focused(true);
@@ -207,8 +208,8 @@ impl WriterApp {
         self.doc_buffer_mut().move_cursor(start_byte, false);
         self.viewport_mut().reset_to_cursor();
         self.workspace.set_outline_focused(false);
-        self.sync_active_pane_from_buffer();
-        self.sync_inactive_pane_with_document();
+        self.workspace.sync_active_pane_from_buffer();
+        self.workspace.sync_inactive_pane_with_document();
         RefreshMode::QualityGc16
     }
 
@@ -234,7 +235,7 @@ impl WriterApp {
         }
         let selected_para =
             self.workspace.outline_cache.entries[self.workspace.outline_cache.selected].para_idx;
-        let Some(doc_idx) = self.document_index(primary_doc_id) else {
+        let Some(doc_idx) = self.workspace.document_index(primary_doc_id) else {
             return RefreshMode::None;
         };
         let Some(new_para) = self.workspace.documents[doc_idx]
@@ -245,8 +246,8 @@ impl WriterApp {
         };
         self.set_document_dirty(primary_doc_id, true);
         self.pane_mut(PaneId::Primary).viewport.reset_to_cursor();
-        self.save_pane_cursor_from_buffer(PaneId::Primary);
-        self.sync_inactive_pane_with_document();
+        self.workspace.save_pane_cursor_from_buffer(PaneId::Primary);
+        self.workspace.sync_inactive_pane_with_document();
         self.refresh_outline_cache();
         if let Some(index) = self
             .workspace

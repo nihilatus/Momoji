@@ -1,7 +1,9 @@
+mod display;
 mod input_menu;
 mod outline_diff;
 mod persistence;
 mod recovery;
+mod timers;
 mod workspace;
 
 use super::*;

@@ -12,20 +12,20 @@ fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
         config.font_size_px = saved_font_size + 2;
         config.ime.japanese_mode = false;
     });
-    assert!(app.persistence.config_dirty);
-    assert!(!app.persistence.config_path.exists());
+    assert!(app.config_dirty());
+    assert!(!app.config_path().exists());
 
     app.update_config(|config| {
         config.brightness = None;
         config.font_size_px = saved_font_size;
         config.ime.japanese_mode = true;
     });
-    assert!(!app.persistence.config_dirty);
+    assert!(!app.config_dirty());
     assert!(!app.has_dirty_since());
 
     app.update_config(|config| config.font_size_px = saved_font_size);
-    assert!(!app.persistence.config_dirty);
-    assert!(!app.persistence.config_path.exists());
+    assert!(!app.config_dirty());
+    assert!(!app.config_path().exists());
     stop_test_app(app, root);
 }
 
@@ -153,7 +153,7 @@ fn async_autosave_failure_sets_error_notice_and_recovers_on_retry() {
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
 
     fs::remove_dir(&staging_blocker).unwrap();
-    app.persistence.flush_retry_after = None;
+    app.persistence.clear_flush_retry_after();
     app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
     app.tick_timers();
     app.drain_in_flight_save();
@@ -184,11 +184,11 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
             .unwrap()
             .contains("かな\t仮名")
     );
-    assert!(fs::read_to_string(&app.persistence.config_path)
+    assert!(fs::read_to_string(app.config_path())
         .unwrap()
         .contains(&format!("font_size_px={}", app.config.font_size_px)));
     assert!(!app.doc_dirty());
-    assert!(!app.persistence.config_dirty);
+    assert!(!app.config_dirty());
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
     assert!(!app.has_dirty_since());
     stop_test_app(app, root);
@@ -224,14 +224,14 @@ fn advance_virtual_time_shifts_learning_dirty_since_without_premature_autosave()
 #[test]
 fn unified_flush_retains_only_the_failed_config_dirty_flag() {
     let (mut app, root) = test_app("flush_failure");
-    fs::create_dir(&app.persistence.config_path).unwrap();
+    fs::create_dir(app.config_path()).unwrap();
     app.doc_buffer_mut().insert("saved despite config error");
     app.mark_doc_dirty();
     app.update_config(|config| config.font_size_px += 2);
 
     assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
     assert!(!app.doc_dirty());
-    assert!(app.persistence.config_dirty);
+    assert!(app.config_dirty());
     assert!(app.has_dirty_since());
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(app.current_draft_id())).unwrap(),
@@ -284,7 +284,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
     let mut hw = KoboHardware::detect();
     let original_id = app.current_draft_id().to_string();
     app.drafts.save_draft("other.txt", "別原稿").unwrap();
-    fs::create_dir(&app.persistence.config_path).unwrap();
+    fs::create_dir(app.config_path()).unwrap();
 
     app.doc_buffer_mut().insert("第一原稿の本文");
     app.mark_doc_dirty();
@@ -589,4 +589,51 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         .as_ref()
         .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
     stop_test_app(rec_app, rec_root);
+}
+
+#[test]
+fn undo_to_saved_content_after_save_failure_clears_error_and_exit_latch() {
+    use crate::hardware::KoboHardware;
+    use crate::ui::MenuTouchAction;
+
+    let (mut app, root) = test_app("undo_clears_save_error");
+    let draft_id = app.current_draft_id().to_string();
+    let blocker = root
+        .root()
+        .join("drafts")
+        .join(format!("{draft_id}.tmp.save"));
+    fs::create_dir(&blocker).unwrap();
+
+    app.doc_buffer_mut().insert("unsaved work");
+    app.mark_doc_dirty();
+
+    // First ConfirmExit: the save fails, the error notice is recorded
+    // and the exit-save-failure latch arms (exit is not requested).
+    let mut hw = KoboHardware::detect();
+    app.menu.open = true;
+    assert_eq!(
+        app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.exit_requested);
+    assert!(app.doc_dirty());
+    assert!(app
+        .save_error_notice()
+        .is_some_and(|s| s.contains("保存失敗(未保存)")));
+    assert!(app.exit_save_failure_confirmed());
+
+    // Undo back to the exact persisted content. The `.tmp.save`
+    // blocker stays in place, so the flush must succeed through the
+    // base-fingerprint short-circuit (no disk write needed) — and
+    // that path must clear both the error notice and the latch.
+    assert!(app.doc_buffer_mut().undo());
+    app.mark_doc_dirty();
+    let result = app.flush_and_save_draft_result(false);
+    assert!(result.manuscript_saved());
+    assert!(!app.doc_dirty());
+    assert!(app.save_error_notice().is_none());
+    assert!(!app.exit_save_failure_confirmed());
+
+    fs::remove_dir(&blocker).unwrap();
+    stop_test_app(app, root);
 }

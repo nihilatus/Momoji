@@ -37,6 +37,23 @@ impl MenuOverlayState {
             open_draft_in_secondary: false,
         }
     }
+
+    /// Dismisses the overlay for a key press (closes it and disarms
+    /// the exit confirmation). Returns whether it had been open.
+    pub(super) fn dismiss_for_key(&mut self) -> bool {
+        let was_open = self.open;
+        if was_open {
+            self.open = false;
+            self.exit_confirm_armed = false;
+        }
+        was_open
+    }
+
+    /// Drops the exit-save-failure latch (only callers verify that no
+    /// document still carries a save error).
+    pub(super) fn clear_exit_save_failure(&mut self) {
+        self.exit_save_failure_confirmed = false;
+    }
 }
 
 impl WriterApp {
@@ -99,14 +116,12 @@ impl WriterApp {
         ny: u16,
         hw: &mut H,
     ) -> RefreshMode {
-        let (lw, lh) = self
-            .config
-            .orientation
-            .logical_size(self.display.native_w, self.display.native_h);
+        let (native_w, native_h) = self.native_size();
+        let (lw, lh) = self.config.orientation.logical_size(native_w, native_h);
         let (lx, ly) = native_touch_to_logical(
             self.config.orientation,
-            self.display.native_w as u16,
-            self.display.native_h as u16,
+            native_w as u16,
+            native_h as u16,
             nx,
             ny,
         );
@@ -182,8 +197,8 @@ impl WriterApp {
                                 self.doc_buffer_mut().insert(&committed);
                                 self.mark_doc_dirty();
                             }
-                            self.sync_active_pane_from_buffer();
-                            self.sync_inactive_pane_with_document();
+                            self.workspace.sync_active_pane_from_buffer();
+                            self.workspace.sync_inactive_pane_with_document();
                             self.viewport_mut().reset_to_cursor();
                             self.sync_split_diff_other_viewport();
                             return RefreshMode::QualityGc16;
@@ -349,9 +364,9 @@ impl WriterApp {
                         // Never block the menu on the in-flight write:
                         // show the cached summaries now and refresh the
                         // index when the save completes.
-                        self.persistence.draft_index_refresh_pending = true;
+                        self.persistence.mark_draft_index_refresh_pending();
                     } else {
-                        self.persistence.draft_index_refresh_pending = false;
+                        self.persistence.clear_draft_index_refresh_pending();
                         self.drafts.refresh_index();
                     }
                 }
@@ -402,7 +417,7 @@ impl WriterApp {
                         self.clear_phantom_gap();
                         self.doc_buffer_mut().insert(&flushed);
                         self.mark_doc_dirty();
-                        self.sync_inactive_pane_with_document();
+                        self.workspace.sync_inactive_pane_with_document();
                         self.viewport_mut().reset_to_cursor();
                     }
                     self.sync_learning_dirty();
@@ -490,8 +505,8 @@ impl WriterApp {
                     match self.load_or_open_document(&id, false) {
                         Some(document_id) => {
                             let active = self.workspace.active_pane;
-                            self.assign_document_to_pane(active, document_id);
-                            self.close_unreferenced_documents();
+                            self.workspace.assign_document_to_pane(active, document_id);
+                            self.workspace.close_unreferenced_documents();
                             self.viewport_mut().reset_to_cursor();
                             self.update_last_draft_config();
                             if let Some(aux_label) = flush.auxiliary_failure_label() {
@@ -602,8 +617,9 @@ impl WriterApp {
             self.workspace.enter_split();
             self.workspace.active_pane = PaneId::Primary;
         }
-        self.assign_document_to_pane(PaneId::Secondary, document_id);
-        self.close_unreferenced_documents();
+        self.workspace
+            .assign_document_to_pane(PaneId::Secondary, document_id);
+        self.workspace.close_unreferenced_documents();
         self.update_last_draft_config();
         if let Some(aux_label) = flush.auxiliary_failure_label() {
             self.set_notice(format!("{}（原稿は保存済）", aux_label));

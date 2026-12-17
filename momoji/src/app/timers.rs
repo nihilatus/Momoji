@@ -34,11 +34,8 @@ impl WriterApp {
         }
 
         // 4. Retry pending display update after bounded backoff
-        if let Some(retry_at) = self.display.display_retry_at {
-            if now >= retry_at {
-                self.display.display_retry_at = None;
-                refresh = refresh.merge(self.display.pending_retry_mode);
-            }
+        if let Some(retry_mode) = self.display.poll_due_retry(now) {
+            refresh = refresh.merge(retry_mode);
         }
 
         // Refine estimated paragraph units in small idle batches. Intermediate
@@ -51,86 +48,93 @@ impl WriterApp {
             vec![self.workspace.active_pane]
         };
         for pane_id in panes_to_refine {
-            let pane_idx = pane_id.index();
-            let doc_id = self.workspace.panes[pane_idx].document_id;
-            let Some(doc_idx) = self.document_index(doc_id) else {
-                continue;
-            };
-            if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured()
-                || self.workspace.panes[pane_idx].phantom_deadline.is_some()
-            {
-                continue;
-            }
-            self.workspace.panes[pane_idx]
-                .layout_cache
-                .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
-            if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
-                continue;
-            }
-            let old_pages = compute_page_numbers(
-                self.workspace.panes[pane_idx]
-                    .viewport
-                    .last_displayed_start_unit,
-                self.workspace.panes[pane_idx].viewport.last_units_per_page,
-                self.workspace.panes[pane_idx].viewport.last_total_units,
-            );
-            self.workspace.panes[pane_idx]
-                .layout_cache
-                .refine_batch_buf(
-                    &self.workspace.documents[doc_idx].buffer,
-                    &mut self.fonts,
-                    256,
-                    Duration::from_millis(3),
-                );
-            if self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
-                continue;
-            }
-            // Same-document inactive pane: cursor_start must use the pane's
-            // saved cursor, not the shared buffer's (active pane) cursor.
-            if pane_id == self.workspace.active_pane {
-                self.sync_active_pane_from_buffer();
-            } else {
-                self.sync_pane_with_document(pane_id);
-            }
-            let pane_cursor = self.workspace.panes[pane_idx].cursor;
-            let units_per_page = self.workspace.panes[pane_idx].viewport.last_units_per_page;
-            let cursor_start = self.workspace.panes[pane_idx]
-                .layout_cache
-                .cursor_start_unit_buf(
-                    &self.workspace.documents[doc_idx].buffer,
-                    pane_cursor,
-                    units_per_page,
-                    &mut self.fonts,
-                );
-            self.workspace.panes[pane_idx]
-                .viewport
-                .last_cursor_start_unit = cursor_start;
-            // refresh_after_layout_refinement borrows viewport mutably and
-            // the cache immutably; swap the cache out to satisfy the borrows.
-            let cache = std::mem::take(&mut self.workspace.panes[pane_idx].layout_cache);
-            self.workspace.panes[pane_idx]
-                .viewport
-                .refresh_after_layout_refinement(&cache);
-            self.workspace.panes[pane_idx].layout_cache = cache;
-            let new_pages = compute_page_numbers(
-                self.workspace.panes[pane_idx]
-                    .viewport
-                    .last_displayed_start_unit,
-                self.workspace.panes[pane_idx].viewport.last_units_per_page,
-                self.workspace.panes[pane_idx].viewport.last_total_units,
-            );
-            if new_pages != old_pages
-                && !self.menu.open
-                && !self.has_active_pairing_prompt()
-                && !self.has_pending_recovery()
-            {
-                self.workspace.panes[pane_idx].layout_refinement_dirty = true;
+            if self.refine_pane_layout(pane_id) {
                 refresh = refresh.merge(RefreshMode::QualityGc16);
             }
         }
 
         refresh = refresh.merge(self.tick_autosave(now));
         refresh
+    }
+
+    /// Refines one pane's estimated layout in a small idle batch.
+    /// Returns true when refinement converged and the displayed page
+    /// numbers changed, so the caller should request a repaint.
+    fn refine_pane_layout(&mut self, pane_id: super::PaneId) -> bool {
+        let pane_idx = pane_id.index();
+        let doc_id = self.workspace.panes[pane_idx].document_id;
+        let Some(doc_idx) = self.workspace.document_index(doc_id) else {
+            return false;
+        };
+        if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured()
+            || self.workspace.panes[pane_idx].phantom_deadline.is_some()
+        {
+            return false;
+        }
+        self.workspace.panes[pane_idx]
+            .layout_cache
+            .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
+        if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
+            return false;
+        }
+        let old_pages = compute_page_numbers(
+            self.workspace.panes[pane_idx]
+                .viewport
+                .last_displayed_start_unit,
+            self.workspace.panes[pane_idx].viewport.last_units_per_page,
+            self.workspace.panes[pane_idx].viewport.last_total_units,
+        );
+        self.workspace.panes[pane_idx]
+            .layout_cache
+            .refine_batch_buf(
+                &self.workspace.documents[doc_idx].buffer,
+                &mut self.fonts,
+                256,
+                Duration::from_millis(3),
+            );
+        if self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
+            return false;
+        }
+        // Same-document inactive pane: cursor_start must use the pane's
+        // saved cursor, not the shared buffer's (active pane) cursor.
+        if pane_id == self.workspace.active_pane {
+            self.workspace.sync_active_pane_from_buffer();
+        } else {
+            self.workspace.sync_pane_with_document(pane_id);
+        }
+        let pane_cursor = self.workspace.panes[pane_idx].cursor;
+        let units_per_page = self.workspace.panes[pane_idx].viewport.last_units_per_page;
+        let cursor_start = self.workspace.panes[pane_idx]
+            .layout_cache
+            .cursor_start_unit_buf(
+                &self.workspace.documents[doc_idx].buffer,
+                pane_cursor,
+                units_per_page,
+                &mut self.fonts,
+            );
+        self.workspace.panes[pane_idx]
+            .viewport
+            .last_cursor_start_unit = cursor_start;
+        // Disjoint field borrows: viewport mutably, layout cache
+        // immutably, both through the same pane reference.
+        let pane = &mut self.workspace.panes[pane_idx];
+        pane.viewport
+            .refresh_after_layout_refinement(&pane.layout_cache);
+        let new_pages = compute_page_numbers(
+            pane.viewport.last_displayed_start_unit,
+            pane.viewport.last_units_per_page,
+            pane.viewport.last_total_units,
+        );
+        if new_pages != old_pages
+            && !self.menu.open
+            && !self.has_active_pairing_prompt()
+            && !self.has_pending_recovery()
+        {
+            self.workspace.panes[pane_idx].layout_refinement_dirty = true;
+            true
+        } else {
+            false
+        }
     }
 
     fn poll_bt_events(&mut self) -> RefreshMode {
@@ -177,583 +181,5 @@ impl WriterApp {
             }
         }
         refresh
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::tests::{stop_test_app, test_app};
-    use crate::display::EinkDisplay;
-    use std::fs;
-    use std::time::{Duration, Instant};
-
-    fn wal_ready_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox, String) {
-        let (mut app, root) = test_app(tag);
-        app.enable_async_autosave();
-        let big = "あ".repeat(90_000);
-        app.doc_buffer_mut().set_text(big.clone(), None, true);
-        app.mark_doc_dirty();
-        assert!(app.flush_and_save_draft_result(false).manuscript_saved());
-        assert!(!app.active_document().has_uncompacted_wal());
-        assert_eq!(
-            app.active_document()
-                .base_disk_fingerprint
-                .map(|(len, _)| len),
-            Some(big.len() as u64)
-        );
-        (app, root, big)
-    }
-
-    fn big_dirty_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox) {
-        let (mut app, root) = test_app(tag);
-        app.enable_async_autosave();
-        // 270,000 bytes: > 256 KiB (large-file idle trigger applies)
-        // and <= 1 MiB (60-second ceiling).
-        let big = "あ".repeat(90_000);
-        app.doc_buffer_mut().set_text(big, None, true);
-        app.mark_doc_dirty();
-        // Phase 2: a WAL-eligible doc would autosave at 30s via WAL.
-        // Clear the WAL base so these tests keep exercising the
-        // Phase 1 adaptive-ceiling path for non-WAL large files.
-        app.active_document_mut().last_persisted_snapshot = None;
-        app.active_document_mut().base_disk_fingerprint = None;
-        (app, root)
-    }
-
-    #[test]
-    fn intermediate_layout_refinement_never_requests_a_repaint() {
-        let (mut app, root) = test_app("layout_refinement_refresh_gate");
-        let text = (0..520)
-            .map(|idx| format!("{idx}:あいうえお\n"))
-            .collect::<String>();
-        app.doc_buffer_mut().set_text(text, None, true);
-        let display = EinkDisplay::open().unwrap();
-        app.render_and_flush(&display, RefreshMode::ForceFull);
-        assert!(app.layout_cache_mut().has_unmeasured());
-
-        let first = app.tick_timers();
-        assert_eq!(first, RefreshMode::None);
-        assert!(app.layout_cache_mut().has_unmeasured());
-        while app.layout_cache_mut().has_unmeasured() {
-            let mode = app.tick_timers();
-            if app.layout_cache_mut().has_unmeasured() {
-                assert_eq!(mode, RefreshMode::None);
-            } else {
-                assert!(matches!(mode, RefreshMode::None | RefreshMode::QualityGc16));
-            }
-        }
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn refinement_synchronizes_a_shorter_buffer_before_slicing() {
-        let (mut app, root) = test_app("layout_refinement_buffer_sync");
-        let text = (0..520)
-            .map(|idx| format!("{idx}:abcdefあいうえお\n"))
-            .collect::<String>();
-        app.doc_buffer_mut().set_text(text, None, true);
-        app.layout_cache_mut()
-            .set_layout_key(crate::writer::LayoutKey::vertical(3));
-        let pane_idx = app.workspace.active_pane.index();
-        let doc_idx = app.document_index(app.active_document_id()).unwrap();
-        app.workspace.panes[pane_idx]
-            .layout_cache
-            .sync_with_buffer(&app.workspace.documents[doc_idx].buffer);
-        assert!(app.layout_cache_mut().has_unmeasured());
-
-        app.doc_buffer_mut().set_text("短い", None, false);
-        let _ = app.tick_timers();
-        assert_eq!(app.layout_cache_mut().total_paras(), 1);
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn async_tick_flushes_only_config_and_learning_via_worker() {
-        let (mut app, root) = test_app("async_aux_only");
-        app.enable_async_autosave();
-        app.update_config(|config| config.font_size_px += 2);
-        app.ime
-            .kkc_engine
-            .user_store
-            .record_selection("かな", "仮名");
-        assert!(app.persistence.config_dirty);
-        assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
-        assert!(!app.doc_dirty());
-
-        app.advance_virtual_time(Duration::from_secs(31));
-        app.tick_timers();
-        assert!(
-            app.save_worker_is_busy(),
-            "auxiliary-only flush must go through the background worker"
-        );
-        app.drain_in_flight_save();
-
-        assert!(
-            !app.persistence.config_dirty,
-            "config dirty cleared by worker completion"
-        );
-        assert!(
-            !app.ime.kkc_engine.user_store.is_learning_dirty(),
-            "learning dirty cleared by worker completion"
-        );
-        assert!(!app.has_dirty_since());
-        assert!(fs::read_to_string(&app.persistence.config_path)
-            .unwrap()
-            .contains(&format!("font_size_px={}", app.config.font_size_px)));
-        assert!(
-            fs::read_to_string(root.root().join("dict").join("learned_freq.tsv"))
-                .unwrap()
-                .contains("かな\t仮名")
-        );
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn big_document_idle_autosaves_ten_seconds_after_thirty_second_gate() {
-        let (mut app, root) = big_dirty_app("async_big_idle");
-        let draft_path = root.root().join("drafts").join(app.current_draft_id());
-        assert!(app.doc_buffer().byte_len() > 256 * 1024);
-
-        // Last edit at t=25s; at t=30s the 30s gate is met but the
-        // 10s idle condition is not (only 5s idle), so nothing submits.
-        app.advance_virtual_time(Duration::from_secs(25));
-        app.doc_buffer_mut().insert("x");
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(5));
-        app.tick_timers();
-        assert!(!app.save_worker_is_busy(), "5s idle must not trigger");
-        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
-
-        // Stopping for 10s triggers immediately (well before the 60s ceiling).
-        app.advance_virtual_time(Duration::from_secs(5));
-        app.tick_timers();
-        assert!(app.save_worker_is_busy(), "10s idle must trigger");
-        app.drain_in_flight_save();
-        assert!(!app.doc_dirty());
-        assert!(fs::read_to_string(&draft_path).unwrap().ends_with('x'));
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn big_document_continuous_typing_forces_save_at_sixty_second_ceiling() {
-        let (mut app, root) = big_dirty_app("async_big_ceiling");
-        let draft_path = root.root().join("drafts").join(app.current_draft_id());
-
-        for step in 1..=12 {
-            app.advance_virtual_time(Duration::from_secs(5));
-            app.doc_buffer_mut().insert("x");
-            app.mark_doc_dirty();
-            app.tick_timers();
-            if step < 12 {
-                assert!(
-                    !app.save_worker_is_busy(),
-                    "typing every 5s must not submit before the ceiling (step {step})"
-                );
-                assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
-            }
-        }
-        assert!(
-            app.save_worker_is_busy(),
-            "60s ceiling must force a save despite continuous typing"
-        );
-        app.drain_in_flight_save();
-        assert!(!app.doc_dirty());
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            app.doc_buffer().text().as_ref()
-        );
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn draft_tab_defers_index_refresh_while_save_in_flight() {
-        use crate::hardware::KoboHardware;
-        use crate::ui::MenuTouchAction;
-
-        let (mut app, root) = test_app("async_draft_tab_pending");
-        app.enable_async_autosave();
-        let draft_path = root.root().join("drafts").join(app.current_draft_id());
-        app.doc_buffer_mut().insert("version1");
-        app.mark_doc_dirty();
-        app.active_document_mut().dirty_since =
-            Some(Instant::now() - crate::app::AUTOSAVE_INTERVAL);
-        app.tick_timers();
-        assert!(app.save_worker_is_busy());
-
-        // A draft appearing on disk after the cached index was built.
-        fs::write(
-            root.root().join("drafts").join("other.txt"),
-            "外部標題\n本文",
-        )
-        .unwrap();
-        assert!(!app
-            .drafts
-            .summaries()
-            .iter()
-            .any(|summary| summary.id == "other.txt"));
-
-        app.menu.open = true;
-        let mut hw = KoboHardware::detect();
-        let refresh = app.apply_menu_action(MenuTouchAction::SelectTab(MenuTab::Draft), &mut hw);
-        assert_eq!(refresh, RefreshMode::QualityGc16);
-        assert_eq!(app.menu.active_tab, MenuTab::Draft);
-        assert!(app.persistence.draft_index_refresh_pending);
-        assert!(
-            app.save_worker_is_busy(),
-            "opening the Draft tab must not drain/block on the save"
-        );
-        assert!(!app
-            .drafts
-            .summaries()
-            .iter()
-            .any(|summary| summary.id == "other.txt"));
-
-        app.drain_in_flight_save();
-        assert!(!app.persistence.draft_index_refresh_pending);
-        let other = app
-            .drafts
-            .summaries()
-            .iter()
-            .find(|summary| summary.id == "other.txt")
-            .expect("deferred refresh must pick up the new draft");
-        assert_eq!(other.title_preview, "外部標題");
-        assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1");
-        assert!(!app.doc_dirty());
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn wal_background_appends_then_lifecycle_flush_compacts() {
-        let (mut app, root, big) = wal_ready_app("wal_lifecycle");
-        let draft_id = app.current_draft_id().to_string();
-        let draft_path = root.root().join("drafts").join(&draft_id);
-        let wal_path = root
-            .root()
-            .join("drafts")
-            .join(".wal")
-            .join(format!("{draft_id}.wal"));
-        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
-
-        // First edit: 30s tick appends WAL frame 1; main file untouched.
-        app.doc_buffer_mut().insert("x");
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        assert!(app.save_worker_is_busy());
-        app.drain_in_flight_save();
-        assert!(!app.doc_dirty());
-        assert!(app.active_document().has_uncompacted_wal());
-        assert_eq!(app.active_document().wal_lsn, 1);
-        assert!(wal_path.is_file());
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            big,
-            "main file must not be rewritten while WAL is active"
-        );
-
-        // Second edit: WAL accumulates frame 2.
-        app.doc_buffer_mut().insert("y");
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        app.drain_in_flight_save();
-        assert_eq!(app.active_document().wal_lsn, 2);
-        assert!(!app.doc_dirty());
-        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
-
-        // Lifecycle boundary (Ctrl+S / suspend / exit path): compaction.
-        let result = app.flush_and_save_draft_result(false);
-        assert!(result.manuscript_saved());
-        assert!(!app.active_document().has_uncompacted_wal());
-        assert_eq!(app.active_document().wal_lsn, 0);
-        assert!(!wal_path.exists());
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            app.doc_buffer().text().as_ref()
-        );
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn wal_undo_back_to_base_clears_wal_without_rewriting_main_or_bak() {
-        let (mut app, root, big) = wal_ready_app("wal_undo_base");
-        let draft_id = app.current_draft_id().to_string();
-        let draft_path = root.root().join("drafts").join(&draft_id);
-        let bak_path = root.root().join("drafts").join(format!("{draft_id}.bak"));
-        let wal_path = root
-            .root()
-            .join("drafts")
-            .join(".wal")
-            .join(format!("{draft_id}.wal"));
-        let bak_before = fs::read(&bak_path).unwrap();
-
-        app.doc_buffer_mut().insert("x");
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        app.drain_in_flight_save();
-        assert_eq!(app.active_document().wal_lsn, 1);
-        assert!(wal_path.is_file());
-
-        // Undo to the exact on-disk base content, then let the next
-        // 30s tick run: ClearedToBase must drop the WAL with zero
-        // main-file (and zero backup) writes.
-        assert!(app.doc_buffer_mut().undo());
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        app.drain_in_flight_save();
-        assert!(!app.doc_dirty());
-        assert!(!app.active_document().has_uncompacted_wal());
-        assert_eq!(app.active_document().wal_lsn, 0);
-        assert!(!wal_path.exists());
-        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
-        assert_eq!(fs::read(&bak_path).unwrap(), bak_before);
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn wal_emergency_append_preserves_edits_when_compaction_fails() {
-        let (mut app, root, big) = wal_ready_app("wal_emergency");
-        let draft_id = app.current_draft_id().to_string();
-        let draft_path = root.root().join("drafts").join(&draft_id);
-        let wal_path = root
-            .root()
-            .join("drafts")
-            .join(".wal")
-            .join(format!("{draft_id}.wal"));
-        let blocker = root
-            .root()
-            .join("drafts")
-            .join(format!("{draft_id}.tmp.save"));
-        fs::create_dir(&blocker).unwrap();
-
-        app.doc_buffer_mut().insert("z");
-        app.mark_doc_dirty();
-        let result = app.flush_and_save_draft_result(false);
-        // Compaction failed: the suspend guard must still see failure…
-        assert!(!result.manuscript_saved());
-        assert!(app.doc_dirty());
-        assert!(app.save_error_notice().is_some());
-        // …while the emergency WAL frame preserves the latest edit.
-        assert!(app.active_document().has_uncompacted_wal());
-        assert_eq!(app.active_document().wal_lsn, 1);
-        assert!(wal_path.is_file());
-        assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
-
-        fs::remove_dir(&blocker).unwrap();
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn outline_move_section_on_large_doc_uses_compact_swap_blocks_wal_and_replays() {
-        let (mut app, root) = test_app("wal_swap_e2e");
-        app.enable_async_autosave();
-        let chapter_a_body = "甲の本文です。\n".repeat(6000);
-        let chapter_b_body = "乙の本文です。\n".repeat(6000);
-        let big = format!("# 第一章\n{chapter_a_body}# 第二章\n{chapter_b_body}");
-        assert!(big.len() > 256 * 1024, "big.len={}", big.len());
-        app.doc_buffer_mut().set_text(big.clone(), None, true);
-        app.mark_doc_dirty();
-        assert!(app.flush_and_save_draft_result(false).manuscript_saved());
-
-        let draft_id = app.current_draft_id().to_string();
-        let draft_path = root.root().join("drafts").join(&draft_id);
-        let wal_path = root
-            .root()
-            .join("drafts")
-            .join(".wal")
-            .join(format!("{draft_id}.wal"));
-        let drafts_dir = root.root().join("drafts");
-
-        // Move the whole second chapter above the first (paragraph
-        // 6001 is "# 第二章": heading A + 6000 body paras precede it),
-        // then make a one-character edit after the swap.
-        assert_eq!(app.doc_buffer_mut().move_section(6001, -1), Some(0));
-        app.doc_buffer_mut().insert("!");
-        app.mark_doc_dirty();
-        let expected_text = app.doc_buffer().to_string_full();
-        let expected_hash = app.doc_buffer().paragraph_tree().doc_hash();
-
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        assert!(app.save_worker_is_busy());
-        app.drain_in_flight_save();
-        assert!(!app.doc_dirty());
-        assert!(app.active_document().has_uncompacted_wal());
-        assert_eq!(app.active_document().wal_epoch, 1);
-        assert_eq!(app.active_document().wal_lsn, 1);
-        let wal_frame_bytes = app.active_document().wal_write_offset - 1024;
-        assert!(
-            wal_frame_bytes < 512,
-            "swap WAL frame must stay tiny, got {wal_frame_bytes} bytes"
-        );
-        assert!(app.doc_buffer().pending_swaps_snapshot().is_empty());
-        assert!(wal_path.is_file());
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            big,
-            "main file must not be compacted by the WAL append"
-        );
-
-        // Simulate power loss: drop the app without any lifecycle
-        // flush, then reopen the repository — startup reconciliation
-        // must replay SwapBlocks + the edit and compact the main file.
-        app.bt.shutdown(Duration::from_secs(2));
-        drop(app);
-        let mut repo = crate::writer::DraftRepository::open(&drafts_dir);
-        let events = repo.take_wal_reconcile_events();
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                crate::writer::WalReconcileEvent::Recovered {
-                    frames_replayed: 1,
-                    ..
-                }
-            )),
-            "events={events:?}"
-        );
-        let rec = repo.load_draft_tree(&draft_id).unwrap();
-        assert_eq!(rec.tree.to_string_full(), expected_text);
-        assert_eq!(rec.tree.doc_hash(), expected_hash);
-        assert!(!wal_path.exists());
-        drop(repo);
-        drop(root);
-    }
-
-    #[test]
-    fn slab_overflow_compacts_and_flips_epoch_in_place_reusing_same_slab() {
-        let (mut app, root, _big) = wal_ready_app("wal_slab_overflow");
-        let draft_id = app.current_draft_id().to_string();
-        let draft_path = root.root().join("drafts").join(&draft_id);
-        let wal_path = root
-            .root()
-            .join("drafts")
-            .join(".wal")
-            .join(format!("{draft_id}.wal"));
-
-        // 64 tiny edits fill epoch 1's frame allowance.
-        for i in 0..64 {
-            app.doc_buffer_mut().insert("x");
-            app.mark_doc_dirty();
-            app.advance_virtual_time(Duration::from_secs(30));
-            app.tick_timers();
-            app.drain_in_flight_save();
-            assert_eq!(app.active_document().wal_epoch, 1, "iter {i}");
-            assert_eq!(app.active_document().wal_lsn, i + 1, "iter {i}");
-            assert!(!app.doc_dirty(), "iter {i}");
-        }
-        let slab_capacity = app.active_document().wal_slab_capacity;
-        assert!(slab_capacity >= 128 * 1024);
-        assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
-
-        // The 65th edit hits the frame ceiling: background compaction
-        // rewrites the main file and flips the SAME slab to epoch 2.
-        app.doc_buffer_mut().insert("y");
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        app.drain_in_flight_save();
-        assert_eq!(app.active_document().wal_epoch, 2);
-        assert_eq!(app.active_document().wal_lsn, 0);
-        assert_eq!(app.active_document().wal_write_offset, 1024);
-        assert_eq!(app.active_document().wal_slab_capacity, slab_capacity);
-        assert!(wal_path.is_file(), "slab must be reused, not deleted");
-        assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            app.doc_buffer().text().as_ref()
-        );
-
-        // The next edit writes epoch-2 LSN 1 into the same slab.
-        app.doc_buffer_mut().insert("z");
-        app.mark_doc_dirty();
-        app.advance_virtual_time(Duration::from_secs(30));
-        app.tick_timers();
-        app.drain_in_flight_save();
-        assert_eq!(app.active_document().wal_epoch, 2);
-        assert_eq!(app.active_document().wal_lsn, 1);
-        assert!(app.active_document().wal_write_offset > 1024);
-        assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
-
-        // Lifecycle flush removes the slab entirely.
-        let result = app.flush_and_save_draft_result(false);
-        assert!(result.manuscript_saved());
-        assert!(!app.active_document().has_uncompacted_wal());
-        assert_eq!(app.active_document().wal_epoch, 0);
-        assert!(!wal_path.exists());
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            app.doc_buffer().text().as_ref()
-        );
-        stop_test_app(app, root);
-    }
-
-    #[test]
-    fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
-        let (mut app, root) = test_app("layout_refinement_cursor_page");
-        let mut paragraph_starts = Vec::new();
-        let mut text = String::new();
-        for idx in 0..201 {
-            paragraph_starts.push(text.len());
-            if idx < 50 {
-                text.push_str("abcdef\n");
-            } else if (150..200).contains(&idx) {
-                text.push_str("か\u{3099}か\u{3099}か\u{3099}\n");
-            } else {
-                text.push_str("あ\n");
-            }
-        }
-        app.doc_buffer_mut().set_text(text, None, true);
-        app.doc_buffer_mut()
-            .move_cursor(paragraph_starts[100], false);
-        app.layout_cache_mut()
-            .set_layout_key(crate::writer::LayoutKey::vertical(3));
-        let pane_idx = app.workspace.active_pane.index();
-        let doc_idx = app.document_index(app.active_document_id()).unwrap();
-        app.workspace.panes[pane_idx]
-            .layout_cache
-            .sync_with_buffer(&app.workspace.documents[doc_idx].buffer);
-        app.viewport_mut().last_units_per_page = 2;
-        let cursor = app.doc_buffer().cursor();
-        let units_per_page = app.viewport().last_units_per_page;
-        let cursor_start = app.workspace.panes[pane_idx]
-            .layout_cache
-            .cursor_start_unit_buf(
-                &app.workspace.documents[doc_idx].buffer,
-                cursor,
-                units_per_page,
-                &mut app.fonts,
-            );
-        app.viewport_mut().last_cursor_start_unit = cursor_start;
-        app.viewport_mut().last_displayed_start_unit = app.viewport_mut().last_cursor_start_unit;
-        app.viewport_mut().last_total_units = app.layout_cache_mut().total_units();
-        let old_total_units = app.viewport_mut().last_total_units;
-        let old_pages = compute_page_numbers(
-            app.viewport_mut().last_displayed_start_unit,
-            app.viewport_mut().last_units_per_page,
-            app.viewport_mut().last_total_units,
-        );
-
-        let mut final_refresh = None;
-        for _ in 0..8 {
-            let mode = app.tick_timers();
-            if !app.layout_cache_mut().has_unmeasured() {
-                final_refresh = Some(mode);
-                break;
-            }
-        }
-        assert!(!app.layout_cache_mut().has_unmeasured());
-        assert_eq!(app.layout_cache_mut().total_units(), old_total_units);
-        let new_pages = compute_page_numbers(
-            app.viewport_mut().last_displayed_start_unit,
-            app.viewport_mut().last_units_per_page,
-            app.viewport_mut().last_total_units,
-        );
-        assert_eq!(new_pages.1, old_pages.1);
-        assert_ne!(new_pages.0, old_pages.0);
-        assert_eq!(final_refresh, Some(RefreshMode::QualityGc16));
-        stop_test_app(app, root);
     }
 }

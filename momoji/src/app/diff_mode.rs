@@ -101,8 +101,8 @@ impl WriterApp {
     fn diff_cache_key_now(&self) -> Option<(u64, u64, u64, u64, u64, u64)> {
         let left_id = self.pane(PaneId::Secondary).document_id;
         let right_id = self.pane(PaneId::Primary).document_id;
-        let left_idx = self.document_index(left_id)?;
-        let right_idx = self.document_index(right_id)?;
+        let left_idx = self.workspace.document_index(left_id)?;
+        let right_idx = self.workspace.document_index(right_id)?;
         let left_buf = &self.workspace.documents[left_idx].buffer;
         let right_buf = &self.workspace.documents[right_idx].buffer;
         Some((
@@ -141,9 +141,11 @@ impl WriterApp {
         let left_id = self.pane(PaneId::Secondary).document_id;
         let right_id = self.pane(PaneId::Primary).document_id;
         let left_idx = self
+            .workspace
             .document_index(left_id)
             .expect("secondary document must be open");
         let right_idx = self
+            .workspace
             .document_index(right_id)
             .expect("primary document must be open");
         // ParagraphTree clones are O(1) (shared Arc root).
@@ -198,7 +200,7 @@ impl WriterApp {
 
     fn open_backup_diff(&mut self) -> RefreshMode {
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
-        let Some(primary_idx) = self.document_index(primary_doc_id) else {
+        let Some(primary_idx) = self.workspace.document_index(primary_doc_id) else {
             return RefreshMode::None;
         };
         let primary_draft_id = self.workspace.documents[primary_idx].draft_id.clone();
@@ -222,7 +224,8 @@ impl WriterApp {
 
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.workspace
+            .save_pane_cursor_from_buffer(self.workspace.active_pane);
 
         // The backup exists: only now may the outline close. Entering
         // split drops any live diff state (the old flag sequence set
@@ -230,7 +233,8 @@ impl WriterApp {
         // once the backup document is assigned.
         self.workspace.enter_split();
         self.workspace.active_pane = PaneId::Primary;
-        self.restore_pane_cursor_to_buffer(PaneId::Primary);
+        self.workspace
+            .restore_pane_cursor_to_buffer(PaneId::Primary);
 
         // The `.bak` document is a separate DocumentState (distinct
         // draft_id), loaded read-only; it is never shared with the
@@ -238,17 +242,15 @@ impl WriterApp {
         let bak_draft_id = bak_record.summary.id.clone();
         let bak_doc_id = match self.document_by_draft_id(&bak_draft_id) {
             Some(existing) => existing.id,
-            None => self.create_document_state_from_tree(
-                bak_draft_id,
-                bak_record.tree,
-                false,
-                true,
-                None,
-            ),
+            None => {
+                self.workspace
+                    .add_clean_document_from_tree(bak_draft_id, bak_record.tree, true)
+            }
         };
         debug_assert_ne!(bak_doc_id, primary_doc_id);
-        self.assign_document_to_pane(PaneId::Secondary, bak_doc_id);
-        self.close_unreferenced_documents();
+        self.workspace
+            .assign_document_to_pane(PaneId::Secondary, bak_doc_id);
+        self.workspace.close_unreferenced_documents();
 
         self.workspace.enable_split_diff();
         self.ensure_diff_cache();
@@ -280,7 +282,7 @@ impl WriterApp {
     /// Start byte of paragraph `para_idx` in document `doc_id`
     /// (byte length for a past-end paragraph; `None` for a missing document).
     fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> Option<usize> {
-        let doc_idx = self.document_index(doc_id)?;
+        let doc_idx = self.workspace.document_index(doc_id)?;
         let tree = self.workspace.documents[doc_idx].buffer.paragraph_tree();
         if para_idx >= tree.para_count() {
             Some(tree.byte_len())
@@ -427,7 +429,7 @@ impl WriterApp {
             (PaneId::Primary, right_byte),
         ] {
             let doc_id = self.pane(pane_id).document_id;
-            let Some(doc_idx) = self.document_index(doc_id) else {
+            let Some(doc_idx) = self.workspace.document_index(doc_id) else {
                 continue;
             };
             let buffer = &mut self.workspace.documents[doc_idx].buffer;
@@ -445,8 +447,8 @@ impl WriterApp {
             pane.clear_phantom();
             pane.viewport.reset_to_cursor();
         }
-        self.sync_active_pane_from_buffer();
-        self.sync_inactive_pane_with_document();
+        self.workspace.sync_active_pane_from_buffer();
+        self.workspace.sync_inactive_pane_with_document();
     }
 
     /// Synchronized scrolling: aligns the inactive pane's viewport with
@@ -459,12 +461,12 @@ impl WriterApp {
         }
         // The active pane's buffer cursor is authoritative; refresh the
         // pane record first so the anchor below is never stale.
-        self.sync_active_pane_from_buffer();
+        self.workspace.sync_active_pane_from_buffer();
         // Refresh both layout caches against their buffers first so the
         // unit numbering used below is current.
         for pane_id in PaneId::ALL {
             let doc_id = self.workspace.panes[pane_id.index()].document_id;
-            if let Some(doc_idx) = self.document_index(doc_id) {
+            if let Some(doc_idx) = self.workspace.document_index(doc_id) {
                 self.workspace.panes[pane_id.index()]
                     .layout_cache
                     .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
@@ -492,6 +494,7 @@ impl WriterApp {
         let active_doc_id = self.pane(active_id).document_id;
         let active_tree_para = {
             let doc_idx = self
+                .workspace
                 .document_index(active_doc_id)
                 .expect("active document open");
             self.workspace.documents[doc_idx]

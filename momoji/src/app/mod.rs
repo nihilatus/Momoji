@@ -94,6 +94,10 @@ pub struct WriterApp {
 }
 
 impl WriterApp {
+    // Reason: `new` wires nine distinct collaborators (config, IME,
+    // repositories, fonts, Bluetooth, hardware, display size) that
+    // `main`/sim/tests all pass explicitly; a builder would obscure
+    // those construction sites.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: AppConfig,
@@ -123,38 +127,31 @@ impl WriterApp {
             );
         }
 
-        let (initial_id, initial_tree, initial_dirty, initial_save_err) =
-            match drafts.load_or_create_initial_tree(config.last_draft_id.as_deref()) {
-                Ok(rec) => (rec.summary.id, rec.tree, false, None),
-                Err(err) => {
-                    eprintln!("[app] Failed to load or create initial draft: {}", err);
-                    let now_secs = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    (
-                        format!("draft_{}_01.txt", now_secs),
-                        ParagraphTree::from_str(""),
-                        true,
-                        Some(format!("原稿作成失敗(未保存): {}", err)),
-                    )
-                }
-            };
-
-        let mut doc_buffer = WriterDocumentBuffer::from_tree(initial_tree);
+        let document = match drafts.load_or_create_initial_tree(config.last_draft_id.as_deref()) {
+            Ok(rec) => {
+                let mut doc_buffer = WriterDocumentBuffer::from_tree(rec.tree);
+                doc_buffer.mark_save_point();
+                DocumentState::open_clean(1, rec.summary.id, doc_buffer, false)
+            }
+            Err(err) => {
+                eprintln!("[app] Failed to load or create initial draft: {}", err);
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let mut doc_buffer = WriterDocumentBuffer::from_tree(ParagraphTree::from_str(""));
+                doc_buffer.mark_save_point();
+                DocumentState::new_unsaved_fallback(
+                    1,
+                    format!("draft_{}_01.txt", now_secs),
+                    doc_buffer,
+                    format!("原稿作成失敗(未保存): {}", err),
+                    Instant::now(),
+                )
+            }
+        };
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
-        doc_buffer.mark_save_point();
         let last_saved_config = config.clone();
-        let initial_dirty_since = initial_dirty.then(Instant::now);
-        let document = DocumentState::new(
-            1,
-            initial_id,
-            doc_buffer,
-            initial_dirty,
-            false,
-            initial_save_err,
-            initial_dirty_since,
-        );
         let primary_pane = PaneState::new(1, &document.buffer);
         let secondary_pane = PaneState::new(1, &document.buffer);
         let documents = vec![document];
@@ -227,11 +224,9 @@ impl WriterApp {
         if self.config != before {
             self.display.bump_config_epoch();
         }
-        if self.config != self.persistence.last_saved_config {
-            self.mark_config_dirty();
-        } else {
-            self.persistence.config_dirty = false;
-            self.persistence.config_dirty_since = None;
+        let now = self.now();
+        self.persistence.sync_config_dirty(&self.config, now);
+        if !self.config_dirty() {
             self.clear_dirty_since_if_clean();
         }
     }
@@ -291,7 +286,7 @@ impl WriterApp {
             .iter()
             .all(|doc| doc.save_error_notice.is_none())
         {
-            self.menu.exit_save_failure_confirmed = false;
+            self.menu.clear_exit_save_failure();
         }
     }
 

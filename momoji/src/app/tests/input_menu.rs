@@ -102,8 +102,8 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
     let tap = |app: &mut WriterApp, hw: &mut KoboHardware, x: f32, y: f32| {
         let (nx, ny) = logical_to_native_tap(
             app.config.orientation,
-            app.display.native_w,
-            app.display.native_h,
+            app.native_size().0,
+            app.native_size().1,
             x,
             y,
         );
@@ -207,7 +207,7 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
 #[test]
 fn status_screen_renders_multiline_blank_lines_and_empty_messages() {
     let (mut app, root) = test_app("status_screen");
-    let expected_len = app.display.native_w * app.display.native_h;
+    let expected_len = app.native_size().0 * app.native_size().1;
 
     for message in [
         "First line\nSecond line",
@@ -320,8 +320,8 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     // Tapping outside the modal must NOT close the underlying overlay menu.
     let (out_nx, out_ny) = logical_to_native_tap(
         app.config.orientation,
-        app.display.native_w,
-        app.display.native_h,
+        app.native_size().0,
+        app.native_size().1,
         4.0,
         4.0,
     );
@@ -336,15 +336,15 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     let (lw, lh) = app
         .config
         .orientation
-        .logical_size(app.display.native_w, app.display.native_h);
+        .logical_size(app.native_size().0, app.native_size().1);
     assert_eq!(
         hit_test_pairing_dialog(lw, lh, &prompt, 226.0, 483.0),
         PairingDialogAction::Confirm
     );
     let (conf_nx, conf_ny) = logical_to_native_tap(
         app.config.orientation,
-        app.display.native_w,
-        app.display.native_h,
+        app.native_size().0,
+        app.native_size().1,
         226.0,
         483.0,
     );
@@ -366,8 +366,8 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     );
     let (cancel_nx, cancel_ny) = logical_to_native_tap(
         app.config.orientation,
-        app.display.native_w,
-        app.display.native_h,
+        app.native_size().0,
+        app.native_size().1,
         574.0,
         483.0,
     );
@@ -422,7 +422,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
 
     let (mut app, root) = test_app("keyboard_toggle_dirty");
     assert!(app.config.ime.japanese_mode);
-    assert!(!app.persistence.config_dirty);
+    assert!(!app.config_dirty());
 
     app.handle_key_stroke(HardwareKeyStroke::with_mods(
         KeyCode::Space,
@@ -432,7 +432,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
     ));
     assert!(!app.config.ime.japanese_mode);
     assert_eq!(app.config.ime.mode_badge(), "A");
-    assert!(app.persistence.config_dirty);
+    assert!(app.config_dirty());
     assert!(app.has_dirty_since());
 
     app.handle_key_stroke(HardwareKeyStroke::with_mods(
@@ -443,7 +443,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
     ));
     assert!(app.config.ime.japanese_mode);
     assert_eq!(app.config.ime.mode_badge(), "あ");
-    assert!(!app.persistence.config_dirty);
+    assert!(!app.config_dirty());
     assert!(!app.has_dirty_since());
 
     stop_test_app(app, root);

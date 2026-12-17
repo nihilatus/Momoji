@@ -14,8 +14,8 @@ impl WriterApp {
         // Keep pane cursor records authoritative after any routed edit:
         // the active pane mirrors its buffer, and a same-draft inactive
         // pane's cursor is translated through the intervening BufferEdits.
-        self.sync_active_pane_from_buffer();
-        self.sync_inactive_pane_with_document();
+        self.workspace.sync_active_pane_from_buffer();
+        self.workspace.sync_inactive_pane_with_document();
         // Phase 4C review P0: split-diff viewport synchronization is NOT
         // unconditional here. Alt+PageUp/Down diff jumps and Ctrl+W pane
         // switches position both panes deliberately; syncing afterwards
@@ -82,10 +82,8 @@ impl WriterApp {
         }
 
         // Close the overlay before processing keyboard shortcuts or edits.
-        let was_menu_open = self.menu.open;
+        let was_menu_open = self.menu.dismiss_for_key();
         if was_menu_open {
-            self.menu.open = false;
-            self.menu.exit_confirm_armed = false;
             if stroke.key == KeyCode::Escape {
                 return RefreshMode::ForceFull;
             }
@@ -550,6 +548,7 @@ impl WriterApp {
                     let pane_idx = self.workspace.active_pane.index();
                     let doc_id = self.workspace.panes[pane_idx].document_id;
                     let doc_idx = self
+                        .workspace
                         .document_index(doc_id)
                         .expect("active pane document must be open");
                     let rows_per_col = self.workspace.panes[pane_idx].viewport.last_rows_per_col;

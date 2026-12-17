@@ -71,8 +71,8 @@ pub struct DocumentState {
     /// Start of this document's 30-second silent-flush quiet period.
     pub dirty_since: Option<Instant>,
     /// Most recent edit moment while dirty (large-document autosave
-    /// idle trigger). Initialized from `dirty_since` in
-    /// [`DocumentState::new`] and refreshed on every dirty marking.
+    /// idle trigger). Initialized from `dirty_since` at construction
+    /// and refreshed on every dirty marking.
     pub last_edit_at: Option<Instant>,
     /// `(doc_generation, content_state_id)` of the last persisted state;
     /// `(0, 0)` means nothing was ever persisted for this buffer.
@@ -95,46 +95,122 @@ pub struct DocumentState {
 }
 
 impl DocumentState {
-    pub fn new(
+    /// A document whose buffer matches its on-disk persisted state:
+    /// clean, no save error, with the buffer's current state recorded
+    /// as the save point and disk base.
+    pub fn open_clean(
         id: DocumentId,
         draft_id: String,
         buffer: WriterDocumentBuffer,
-        dirty: bool,
         read_only: bool,
-        save_error_notice: Option<String>,
-        dirty_since: Option<Instant>,
     ) -> Self {
-        let last_saved_state = if dirty {
-            (0, 0)
-        } else {
-            (buffer.doc_generation(), buffer.content_state_id())
-        };
-        let last_persisted_snapshot = if dirty { None } else { Some(buffer.snapshot()) };
-        let base_disk_fingerprint = if dirty {
-            None
-        } else {
-            Some((
-                u64::try_from(buffer.byte_len()).unwrap_or(u64::MAX),
-                buffer.paragraph_tree().doc_hash(),
-            ))
-        };
         Self {
             id,
             draft_id,
+            last_saved_state: (buffer.doc_generation(), buffer.content_state_id()),
+            last_persisted_snapshot: Some(buffer.snapshot()),
+            base_disk_fingerprint: Some((
+                u64::try_from(buffer.byte_len()).unwrap_or(u64::MAX),
+                buffer.paragraph_tree().doc_hash(),
+            )),
             buffer,
-            dirty,
+            dirty: false,
             read_only,
-            save_error_notice,
-            last_edit_at: dirty_since,
-            dirty_since,
-            last_saved_state,
-            last_persisted_snapshot,
-            base_disk_fingerprint,
+            save_error_notice: None,
+            dirty_since: None,
+            last_edit_at: None,
             wal_epoch: 0,
             wal_lsn: 0,
             wal_write_offset: WAL_DATA_OFFSET,
             wal_slab_capacity: 0,
         }
+    }
+
+    /// Startup fallback when the initial draft could not be loaded or
+    /// created: an unsaved empty document carrying `save_error_notice`.
+    /// `(0, 0)` means nothing was ever persisted, so `is_saved_state`
+    /// stays false for the fresh buffer.
+    pub fn new_unsaved_fallback(
+        id: DocumentId,
+        draft_id: String,
+        buffer: WriterDocumentBuffer,
+        save_error_notice: String,
+        now: Instant,
+    ) -> Self {
+        Self {
+            id,
+            draft_id,
+            buffer,
+            dirty: true,
+            read_only: false,
+            save_error_notice: Some(save_error_notice),
+            dirty_since: Some(now),
+            last_edit_at: Some(now),
+            last_saved_state: (0, 0),
+            last_persisted_snapshot: None,
+            base_disk_fingerprint: None,
+            wal_epoch: 0,
+            wal_lsn: 0,
+            wal_write_offset: WAL_DATA_OFFSET,
+            wal_slab_capacity: 0,
+        }
+    }
+
+    /// Marks the document dirty at `now`: refreshes `last_edit_at` and
+    /// starts the quiet period only when it is not already running.
+    pub(crate) fn mark_dirty(&mut self, now: Instant) {
+        self.dirty = true;
+        self.last_edit_at = Some(now);
+        if self.dirty_since.is_none() {
+            self.dirty_since = Some(now);
+        }
+    }
+
+    /// Restarts the quiet period at `now` (used when edits landed
+    /// while a background save of an older snapshot was in flight).
+    pub(crate) fn restart_dirty_timer(&mut self, now: Instant) {
+        self.dirty = true;
+        self.dirty_since = Some(now);
+        self.last_edit_at = Some(now);
+    }
+
+    /// Clears every dirty marker and any save-error notice (the
+    /// document's current content is durably persisted).
+    pub(crate) fn mark_clean_and_clear_error(&mut self) {
+        self.dirty = false;
+        self.dirty_since = None;
+        self.last_edit_at = None;
+        self.save_error_notice = None;
+    }
+
+    /// Clears the dirty flag and timers but keeps `save_error_notice`
+    /// (used by the explicit dirty-flag setter, whose clean direction
+    /// never implied the error was resolved).
+    pub(crate) fn clear_dirty_timers(&mut self) {
+        self.dirty = false;
+        self.dirty_since = None;
+        self.last_edit_at = None;
+    }
+
+    /// Records a persistence failure: the document stays dirty with
+    /// its existing quiet-period start (no delayed retry), and the
+    /// error notice becomes visible.
+    pub(crate) fn record_save_error(&mut self, msg: String) {
+        self.dirty = true;
+        self.save_error_notice = Some(msg);
+    }
+
+    /// Sets only the notice text, without touching dirty markers.
+    /// For non-save errors (recovery/create failures) reported on a
+    /// possibly clean document.
+    pub(crate) fn set_save_error_notice(&mut self, msg: String) {
+        self.save_error_notice = Some(msg);
+    }
+
+    /// Clears only the notice text (tick-autosave path after a
+    /// successful synchronous flush).
+    pub(crate) fn clear_save_error(&mut self) {
+        self.save_error_notice = None;
     }
 
     /// O(1) "current content == last persisted content" check.
@@ -237,14 +313,21 @@ impl DocumentState {
     /// persisted state (undone-to-saved edits need no disk write).
     /// Returns whether the markers were cleared.
     pub(crate) fn clear_dirty_if_saved(&mut self) -> bool {
-        if self.is_saved_state() {
-            self.dirty = false;
-            self.dirty_since = None;
-            self.last_edit_at = None;
-            true
-        } else {
-            false
+        if !self.dirty || !self.is_saved_state() {
+            return false;
         }
+        if self.has_uncompacted_wal() && self.save_error_notice.is_some() {
+            // A failed compaction is still outstanding for this
+            // document: never silently wash away its dirty flag and
+            // error notice just because the WAL content is saved.
+            // (Undoing back to the WAL state with no error still
+            // clears `dirty` normally.)
+            return false;
+        }
+        // Back at the persisted content: no disk write is needed,
+        // and any earlier save-error notice is obsolete too.
+        self.mark_clean_and_clear_error();
+        true
     }
 
     /// Emergency-WAL eligibility snapshot: when this dirty document
@@ -704,18 +787,13 @@ impl Workspace {
         now: Instant,
     ) {
         if let Some(doc) = self.document_mut(document_id) {
-            doc.dirty = dirty;
             if dirty {
                 // `last_edit_at` tracks the most recent edit (large-file
                 // idle autosave), while `dirty_since` keeps the start of
                 // the quiet period and is only set once.
-                doc.last_edit_at = Some(now);
-                if doc.dirty_since.is_none() {
-                    doc.dirty_since = Some(now);
-                }
+                doc.mark_dirty(now);
             } else {
-                doc.dirty_since = None;
-                doc.last_edit_at = None;
+                doc.clear_dirty_timers();
             }
         }
     }
@@ -754,53 +832,27 @@ impl Workspace {
         id
     }
 
-    /// Creates and registers a fresh `DocumentState`. Mirrors the initial
-    /// document construction in `new`: clean documents start at their
-    /// persisted save point.
-    pub(super) fn create_document_state(
-        &mut self,
-        draft_id: String,
-        content: String,
-        dirty: bool,
-        read_only: bool,
-        save_error_notice: Option<String>,
-        now: Instant,
-    ) -> DocumentId {
-        self.create_document_state_from_tree(
-            draft_id,
-            ParagraphTree::from_str(&content),
-            dirty,
-            read_only,
-            save_error_notice,
-            now,
-        )
-    }
-
-    /// [`Self::create_document_state`] for an already-streamed tree:
-    /// no full-text `String` is materialized on the way in.
-    pub(super) fn create_document_state_from_tree(
+    /// Registers a fresh clean document built from an already-streamed
+    /// tree: no full-text `String` is materialized on the way in, and
+    /// the document starts exactly at its persisted save point.
+    pub(super) fn add_clean_document_from_tree(
         &mut self,
         draft_id: String,
         tree: ParagraphTree,
-        dirty: bool,
         read_only: bool,
-        save_error_notice: Option<String>,
-        now: Instant,
     ) -> DocumentId {
         let id = self.allocate_document_id();
         let mut buffer = WriterDocumentBuffer::from_tree(tree);
         buffer.mark_save_point();
-        let dirty_since = dirty.then_some(now);
-        self.documents.push(DocumentState::new(
-            id,
-            draft_id,
-            buffer,
-            dirty,
-            read_only,
-            save_error_notice,
-            dirty_since,
-        ));
+        self.documents
+            .push(DocumentState::open_clean(id, draft_id, buffer, read_only));
         id
+    }
+
+    /// [`Self::add_clean_document_from_tree`] for a brand-new empty
+    /// draft.
+    pub(super) fn add_clean_empty_document(&mut self, draft_id: String) -> DocumentId {
+        self.add_clean_document_from_tree(draft_id, ParagraphTree::from_str(""), false)
     }
 
     pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
@@ -1030,10 +1082,6 @@ impl super::WriterApp {
         self.workspace.outline_page_start()
     }
 
-    pub(super) fn document_index(&self, document_id: DocumentId) -> Option<usize> {
-        self.workspace.document_index(document_id)
-    }
-
     pub fn document(&self, document_id: DocumentId) -> Option<&DocumentState> {
         self.workspace.document(document_id)
     }
@@ -1115,72 +1163,6 @@ impl super::WriterApp {
     pub fn any_document_dirty(&self) -> bool {
         self.workspace.any_document_dirty()
     }
-
-    pub(super) fn create_document_state(
-        &mut self,
-        draft_id: String,
-        content: String,
-        dirty: bool,
-        read_only: bool,
-        save_error_notice: Option<String>,
-    ) -> DocumentId {
-        let now = self.now();
-        self.workspace.create_document_state(
-            draft_id,
-            content,
-            dirty,
-            read_only,
-            save_error_notice,
-            now,
-        )
-    }
-
-    pub(super) fn create_document_state_from_tree(
-        &mut self,
-        draft_id: String,
-        tree: crate::writer::ParagraphTree,
-        dirty: bool,
-        read_only: bool,
-        save_error_notice: Option<String>,
-    ) -> DocumentId {
-        let now = self.now();
-        self.workspace.create_document_state_from_tree(
-            draft_id,
-            tree,
-            dirty,
-            read_only,
-            save_error_notice,
-            now,
-        )
-    }
-
-    pub(super) fn assign_document_to_pane(&mut self, pane_id: PaneId, document_id: DocumentId) {
-        self.workspace.assign_document_to_pane(pane_id, document_id);
-    }
-
-    pub(super) fn close_unreferenced_documents(&mut self) {
-        self.workspace.close_unreferenced_documents();
-    }
-
-    pub(super) fn save_pane_cursor_from_buffer(&mut self, pane_id: PaneId) {
-        self.workspace.save_pane_cursor_from_buffer(pane_id);
-    }
-
-    pub(super) fn sync_active_pane_from_buffer(&mut self) {
-        self.workspace.sync_active_pane_from_buffer();
-    }
-
-    pub(super) fn sync_pane_with_document(&mut self, pane_id: PaneId) {
-        self.workspace.sync_pane_with_document(pane_id);
-    }
-
-    pub(super) fn sync_inactive_pane_with_document(&mut self) {
-        self.workspace.sync_inactive_pane_with_document();
-    }
-
-    pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
-        self.workspace.restore_pane_cursor_to_buffer(pane_id);
-    }
 }
 
 impl super::WriterApp {
@@ -1202,8 +1184,8 @@ impl super::WriterApp {
             self.set_notice(format!("原稿の読込失敗: {}", draft_id));
             return false;
         };
-        self.assign_document_to_pane(pane_id, document_id);
-        self.close_unreferenced_documents();
+        self.workspace.assign_document_to_pane(pane_id, document_id);
+        self.workspace.close_unreferenced_documents();
         if pane_id == self.workspace.active_pane {
             self.viewport_mut().reset_to_cursor();
         }
@@ -1226,7 +1208,10 @@ impl super::WriterApp {
             return Some(existing.id);
         }
         let rec = self.drafts.load_draft_tree(draft_id)?;
-        Some(self.create_document_state_from_tree(rec.summary.id, rec.tree, false, read_only, None))
+        Some(
+            self.workspace
+                .add_clean_document_from_tree(rec.summary.id, rec.tree, read_only),
+        )
     }
 
     /// Phase 4A focus switch: commits IME composition, clears the phantom
@@ -1238,10 +1223,11 @@ impl super::WriterApp {
         }
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.workspace
+            .save_pane_cursor_from_buffer(self.workspace.active_pane);
         self.last_candidate_bar = None;
         self.workspace.active_pane = target;
-        self.restore_pane_cursor_to_buffer(target);
+        self.workspace.restore_pane_cursor_to_buffer(target);
         RefreshMode::QualityGc16
     }
 
@@ -1277,7 +1263,7 @@ impl super::WriterApp {
         if !self.workspace.is_split() {
             let _ = self.commit_ime_into_active_document();
             self.clear_phantom_gap();
-            self.sync_active_pane_from_buffer();
+            self.workspace.sync_active_pane_from_buffer();
             // Safety: a distinct dirty document lingering in the hidden
             // secondary pane (should not occur in single mode) must be
             // flushed before it is dropped below.
@@ -1293,8 +1279,9 @@ impl super::WriterApp {
             // current document (review P0-2): the fresh secondary view
             // starts at the shared buffer cursor with a reset viewport,
             // layout cache and draw stamp (via `reset_to_document`).
-            self.assign_document_to_pane(PaneId::Secondary, primary_doc);
-            self.close_unreferenced_documents();
+            self.workspace
+                .assign_document_to_pane(PaneId::Secondary, primary_doc);
+            self.workspace.close_unreferenced_documents();
             self.set_notice("分割画面 ON");
             RefreshMode::ForceFull
         } else if self.disable_split_screen() {
@@ -1329,14 +1316,17 @@ impl super::WriterApp {
             self.log_auxiliary_flush_failure("ToggleSplitOff", &flush);
         }
         self.clear_phantom_gap();
-        self.save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.workspace
+            .save_pane_cursor_from_buffer(self.workspace.active_pane);
         self.workspace.active_pane = PaneId::Primary;
-        self.restore_pane_cursor_to_buffer(PaneId::Primary);
+        self.workspace
+            .restore_pane_cursor_to_buffer(PaneId::Primary);
         self.workspace.exit_split();
         if distinct_secondary {
-            self.assign_document_to_pane(PaneId::Secondary, primary_doc);
+            self.workspace
+                .assign_document_to_pane(PaneId::Secondary, primary_doc);
         }
-        self.close_unreferenced_documents();
+        self.workspace.close_unreferenced_documents();
         true
     }
 
@@ -1348,11 +1338,10 @@ impl super::WriterApp {
         match self.drafts.create_new_draft() {
             Ok(rec) => {
                 let new_id = rec.summary.id.clone();
-                let document_id =
-                    self.create_document_state(new_id.clone(), String::new(), false, false, None);
+                let document_id = self.workspace.add_clean_empty_document(new_id.clone());
                 let active = self.workspace.active_pane;
-                self.assign_document_to_pane(active, document_id);
-                self.close_unreferenced_documents();
+                self.workspace.assign_document_to_pane(active, document_id);
+                self.workspace.close_unreferenced_documents();
                 self.update_last_draft_config();
                 let notice = match flush.auxiliary_failure_label() {
                     Some(aux_label) => format!("新規原稿: {}（{}）", new_id, aux_label),
@@ -1364,7 +1353,8 @@ impl super::WriterApp {
             Err(err) => {
                 eprintln!("[draft] Failed to create new draft: {}", err);
                 let msg = format!("新規原稿の作成失敗: {}", err);
-                self.active_document_mut().save_error_notice = Some(msg.clone());
+                self.active_document_mut()
+                    .set_save_error_notice(msg.clone());
                 self.set_notice(msg);
                 false
             }
