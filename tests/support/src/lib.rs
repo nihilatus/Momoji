@@ -1,5 +1,6 @@
 pub mod app_replay;
 pub mod replay;
+pub mod rust_lex;
 
 use std::fs;
 use std::io::ErrorKind;

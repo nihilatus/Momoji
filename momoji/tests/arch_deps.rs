@@ -1,6 +1,7 @@
 //! Lightweight architecture guard for top-level module dependencies.
 //!
-//! This integration test uses only the standard library. It scans every
+//! This integration test uses only the standard library (plus the pure-std
+//! shared Rust lexer in `momoji-test-support`). It scans every
 //! `.rs` file under `src/` (including `#[cfg(test)]` code), ignores
 //! comments and string literals, and fails when a module uses a forbidden
 //! `crate::<module>` or `momoji::<module>` edge (grouped imports such as
@@ -15,6 +16,7 @@
 //! `CARGO_MANIFEST_DIR` with `Path`/`PathBuf`, so the test works on
 //! Windows and Linux.
 
+use momoji_test_support::rust_lex::strip_comments_and_strings;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -152,174 +154,6 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-/// Replace comments and string/char literal contents with spaces.
-///
-/// Newlines are preserved so reported line numbers match the original file.
-/// Rust block comments nest; raw strings (`r"..."`, `r#"..."#`, `br"..."`)
-/// are recognized, and char literals are distinguished from lifetimes
-/// (for example `'"'` is a char, while `'a` in `&'a str` is a lifetime).
-fn strip_comments_and_strings(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let len = chars.len();
-    let mut out: Vec<char> = Vec::with_capacity(len);
-    let mut i = 0usize;
-    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-
-    while i < len {
-        // Line comment.
-        if chars[i] == '/' && i + 1 < len && chars[i + 1] == '/' {
-            while i < len && chars[i] != '\n' {
-                out.push(' ');
-                i += 1;
-            }
-            continue;
-        }
-
-        // Block comment (Rust block comments nest).
-        if chars[i] == '/' && i + 1 < len && chars[i + 1] == '*' {
-            let mut depth = 0usize;
-            while i < len {
-                if chars[i] == '/' && i + 1 < len && chars[i + 1] == '*' {
-                    depth += 1;
-                    out.push(' ');
-                    out.push(' ');
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == '*' && i + 1 < len && chars[i + 1] == '/' {
-                    depth -= 1;
-                    out.push(' ');
-                    out.push(' ');
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                out.push(if chars[i] == '\n' { '\n' } else { ' ' });
-                i += 1;
-            }
-            continue;
-        }
-
-        let prev_is_ident = i > 0 && is_ident(chars[i - 1]);
-
-        // Strings: "...", b"...", r"..."/r#"..."#, and br variants.
-        if let Some(end) = scan_string_literal(&chars, i, prev_is_ident) {
-            for &ch in &chars[i..end] {
-                out.push(if ch == '\n' { '\n' } else { ' ' });
-            }
-            i = end;
-            continue;
-        }
-
-        // Char / byte-char literals, distinguished from lifetimes.
-        let quote_index =
-            if !prev_is_ident && chars[i] == 'b' && i + 1 < len && chars[i + 1] == '\'' {
-                Some(i + 1)
-            } else if chars[i] == '\'' {
-                Some(i)
-            } else {
-                None
-            };
-        if let Some(quote) = quote_index {
-            let mut end: Option<usize> = None;
-            if quote + 1 < len && chars[quote + 1] == '\\' {
-                let mut k = quote + 1;
-                while k < len && chars[k] != '\n' {
-                    if chars[k] == '\\' {
-                        k = (k + 2).min(len);
-                        continue;
-                    }
-                    if chars[k] == '\'' {
-                        end = Some(k);
-                        break;
-                    }
-                    k += 1;
-                }
-            } else if quote + 2 < len
-                && chars[quote + 1] != '\''
-                && chars[quote + 1] != '\n'
-                && chars[quote + 2] == '\''
-            {
-                end = Some(quote + 2);
-            }
-            if let Some(end) = end {
-                for &ch in &chars[i..=end] {
-                    out.push(if ch == '\n' { '\n' } else { ' ' });
-                }
-                i = end + 1;
-                continue;
-            }
-            // Otherwise this is a lifetime such as `'a`; fall through.
-        }
-
-        out.push(chars[i]);
-        i += 1;
-    }
-    out.into_iter().collect()
-}
-
-/// If a string literal starts at `start`, return the exclusive end index
-/// (just past the closing delimiter, or `chars.len()` if unterminated).
-/// Covers plain, byte, raw, and raw byte strings.
-fn scan_string_literal(chars: &[char], start: usize, prev_is_ident: bool) -> Option<usize> {
-    let len = chars.len();
-
-    // Raw strings: r"...", r#"..."#, br"...", br#"..."#.
-    if !prev_is_ident {
-        let prefix_len = if chars[start] == 'b' && start + 1 < len && chars[start + 1] == 'r' {
-            Some(2)
-        } else if chars[start] == 'r' {
-            Some(1)
-        } else {
-            None
-        };
-        if let Some(prefix_len) = prefix_len {
-            let mut j = start + prefix_len;
-            let mut hashes = 0usize;
-            while j < len && chars[j] == '#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < len && chars[j] == '"' {
-                let mut k = j + 1;
-                while k < len {
-                    if chars[k] == '"'
-                        && (0..hashes).all(|h| k + 1 + h < len && chars[k + 1 + h] == '#')
-                    {
-                        return Some(k + 1 + hashes);
-                    }
-                    k += 1;
-                }
-                return Some(len);
-            }
-        }
-    }
-
-    // Plain ("...") and byte (b"...") strings.
-    let quote =
-        if !prev_is_ident && chars[start] == 'b' && start + 1 < len && chars[start + 1] == '"' {
-            start + 1
-        } else if chars[start] == '"' {
-            start
-        } else {
-            return None;
-        };
-    let mut k = quote + 1;
-    while k < len {
-        if chars[k] == '\\' {
-            k = (k + 2).min(len);
-            continue;
-        }
-        if chars[k] == '"' {
-            return Some(k + 1);
-        }
-        k += 1;
-    }
-    Some(len)
 }
 
 /// Find `(prefix, module, line)` for every `<prefix>::<module>` reference

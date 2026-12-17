@@ -1,4 +1,4 @@
-//! Repository hygiene guard (pure `std`, no external crates).
+//! Repository hygiene guard (pure `std` lexer from `momoji-test-support`, no external crates).
 //!
 //! Like `arch_deps.rs`, this test locates the workspace root from
 //! `CARGO_MANIFEST_DIR` and builds every path with `Path`/`PathBuf`, so it
@@ -34,6 +34,7 @@
 //!    lists). Pinpoint allows such as
 //!    `#[allow(clippy::too_many_arguments)]` remain permitted.
 
+use momoji_test_support::rust_lex::strip_comments_and_maybe_strings;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -1002,165 +1003,6 @@ fn markdown_relative_links_in_agents_and_readme_resolve() {
 // ---------------------------------------------------------------------------
 // Rust source views: cfg(test) module masking + comment/string stripping
 // ---------------------------------------------------------------------------
-
-/// If a string literal starts at `start`, return its exclusive end index.
-/// Covers plain, byte, raw, and raw-byte strings.
-fn scan_string_literal(chars: &[char], start: usize, prev_is_ident: bool) -> Option<usize> {
-    let len = chars.len();
-    if !prev_is_ident {
-        let prefix_len = if chars[start] == 'b' && start + 1 < len && chars[start + 1] == 'r' {
-            Some(2)
-        } else if chars[start] == 'r' {
-            Some(1)
-        } else {
-            None
-        };
-        if let Some(prefix_len) = prefix_len {
-            let mut j = start + prefix_len;
-            let mut hashes = 0usize;
-            while j < len && chars[j] == '#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < len && chars[j] == '"' {
-                let mut k = j + 1;
-                while k < len {
-                    if chars[k] == '"'
-                        && (0..hashes).all(|h| k + 1 + h < len && chars[k + 1 + h] == '#')
-                    {
-                        return Some(k + 1 + hashes);
-                    }
-                    k += 1;
-                }
-                return Some(len);
-            }
-        }
-    }
-    let quote =
-        if !prev_is_ident && chars[start] == 'b' && start + 1 < len && chars[start + 1] == '"' {
-            start + 1
-        } else if chars[start] == '"' {
-            start
-        } else {
-            return None;
-        };
-    let mut k = quote + 1;
-    while k < len {
-        if chars[k] == '\\' {
-            k = (k + 2).min(len);
-            continue;
-        }
-        if chars[k] == '"' {
-            return Some(k + 1);
-        }
-        k += 1;
-    }
-    Some(len)
-}
-
-/// Blank comments (always) and string/char literal contents (unless
-/// `preserve_strings`). Length and newlines are preserved.
-fn strip_comments_and_maybe_strings(input: &str, preserve_strings: bool) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let len = chars.len();
-    let mut out: Vec<char> = Vec::with_capacity(len);
-    let mut i = 0usize;
-    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-
-    while i < len {
-        if chars[i] == '/' && i + 1 < len && chars[i + 1] == '/' {
-            while i < len && chars[i] != '\n' {
-                out.push(' ');
-                i += 1;
-            }
-            continue;
-        }
-        if chars[i] == '/' && i + 1 < len && chars[i + 1] == '*' {
-            let mut depth = 0usize;
-            while i < len {
-                if chars[i] == '/' && i + 1 < len && chars[i + 1] == '*' {
-                    depth += 1;
-                    out.push(' ');
-                    out.push(' ');
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == '*' && i + 1 < len && chars[i + 1] == '/' {
-                    depth -= 1;
-                    out.push(' ');
-                    out.push(' ');
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                out.push(if chars[i] == '\n' { '\n' } else { ' ' });
-                i += 1;
-            }
-            continue;
-        }
-
-        let prev_is_ident = i > 0 && is_ident(chars[i - 1]);
-        if let Some(end) = scan_string_literal(&chars, i, prev_is_ident) {
-            for &ch in &chars[i..end] {
-                if preserve_strings || ch == '\n' {
-                    out.push(ch);
-                } else {
-                    out.push(' ');
-                }
-            }
-            i = end;
-            continue;
-        }
-
-        let quote_index =
-            if !prev_is_ident && chars[i] == 'b' && i + 1 < len && chars[i + 1] == '\'' {
-                Some(i + 1)
-            } else if chars[i] == '\'' {
-                Some(i)
-            } else {
-                None
-            };
-        if let Some(quote) = quote_index {
-            let mut end: Option<usize> = None;
-            if quote + 1 < len && chars[quote + 1] == '\\' {
-                let mut k = quote + 1;
-                while k < len && chars[k] != '\n' {
-                    if chars[k] == '\\' {
-                        k = (k + 2).min(len);
-                        continue;
-                    }
-                    if chars[k] == '\'' {
-                        end = Some(k);
-                        break;
-                    }
-                    k += 1;
-                }
-            } else if quote + 2 < len
-                && chars[quote + 1] != '\''
-                && chars[quote + 1] != '\n'
-                && chars[quote + 2] == '\''
-            {
-                end = Some(quote + 2);
-            }
-            if let Some(end) = end {
-                for &ch in &chars[i..=end] {
-                    if preserve_strings || ch == '\n' {
-                        out.push(ch);
-                    } else {
-                        out.push(' ');
-                    }
-                }
-                i = end + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out.into_iter().collect()
-}
 
 fn skip_whitespace(chars: &[char], mut i: usize) -> usize {
     while i < chars.len() && chars[i].is_whitespace() {
