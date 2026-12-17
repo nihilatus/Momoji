@@ -61,13 +61,14 @@ enum BroadcastReply {
 
 /// Shared state behind one pending Agent1 confirmation: the async
 /// `RequestConfirmation` future polls `result` and registers its
-/// `Waker`; UI confirm/cancel, prompt replacement, `Agent1.Cancel()`
-/// (via the sink's `Cleared` dispatch) and the timeout thread all
-/// complete it through [`complete_confirm_wait`], so the D-Bus
-/// dispatch executor is never blocked waiting for the user. The
-/// timeout thread waits on `finished`, so any completion notifies it
-/// to exit immediately instead of sleeping out the full confirm
-/// window while holding the coordinator `Arc`.
+/// `Waker`; UI confirm/cancel, prompt replacement and `Agent1.Cancel()`
+/// (via the sink's `Cleared` dispatch) complete it through
+/// [`complete_confirm_wait`], and the timeout thread claims `false`
+/// under the same lock at its deadline, so the D-Bus dispatch executor
+/// is never blocked waiting for the user. The timeout thread waits on
+/// `finished`, so any completion notifies it to exit immediately
+/// instead of sleeping out the full confirm window while holding the
+/// coordinator `Arc`.
 #[derive(Default)]
 struct ConfirmWaitInner {
     result: Option<bool>,
