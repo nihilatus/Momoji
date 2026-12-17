@@ -717,12 +717,9 @@ impl WriterApp {
     /// flush or the load fails.
     pub fn set_pane_document(&mut self, pane_id: PaneId, draft_id: &str, read_only: bool) -> bool {
         self.clear_phantom_gap();
-        let flush = self.flush_and_save_draft_result(false);
-        if !flush.manuscript_saved() {
-            self.ensure_manuscript_save_failure_notice(&flush);
+        if self.flush_before_transition("SetPaneDocument").is_none() {
             return false;
         }
-        self.log_auxiliary_flush_failure("SetPaneDocument", &flush);
         let Some(document_id) = self.load_or_open_document(draft_id, read_only) else {
             self.set_notice(format!("原稿の読込失敗: {}", draft_id));
             return false;
@@ -856,6 +853,24 @@ impl WriterApp {
         self.sync_pane_with_document(other);
     }
 
+    /// Restores a pane's saved cursor/selection into its document buffer:
+    /// clears the pane phantom, translates the saved position through any
+    /// intervening edits, then writes it back as the buffer cursor.
+    pub(super) fn restore_pane_cursor_to_buffer(&mut self, pane_id: PaneId) {
+        self.pane_mut(pane_id).clear_phantom();
+        self.sync_pane_with_document(pane_id);
+        let (cursor, anchor) = {
+            let pane = self.pane(pane_id);
+            (pane.cursor, pane.selection_anchor)
+        };
+        let doc_id = self.pane(pane_id).document_id;
+        if let Some(doc_idx) = self.document_index(doc_id) {
+            self.documents[doc_idx]
+                .buffer
+                .set_cursor_and_selection(cursor, anchor);
+        }
+    }
+
     /// Commits any IME composition into the active document (discarding it
     /// for read-only documents). Returns true when text was inserted.
     pub(super) fn commit_ime_into_active_document(&mut self) -> bool {
@@ -875,6 +890,22 @@ impl WriterApp {
         true
     }
 
+    /// Read-only guard shared by keyboard edit routes: when the active
+    /// document is read-only, shows the read-only notice and returns the
+    /// refresh mode for the rejection (`ForceFull` when a menu was just
+    /// closed, otherwise `QualityGc16`). Returns `None` when writable.
+    pub(super) fn reject_if_read_only(&mut self, was_menu_open: bool) -> Option<RefreshMode> {
+        if !self.active_document().read_only {
+            return None;
+        }
+        self.set_notice(READ_ONLY_NOTICE);
+        Some(if was_menu_open {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        })
+    }
+
     /// Phase 4A focus switch: commits IME composition, clears the phantom
     /// gap, saves the leaving pane's cursor/selection, then restores the
     /// entering pane's (translated through any intervening edits).
@@ -887,19 +918,32 @@ impl WriterApp {
         self.save_pane_cursor_from_buffer(self.active_pane);
         self.last_candidate_bar = None;
         self.active_pane = target;
-        self.pane_mut(target).clear_phantom();
-        self.sync_pane_with_document(target);
-        let (cursor, anchor) = {
-            let pane = self.pane(target);
-            (pane.cursor, pane.selection_anchor)
-        };
-        let doc_id = self.pane(target).document_id;
-        if let Some(doc_idx) = self.document_index(doc_id) {
-            self.documents[doc_idx]
-                .buffer
-                .set_cursor_and_selection(cursor, anchor);
-        }
+        self.restore_pane_cursor_to_buffer(target);
         RefreshMode::QualityGc16
+    }
+
+    /// Flushes a distinct dirty Secondary document before it can be
+    /// dropped/replaced. Returns false (with the save-failure notice
+    /// shown) when that document failed to save; true when the Secondary
+    /// shares the Primary document, is clean/read-only, or now saved.
+    pub(super) fn flush_dirty_secondary_if_distinct(&mut self) -> bool {
+        let primary_doc = self.pane(PaneId::Primary).document_id;
+        let secondary_doc = self.pane(PaneId::Secondary).document_id;
+        if secondary_doc == primary_doc {
+            return true;
+        }
+        let secondary_dirty = self.document(secondary_doc).is_some_and(|doc| {
+            !doc.read_only && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
+        });
+        if !secondary_dirty {
+            return true;
+        }
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            return false;
+        }
+        true
     }
 
     /// Phase 4A Ctrl+E: toggles split screen. Enabling defaults the
@@ -915,19 +959,8 @@ impl WriterApp {
             // secondary pane (should not occur in single mode) must be
             // flushed before it is dropped below.
             let primary_doc = self.pane(PaneId::Primary).document_id;
-            let secondary_doc = self.pane(PaneId::Secondary).document_id;
-            if secondary_doc != primary_doc {
-                let secondary_dirty = self.document(secondary_doc).is_some_and(|doc| {
-                    !doc.read_only
-                        && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
-                });
-                if secondary_dirty {
-                    let flush = self.flush_and_save_draft_result(false);
-                    if !flush.manuscript_saved() {
-                        self.ensure_manuscript_save_failure_notice(&flush);
-                        return RefreshMode::QualityGc16;
-                    }
-                }
+            if !self.flush_dirty_secondary_if_distinct() {
+                return RefreshMode::QualityGc16;
             }
             // Phase 4B mutual exclusion: enabling split closes the
             // outline (the primary document is unchanged).
@@ -977,17 +1010,7 @@ impl WriterApp {
         self.clear_phantom_gap();
         self.save_pane_cursor_from_buffer(self.active_pane);
         self.active_pane = PaneId::Primary;
-        self.pane_mut(PaneId::Primary).clear_phantom();
-        self.sync_pane_with_document(PaneId::Primary);
-        let (cursor, anchor) = {
-            let pane = self.pane(PaneId::Primary);
-            (pane.cursor, pane.selection_anchor)
-        };
-        if let Some(doc_idx) = self.document_index(primary_doc) {
-            self.documents[doc_idx]
-                .buffer
-                .set_cursor_and_selection(cursor, anchor);
-        }
+        self.restore_pane_cursor_to_buffer(PaneId::Primary);
         self.split_enabled = false;
         self.clear_split_diff_state();
         if distinct_secondary {
@@ -1530,6 +1553,21 @@ impl WriterApp {
         }
     }
 
+    /// Forced pre-transition flush shared by manuscript-switch routes:
+    /// saves every dirty document, shows the save-failure notice and
+    /// returns `None` to abort the transition when the manuscript was
+    /// not saved, otherwise logs any auxiliary failure under `action`
+    /// and returns the result (for its auxiliary-failure notice).
+    pub(super) fn flush_before_transition(&mut self, action: &str) -> Option<FlushResult> {
+        let flush = self.flush_and_save_draft_result(false);
+        if !flush.manuscript_saved() {
+            self.ensure_manuscript_save_failure_notice(&flush);
+            return None;
+        }
+        self.log_auxiliary_flush_failure(action, &flush);
+        Some(flush)
+    }
+
     fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
         // Fence first: never run a synchronous save alongside a background one.
         self.drain_in_flight_save();
@@ -1761,12 +1799,9 @@ impl WriterApp {
 
     pub(super) fn create_and_switch_new_draft(&mut self) -> bool {
         self.clear_phantom_gap();
-        let flush = self.flush_and_save_draft_result(false);
-        if !flush.manuscript_saved() {
-            self.ensure_manuscript_save_failure_notice(&flush);
+        let Some(flush) = self.flush_before_transition("CreateNewDraft") else {
             return false;
-        }
-        self.log_auxiliary_flush_failure("CreateNewDraft", &flush);
+        };
         match self.drafts.create_new_draft() {
             Ok(rec) => {
                 let new_id = rec.summary.id.clone();
@@ -1806,12 +1841,9 @@ impl WriterApp {
             return false;
         };
         self.clear_phantom_gap();
-        let flush = self.flush_and_save_draft_result(false);
-        if !flush.manuscript_saved() {
-            self.ensure_manuscript_save_failure_notice(&flush);
+        let Some(flush) = self.flush_before_transition("AcceptRecovery") else {
             return false;
-        }
-        self.log_auxiliary_flush_failure("AcceptRecovery", &flush);
+        };
         match self.drafts.apply_recovery_tree(&candidate) {
             Ok(rec) => {
                 self.pending_recoveries.remove(0);

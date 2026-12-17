@@ -2,7 +2,7 @@ use super::{PaneId, RefreshMode, WriterApp, READ_ONLY_NOTICE};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::ime::WritingDirection;
-use crate::render::native_touch_to_logical;
+use crate::render::{native_touch_to_logical, RectF};
 use crate::ui::{
     bt_badge_rect, compute_outline_geometry, compute_split_geometry, hit_test_outline,
     hit_test_overlay_menu, hit_test_pairing_dialog, hit_test_recovery_dialog, menu_trigger_rect,
@@ -11,6 +11,35 @@ use crate::ui::{
 };
 
 impl WriterApp {
+    /// Shared 28% / 44% / 28% body page-turning zones within `body_rect`:
+    /// the outer zones page prev/next (direction-aware), the middle zone
+    /// resets the viewport to the cursor. Returns whether the viewport
+    /// changed. Callers own the bounds check for their rect.
+    fn handle_body_page_tap(&mut self, body_rect: RectF, lx: f32, ly: f32) -> bool {
+        match self.config.direction {
+            WritingDirection::VerticalRl => {
+                let ratio_x = (lx - body_rect.left) / body_rect.width().max(1.0);
+                if ratio_x >= 0.72 {
+                    self.viewport_mut().page_prev()
+                } else if ratio_x <= 0.28 {
+                    self.viewport_mut().page_next()
+                } else {
+                    self.viewport_mut().reset_to_cursor()
+                }
+            }
+            WritingDirection::Horizontal => {
+                let ratio_y = (ly - body_rect.top) / body_rect.height().max(1.0);
+                if ratio_y <= 0.28 {
+                    self.viewport_mut().page_prev()
+                } else if ratio_y >= 0.72 {
+                    self.viewport_mut().page_next()
+                } else {
+                    self.viewport_mut().reset_to_cursor()
+                }
+            }
+        }
+    }
+
     pub fn handle_touch_tap<H: HardwareBackend>(
         &mut self,
         nx: u16,
@@ -181,29 +210,7 @@ impl WriterApp {
                 if self.outline.focused {
                     return self.focus_primary_editor();
                 }
-                let editor = geometry.editor;
-                let changed = match self.config.direction {
-                    WritingDirection::VerticalRl => {
-                        let ratio_x = (lx - editor.left) / editor.width().max(1.0);
-                        if ratio_x >= 0.72 {
-                            self.viewport_mut().page_prev()
-                        } else if ratio_x <= 0.28 {
-                            self.viewport_mut().page_next()
-                        } else {
-                            self.viewport_mut().reset_to_cursor()
-                        }
-                    }
-                    WritingDirection::Horizontal => {
-                        let ratio_y = (ly - editor.top) / editor.height().max(1.0);
-                        if ratio_y <= 0.28 {
-                            self.viewport_mut().page_prev()
-                        } else if ratio_y >= 0.72 {
-                            self.viewport_mut().page_next()
-                        } else {
-                            self.viewport_mut().reset_to_cursor()
-                        }
-                    }
-                };
+                let changed = self.handle_body_page_tap(geometry.editor, lx, ly);
                 return if changed {
                     RefreshMode::QualityGc16
                 } else {
@@ -232,32 +239,11 @@ impl WriterApp {
                 return self.switch_active_pane(hit_pane);
             }
             let body_top = hit_rect.top + SPLIT_TITLE_HEIGHT;
-            let body_bottom = hit_rect.bottom;
-            if ly < body_top || ly >= body_bottom {
+            if ly < body_top || ly >= hit_rect.bottom {
                 return RefreshMode::None;
             }
-            let changed = match self.config.direction {
-                WritingDirection::VerticalRl => {
-                    let ratio_x = (lx - hit_rect.left) / hit_rect.width().max(1.0);
-                    if ratio_x >= 0.72 {
-                        self.viewport_mut().page_prev()
-                    } else if ratio_x <= 0.28 {
-                        self.viewport_mut().page_next()
-                    } else {
-                        self.viewport_mut().reset_to_cursor()
-                    }
-                }
-                WritingDirection::Horizontal => {
-                    let ratio_y = (ly - body_top) / (body_bottom - body_top).max(1.0);
-                    if ratio_y <= 0.28 {
-                        self.viewport_mut().page_prev()
-                    } else if ratio_y >= 0.72 {
-                        self.viewport_mut().page_next()
-                    } else {
-                        self.viewport_mut().reset_to_cursor()
-                    }
-                }
-            };
+            let body_rect = RectF::new(hit_rect.left, body_top, hit_rect.right, hit_rect.bottom);
+            let changed = self.handle_body_page_tap(body_rect, lx, ly);
             return if changed {
                 // Phase 4C: touch paging in split-diff drags the other
                 // pane's viewport along (byte-bridged paragraph mapping).
@@ -271,29 +257,8 @@ impl WriterApp {
         // Body page turning zones (28% / 44% / 28%)
         let body_bottom = lh as f32 - STATUS_BAR_HEIGHT;
         if ly < body_bottom {
-            let changed = match self.config.direction {
-                WritingDirection::VerticalRl => {
-                    let ratio_x = lx / (lw as f32);
-                    if ratio_x >= 0.72 {
-                        self.viewport_mut().page_prev()
-                    } else if ratio_x <= 0.28 {
-                        self.viewport_mut().page_next()
-                    } else {
-                        self.viewport_mut().reset_to_cursor()
-                    }
-                }
-                WritingDirection::Horizontal => {
-                    let ratio_y = ly / body_bottom.max(1.0);
-                    if ratio_y <= 0.28 {
-                        self.viewport_mut().page_prev()
-                    } else if ratio_y >= 0.72 {
-                        self.viewport_mut().page_next()
-                    } else {
-                        self.viewport_mut().reset_to_cursor()
-                    }
-                }
-            };
-            if changed {
+            let body_rect = RectF::new(0.0, 0.0, lw as f32, body_bottom);
+            if self.handle_body_page_tap(body_rect, lx, ly) {
                 return RefreshMode::QualityGc16;
             }
         }
@@ -459,13 +424,10 @@ impl WriterApp {
             MenuTouchAction::SelectDraft(id) => {
                 if id != self.current_draft_id() {
                     self.clear_phantom_gap();
-                    let flush = self.flush_and_save_draft_result(false);
-                    if !flush.manuscript_saved() {
-                        self.ensure_manuscript_save_failure_notice(&flush);
+                    let Some(flush) = self.flush_before_transition("SelectDraft") else {
                         self.menu_open = false;
                         return RefreshMode::QualityGc16;
-                    }
-                    self.log_auxiliary_flush_failure("SelectDraft", &flush);
+                    };
                     // Active pane switches drafts; a draft already open in
                     // the other pane is shared, never loaded twice.
                     match self.load_or_open_document(&id, false) {
@@ -566,13 +528,10 @@ impl WriterApp {
     /// Primary's own draft yields same-draft dual view.
     fn open_draft_in_secondary_pane(&mut self, draft_id: &str) -> RefreshMode {
         self.clear_phantom_gap();
-        let flush = self.flush_and_save_draft_result(false);
-        if !flush.manuscript_saved() {
-            self.ensure_manuscript_save_failure_notice(&flush);
+        let Some(flush) = self.flush_before_transition("OpenDraftInSecondary") else {
             self.menu_open = false;
             return RefreshMode::QualityGc16;
-        }
-        self.log_auxiliary_flush_failure("OpenDraftInSecondary", &flush);
+        };
         let Some(document_id) = self.load_or_open_document(draft_id, false) else {
             self.set_notice(format!("原稿の読込失敗: {}", draft_id));
             self.menu_open = false;

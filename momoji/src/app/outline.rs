@@ -2,7 +2,7 @@
 //! jump-to-heading, whole-section moves, and outline-focused keys.
 
 use super::{PaneId, RefreshMode, WriterApp, READ_ONLY_NOTICE};
-use crate::ime::{HardwareKeyStroke, KeyCode, WritingDirection};
+use crate::ime::{HardwareKeyStroke, KeyCode};
 use crate::ui::compute_outline_geometry;
 
 impl WriterApp {
@@ -109,18 +109,7 @@ impl WriterApp {
         if self.active_pane != PaneId::Primary {
             self.save_pane_cursor_from_buffer(self.active_pane);
             self.active_pane = PaneId::Primary;
-            self.pane_mut(PaneId::Primary).clear_phantom();
-            self.sync_pane_with_document(PaneId::Primary);
-            let (cursor, anchor) = {
-                let pane = self.pane(PaneId::Primary);
-                (pane.cursor, pane.selection_anchor)
-            };
-            let primary_doc_id = self.pane(PaneId::Primary).document_id;
-            if let Some(doc_idx) = self.document_index(primary_doc_id) {
-                self.documents[doc_idx]
-                    .buffer
-                    .set_cursor_and_selection(cursor, anchor);
-            }
+            self.restore_pane_cursor_to_buffer(PaneId::Primary);
         }
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
@@ -295,13 +284,7 @@ impl WriterApp {
         };
         // Alt+Up/Down (plus vertical-RL Right/Left): whole-section move.
         if stroke.alt && !stroke.ctrl {
-            let dir = match (self.config.direction, stroke.key) {
-                (_, KeyCode::Up) => Some(-1),
-                (_, KeyCode::Down) => Some(1),
-                (WritingDirection::VerticalRl, KeyCode::Right) => Some(-1),
-                (WritingDirection::VerticalRl, KeyCode::Left) => Some(1),
-                _ => None,
-            };
+            let dir = Self::alt_move_direction(self.config.direction, stroke.key);
             return finish(match dir {
                 Some(dir) => self.move_selected_outline_section(dir),
                 None => RefreshMode::None,
@@ -311,6 +294,9 @@ impl WriterApp {
             if stroke.alt {
                 return finish(RefreshMode::None);
             }
+            if let Some(mode) = self.handle_common_ctrl_shortcut(stroke.key) {
+                return finish(mode);
+            }
             let mode = match stroke.key {
                 KeyCode::G => self.toggle_outline(),
                 KeyCode::W => self.focus_primary_editor(),
@@ -318,36 +304,6 @@ impl WriterApp {
                 // Phase 4C: Ctrl+B from the outline closes the outline
                 // (inside the backup-open path) and compares against .bak.
                 KeyCode::B => self.toggle_split_diff(),
-                KeyCode::O => {
-                    self.clear_phantom_gap();
-                    let orientation = self.config.orientation.next();
-                    self.update_config(|config| config.orientation = orientation);
-                    self.set_notice(format!(
-                        "画面の向き: {}",
-                        self.config.orientation.jp_label()
-                    ));
-                    RefreshMode::ForceFull
-                }
-                KeyCode::L => {
-                    self.clear_phantom_gap();
-                    let direction = match self.config.direction {
-                        WritingDirection::VerticalRl => WritingDirection::Horizontal,
-                        WritingDirection::Horizontal => WritingDirection::VerticalRl,
-                    };
-                    self.update_config(|config| config.direction = direction);
-                    RefreshMode::ForceFull
-                }
-                KeyCode::R => {
-                    self.clear_phantom_gap();
-                    RefreshMode::ForceFull
-                }
-                KeyCode::S => {
-                    let flush = self.flush_and_save_draft_result(true);
-                    if flush.manuscript_saved() {
-                        self.log_auxiliary_flush_failure("Ctrl+S", &flush);
-                    }
-                    RefreshMode::QualityGc16
-                }
                 _ => RefreshMode::None,
             };
             return finish(mode);

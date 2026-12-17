@@ -142,19 +142,8 @@ impl WriterApp {
         // A lingering distinct dirty document in the hidden Secondary
         // pane must be flushed before it can be dropped (same guard as
         // enabling split screen).
-        let secondary_doc_id = self.pane(PaneId::Secondary).document_id;
-        if secondary_doc_id != primary_doc_id {
-            let secondary_dirty = self.document(secondary_doc_id).is_some_and(|doc| {
-                !doc.read_only
-                    && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
-            });
-            if secondary_dirty {
-                let flush = self.flush_and_save_draft_result(false);
-                if !flush.manuscript_saved() {
-                    self.ensure_manuscript_save_failure_notice(&flush);
-                    return RefreshMode::QualityGc16;
-                }
-            }
+        if !self.flush_dirty_secondary_if_distinct() {
+            return RefreshMode::QualityGc16;
         }
 
         let _ = self.commit_ime_into_active_document();
@@ -168,17 +157,7 @@ impl WriterApp {
         self.split_enabled = true;
         self.split_diff_enabled = false;
         self.active_pane = PaneId::Primary;
-        self.pane_mut(PaneId::Primary).clear_phantom();
-        self.sync_pane_with_document(PaneId::Primary);
-        let (cursor, anchor) = {
-            let pane = self.pane(PaneId::Primary);
-            (pane.cursor, pane.selection_anchor)
-        };
-        if let Some(doc_idx) = self.document_index(primary_doc_id) {
-            self.documents[doc_idx]
-                .buffer
-                .set_cursor_and_selection(cursor, anchor);
-        }
+        self.restore_pane_cursor_to_buffer(PaneId::Primary);
 
         // The `.bak` document is a separate DocumentState (distinct
         // draft_id), loaded read-only; it is never shared with the

@@ -199,18 +199,10 @@ impl WriterApp {
         }
     }
 
-    fn handle_global_ctrl_shortcut(&mut self, stroke: HardwareKeyStroke) -> Option<RefreshMode> {
-        if !stroke.ctrl || stroke.alt {
-            return None;
-        }
-        let is_idle = self.ime.phase() == ImePhase::Idle;
-        let read_only = self.active_document().read_only;
-        let allow_selection = is_idle && !self.config.draft_focus_mode;
-        let allow_edit = allow_selection && !read_only;
-        let block_read_only = allow_selection && read_only;
-        let sync_snapshot = self.split_diff_sync_snapshot();
-
-        let mode = match stroke.key {
+    /// Ctrl shortcuts shared by the editor and the outline-focused
+    /// handler (`R`/`O`/`L`/`S`); `None` for keys owned by the caller.
+    pub(super) fn handle_common_ctrl_shortcut(&mut self, key: KeyCode) -> Option<RefreshMode> {
+        Some(match key {
             KeyCode::R => {
                 self.clear_phantom_gap();
                 RefreshMode::ForceFull
@@ -242,6 +234,50 @@ impl WriterApp {
                 }
                 RefreshMode::QualityGc16
             }
+            _ => return None,
+        })
+    }
+
+    /// Maps an Alt+Arrow key to a paragraph/section move direction
+    /// (-1 = previous, +1 = next) for the current writing direction.
+    pub(super) fn alt_move_direction(direction: WritingDirection, key: KeyCode) -> Option<isize> {
+        match (direction, key) {
+            (_, KeyCode::Up) => Some(-1),
+            (_, KeyCode::Down) => Some(1),
+            (WritingDirection::VerticalRl, KeyCode::Right) => Some(-1),
+            (WritingDirection::VerticalRl, KeyCode::Left) => Some(1),
+            _ => None,
+        }
+    }
+
+    fn handle_global_ctrl_shortcut(&mut self, stroke: HardwareKeyStroke) -> Option<RefreshMode> {
+        if !stroke.ctrl || stroke.alt {
+            return None;
+        }
+        let is_idle = self.ime.phase() == ImePhase::Idle;
+        let read_only = self.active_document().read_only;
+        let allow_selection = is_idle && !self.config.draft_focus_mode;
+        let allow_edit = allow_selection && !read_only;
+        let block_read_only = allow_selection && read_only;
+        let sync_snapshot = self.split_diff_sync_snapshot();
+
+        if block_read_only
+            && matches!(
+                stroke.key,
+                KeyCode::X | KeyCode::V | KeyCode::Z | KeyCode::Y
+            )
+        {
+            return self.reject_if_read_only(false);
+        }
+
+        if let Some(mode) = self.handle_common_ctrl_shortcut(stroke.key) {
+            if sync_snapshot != self.split_diff_sync_snapshot() {
+                self.sync_split_diff_other_viewport();
+            }
+            return Some(mode);
+        }
+
+        let mode = match stroke.key {
             KeyCode::N => {
                 if self.create_and_switch_new_draft() {
                     RefreshMode::ForceFull
@@ -291,10 +327,6 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::X if block_read_only => {
-                self.set_notice(super::READ_ONLY_NOTICE);
-                RefreshMode::QualityGc16
-            }
             KeyCode::X if allow_edit => {
                 self.clear_phantom_gap();
                 if let Some(res) = self.doc_buffer_mut().cut_selection_or_paragraph() {
@@ -310,10 +342,6 @@ impl WriterApp {
                     RefreshMode::None
                 }
             }
-            KeyCode::V if block_read_only => {
-                self.set_notice(super::READ_ONLY_NOTICE);
-                RefreshMode::QualityGc16
-            }
             KeyCode::V if allow_edit => {
                 self.clear_phantom_gap();
                 if !self.clipboard.is_empty() {
@@ -325,10 +353,6 @@ impl WriterApp {
                 } else {
                     RefreshMode::None
                 }
-            }
-            KeyCode::Z if block_read_only => {
-                self.set_notice(super::READ_ONLY_NOTICE);
-                RefreshMode::QualityGc16
             }
             KeyCode::Z if allow_edit => {
                 self.clear_phantom_gap();
@@ -344,10 +368,6 @@ impl WriterApp {
                 } else {
                     RefreshMode::None
                 }
-            }
-            KeyCode::Y if block_read_only => {
-                self.set_notice(super::READ_ONLY_NOTICE);
-                RefreshMode::QualityGc16
             }
             KeyCode::Y if allow_edit => {
                 self.clear_phantom_gap();
@@ -381,24 +401,9 @@ impl WriterApp {
         {
             return None;
         }
-        let dir = match self.config.direction {
-            WritingDirection::Horizontal => match stroke.key {
-                KeyCode::Up => -1,
-                KeyCode::Down => 1,
-                _ => 0,
-            },
-            WritingDirection::VerticalRl => match stroke.key {
-                KeyCode::Right | KeyCode::Up => -1,
-                KeyCode::Left | KeyCode::Down => 1,
-                _ => 0,
-            },
-        };
-        if dir == 0 {
-            return None;
-        }
-        if self.active_document().read_only {
-            self.set_notice(super::READ_ONLY_NOTICE);
-            return Some(RefreshMode::QualityGc16);
+        let dir = Self::alt_move_direction(self.config.direction, stroke.key)?;
+        if let Some(mode) = self.reject_if_read_only(false) {
+            return Some(mode);
         }
         self.clear_phantom_gap();
         if self.doc_buffer_mut().move_selected_paragraphs(dir) {
@@ -450,13 +455,8 @@ impl WriterApp {
                 }
             }
             KeyCode::Backspace => {
-                if self.active_document().read_only {
-                    self.set_notice(super::READ_ONLY_NOTICE);
-                    return if was_menu_open {
-                        RefreshMode::ForceFull
-                    } else {
-                        RefreshMode::QualityGc16
-                    };
+                if let Some(mode) = self.reject_if_read_only(was_menu_open) {
+                    return mode;
                 }
                 let prev_cursor = self.doc_buffer().cursor();
                 let pending_deleted =
@@ -490,13 +490,8 @@ impl WriterApp {
                 }
             }
             KeyCode::ForwardDelete => {
-                if self.active_document().read_only {
-                    self.set_notice(super::READ_ONLY_NOTICE);
-                    return if was_menu_open {
-                        RefreshMode::ForceFull
-                    } else {
-                        RefreshMode::QualityGc16
-                    };
+                if let Some(mode) = self.reject_if_read_only(was_menu_open) {
+                    return mode;
                 }
                 let prev_cursor = self.doc_buffer().cursor();
                 let old_len = self.doc_buffer().byte_len();
@@ -533,13 +528,8 @@ impl WriterApp {
                 }
             }
             KeyCode::Tab => {
-                if self.active_document().read_only {
-                    self.set_notice(super::READ_ONLY_NOTICE);
-                    return if was_menu_open {
-                        RefreshMode::ForceFull
-                    } else {
-                        RefreshMode::QualityGc16
-                    };
+                if let Some(mode) = self.reject_if_read_only(was_menu_open) {
+                    return mode;
                 }
                 self.clear_phantom_gap();
                 self.doc_buffer_mut().insert("\u{3000}");
