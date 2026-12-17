@@ -2,7 +2,7 @@ use crate::sim::harness::{
     RecordedDrawCall, ScenarioResult, SimAssets, SimRenderOptions, SimSession, NATIVE_H, NATIVE_W,
 };
 use momoji::app::{ExitReason, RefreshMode};
-use momoji::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+use momoji::bluetooth::{BtDeviceRow, PairingPrompt, PairingPromptKind, PairingUiAction};
 use momoji::config::{ScreenOrientation, WriterFontFamily};
 use momoji::display::Waveform;
 use momoji::hardware::HardwareBackend;
@@ -12,8 +12,8 @@ use momoji::ime::{
 };
 use momoji::input::{KeyboardLifecycle, SysfsKeyboardNode};
 use momoji::ui::{
-    compute_pairing_dialog_layout, compute_recovery_dialog_layout, menu_trigger_rect, BtDeviceRow,
-    MenuTab, MenuTouchAction,
+    compute_pairing_dialog_layout, compute_recovery_dialog_layout, menu_trigger_rect, MenuTab,
+    MenuTouchAction,
 };
 use momoji_test_support::replay::{
     load_checkpoint_manifest, load_replay_steps, CheckpointManifestEntry, ReplayOp,

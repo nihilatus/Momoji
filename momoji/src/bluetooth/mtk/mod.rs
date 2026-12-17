@@ -143,6 +143,9 @@ impl MtkBluedroidBackend {
     pub(super) fn ensure_device_introspected(&mut self, dev_path: &str) {
         if !self.device_introspected {
             self.device_introspected = true;
+            if !diag::bt_debug_enabled() {
+                return;
+            }
             log_device_introspection_once(dev_path);
         }
     }

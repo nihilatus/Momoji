@@ -8,6 +8,7 @@ mod tab_text;
 #[allow(unused_imports)]
 pub use layout::{compute_menu_layout, MenuLayout};
 
+use crate::bluetooth::BtDeviceRow;
 use crate::config::{ScreenOrientation, WriterFontFamily};
 use crate::ime::{
     ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
@@ -44,9 +45,6 @@ impl MenuTab {
         }
     }
 }
-
-// Transitional re-export: the canonical definition lives in `crate::bluetooth`.
-pub use crate::bluetooth::BtDeviceRow;
 
 #[derive(Debug, Clone)]
 pub struct OverlayMenuState {

@@ -4509,8 +4509,8 @@ mod tests {
 
     #[test]
     fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
+        use crate::bluetooth::BtDeviceRow;
         use crate::input::SysfsKeyboardNode;
-        use crate::ui::BtDeviceRow;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
 

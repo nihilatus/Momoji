@@ -4,7 +4,9 @@ use crate::sim::image::{
     write_grayscale_png, write_rgb_png, LogicalOverlayRect,
 };
 use momoji::app::{RefreshMode, WriterApp};
-use momoji::bluetooth::{BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome};
+use momoji::bluetooth::{
+    BluetoothBackend, BluetoothService, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
+};
 use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, Waveform};
 use momoji::hardware::{DeviceState, HardwareBackend};
@@ -14,7 +16,7 @@ use momoji::ime::{
 };
 use momoji::input::SysfsKeyboardNode;
 use momoji::render::{logical_to_native_touch, RectF, SwashFontEngine};
-use momoji::ui::{compute_menu_layout, hit_test_overlay_menu, BtDeviceRow, MenuTouchAction};
+use momoji::ui::{compute_menu_layout, hit_test_overlay_menu, MenuTouchAction};
 use momoji::writer::{format_genko_sheets, DraftRepository};
 use momoji_test_support::TestSandbox;
 use std::cell::{Cell, RefCell};

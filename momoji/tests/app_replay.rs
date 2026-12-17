@@ -1,7 +1,7 @@
 use momoji::app::{RefreshMode, WriterApp};
 use momoji::bluetooth::{
-    BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome, PairingPrompt,
-    PairingPromptKind, PairingUiAction,
+    BluetoothBackend, BluetoothService, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
+    PairingPrompt, PairingPromptKind, PairingUiAction,
 };
 use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, Waveform};
@@ -13,7 +13,7 @@ use momoji::ime::{
 use momoji::input::{KeyboardLifecycle, SysfsKeyboardNode};
 use momoji::render::dirty_rect::NativeDirtyRect;
 use momoji::render::{logical_to_native_touch, SwashFontEngine};
-use momoji::ui::{BtDeviceRow, MenuTab, MenuTouchAction};
+use momoji::ui::{MenuTab, MenuTouchAction};
 use momoji::writer::{DraftRepository, RecoveryKind};
 use momoji_test_support::app_replay::{load_app_replay_steps, AppReplayOp};
 use momoji_test_support::TestSandbox;

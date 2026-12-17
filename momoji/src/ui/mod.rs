@@ -9,8 +9,8 @@ pub use outline_view::{
     OUTLINE_TITLE_HEIGHT,
 };
 pub use overlay_menu::{
-    compute_menu_layout, hit_test_overlay_menu, render_overlay_menu, BtDeviceRow, MenuLayout,
-    MenuTab, MenuTouchAction, OverlayMenuState,
+    compute_menu_layout, hit_test_overlay_menu, render_overlay_menu, MenuLayout, MenuTab,
+    MenuTouchAction, OverlayMenuState,
 };
 pub use pairing_dialog::{
     compute_pairing_dialog_layout, hit_test_pairing_dialog, render_pairing_dialog,
@@ -29,6 +29,7 @@ pub use writer_view::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bluetooth::BtDeviceRow;
     use crate::config::{ScreenOrientation, WriterFontFamily};
     use crate::ime::{ImePrefs, KkcCandidate, WritingDirection};
     use crate::render::{GrayCanvas, SwashFontEngine};
