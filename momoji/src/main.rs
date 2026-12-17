@@ -44,10 +44,27 @@ fn trim_tmp_log_if_needed(path: &Path, max_bytes: u64, keep_lines: usize) -> std
         return Ok(());
     }
 
-    let contents = std::fs::read_to_string(path)?;
-    let lines: Vec<&str> = contents.split_inclusive('\n').collect();
-    let start = lines.len().saturating_sub(keep_lines);
-    std::fs::write(path, lines[start..].concat())
+    // Work on raw bytes: a single non-UTF-8 byte in the log must not
+    // permanently prevent truncation. Keep the last `keep_lines`
+    // `split_inclusive('\n')` lines, i.e. start just after the
+    // (keep_lines + trailing_newline)-th `\n` counting from the end.
+    let bytes = std::fs::read(path)?;
+    if keep_lines == 0 {
+        return std::fs::write(path, &[] as &[u8]);
+    }
+    let needed = keep_lines.saturating_add(usize::from(bytes.last() == Some(&b'\n')));
+    let mut seen = 0usize;
+    let mut start = 0usize;
+    for idx in (0..bytes.len()).rev() {
+        if bytes[idx] == b'\n' {
+            seen += 1;
+            if seen == needed {
+                start = idx + 1;
+                break;
+            }
+        }
+    }
+    std::fs::write(path, &bytes[start..])
 }
 
 extern "C" fn request_termination(_: libc::c_int) {
@@ -340,7 +357,8 @@ fn main() {
     );
 
     let running = Arc::new(AtomicBool::new(true));
-    let input_rx = spawn_input_watchers(Arc::clone(&running), fb.width, fb.height);
+    let (input_rx, existing_keyboard) =
+        spawn_input_watchers(Arc::clone(&running), fb.width, fb.height);
 
     let config_path = base_dir.join("momoji.conf");
     let config = AppConfig::load_file(&config_path);
@@ -356,7 +374,7 @@ fn main() {
     let drafts = DraftRepository::open(base_dir.join("drafts"));
     let bt = BluetoothService::spawn(Box::new(MtkBluedroidBackend::new()));
 
-    let existing_keyboard = find_existing_keyboard(fb.width, fb.height);
+    let initial_kb_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());
     schedule_startup_bluetooth(&bt, &config, existing_keyboard);
 
     let mut app = WriterApp::new(
@@ -372,6 +390,7 @@ fn main() {
     );
     // Real device loop uses background autosave; tests keep sync determinism.
     app.enable_async_autosave();
+    app.set_active_keyboard_name(initial_kb_name);
 
     // SAFETY: `request_termination` is an `extern "C"` signal handler whose body only
     // performs an async-signal-safe atomic store on `TERMINATION_REQUESTED`.
@@ -502,6 +521,7 @@ fn main() {
         final_shutdown_flush.ime_learning
     );
     app.shutdown_save_worker();
+    app.drafts.flush_index_best_effort();
     app.bt.shutdown(bt_suspend_ack_timeout());
     hw.restore_initial_frontlight();
 
@@ -561,6 +581,9 @@ fn main() {
             error
         );
     }
+    // Run destructors explicitly: the paths below end in
+    // `std::process::exit`, which skips `Drop`.
+    drop(app);
     let _ = Command::new("sync").status();
     thread::sleep(Duration::from_millis(300));
 
@@ -612,6 +635,24 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "line3\nline4\nline5\n"
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn trim_tmp_log_handles_non_utf8_bytes() {
+        let path = temp_log_path();
+        let mut contents = vec![0xFFu8, 0xFE];
+        contents.extend_from_slice(b"broken\nline2\nline3\nline4\n");
+        std::fs::write(&path, &contents).unwrap();
+        trim_tmp_log_if_needed(&path, 1, 2).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"line3\nline4\n");
+
+        // No trailing newline: the partial last line still counts.
+        let mut contents = vec![0xFFu8];
+        contents.extend_from_slice(b"broken\nline2\npartial-tail");
+        std::fs::write(&path, &contents).unwrap();
+        trim_tmp_log_if_needed(&path, 1, 2).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"line2\npartial-tail");
         let _ = std::fs::remove_file(path);
     }
 

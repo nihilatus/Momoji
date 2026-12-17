@@ -147,9 +147,18 @@ pub fn spawn_input_watchers(
     running: Arc<AtomicBool>,
     screen_w: u16,
     screen_h: u16,
-) -> mpsc::Receiver<InputEvent> {
+) -> (mpsc::Receiver<InputEvent>, Option<(String, bool)>) {
     let (tx, rx) = mpsc::channel();
     let devices = discover_input_devices(screen_w, screen_h);
+
+    // Existing keyboard from this same synchronous scan (uhid keyboards
+    // first, then any keyboard), so callers need no second scan before
+    // the first frame.
+    let existing_keyboard = devices
+        .iter()
+        .find(|device| device.is_uhid && device.has_keyboard)
+        .or_else(|| devices.iter().find(|device| device.has_keyboard))
+        .map(|device| (device.name.clone(), device.is_uhid));
 
     // 1. Built-in touchscreen & power button watchers (grabbed synchronously before main loop)
     spawn_builtin_watchers(devices, &tx, &running, screen_w, screen_h);
@@ -157,7 +166,7 @@ pub fn spawn_input_watchers(
     // 2. Dynamic hotplug watcher for Bluetooth (uhid) and USB HID keyboards
     spawn_keyboard_hotplug_watcher(tx, running, screen_w, screen_h);
 
-    rx
+    (rx, existing_keyboard)
 }
 
 fn spawn_builtin_watchers(

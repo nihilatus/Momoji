@@ -29,9 +29,9 @@ pub use split_view::{
     SPLIT_TITLE_HEIGHT,
 };
 pub use writer_view::{
-    bt_badge_rect, menu_trigger_rect, render_writer_screen_cached, CandidateBarLayout,
-    CandidateTapAction, DiffRenderContext, WriterFrameInput, WriterRenderModel, WriterTypography,
-    WriterViewport, STATUS_BAR_HEIGHT,
+    bt_badge_rect, menu_trigger_rect, render_writer_body_cached, render_writer_screen_cached,
+    CandidateBarLayout, CandidateTapAction, DiffRenderContext, WriterBodyInput, WriterFrameInput,
+    WriterRenderModel, WriterTypography, WriterViewport, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]

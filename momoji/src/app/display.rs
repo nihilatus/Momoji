@@ -5,8 +5,8 @@ use crate::display::{DisplayBackend, Waveform};
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
 use crate::render::{plan_dirty_rects, GrayCanvas, RectF};
 use crate::ui::writer_view::{
-    compute_candidate_bar_layout, render_candidate_bar, render_status_bar, WriterFrameInput,
-    WriterTypography,
+    compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
+    render_writer_body_cached, WriterBodyInput, WriterFrameInput, WriterTypography,
 };
 use crate::ui::{
     compute_outline_geometry, compute_split_geometry, render_outline_panel, render_overlay_menu,
@@ -28,9 +28,9 @@ struct PaneRenderSnapshot {
     committed_genko_cells: usize,
 }
 
-/// Body rect of a split pane: the pane rect minus its top title bar
-/// (review P0-3 — the renderer must neither draw under the title bar nor
-/// count the title strip as text rows).
+/// Body rect of a split pane: the pane rect minus its top title bar.
+/// The renderer must neither draw under the title bar nor count the
+/// title strip as text rows.
 fn split_body_rect(pane_rect: RectF) -> RectF {
     RectF::new(
         pane_rect.left,
@@ -42,8 +42,7 @@ fn split_body_rect(pane_rect: RectF) -> RectF {
 
 /// Display-side state: logical/native frame buffers, refresh-retry
 /// bookkeeping, the rendered pairing-prompt latch, and split-render
-/// incremental tracking (geometry/font-key/config-epoch/overlay plus
-/// the reused scratch canvas).
+/// incremental tracking (geometry/font-key/config-epoch/overlay).
 pub(super) struct DisplayState {
     logical_canvas: GrayCanvas,
     submitted_native_gray: Vec<u8>,
@@ -60,9 +59,6 @@ pub(super) struct DisplayState {
     split_last_font_key: Option<(u16, WriterFontFamily, i8)>,
     split_last_config_epoch: u64,
     split_overlay_was_active: bool,
-    /// Reused scratch canvas for split-pane rendering (review P0-3: the
-    /// per-keystroke ~1.5 MB allocation is gone).
-    split_scratch_canvas: GrayCanvas,
 }
 
 impl DisplayState {
@@ -83,7 +79,6 @@ impl DisplayState {
             split_last_font_key: None,
             split_last_config_epoch: 0,
             split_overlay_was_active: false,
-            split_scratch_canvas: GrayCanvas::new(0, 0),
         }
     }
 
@@ -344,10 +339,10 @@ impl WriterApp {
     }
 
     /// Snapshot core: file name / dirty / metrics come from document
-    /// `doc_idx`; the notice is passed explicitly because split-pane
-    /// scratch rendering derives it differently (no notice). Cursor,
-    /// selection and phantom gap are read by the renderer from the
-    /// buffer / pane directly, so they are not part of this snapshot.
+    /// `doc_idx`; the notice is passed explicitly because callers
+    /// derive it differently. Cursor, selection and phantom gap are
+    /// read by the renderer from the buffer / pane directly, so they
+    /// are not part of this snapshot.
     fn snapshot_for_document(
         &self,
         doc_idx: usize,
@@ -572,23 +567,19 @@ impl WriterApp {
     }
 
     /// Renders one split pane's body (the pane rect below its title bar)
-    /// into the reused scratch canvas — sized to the body plus one
-    /// status-bar strip that is discarded on blit, so the pane body keeps
-    /// the single-mode 48px bottom margin — then blits it into the
-    /// logical canvas at the body origin. The discarded strip contained
-    /// the scratch canvas's own status bar; the global status bar is
-    /// drawn once by the caller. On completion the pane's draw stamp is
-    /// refreshed to reflect exactly what was drawn.
+    /// directly into the logical canvas, clipped to the body rect so it
+    /// keeps the single-mode 48px bottom margin and can never paint
+    /// over the divider, title bars, or the other pane. The global
+    /// status bar is drawn once by the caller. On completion the pane's
+    /// draw stamp is refreshed to reflect exactly what was drawn.
     fn render_split_pane(&mut self, pane_id: PaneId, pane_rect: RectF) {
         let body_rect = split_body_rect(pane_rect);
         self.render_pane_into_body(pane_id, body_rect, true);
     }
 
-    /// Renders one pane's body into exactly `body_rect` via the reused
-    /// scratch canvas (Phase 4A mechanism), blitting the top rows and
-    /// discarding the scratch status strip. Split rendering passes
-    /// `update_stamp = true`; outline rendering leaves draw stamps
-    /// untouched.
+    /// Renders one pane's body into exactly `body_rect` of the logical
+    /// canvas. Split rendering passes `update_stamp = true`; outline
+    /// rendering leaves draw stamps untouched.
     fn render_pane_into_body(&mut self, pane_id: PaneId, body_rect: RectF, update_stamp: bool) {
         let pane_idx = pane_id.index();
         let doc_id = self.workspace.panes[pane_idx].document_id;
@@ -622,7 +613,6 @@ impl WriterApp {
         } else {
             None
         };
-        let snapshot = self.snapshot_for_document(doc_idx, None);
         let ime_pane = if is_active {
             self.ime.render_state()
         } else {
@@ -635,14 +625,6 @@ impl WriterApp {
                 selected_candidate_index: 0,
             }
         };
-        let body_w = body_rect.width() as usize;
-        let body_h = (body_rect.bottom - body_rect.top) as usize;
-        self.display.split_scratch_canvas.resize_and_clear(
-            body_w,
-            body_h + STATUS_BAR_HEIGHT as usize,
-            0xFF,
-        );
-        let model = self.build_writer_render_model(&snapshot, &[], 0, false);
         let direction = self.config().direction;
         let font_family = self.config().font_family;
         let font_size_px = self.config().font_size_px as f32;
@@ -678,21 +660,21 @@ impl WriterApp {
         } else {
             None
         };
-        let input = WriterFrameInput {
+        let input = WriterBodyInput {
             typography: WriterTypography {
                 direction,
                 family: font_family,
                 font_size_px,
                 weight_level: font_weight,
             },
-            model: &model,
             buf: &self.workspace.documents[doc_idx].buffer,
             ime: &ime_pane,
             phantom_gap: phantom_owned.as_ref(),
             diff: diff_ctx,
         };
-        render_writer_screen_cached(
-            &mut self.display.split_scratch_canvas,
+        render_writer_body_cached(
+            &mut self.display.logical_canvas,
+            body_rect,
             &mut self.fonts,
             &mut self.workspace.panes[pane_idx].viewport,
             &mut self.workspace.panes[pane_idx].layout_cache,
@@ -712,19 +694,6 @@ impl WriterApp {
             if let Some(stamp) = self.pane_draw_stamp(pane_id, body_rect) {
                 self.workspace.panes[pane_idx].last_drawn_stamp = Some(stamp);
             }
-        }
-
-        // Blit the top `body_h` rows (the scratch status strip below them
-        // is discarded) into the logical canvas at the body origin.
-        let dst_x = body_rect.left as usize;
-        let dst_y = body_rect.top as usize;
-        let canvas_w = self.display.logical_canvas.width;
-        for row in 0..body_h {
-            let src_start = row * body_w;
-            let dst_start = (dst_y + row) * canvas_w + dst_x;
-            self.display.logical_canvas.pixels[dst_start..dst_start + body_w].copy_from_slice(
-                &self.display.split_scratch_canvas.pixels[src_start..src_start + body_w],
-            );
         }
     }
 
@@ -766,9 +735,9 @@ impl WriterApp {
         // inactive pane's current stamp reflects edits made through the
         // active pane (same-draft dual view). The stored stamp is only
         // refreshed inside `render_split_pane` after a real render, so a
-        // mismatch reliably means "this pane must redraw" (review P0-1) —
-        // covering same-draft typing, focus switches that commit IME or
-        // clear a phantom gap, and secondary document changes alike.
+        // mismatch reliably means "this pane must redraw" — covering
+        // same-draft typing, focus switches that commit IME or clear a
+        // phantom gap, and secondary document changes alike.
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.sync_pane_with_document(inactive_id);
         // Phase 4C: rebuild the diff cache before stamping so an edit in
@@ -788,8 +757,8 @@ impl WriterApp {
             && current_inactive_stamp.is_some()
             && self.pane(inactive_id).last_drawn_stamp == current_inactive_stamp;
 
-        // In-place path (review P0-3): when the inactive pane can be
-        // preserved and the logical canvas size is unchanged, keep its
+        // In-place path: when the inactive pane can be preserved and
+        // the logical canvas size is unchanged, keep its
         // pixels exactly where they are — only whiten the active pane
         // rect and the bottom status strip for repainting. No wholesale
         // clear and no copy-out/copy-back of the inactive half.
@@ -871,7 +840,7 @@ impl WriterApp {
     }
 
     /// Phase 4B outline rendering: the primary editor pane is drawn
-    /// into the Phase 4A scratch canvas at the outline geometry's
+    /// directly into the logical canvas at the outline geometry's
     /// editor rect, beside the outline panel and 2px divider. The
     /// whole frame is composed fresh onto the cleared logical canvas,
     /// so menu/dialog/candidate overlays can never leave ghosts.

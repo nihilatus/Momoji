@@ -542,6 +542,37 @@ fn streaming_scan_recovers_corrupt_main_from_backup_without_touching_bak() {
     assert!(repo.scan_recovery_candidates().is_empty());
 }
 
+#[test]
+fn apply_recovery_tree_clears_stale_wal_for_temp_and_backup() {
+    let sandbox = TestSandbox::new("drafts_recovery_clears_wal");
+    let dir = sandbox.root();
+    fs::write(dir.join("temp.txt"), "正式版").unwrap();
+    fs::write(dir.join("temp.txt.tmp"), "暫定版").unwrap();
+    fs::write(dir.join("lost.txt.bak"), "備份版").unwrap();
+
+    let mut repo = DraftRepository::open(dir);
+    // Stale WAL files left behind by a failed startup compaction.
+    for id in ["temp.txt", "lost.txt"] {
+        let wal_path = wal::wal_file_path(dir, id);
+        fs::create_dir_all(wal_path.parent().unwrap()).unwrap();
+        fs::write(&wal_path, b"stale").unwrap();
+    }
+
+    let candidates = repo.scan_recovery_candidates();
+    assert_eq!(candidates.len(), 2, "candidates={candidates:?}");
+    for candidate in &candidates {
+        let recovered = repo.apply_recovery_tree(candidate).unwrap();
+        assert_eq!(recovered.summary.id, candidate.draft_id);
+        assert!(
+            !wal::wal_file_path(dir, &candidate.draft_id).exists(),
+            "accepted {:?} recovery must clear its stale .wal",
+            candidate.kind
+        );
+    }
+    assert_eq!(fs::read_to_string(dir.join("temp.txt")).unwrap(), "暫定版");
+    assert_eq!(fs::read_to_string(dir.join("lost.txt")).unwrap(), "備份版");
+}
+
 fn write_append_wal(dir: &Path, id: &str, base: &str, inserted: &str) {
     use crate::writer::paragraph_tree::ByteReplaceOp;
     let base_tree = ParagraphTree::from_str(base);

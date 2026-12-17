@@ -1,4 +1,4 @@
-use super::stream::invalid_utf8_error;
+use super::stream::draft_size_limit_error;
 use super::*;
 use crate::writer::cjk_rules::TextMetrics;
 use std::borrow::Cow;
@@ -43,12 +43,12 @@ impl ParagraphTree {
         let mut total_bytes: usize = 0;
         stream_normalized_paragraphs(reader, |raw, nl_len| {
             if u32::try_from(raw.len()).is_err() {
-                return Err(invalid_utf8_error());
+                return Err(draft_size_limit_error());
             }
             total_bytes = total_bytes
                 .checked_add(raw.len())
                 .filter(|&total| total <= isize::MAX as usize)
-                .ok_or_else(invalid_utf8_error)?;
+                .ok_or_else(draft_size_limit_error)?;
             if !cur_metas.is_empty()
                 && (cur_metas.len() >= LEAF_MAX_PARAS
                     || cur_bytes

@@ -5,6 +5,10 @@ pub(crate) fn invalid_utf8_error() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in draft")
 }
 
+pub(crate) fn draft_size_limit_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "draft exceeds size limit")
+}
+
 /// Streaming UTF-8 validation + line-ending normalization in O(chunk)
 /// memory. Yields the normalized byte stream (`\r\n` and lone `\r`
 /// become `\n`); illegal UTF-8 or a truncated trailing sequence is
@@ -16,7 +20,9 @@ pub(crate) struct NormalizedUtf8Stream<R: io::Read> {
     read_buf: Vec<u8>,
     out_buf: Vec<u8>,
     out_pos: usize,
-    carry: Vec<u8>,
+    // Invariant: `0..=3`; an incomplete trailing UTF-8 sequence held
+    // at the front of `read_buf[..carry_len]`.
+    carry_len: usize,
     skip_leading_lf: bool,
     underlying_eof: bool,
 }
@@ -29,16 +35,18 @@ impl<R: io::Read> NormalizedUtf8Stream<R> {
     pub(crate) fn with_buf_capacity(reader: R, capacity: usize) -> Self {
         Self {
             reader,
-            read_buf: vec![0u8; capacity.max(1)],
+            // Four spare bytes guarantee room for a carried incomplete
+            // sequence (`carry_len <= 3`) ahead of each fresh read.
+            read_buf: vec![0u8; 4 + capacity.max(1)],
             out_buf: Vec::new(),
             out_pos: 0,
-            carry: Vec::new(),
+            carry_len: 0,
             skip_leading_lf: false,
             underlying_eof: false,
         }
     }
 
-    // Split-field form so callers can borrow `read_buf`/`combined`
+    // Split-field form so callers can borrow `read_buf`
     // immutably while normalizing into `out_buf` without copying the
     // segment into a temporary Vec first.
     fn normalize_segment_into(
@@ -83,70 +91,42 @@ impl<R: io::Read> NormalizedUtf8Stream<R> {
             if self.underlying_eof {
                 return Ok(false);
             }
-            let n = match self.reader.read(&mut self.read_buf) {
+            let n = match self.reader.read(&mut self.read_buf[self.carry_len..]) {
                 Ok(n) => n,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(err) => return Err(err),
             };
             if n == 0 {
-                if !self.carry.is_empty() {
+                if self.carry_len > 0 {
                     return Err(invalid_utf8_error());
                 }
                 self.underlying_eof = true;
                 return Ok(false);
             }
-            if self.carry.is_empty() {
-                match std::str::from_utf8(&self.read_buf[..n]) {
-                    Ok(_) => {
-                        Self::normalize_segment_into(
-                            &mut self.out_buf,
-                            &mut self.out_pos,
-                            &mut self.skip_leading_lf,
-                            &self.read_buf[..n],
-                        );
-                    }
-                    Err(err) => {
-                        if err.error_len().is_some() {
-                            return Err(invalid_utf8_error());
-                        }
-                        let valid_up_to = err.valid_up_to();
-                        self.carry.extend_from_slice(&self.read_buf[valid_up_to..n]);
-                        Self::normalize_segment_into(
-                            &mut self.out_buf,
-                            &mut self.out_pos,
-                            &mut self.skip_leading_lf,
-                            &self.read_buf[..valid_up_to],
-                        );
-                    }
-                }
-            } else {
-                let mut combined = Vec::with_capacity(self.carry.len() + n);
-                combined.extend_from_slice(&self.carry);
-                self.carry.clear();
-                combined.extend_from_slice(&self.read_buf[..n]);
-                match std::str::from_utf8(&combined) {
-                    Ok(_) => Self::normalize_segment_into(
+            let total = self.carry_len + n;
+            match std::str::from_utf8(&self.read_buf[..total]) {
+                Ok(_) => {
+                    self.carry_len = 0;
+                    Self::normalize_segment_into(
                         &mut self.out_buf,
                         &mut self.out_pos,
                         &mut self.skip_leading_lf,
-                        &combined,
-                    ),
-                    Err(err) => {
-                        if err.error_len().is_some() {
-                            return Err(invalid_utf8_error());
-                        }
-                        let valid_up_to = err.valid_up_to();
-                        let mut remainder = [0u8; 4];
-                        let remainder_len = combined.len() - valid_up_to;
-                        remainder[..remainder_len].copy_from_slice(&combined[valid_up_to..]);
-                        Self::normalize_segment_into(
-                            &mut self.out_buf,
-                            &mut self.out_pos,
-                            &mut self.skip_leading_lf,
-                            &combined[..valid_up_to],
-                        );
-                        self.carry.extend_from_slice(&remainder[..remainder_len]);
+                        &self.read_buf[..total],
+                    );
+                }
+                Err(err) => {
+                    if err.error_len().is_some() {
+                        return Err(invalid_utf8_error());
                     }
+                    let valid_up_to = err.valid_up_to();
+                    Self::normalize_segment_into(
+                        &mut self.out_buf,
+                        &mut self.out_pos,
+                        &mut self.skip_leading_lf,
+                        &self.read_buf[..valid_up_to],
+                    );
+                    self.read_buf.copy_within(valid_up_to..total, 0);
+                    self.carry_len = total - valid_up_to;
                 }
             }
             if !self.out_buf.is_empty() {
@@ -264,11 +244,11 @@ pub(crate) fn hash_normalized_reader<R: io::Read>(reader: R) -> io::Result<(u64,
     let mut monoid = HashMonoid::IDENTITY;
     stream_normalized_paragraphs(reader, |raw, nl_len| {
         total = total
-            .checked_add(u64::try_from(raw.len()).map_err(|_| invalid_utf8_error())?)
-            .ok_or_else(invalid_utf8_error)?;
+            .checked_add(u64::try_from(raw.len()).map_err(|_| draft_size_limit_error())?)
+            .ok_or_else(draft_size_limit_error)?;
         let body_len = raw.len() - nl_len as usize;
         let body = &raw[..body_len];
-        let byte_len = u32::try_from(raw.len()).map_err(|_| invalid_utf8_error())?;
+        let byte_len = u32::try_from(raw.len()).map_err(|_| draft_size_limit_error())?;
         let atom = para_hash_monoid(
             fnv1a64(body.as_bytes()),
             fnv1a64_hi(body.as_bytes()),

@@ -44,6 +44,9 @@ pub struct GrayCanvas {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u8>,
+    // Active clip rect as `(x0, y0, x1, y1)` with exclusive ends,
+    // already intersected with the canvas bounds; `None` is unclipped.
+    clip: Option<(usize, usize, usize, usize)>,
 }
 
 impl GrayCanvas {
@@ -52,6 +55,7 @@ impl GrayCanvas {
             width,
             height,
             pixels: vec![0xFFu8; width * height],
+            clip: None,
         }
     }
 
@@ -60,6 +64,27 @@ impl GrayCanvas {
         self.height = height;
         self.pixels.resize(width * height, gray);
         self.pixels.fill(gray);
+        self.clip = None;
+    }
+
+    fn clip_bounds(&self) -> (usize, usize, usize, usize) {
+        self.clip.unwrap_or((0, 0, self.width, self.height))
+    }
+
+    /// Runs `f` with drawing clipped to `rect` intersected with any
+    /// enclosing clip and the canvas bounds, always restoring the
+    /// previous clip afterwards (nesting intersects).
+    pub fn with_clip<R>(&mut self, rect: RectF, f: impl FnOnce(&mut Self) -> R) -> R {
+        let old = self.clip;
+        let (ox0, oy0, ox1, oy1) = old.unwrap_or((0, 0, self.width, self.height));
+        let x0 = (rect.left.round() as i32).clamp(0, self.width as i32) as usize;
+        let y0 = (rect.top.round() as i32).clamp(0, self.height as i32) as usize;
+        let x1 = (rect.right.round() as i32).clamp(0, self.width as i32) as usize;
+        let y1 = (rect.bottom.round() as i32).clamp(0, self.height as i32) as usize;
+        self.clip = Some((x0.max(ox0), y0.max(oy0), x1.min(ox1), y1.min(oy1)));
+        let result = f(self);
+        self.clip = old;
+        result
     }
 
     pub fn clear(&mut self, gray: u8) {
@@ -81,7 +106,8 @@ impl GrayCanvas {
         }
         let ux = x as usize;
         let uy = y as usize;
-        if ux >= self.width || uy >= self.height {
+        let (cx0, cy0, cx1, cy1) = self.clip_bounds();
+        if ux < cx0 || uy < cy0 || ux >= cx1 || uy >= cy1 {
             return;
         }
         let idx = uy * self.width + ux;
@@ -96,10 +122,11 @@ impl GrayCanvas {
     }
 
     pub fn fill_rect(&mut self, rect: RectF, gray: u8) {
-        let x0 = (rect.left.round() as i32).clamp(0, self.width as i32) as usize;
-        let y0 = (rect.top.round() as i32).clamp(0, self.height as i32) as usize;
-        let x1 = (rect.right.round() as i32).clamp(0, self.width as i32) as usize;
-        let y1 = (rect.bottom.round() as i32).clamp(0, self.height as i32) as usize;
+        let (cx0, cy0, cx1, cy1) = self.clip_bounds();
+        let x0 = ((rect.left.round() as i32).clamp(0, self.width as i32) as usize).max(cx0);
+        let y0 = ((rect.top.round() as i32).clamp(0, self.height as i32) as usize).max(cy0);
+        let x1 = ((rect.right.round() as i32).clamp(0, self.width as i32) as usize).min(cx1);
+        let y1 = ((rect.bottom.round() as i32).clamp(0, self.height as i32) as usize).min(cy1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -226,7 +253,7 @@ impl GrayCanvas {
         if bw == 0 || bh == 0 || bitmap.len() < bw * bh {
             return;
         }
-        let (cx0, cy0, cx1, cy1) = match clip {
+        let (base_x0, base_y0, base_x1, base_y1) = match clip {
             Some(c) => (
                 (c.left.floor() as i32).max(0),
                 (c.top.floor() as i32).max(0),
@@ -235,6 +262,11 @@ impl GrayCanvas {
             ),
             None => (0, 0, self.width as i32, self.height as i32),
         };
+        let (state_x0, state_y0, state_x1, state_y1) = self.clip_bounds();
+        let cx0 = base_x0.max(state_x0 as i32);
+        let cy0 = base_y0.max(state_y0 as i32);
+        let cx1 = base_x1.min(state_x1 as i32);
+        let cy1 = base_y1.min(state_y1 as i32);
         for sy in 0..bh {
             let py = dst_y + sy as i32;
             if py < cy0 || py >= cy1 {
@@ -449,6 +481,7 @@ mod tests {
                 pixels: (0..width * height)
                     .map(|index| ((index * 37 + 11) % 256) as u8)
                     .collect(),
+                clip: None,
             };
             for orientation in ScreenOrientation::ALL {
                 let (native_w, native_h) = match orientation {
@@ -469,6 +502,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn with_clip_bounds_all_drawing_primitives_and_restores_on_exit() {
+        use super::RectF;
+
+        let at = |canvas: &GrayCanvas, x: usize, y: usize| canvas.pixels[y * canvas.width + x];
+        let mut canvas = GrayCanvas::new(20, 20);
+
+        canvas.with_clip(RectF::new(5.0, 5.0, 15.0, 15.0), |canvas| {
+            canvas.fill_rect(RectF::new(0.0, 0.0, 20.0, 20.0), 0x00);
+            canvas.blend_pixel(4, 10, 0x00, 255);
+            canvas.blend_pixel(10, 10, 0x00, 255);
+            canvas.draw_hline(0.0, 20.0, 2.0, 2.0, 0x00);
+            canvas.draw_vline(2.0, 0.0, 20.0, 2.0, 0x00);
+            canvas.blit_alpha_bitmap(&[255u8; 16], 4, 4, 13, 13, 0x00, None);
+            canvas.blit_alpha_bitmap(&[255u8; 16], 4, 4, 0, 0, 0x00, None);
+
+            // Nested clip intersects with the enclosing clip.
+            canvas.with_clip(RectF::new(10.0, 10.0, 20.0, 20.0), |canvas| {
+                canvas.fill_rect(RectF::new(0.0, 0.0, 20.0, 20.0), 0x40);
+            });
+            // Inner clip restored: back to the 5..15 bounds.
+            canvas.blend_pixel(6, 6, 0x00, 255);
+            canvas.blend_pixel(16, 16, 0x00, 255);
+        });
+
+        // Inside the clip: drawing landed.
+        assert_eq!(at(&canvas, 10, 10), 0x40);
+        assert_eq!(at(&canvas, 6, 6), 0x00);
+        assert_eq!(at(&canvas, 14, 14), 0x40);
+        // Outside the clip: untouched white, from every primitive.
+        for &(x, y) in &[
+            (0usize, 0usize),
+            (4, 10),
+            (10, 2),
+            (2, 10),
+            (15, 15),
+            (19, 19),
+            (6, 16),
+        ] {
+            assert_eq!(at(&canvas, x, y), 0xFF, "pixel ({x}, {y}) escaped the clip");
+        }
+
+        // Outer clip restored: unclipped drawing works again.
+        canvas.blend_pixel(0, 0, 0x00, 255);
+        assert_eq!(at(&canvas, 0, 0), 0x00);
     }
 
     #[test]

@@ -49,6 +49,18 @@ pub struct WriterFrameInput<'a> {
     pub diff: Option<DiffRenderContext<'a>>,
 }
 
+/// Body-only rendering input: everything the text body needs, and
+/// nothing about the status/candidate bars (those belong to the
+/// full-screen caller, so split panes can render bodies directly).
+#[derive(Clone, Copy)]
+pub struct WriterBodyInput<'a> {
+    pub typography: WriterTypography,
+    pub buf: &'a WriterDocumentBuffer,
+    pub ime: &'a ImeRenderState,
+    pub phantom_gap: Option<&'a PhantomDeletionGap>,
+    pub diff: Option<DiffRenderContext<'a>>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LayoutConstraint {
     Vertical { rows_per_col: usize },
@@ -99,26 +111,27 @@ pub struct WriterRenderModel<'a> {
     pub selected_candidate_index: usize,
 }
 
-pub fn render_writer_screen_cached(
+/// Renders only the text body into `body_rect` of `canvas`: whitens
+/// exactly that rect, lays out with the usual margins inside it, and
+/// clips all body drawing to the rect so glyphs, cursors and selection
+/// shading can never paint outside the pane.
+pub fn render_writer_body_cached(
     canvas: &mut GrayCanvas,
+    body_rect: RectF,
     fonts: &mut SwashFontEngine,
     viewport: &mut WriterViewport,
     cache: &mut PaneLayoutCache,
-    input: &WriterFrameInput<'_>,
-) -> Option<CandidateBarLayout> {
+    input: &WriterBodyInput<'_>,
+) {
     let typography = input.typography;
-    let model = input.model;
     let buf = input.buf;
     let ime = input.ime;
-    canvas.clear(0xFF);
-    let width = canvas.width as f32;
-    let height = canvas.height as f32;
-    let margin_bottom = MARGIN_BOTTOM_BASE + STATUS_BAR_HEIGHT;
+    canvas.fill_rect(body_rect, 0xFF);
     let bounds = RectF::new(
-        MARGIN_H,
-        MARGIN_TOP,
-        width - MARGIN_H,
-        height - margin_bottom,
+        body_rect.left + MARGIN_H,
+        body_rect.top + MARGIN_TOP,
+        body_rect.right - MARGIN_H,
+        body_rect.bottom - MARGIN_BOTTOM_BASE,
     );
     let cell_step_y = typography.font_size_px * 1.12;
     let rows_per_col = ((bounds.bottom - bounds.top) / cell_step_y)
@@ -161,14 +174,39 @@ pub fn render_writer_screen_cached(
         selection,
         diff: input.diff,
     };
-    match typography.direction {
+    canvas.with_clip(body_rect, |canvas| match typography.direction {
         WritingDirection::VerticalRl => {
             vertical::render_vertical_cached(canvas, fonts, viewport, cache, &ctx)
         }
         WritingDirection::Horizontal => {
             horizontal::render_horizontal_cached(canvas, fonts, viewport, cache, &ctx)
         }
-    }
+    });
+}
+
+pub fn render_writer_screen_cached(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    viewport: &mut WriterViewport,
+    cache: &mut PaneLayoutCache,
+    input: &WriterFrameInput<'_>,
+) -> Option<CandidateBarLayout> {
+    let typography = input.typography;
+    let model = input.model;
+    let body_input = WriterBodyInput {
+        typography,
+        buf: input.buf,
+        ime: input.ime,
+        phantom_gap: input.phantom_gap,
+        diff: input.diff,
+    };
+    let body_rect = RectF::new(
+        0.0,
+        0.0,
+        canvas.width as f32,
+        canvas.height as f32 - STATUS_BAR_HEIGHT,
+    );
+    render_writer_body_cached(canvas, body_rect, fonts, viewport, cache, &body_input);
 
     render_status_bar(canvas, fonts, viewport, typography.direction, model);
     if model.show_candidate_bar && !model.candidates.is_empty() {

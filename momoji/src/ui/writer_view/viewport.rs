@@ -1,4 +1,4 @@
-use super::{LayoutConstraint, WriterFrameInput};
+use super::{LayoutConstraint, WriterBodyInput};
 use crate::render::SwashFontEngine;
 use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::{
@@ -213,7 +213,7 @@ pub(crate) struct TransientOverlay {
 
 impl TransientOverlay {
     pub(super) fn build(
-        input: &WriterFrameInput<'_>,
+        input: &WriterBodyInput<'_>,
         constraint: LayoutConstraint,
         cache: &mut PaneLayoutCache,
         fonts: &mut SwashFontEngine,

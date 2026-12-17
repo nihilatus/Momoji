@@ -30,6 +30,10 @@ const SCENARIO_FILES: &[(&str, &str)] = &[
         "06_sleep_and_exit_screens",
         "06_sleep_and_exit_screens.jsonl",
     ),
+    (
+        "07_workspace_outline_split_diff",
+        "07_workspace_outline_split_diff.jsonl",
+    ),
 ];
 
 #[test]
@@ -46,8 +50,8 @@ fn checkpoints_manifest_and_scenario_jsonl_streams_match_one_to_one() {
     let manifest = load_checkpoint_manifest("checkpoints.jsonl");
     assert_eq!(
         manifest.len(),
-        30,
-        "checkpoints.jsonl must contain exactly 30 runtime checkpoints"
+        35,
+        "checkpoints.jsonl must contain exactly 35 runtime checkpoints"
     );
 
     let mut seen_manifest_ids = HashSet::new();
@@ -128,7 +132,7 @@ fn checkpoints_manifest_and_scenario_jsonl_streams_match_one_to_one() {
 
     assert_eq!(
         seen_stream_ids, seen_manifest_ids,
-        "checkpoint IDs in 01..06.jsonl and checkpoints.jsonl must match 1-to-1"
+        "checkpoint IDs in scenario JSONL streams and checkpoints.jsonl must match 1-to-1"
     );
 }
 

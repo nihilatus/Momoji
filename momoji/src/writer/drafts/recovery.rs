@@ -523,6 +523,7 @@ impl DraftRepository {
                 fs::rename(&candidate.recovery_path, &target)?;
                 self.deferred_temp_ids.remove(&candidate.draft_id);
                 sync_dir(&self.drafts_dir)?;
+                let _ = wal::remove_wal_file(&self.drafts_dir, &candidate.draft_id);
 
                 let metrics = tree.text_metrics();
                 let title_preview = tree.snapshot().first_title_preview(&candidate.draft_id);
@@ -547,6 +548,7 @@ impl DraftRepository {
                     title_preview,
                     &outcome,
                 );
+                let _ = wal::remove_wal_file(&self.drafts_dir, &candidate.draft_id);
                 Ok(DraftTreeRecord { summary, tree })
             }
         }

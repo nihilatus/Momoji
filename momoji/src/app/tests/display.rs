@@ -497,6 +497,79 @@ fn split_portrait_render_skip_inactive_and_menu_close_leaves_no_ghost() {
 }
 
 #[test]
+fn split_large_font_edge_punctuation_and_selection_never_pollute_other_pane() {
+    use crate::config::{AppConfig, ScreenOrientation};
+    use crate::ime::WritingDirection;
+    use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
+
+    let config = AppConfig {
+        orientation: ScreenOrientation::Portrait0,
+        direction: WritingDirection::Horizontal,
+        font_size_px: 72,
+        ..AppConfig::default()
+    };
+    let (mut app, root) = test_app_with_native("split_clip_72", config, 1072, 1448);
+    let fb = RecordingDisplay::new(1072, 1448, 0xAA);
+    app.drafts
+        .save_draft("other.txt", "副原稿の本文です")
+        .unwrap();
+    // Edge-of-line kinsoku punctuation plus a long run of blank
+    // (selected) full-width spaces in the primary pane.
+    let primary = format!("{}、{}", "あ".repeat(30), "\u{3000}".repeat(30));
+    let spaces_start = "あ".repeat(30).len() + "、".len();
+    app.doc_buffer_mut().set_text(&primary, None, true);
+    app.doc_buffer_mut()
+        .set_cursor_and_selection(primary.len(), Some(spaces_start));
+    assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+    assert!(app.set_pane_document(crate::app::PaneId::Secondary, "other.txt", false));
+    app.render_and_flush(&fb, RefreshMode::ForceFull);
+    fb.take_calls();
+
+    let geometry = compute_split_geometry(1072, 1448, WritingDirection::Horizontal);
+    let panel = fb.panel_pixels();
+    // The 3px divider row is pure black across the full width.
+    assert_eq!(
+        geometry.divider.bottom - geometry.divider.top,
+        crate::ui::SPLIT_DIVIDER_THICKNESS
+    );
+    for y in geometry.divider.top as usize..geometry.divider.bottom as usize {
+        assert!(
+            panel[y * 1072..(y + 1) * 1072].iter().all(|&p| p == 0x00),
+            "divider row {y} must be pure black"
+        );
+    }
+    let secondary_top = geometry.secondary.top as usize;
+    let secondary_bottom = geometry.secondary.bottom as usize;
+    assert!(secondary_top >= SPLIT_TITLE_HEIGHT as usize);
+    let baseline_secondary: Vec<u8> = panel[secondary_top * 1072..secondary_bottom * 1072].to_vec();
+
+    // Editing the primary's long selected blank run must not touch
+    // the inactive secondary pane (no draw call intersects it), and a
+    // full repaint must reproduce its pixels byte-for-byte.
+    let mode = app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+    assert_ne!(mode, RefreshMode::None);
+    app.render_and_flush(&fb, mode);
+    let calls = fb.take_calls();
+    for call in &calls {
+        let call_top = usize::from(call.y);
+        let call_bottom = call_top + usize::from(call.h);
+        assert!(
+            call_bottom <= secondary_top || call_top >= secondary_bottom,
+            "draw call {call:?} intersects inactive secondary pane"
+        );
+    }
+    app.render_and_flush(&fb, RefreshMode::ForceFull);
+    let panel = fb.panel_pixels();
+    assert_eq!(
+        panel[secondary_top * 1072..secondary_bottom * 1072],
+        baseline_secondary[..],
+        "inactive pane pixels must be reproduced without primary-pane pollution"
+    );
+
+    stop_test_app(app, root);
+}
+
+#[test]
 fn split_landscape_and_vertical_render_primary_placement() {
     use crate::config::{AppConfig, ScreenOrientation};
     use crate::ime::WritingDirection;

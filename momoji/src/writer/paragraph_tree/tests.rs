@@ -516,9 +516,9 @@ fn collect_outline_nested_sections_titles_and_stats() {
 
 #[test]
 fn collect_outline_titles_use_independent_64_char_limit() {
-    // Regression (Phase 4B review P1): outline titles must not
-    // share the 15-char draft-preview cap; titles up to
-    // OUTLINE_TITLE_MAX_CHARS survive intact for wide panels.
+    // Outline titles must not share the 15-char draft-preview cap;
+    // titles up to OUTLINE_TITLE_MAX_CHARS survive intact for wide
+    // panels.
     let medium = "あ".repeat(40);
     let long = "い".repeat(80);
     let text = format!("# {medium}\n本文\n# {long}\n本文");
@@ -655,6 +655,37 @@ fn from_reader_normalized_matches_from_str_for_tiny_chunks() {
             }
         }
     }
+}
+
+#[test]
+fn from_reader_normalized_large_japanese_text_matches_from_str() {
+    use crate::writer::drafts::normalize_line_endings;
+
+    // >150 KiB of 3-byte UTF-8 with every line-ending style mixed in;
+    // the default 64 KiB stream buffer must carry sequences split
+    // across chunk boundaries without a per-chunk temporary copy.
+    let mut raw = String::new();
+    for i in 0..5 {
+        raw.push_str(&"あ".repeat(10_000));
+        match i % 3 {
+            0 => raw.push_str("\r\n"),
+            1 => raw.push('\r'),
+            _ => raw.push('\n'),
+        }
+    }
+    raw.push_str(&"あ".repeat(1_234));
+    assert!(raw.len() > 150 * 1024);
+
+    let normalized = normalize_line_endings(&raw).into_owned();
+    let expected = ParagraphTree::from_str(&normalized);
+    let tree = ParagraphTree::from_reader_normalized(io::Cursor::new(raw.as_bytes())).unwrap();
+    assert_eq!(tree.to_string_full(), normalized);
+    assert_eq!(tree.summary(), expected.summary());
+    assert_eq!(tree.doc_hash(), expected.doc_hash());
+    let (stream_len, stream_hash) =
+        hash_normalized_reader(io::Cursor::new(raw.as_bytes())).unwrap();
+    assert_eq!(stream_len as usize, normalized.len());
+    assert_eq!(stream_hash, expected.doc_hash());
 }
 
 #[test]
