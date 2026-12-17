@@ -40,6 +40,11 @@ pub fn all_scenarios() -> &'static [ScenarioDef] {
             description: "直橫排休眠畫面經 DisplayBackend 輸出・兩段確認退出 Kobo・重啟／低電量關機狀態頁",
             run: run_06,
         },
+        ScenarioDef {
+            id: "07_workspace_outline_split_diff",
+            description: "大綱模式・分割螢幕雙原稿・Ctrl+B .bak 差分比較與 Alt+PageDown 跳差異",
+            run: run_07,
+        },
     ]
 }
 
@@ -109,6 +114,17 @@ fn run_06(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions)
     )
 }
 
+fn run_07(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions) -> ScenarioResult {
+    run_replay_scenario(
+        "07_workspace_outline_split_diff",
+        "大綱模式・分割螢幕雙原稿・Ctrl+B .bak 差分比較與 Alt+PageDown 跳差異",
+        "07_workspace_outline_split_diff.jsonl",
+        assets,
+        out_dir,
+        options,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,7 +157,7 @@ mod tests {
             );
             total_frames += res.frames.len();
         }
-        assert_eq!(total_frames, 30, "expected 30 runtime checkpoints");
+        assert_eq!(total_frames, 35, "expected 35 runtime checkpoints");
     }
 
     #[test]

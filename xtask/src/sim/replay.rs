@@ -50,6 +50,11 @@ fn parse_key_code(name: &str) -> Result<KeyCode, String> {
         "L" => Ok(KeyCode::L),
         "D" => Ok(KeyCode::D),
         "O" => Ok(KeyCode::O),
+        "G" => Ok(KeyCode::G),
+        "E" => Ok(KeyCode::E),
+        "B" => Ok(KeyCode::B),
+        "PageUp" => Ok(KeyCode::PageUp),
+        "PageDown" => Ok(KeyCode::PageDown),
         other => Err(format!("unsupported replay KeyCode: {other:?}")),
     }
 }
@@ -214,6 +219,11 @@ fn build_menu_action(
             Ok(MenuTouchAction::SetVerticalArrowMode(
                 parse_vertical_arrow_mode(m)?,
             ))
+        }
+        "ToggleOpenDraftInSecondary" => Ok(MenuTouchAction::ToggleOpenDraftInSecondary),
+        "OpenDraftInSecondary" => {
+            let id = arg_str.ok_or("OpenDraftInSecondary requires arg_str")?;
+            Ok(MenuTouchAction::OpenDraftInSecondary(id.to_string()))
         }
         "ArmExitConfirm" => Ok(MenuTouchAction::ArmExitConfirm),
         "ConfirmExit" => Ok(MenuTouchAction::ConfirmExit),

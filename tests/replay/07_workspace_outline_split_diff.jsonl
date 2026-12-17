@@ -1,0 +1,49 @@
+{"seq":1,"op":"seed_file","rel_path":"drafts/draft_01.txt","content":"# 第一章　夜汽車\n夜汽車は雪の野原を、静かに走り続けていた。窓の外では白い星屑のような雪が、風に流されて舞っている。\n## 第一節　出発\n列車は汽笛を鳴らして駅を離れた。乗客たちは黙って窓の外を眺めていた。\n# 第二章　朝霧の駅\n朝霧の駅に着く頃には、空は明け始めていた。プラットホームには誰もいなかった。\n## 第二節　再会\n古い友人が霧の中から現れて、静かに手を振った。\n# 第三章　星の海岸\n海岸の灯台が、星屑の海の果てに小さく光っていた。\n"}
+{"seq":2,"op":"seed_file","rel_path":"drafts/draft_02.txt","content":"# 別原稿　雪の記録\nこれは副画面で開く別原稿の本文である。雪国の灯について書き溜めた覚え書きをここに残す。\n## 覚え書き\n明日の天気は晴れのち曇り。原稿の続きを書く前に、まず天気を確認する。\n"}
+{"seq":3,"op":"seed_file","rel_path":"drafts/draft_01.txt.bak","content":"# 第一章　夜汽車\n夜汽車は雨の野原を、ゆっくりと走り続けていた。窓の外では冷たい雨が、風に流されて降り注いでいた。\n## 第一節　出発\n列車は汽笛を鳴らして駅を離れた。乗客たちは黙って窓の外を眺めていた。\n# 第二章　朝霧の駅\n朝霧の駅に着く頃には、空は明け始めていた。プラットホームには誰もいなかった。\n## 第二節　再会\n古い友人が霧の中から現れて、静かに手を振った。\n# 旧最終章　幻の章\nこれは削除された旧章である。\n"}
+{"seq":4,"op":"seed_file","rel_path":"momoji.conf","content":"last_draft_id=draft_01.txt\n"}
+{"seq":5,"op":"render_initial"}
+{"seq":6,"op":"checkpoint","id":"07_editor_with_headings","title":"大綱模式前的直排原稿","note":"以 Markdown 標題分章的第一章原稿，作為開啟大綱模式的起始畫面"}
+{"seq":7,"op":"press_key","key":"G","ctrl":true}
+{"seq":8,"op":"checkpoint","id":"07_outline_open","title":"大綱模式 (Outline)","note":"Ctrl+G 開啟大綱面板，依標題階層列出第一章至第三章，游標所在章節自動選取"}
+{"seq":9,"op":"press_key","key":"G","ctrl":true}
+{"seq":10,"op":"tap_menu_trigger"}
+{"seq":11,"op":"tap_menu_action","action":"SelectTab","arg_str":"Draft"}
+{"seq":12,"op":"tap_menu_action","action":"ToggleOpenDraftInSecondary"}
+{"seq":13,"op":"tap_menu_action","action":"OpenDraftInSecondary","arg_str":"draft_02.txt"}
+{"seq":14,"op":"checkpoint","id":"07_split_two_drafts","title":"分割螢幕 (Split Screen)","note":"以副畫面開啟第二原稿，雙畫面各自顯示標題列與正文"}
+{"seq":15,"op":"press_key","key":"E","ctrl":true}
+{"seq":16,"op":"press_key","key":"Up"}
+{"seq":17,"op":"press_key","key":"Up"}
+{"seq":18,"op":"press_key","key":"Up"}
+{"seq":19,"op":"press_key","key":"Up"}
+{"seq":20,"op":"press_key","key":"Up"}
+{"seq":21,"op":"press_key","key":"Up"}
+{"seq":22,"op":"press_key","key":"Up"}
+{"seq":23,"op":"press_key","key":"Up"}
+{"seq":24,"op":"press_key","key":"Up"}
+{"seq":25,"op":"press_key","key":"Up"}
+{"seq":26,"op":"press_key","key":"Up"}
+{"seq":27,"op":"press_key","key":"Up"}
+{"seq":28,"op":"press_key","key":"Up"}
+{"seq":29,"op":"press_key","key":"Up"}
+{"seq":30,"op":"press_key","key":"Up"}
+{"seq":31,"op":"press_key","key":"Up"}
+{"seq":32,"op":"press_key","key":"Up"}
+{"seq":33,"op":"press_key","key":"Up"}
+{"seq":34,"op":"press_key","key":"Up"}
+{"seq":35,"op":"press_key","key":"Up"}
+{"seq":36,"op":"press_key","key":"Up"}
+{"seq":37,"op":"press_key","key":"Up"}
+{"seq":38,"op":"press_key","key":"Up"}
+{"seq":39,"op":"press_key","key":"Up"}
+{"seq":40,"op":"press_key","key":"Up"}
+{"seq":41,"op":"press_key","key":"Up"}
+{"seq":42,"op":"press_key","key":"Up"}
+{"seq":43,"op":"press_key","key":"Up"}
+{"seq":44,"op":"press_key","key":"Up"}
+{"seq":45,"op":"press_key","key":"Up"}
+{"seq":46,"op":"press_key","key":"B","ctrl":true}
+{"seq":47,"op":"checkpoint","id":"07_split_diff_bak","title":"差分比較 (Split Diff)","note":"Ctrl+B 以唯讀 .bak 備份與現稿左右比對，顯示新增／刪除／修改標記"}
+{"seq":48,"op":"press_key","key":"PageDown","alt":true}
+{"seq":49,"op":"checkpoint","id":"07_split_diff_jump","title":"差分跳轉 (Alt+PageDown)","note":"Alt+PageDown 跳到下一個差異處，底欄提示差分序號，雙畫面同步定位"}
