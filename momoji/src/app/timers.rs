@@ -1,12 +1,7 @@
-use super::{FlushOptions, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
+use super::{RefreshMode, WriterApp};
 use crate::bluetooth::BtEvent;
-use crate::ime::LearningSaveSnapshot;
 use crate::ui::MenuTab;
 use crate::writer::compute_page_numbers;
-use crate::writer::save_worker::{
-    ConfigSavePart, DraftSavePart, DraftWriteMode, LearningSavePart, SaveJob,
-};
-use crate::writer::wal::{wal_slab_capacity_for_base, WAL_COMPACT_MAX_FRAMES, WAL_MIN_FILE_BYTES};
 use std::time::Duration;
 
 impl WriterApp {
@@ -14,10 +9,7 @@ impl WriterApp {
         let now = self.now();
         // Apply any completed background save first (non-blocking poll).
         let mut refresh = RefreshMode::None;
-        let done = match &mut self.save_worker {
-            Some(worker) => worker.try_recv_done(),
-            None => None,
-        };
+        let done = self.persistence.try_recv_done();
         if let Some(done) = done {
             refresh = refresh.merge(self.apply_async_save_done(done));
         }
@@ -127,170 +119,7 @@ impl WriterApp {
             }
         }
 
-        // All persistent state shares a quiet period measured from its first dirty change.
-        self.sync_learning_dirty();
-        let retry_ready = self
-            .flush_retry_after
-            .is_none_or(|retry_after| now >= retry_after);
-        if retry_ready
-            && self
-                .effective_dirty_since()
-                .is_some_and(|dirty_since| now.duration_since(dirty_since) >= AUTOSAVE_INTERVAL)
-            && !self.save_worker_is_busy()
-        {
-            // Documents undone back to their saved content need no disk
-            // write at all: clear them in place first so they never force
-            // a genuinely edited document onto the synchronous path
-            // (review P1-6).
-            for doc in &mut self.documents {
-                if doc.dirty && !doc.read_only {
-                    doc.clear_dirty_if_saved();
-                }
-            }
-            if self.async_autosave {
-                // Background mode never falls back to the synchronous
-                // main-thread flush: any due part (draft / config /
-                // learning) is handed to the worker in a single job,
-                // together with any other currently-dirty auxiliary
-                // state, and the tick returns immediately.
-                let background_doc = self.next_background_save_document();
-                let config_due = self.config_dirty
-                    && self
-                        .config_dirty_since
-                        .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL);
-                let learning_due = self.ime.kkc_engine.user_store.is_learning_dirty()
-                    && self
-                        .learning_dirty_since_adjusted()
-                        .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL);
-                if background_doc.is_some() || config_due || learning_due {
-                    let draft_part = if let Some(document_id) = background_doc {
-                        let doc_idx = self
-                            .document_index(document_id)
-                            .expect("background document must be open");
-                        let doc = &self.documents[doc_idx];
-                        let draft_id = doc.draft_id.clone();
-                        let snapshot = doc.buffer.snapshot();
-                        let metrics = doc.buffer.text_metrics();
-                        let doc_generation = doc.buffer.doc_generation();
-                        let content_state_id = doc.buffer.content_state_id();
-                        let title_preview = snapshot.first_title_preview(&draft_id);
-                        let request =
-                            self.drafts
-                                .prepare_streaming_write(&draft_id, snapshot.clone(), true);
-                        // WAL route while the slab still has frame slots;
-                        // at the frame ceiling the background compaction
-                        // below still keeps (and epoch-flips) the slab.
-                        let wal_route = doc.base_disk_fingerprint.filter(|_| {
-                            doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
-                                && doc.last_persisted_snapshot.is_some()
-                                && doc.wal_lsn < WAL_COMPACT_MAX_FRAMES
-                        });
-                        let mode = if let Some((base_byte_len, base_doc_hash)) = wal_route {
-                            let slab_capacity = if doc.wal_slab_capacity > 0 {
-                                doc.wal_slab_capacity
-                            } else {
-                                wal_slab_capacity_for_base(base_byte_len)
-                            };
-                            DraftWriteMode::WalOrCompact {
-                                prev_snapshot: doc
-                                    .last_persisted_snapshot
-                                    .clone()
-                                    .expect("checked by wal_route filter"),
-                                base_byte_len,
-                                base_doc_hash,
-                                next_lsn: doc.wal_lsn + 1,
-                                wal_epoch: doc.wal_epoch,
-                                write_offset: doc.wal_write_offset,
-                                slab_capacity,
-                                pending_swaps: doc.buffer.pending_swaps_snapshot(),
-                                keep_slab_on_compact: true,
-                                fallback_request: request,
-                            }
-                        } else {
-                            DraftWriteMode::FullCompact {
-                                request,
-                                keep_slab_on_compact: doc.wal_epoch >= 1,
-                                wal_epoch: doc.wal_epoch,
-                                slab_capacity: doc.wal_slab_capacity,
-                            }
-                        };
-                        Some(DraftSavePart {
-                            draft_id,
-                            doc_generation,
-                            content_state_id,
-                            metrics,
-                            title_preview,
-                            snapshot,
-                            mode,
-                        })
-                    } else {
-                        None
-                    };
-                    let learning_snapshot =
-                        self.ime.kkc_engine.user_store.snapshot_learning_for_save();
-                    let learning_part = match learning_snapshot {
-                        LearningSaveSnapshot::Ready {
-                            path,
-                            revision,
-                            bytes,
-                        } => Some(LearningSavePart {
-                            path,
-                            revision,
-                            bytes,
-                        }),
-                        LearningSaveSnapshot::NoBackingFile => {
-                            self.ime
-                                .kkc_engine
-                                .user_store
-                                .clear_learning_dirty_without_file();
-                            self.sync_learning_dirty();
-                            None
-                        }
-                        LearningSaveSnapshot::Clean => None,
-                    };
-                    let config_part = if self.config_dirty {
-                        Some(ConfigSavePart {
-                            path: self.config_path.clone(),
-                            saved_config: self.config.clone(),
-                            bytes: self.config.to_conf_string().into_bytes(),
-                        })
-                    } else {
-                        None
-                    };
-                    if draft_part.is_some() || learning_part.is_some() || config_part.is_some() {
-                        let job = SaveJob {
-                            draft: draft_part,
-                            learning: learning_part,
-                            config: config_part,
-                        };
-                        if let Some(worker) = &mut self.save_worker {
-                            worker.submit(job);
-                            if let Some(document_id) = background_doc {
-                                if let Some(doc_idx) = self.document_index(document_id) {
-                                    self.documents[doc_idx].buffer.mark_save_point();
-                                }
-                                self.last_background_save_doc = Some(document_id);
-                            }
-                        }
-                    }
-                }
-            } else {
-                let had_error = self.save_error_notice().is_some();
-                if !self.flush_all_dirty(FlushOptions {
-                    commit_ime: false,
-                    show_notice: false,
-                    respect_backoff: true,
-                }) {
-                    if !self.menu_open {
-                        refresh = refresh.merge(RefreshMode::QualityGc16);
-                    }
-                } else if had_error && !self.menu_open {
-                    self.active_document_mut().save_error_notice = None;
-                    refresh = refresh.merge(RefreshMode::QualityGc16);
-                }
-            }
-        }
-
+        refresh = refresh.merge(self.tick_autosave(now));
         refresh
     }
 
@@ -438,7 +267,7 @@ mod tests {
             .kkc_engine
             .user_store
             .record_selection("かな", "仮名");
-        assert!(app.config_dirty);
+        assert!(app.persistence.config_dirty);
         assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
         assert!(!app.doc_dirty());
 
@@ -451,7 +280,7 @@ mod tests {
         app.drain_in_flight_save();
 
         assert!(
-            !app.config_dirty,
+            !app.persistence.config_dirty,
             "config dirty cleared by worker completion"
         );
         assert!(
@@ -459,7 +288,7 @@ mod tests {
             "learning dirty cleared by worker completion"
         );
         assert!(!app.has_dirty_since());
-        assert!(fs::read_to_string(&app.config_path)
+        assert!(fs::read_to_string(&app.persistence.config_path)
             .unwrap()
             .contains(&format!("font_size_px={}", app.config.font_size_px)));
         assert!(
@@ -537,7 +366,8 @@ mod tests {
         let draft_path = root.root().join("drafts").join(app.current_draft_id());
         app.doc_buffer_mut().insert("version1");
         app.mark_doc_dirty();
-        app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+        app.active_document_mut().dirty_since =
+            Some(Instant::now() - crate::app::AUTOSAVE_INTERVAL);
         app.tick_timers();
         assert!(app.save_worker_is_busy());
 
@@ -558,7 +388,7 @@ mod tests {
         let refresh = app.apply_menu_action(MenuTouchAction::SelectTab(MenuTab::Draft), &mut hw);
         assert_eq!(refresh, RefreshMode::QualityGc16);
         assert_eq!(app.active_tab, MenuTab::Draft);
-        assert!(app.draft_index_refresh_pending);
+        assert!(app.persistence.draft_index_refresh_pending);
         assert!(
             app.save_worker_is_busy(),
             "opening the Draft tab must not drain/block on the save"
@@ -570,7 +400,7 @@ mod tests {
             .any(|summary| summary.id == "other.txt"));
 
         app.drain_in_flight_save();
-        assert!(!app.draft_index_refresh_pending);
+        assert!(!app.persistence.draft_index_refresh_pending);
         let other = app
             .drafts
             .summaries()

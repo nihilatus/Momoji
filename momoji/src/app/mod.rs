@@ -3,11 +3,15 @@ mod display;
 mod keyboard;
 mod menu;
 mod outline;
+mod persistence;
 mod recovery;
 mod timers;
 mod workspace;
 
 use display::DisplayState;
+use persistence::PersistenceState;
+
+pub use persistence::{FlushResult, PersistenceOutcome};
 
 use crate::bluetooth::{BluetoothService, BtCommand};
 use crate::config::AppConfig;
@@ -16,8 +20,6 @@ use crate::ime::JapaneseImeController;
 use crate::input::KeyboardLifecycle;
 use crate::render::SwashFontEngine;
 use crate::ui::{CandidateBarLayout, MenuTab, WriterViewport};
-use crate::writer::save_worker::{BackgroundSaveWorker, DraftWriteOutcome, SaveJobDone};
-use crate::writer::wal::WAL_MIN_FILE_BYTES;
 use crate::writer::{
     translate_position_through_edit, DraftRepository, PaneLayoutCache, ParagraphTree,
     PhantomDeletionGap, RecoveryCandidate, RecoveryKind, WalReconcileEvent, WriterDocumentBuffer,
@@ -35,26 +37,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
 pub(super) const DISPLAY_RETRY_BACKOFFS_MS: &[u64] = &[100, 250, 500];
-const FLUSH_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
 const NOTICE_DURATION: Duration = Duration::from_secs(3);
-
-#[derive(Clone, Copy)]
-pub(super) struct FlushOptions {
-    pub commit_ime: bool,
-    pub show_notice: bool,
-    pub respect_backoff: bool,
-}
-
-impl FlushOptions {
-    pub fn forced(show_notice: bool) -> Self {
-        Self {
-            commit_ime: true,
-            show_notice,
-            respect_backoff: false,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshMode {
@@ -81,93 +65,8 @@ pub enum ExitReason {
     LowBattery,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PersistenceOutcome {
-    Saved,
-    Failed(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlushResult {
-    pub manuscript: PersistenceOutcome,
-    pub configuration: PersistenceOutcome,
-    pub ime_learning: PersistenceOutcome,
-}
-
-impl FlushResult {
-    pub fn manuscript_saved(&self) -> bool {
-        matches!(self.manuscript, PersistenceOutcome::Saved)
-    }
-
-    pub fn all_saved(&self) -> bool {
-        self.manuscript_saved()
-            && matches!(self.configuration, PersistenceOutcome::Saved)
-            && matches!(self.ime_learning, PersistenceOutcome::Saved)
-    }
-
-    pub fn auxiliary_failure_label(&self) -> Option<&'static str> {
-        let config_failed = !matches!(self.configuration, PersistenceOutcome::Saved);
-        let learning_failed = !matches!(self.ime_learning, PersistenceOutcome::Saved);
-        match (config_failed, learning_failed) {
-            (true, true) => Some("設定・学習の保存失敗"),
-            (true, false) => Some("設定の保存失敗"),
-            (false, true) => Some("学習辞書の保存失敗"),
-            (false, false) => None,
-        }
-    }
-}
-
-/// Adaptive autosave ceiling by manuscript size: larger files wait
-/// longer between whole-file background writes (their rewrite cost on
-/// FAT32 grows with size), capped at 120 seconds.
-pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
-    const KIB: usize = 1024;
-    if byte_len <= 256 * KIB {
-        Duration::from_secs(30)
-    } else if byte_len <= 1024 * KIB {
-        Duration::from_secs(60)
-    } else if byte_len <= 4 * 1024 * KIB {
-        Duration::from_secs(90)
-    } else {
-        Duration::from_secs(120)
-    }
-}
-
-/// Whether `doc` is due for a background autosave at `now`: the shared
-/// 30-second quiet period must have elapsed since the first dirty
-/// marking, and then either the document is WAL-eligible (plain 30s
-/// trigger), the size-adaptive ceiling is reached, or — for large
-/// files (> 256 KiB) — the user has been idle for 10 seconds since
-/// the last edit.
-pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
-    let Some(dirty_since) = doc.dirty_since else {
-        return false;
-    };
-    if now.duration_since(dirty_since) < AUTOSAVE_INTERVAL {
-        return false;
-    }
-    let byte_len = doc.buffer.byte_len();
-    // WAL-eligible large files only append a few KB per save, so they
-    // keep the plain 30-second trigger instead of the Phase 1
-    // size-adaptive ceiling backoff.
-    if byte_len > WAL_MIN_FILE_BYTES
-        && doc.last_persisted_snapshot.is_some()
-        && doc.base_disk_fingerprint.is_some()
-    {
-        return true;
-    }
-    if now.duration_since(dirty_since) >= WriterApp::autosave_ceiling_for_bytes(byte_len) {
-        return true;
-    }
-    byte_len > 256 * 1024
-        && doc
-            .last_edit_at
-            .is_some_and(|last_edit| now.duration_since(last_edit) >= Duration::from_secs(10))
-}
-
 pub struct WriterApp {
     pub config: AppConfig,
-    pub config_path: PathBuf,
     pub ime: JapaneseImeController,
     pub drafts: DraftRepository,
     /// Phase 4A: open documents (at most one per pane in practice; both
@@ -191,15 +90,6 @@ pub struct WriterApp {
     /// it in the Secondary pane instead of the active pane.
     pub menu_open_draft_in_secondary: bool,
     next_document_id: DocumentId,
-    last_background_save_doc: Option<DocumentId>,
-    pub config_dirty: bool,
-    config_dirty_since: Option<Instant>,
-    last_saved_config: AppConfig,
-    async_autosave: bool,
-    save_worker: Option<BackgroundSaveWorker>,
-    /// A Draft-tab visit deferred its index refresh because a
-    /// background save was in flight; honored on save completion.
-    pub(super) draft_index_refresh_pending: bool,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
@@ -216,12 +106,9 @@ pub struct WriterApp {
     pub(super) last_candidate_bar: Option<CandidateBarLayout>,
     pub(super) status_notice: Option<(String, Instant)>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
-    pub(super) flush_retry_after: Option<Instant>,
     pub(super) sim_time_offset: Duration,
-    /// Frozen `(user-store learning instant, offset-adjusted instant)` so
-    /// virtual-time advances preserve the original shared-flush semantics.
-    learning_dirty_cache: Option<(Instant, Instant)>,
     display: DisplayState,
+    persistence: PersistenceState,
 }
 
 impl WriterApp {
@@ -292,7 +179,6 @@ impl WriterApp {
 
         Self {
             config,
-            config_path,
             ime,
             drafts,
             documents,
@@ -305,13 +191,6 @@ impl WriterApp {
             diff_current_hunk: None,
             menu_open_draft_in_secondary: false,
             next_document_id: 2,
-            last_background_save_doc: None,
-            config_dirty: false,
-            config_dirty_since: None,
-            last_saved_config,
-            async_autosave: false,
-            save_worker: None,
-            draft_index_refresh_pending: false,
             fonts,
             bt,
             clipboard: String::new(),
@@ -328,10 +207,9 @@ impl WriterApp {
             last_candidate_bar: None,
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
-            flush_retry_after: None,
             sim_time_offset: Duration::ZERO,
-            learning_dirty_cache: None,
             display: DisplayState::new(lw, lh, native_w, native_h),
+            persistence: PersistenceState::new(config_path, last_saved_config),
         }
     }
 
@@ -512,38 +390,6 @@ impl WriterApp {
 
     pub fn any_document_dirty(&self) -> bool {
         self.documents.iter().any(|d| d.dirty && !d.read_only)
-    }
-
-    /// Earliest quiet-period start across dirty documents, config and IME
-    /// learning — the shared 30-second silent flush trigger.
-    pub(super) fn effective_dirty_since(&self) -> Option<Instant> {
-        let mut earliest: Option<Instant> = None;
-        let mut consider = |candidate: Option<Instant>| {
-            if let Some(c) = candidate {
-                earliest = Some(earliest.map_or(c, |e| e.min(c)));
-            }
-        };
-        for doc in &self.documents {
-            if doc.dirty && !doc.read_only {
-                consider(doc.dirty_since);
-            }
-        }
-        if self.config_dirty {
-            consider(self.config_dirty_since);
-        }
-        consider(self.learning_dirty_since_adjusted());
-        earliest
-    }
-
-    /// Learning dirty-since in `now()` coordinates (virtual-time frozen
-    /// cache aware), shared by `effective_dirty_since` and the timer's
-    /// learning-due check so `advance_virtual_time` semantics agree.
-    pub(super) fn learning_dirty_since_adjusted(&self) -> Option<Instant> {
-        let learning_since = self.ime.kkc_engine.user_store.learning_dirty_since()?;
-        Some(match self.learning_dirty_cache {
-            Some((source, adjusted)) if source == learning_since => adjusted,
-            _ => learning_since + self.sim_time_offset,
-        })
     }
 
     fn allocate_document_id(&mut self) -> DocumentId {
@@ -968,49 +814,8 @@ impl WriterApp {
         true
     }
 
-    pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
-        crate::app::autosave_ceiling_for_bytes(byte_len)
-    }
-
-    pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
-        crate::app::is_doc_autosave_due(doc, now)
-    }
-
-    /// Next dirty, writable, non-saved document for the background worker,
-    /// rotating after the last submitted document.
-    pub(super) fn next_background_save_document(&self) -> Option<DocumentId> {
-        if self.documents.is_empty() {
-            return None;
-        }
-        let start = self
-            .last_background_save_doc
-            .and_then(|id| self.documents.iter().position(|d| d.id == id))
-            .map(|idx| idx + 1)
-            .unwrap_or(0);
-        let now = self.now();
-        for offset in 0..self.documents.len() {
-            let doc = &self.documents[(start + offset) % self.documents.len()];
-            if doc.dirty
-                && !doc.read_only
-                && !doc.is_saved_state()
-                && Self::is_doc_autosave_due(doc, now)
-            {
-                return Some(doc.id);
-            }
-        }
-        None
-    }
-
     pub fn has_active_pairing_prompt(&self) -> bool {
         self.bt.active_pairing_prompt().is_some()
-    }
-
-    pub fn config_dirty(&self) -> bool {
-        self.config_dirty
-    }
-
-    pub fn has_dirty_since(&self) -> bool {
-        self.effective_dirty_since().is_some()
     }
 
     pub fn exit_save_failure_confirmed(&self) -> bool {
@@ -1026,13 +831,6 @@ impl WriterApp {
         self.exit_reason = Some(reason);
     }
 
-    pub fn mark_config_dirty(&mut self) {
-        self.config_dirty = true;
-        if self.config_dirty_since.is_none() {
-            self.config_dirty_since = Some(self.now());
-        }
-    }
-
     pub fn mark_doc_dirty(&mut self) {
         let id = self.active_document_id();
         self.set_document_dirty(id, true);
@@ -1044,11 +842,11 @@ impl WriterApp {
         if self.config != before {
             self.display.bump_config_epoch();
         }
-        if self.config != self.last_saved_config {
+        if self.config != self.persistence.last_saved_config {
             self.mark_config_dirty();
         } else {
-            self.config_dirty = false;
-            self.config_dirty_since = None;
+            self.persistence.config_dirty = false;
+            self.persistence.config_dirty_since = None;
             self.clear_dirty_since_if_clean();
         }
     }
@@ -1097,80 +895,6 @@ impl WriterApp {
         }
     }
 
-    /// Freezes the user-store learning instant into sim-time coordinates
-    /// the first time it is observed dirty (called from
-    /// `advance_virtual_time` before the offset moves, preserving the
-    /// original shared dirty-since semantics under virtual time).
-    fn sync_learning_dirty(&mut self) {
-        match self.ime.kkc_engine.user_store.learning_dirty_since() {
-            None => self.learning_dirty_cache = None,
-            Some(source) => {
-                let stale = self
-                    .learning_dirty_cache
-                    .is_none_or(|(cached_source, _)| cached_source != source);
-                if stale {
-                    self.learning_dirty_cache = Some((source, source + self.sim_time_offset));
-                }
-            }
-        }
-    }
-
-    fn clear_dirty_since_if_clean(&mut self) {
-        if !self.any_document_dirty()
-            && !self.config_dirty
-            && !self.ime.kkc_engine.user_store.is_learning_dirty()
-        {
-            self.config_dirty_since = None;
-            self.flush_retry_after = None;
-            for doc in &mut self.documents {
-                if !doc.dirty {
-                    doc.dirty_since = None;
-                    doc.last_edit_at = None;
-                }
-            }
-        }
-    }
-
-    pub fn save_config(&mut self) -> bool {
-        if !self.config_dirty {
-            return true;
-        }
-        match self.config.save_file(&self.config_path) {
-            Ok(()) => {
-                self.config_dirty = false;
-                self.config_dirty_since = None;
-                self.last_saved_config = self.config.clone();
-                true
-            }
-            Err(err) => {
-                eprintln!(
-                    "[config] Failed to save {}: {}",
-                    self.config_path.display(),
-                    err
-                );
-                false
-            }
-        }
-    }
-
-    /// Enables background autosave and lazily spawns the save worker thread.
-    /// `WriterApp::new` leaves this off so unit/integration tests stay
-    /// deterministic; `main` enables it for the real device loop.
-    pub fn enable_async_autosave(&mut self) {
-        self.async_autosave = true;
-        if self.save_worker.is_none() {
-            self.save_worker = Some(BackgroundSaveWorker::spawn());
-        }
-    }
-
-    pub fn async_autosave_enabled(&self) -> bool {
-        self.async_autosave
-    }
-
-    pub(super) fn save_worker_is_busy(&self) -> bool {
-        self.save_worker.as_ref().is_some_and(|w| w.is_busy())
-    }
-
     /// O(1) "current content == last persisted content" check (active doc).
     pub fn is_saved_state(&self) -> bool {
         self.active_document().is_saved_state()
@@ -1179,458 +903,6 @@ impl WriterApp {
     /// Records the active document's current state as its save point.
     pub fn sync_last_saved_state(&mut self) {
         self.active_document_mut().sync_last_saved_state();
-    }
-
-    /// Synchronization fence: blocks until any in-flight background save
-    /// finishes and applies its completion. Every synchronous save / draft
-    /// switch entry point drains first so disk writes never race.
-    pub fn drain_in_flight_save(&mut self) {
-        let done = match &mut self.save_worker {
-            Some(worker) => worker.wait_done(),
-            None => None,
-        };
-        if let Some(done) = done {
-            self.apply_async_save_done(done);
-        }
-    }
-
-    pub fn shutdown_save_worker(&mut self) {
-        self.drain_in_flight_save();
-        if let Some(worker) = &mut self.save_worker {
-            worker.shutdown();
-        }
-    }
-
-    pub(super) fn apply_async_save_done(&mut self, done: SaveJobDone) -> RefreshMode {
-        let prev_dirty = self.any_document_dirty();
-        let prev_error: Vec<Option<String>> = self
-            .documents
-            .iter()
-            .map(|d| d.save_error_notice.clone())
-            .collect();
-        let now = self.now();
-        let mut any_failed = false;
-
-        if let Some(draft_done) = done.draft {
-            match draft_done.result {
-                Ok(write_outcome) => {
-                    if let DraftWriteOutcome::Compacted { outcome, .. } = &write_outcome {
-                        self.drafts.commit_streaming_write_result(
-                            &draft_done.draft_id,
-                            draft_done.metrics,
-                            draft_done.title_preview.clone(),
-                            outcome,
-                        );
-                    }
-                    let doc_id = self
-                        .documents
-                        .iter()
-                        .find(|d| d.draft_id == draft_done.draft_id)
-                        .map(|d| d.id);
-                    let mut should_clear_exit_latch = false;
-                    if let Some(doc_id) = doc_id {
-                        if let Some(doc) = self.document_mut(doc_id) {
-                            if doc.buffer.doc_generation() == draft_done.doc_generation {
-                                let state_matches =
-                                    doc.buffer.content_state_id() == draft_done.content_state_id;
-                                doc.last_saved_state =
-                                    (draft_done.doc_generation, draft_done.content_state_id);
-                                match &write_outcome {
-                                    DraftWriteOutcome::Compacted { slab_state, .. } => {
-                                        // Typed-during-flight: the disk now holds
-                                        // the done snapshot, but the buffer has
-                                        // moved on — `sync_save_point` stays off so
-                                        // the save point never syncs to the newer
-                                        // state.
-                                        doc.record_compacted_snapshot(
-                                            draft_done.snapshot.clone(),
-                                            *slab_state,
-                                            state_matches,
-                                        );
-                                    }
-                                    DraftWriteOutcome::WalAppended {
-                                        wal_epoch,
-                                        new_lsn,
-                                        new_write_offset,
-                                        slab_capacity,
-                                    } => {
-                                        doc.record_wal_append(
-                                            draft_done.snapshot.clone(),
-                                            *wal_epoch,
-                                            *new_lsn,
-                                            *new_write_offset,
-                                            *slab_capacity,
-                                        );
-                                    }
-                                    DraftWriteOutcome::ClearedToBase => {
-                                        doc.clear_wal_to_base(draft_done.snapshot.clone());
-                                    }
-                                    DraftWriteOutcome::NoChange => {
-                                        doc.record_persisted_snapshot(draft_done.snapshot.clone());
-                                    }
-                                }
-                                if state_matches {
-                                    doc.buffer.mark_save_point();
-                                    doc.buffer.clear_pending_swaps();
-                                    doc.dirty = false;
-                                    doc.dirty_since = None;
-                                    doc.last_edit_at = None;
-                                    doc.save_error_notice = None;
-                                    should_clear_exit_latch = true;
-                                } else {
-                                    // The user kept typing while the snapshot was
-                                    // being written: stay dirty and restart this
-                                    // document's quiet period (other documents'
-                                    // timers are unaffected, so rotation proceeds).
-                                    // Swaps recorded during flight have later
-                                    // state ids and must survive.
-                                    doc.buffer
-                                        .retain_swaps_after_state(draft_done.content_state_id);
-                                    doc.dirty = true;
-                                    doc.dirty_since = Some(now);
-                                    doc.last_edit_at = Some(now);
-                                }
-                            }
-                        }
-                    }
-                    if should_clear_exit_latch {
-                        self.clear_exit_save_failure_if_no_errors();
-                    }
-                }
-                Err(err) => {
-                    any_failed = true;
-                    eprintln!(
-                        "[save] Background save failed for {}: {}",
-                        draft_done.draft_id, err
-                    );
-                    let msg = format!("保存失敗(未保存): {}", err);
-                    let doc_id = self
-                        .documents
-                        .iter()
-                        .find(|d| d.draft_id == draft_done.draft_id)
-                        .map(|d| d.id);
-                    if let Some(doc_id) = doc_id {
-                        if let Some(doc) = self.document_mut(doc_id) {
-                            doc.dirty = true;
-                            doc.save_error_notice = Some(msg.clone());
-                        }
-                    }
-                    self.set_notice(msg);
-                }
-            }
-        }
-
-        if let Some(learning_done) = done.learning {
-            match learning_done.result {
-                Ok(()) => {
-                    self.ime
-                        .kkc_engine
-                        .user_store
-                        .complete_learning_save(learning_done.revision);
-                }
-                Err(err) => {
-                    any_failed = true;
-                    eprintln!(
-                        "[user_dict] Failed to flush {}: {}",
-                        learning_done.path.display(),
-                        err
-                    );
-                }
-            }
-        }
-
-        if let Some(config_done) = done.config {
-            match config_done.result {
-                Ok(()) => {
-                    self.last_saved_config = config_done.saved_config;
-                    if self.config == self.last_saved_config {
-                        self.config_dirty = false;
-                        self.config_dirty_since = None;
-                    } else {
-                        // Config changed again while the write was in
-                        // flight: stay dirty and restart its quiet period.
-                        self.config_dirty = true;
-                        self.config_dirty_since = Some(now);
-                    }
-                }
-                Err(err) => {
-                    any_failed = true;
-                    eprintln!(
-                        "[config] Failed to save {}: {}",
-                        config_done.path.display(),
-                        err
-                    );
-                }
-            }
-        }
-
-        if any_failed {
-            self.flush_retry_after = Some(now + FLUSH_RETRY_BACKOFF);
-        }
-        self.sync_learning_dirty();
-        self.clear_dirty_since_if_clean();
-
-        let next_error: Vec<Option<String>> = self
-            .documents
-            .iter()
-            .map(|d| d.save_error_notice.clone())
-            .collect();
-        let mut refresh = if (self.any_document_dirty() != prev_dirty || next_error != prev_error)
-            && !self.menu_open
-        {
-            RefreshMode::QualityGc16
-        } else {
-            RefreshMode::None
-        };
-
-        if self.draft_index_refresh_pending {
-            self.draft_index_refresh_pending = false;
-            if self.menu_open && self.active_tab == MenuTab::Draft {
-                // The in-flight save has landed, so the cached summaries
-                // are coherent again: refresh the deferred Draft tab.
-                self.drafts.refresh_index();
-                refresh = refresh.merge(RefreshMode::QualityGc16);
-            }
-        }
-        refresh
-    }
-
-    pub(super) fn flush_all_dirty(&mut self, options: FlushOptions) -> bool {
-        self.flush_all_dirty_detailed(options).all_saved()
-    }
-
-    pub fn flush_and_save_draft_result(&mut self, show_notice: bool) -> FlushResult {
-        self.flush_all_dirty_detailed(FlushOptions::forced(show_notice))
-    }
-
-    pub(super) fn ensure_manuscript_save_failure_notice(&mut self, result: &FlushResult) {
-        match &result.manuscript {
-            PersistenceOutcome::Failed(msg) if self.status_notice.is_none() => {
-                self.set_notice(msg.clone());
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn log_auxiliary_flush_failure(&self, action: &str, result: &FlushResult) {
-        if result.auxiliary_failure_label().is_some() {
-            eprintln!(
-                "[save] Manuscript saved during {}, but auxiliary persistence failed: configuration={:?}, ime_learning={:?}",
-                action, result.configuration, result.ime_learning
-            );
-        }
-    }
-
-    /// Forced pre-transition flush shared by manuscript-switch routes:
-    /// saves every dirty document, shows the save-failure notice and
-    /// returns `None` to abort the transition when the manuscript was
-    /// not saved, otherwise logs any auxiliary failure under `action`
-    /// and returns the result (for its auxiliary-failure notice).
-    pub(super) fn flush_before_transition(&mut self, action: &str) -> Option<FlushResult> {
-        let flush = self.flush_and_save_draft_result(false);
-        if !flush.manuscript_saved() {
-            self.ensure_manuscript_save_failure_notice(&flush);
-            return None;
-        }
-        self.log_auxiliary_flush_failure(action, &flush);
-        Some(flush)
-    }
-
-    fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
-        // Fence first: never run a synchronous save alongside a background one.
-        self.drain_in_flight_save();
-        let now = self.now();
-        if options.respect_backoff
-            && self
-                .flush_retry_after
-                .is_some_and(|retry_after| now < retry_after)
-        {
-            return FlushResult {
-                manuscript: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
-                configuration: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
-                ime_learning: PersistenceOutcome::Saved,
-            };
-        }
-
-        if options.commit_ime {
-            let flushed = self.ime.flush_and_commit_all();
-            if !flushed.is_empty() && !self.active_document().read_only {
-                self.doc_buffer_mut().insert(&flushed);
-                self.mark_doc_dirty();
-                self.sync_inactive_pane_with_document();
-            }
-        }
-        self.sync_learning_dirty();
-
-        let mut manuscript = PersistenceOutcome::Saved;
-        let mut configuration = PersistenceOutcome::Saved;
-        let mut ime_learning = PersistenceOutcome::Saved;
-        // Phase 4A: flush every writable dirty open document; one
-        // document's failure does not stop the others from being saved.
-        let document_ids: Vec<DocumentId> = self.documents.iter().map(|d| d.id).collect();
-        for document_id in document_ids {
-            let Some(doc_idx) = self.document_index(document_id) else {
-                continue;
-            };
-            let (draft_id, dirty, read_only, has_uncompacted_wal, base_fingerprint) = {
-                let doc = &self.documents[doc_idx];
-                (
-                    doc.draft_id.clone(),
-                    doc.dirty,
-                    doc.read_only,
-                    doc.has_uncompacted_wal(),
-                    doc.base_disk_fingerprint,
-                )
-            };
-            if read_only || (!dirty && !has_uncompacted_wal) {
-                continue;
-            }
-            let snapshot = self.documents[doc_idx].buffer.snapshot();
-            let metrics = self.documents[doc_idx].buffer.text_metrics();
-            let current_fingerprint = (
-                u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
-                snapshot.doc_hash(),
-            );
-            if base_fingerprint == Some(current_fingerprint) {
-                // Content already equals the compacted disk base: any
-                // WAL is obsolete and the main file needs no rewrite.
-                if has_uncompacted_wal {
-                    let _ = self.drafts.remove_wal_file_for(&draft_id);
-                }
-                let doc = &mut self.documents[doc_idx];
-                doc.mark_compacted(snapshot.clone());
-                doc.buffer.clear_pending_swaps();
-                doc.dirty = false;
-                doc.dirty_since = None;
-                doc.last_edit_at = None;
-                continue;
-            }
-            if !has_uncompacted_wal && self.documents[doc_idx].is_saved_state() {
-                self.documents[doc_idx].clear_dirty_if_saved();
-                continue;
-            }
-            match self.drafts.save_snapshot(&draft_id, &snapshot, metrics) {
-                Ok(_) => {
-                    let doc = &mut self.documents[doc_idx];
-                    doc.mark_compacted(snapshot);
-                    doc.buffer.clear_pending_swaps();
-                    doc.dirty = false;
-                    doc.dirty_since = None;
-                    doc.last_edit_at = None;
-                    doc.save_error_notice = None;
-                    self.clear_exit_save_failure_if_no_errors();
-                    eprintln!("[save] Persisted {}", draft_id);
-                }
-                Err(err) => {
-                    eprintln!("[save] Failed to save {}: {}", draft_id, err);
-                    let msg = format!("保存失敗(未保存): {}", err);
-                    // Best-effort emergency WAL append so the latest
-                    // edits survive even though compaction failed. The
-                    // manuscript outcome below STILL reports failure,
-                    // preserving the abort-suspend-before-save guard.
-                    let emergency = self.documents[doc_idx].emergency_wal_context();
-                    if let Some(ctx) = emergency {
-                        let pending_swaps = self.documents[doc_idx].buffer.pending_swaps_snapshot();
-                        let next_lsn = ctx.next_lsn;
-                        match self.drafts.append_snapshot_to_wal(
-                            &draft_id,
-                            &ctx.prev_snapshot,
-                            &snapshot,
-                            ctx.base_len,
-                            ctx.base_hash,
-                            ctx.next_lsn,
-                            metrics,
-                            ctx.wal_epoch,
-                            ctx.write_offset,
-                            ctx.slab_capacity,
-                            &pending_swaps,
-                        ) {
-                            Ok(Some((active_epoch, new_write_offset, slab_capacity_used))) => {
-                                let doc = &mut self.documents[doc_idx];
-                                doc.record_wal_append(
-                                    snapshot.clone(),
-                                    active_epoch,
-                                    next_lsn,
-                                    new_write_offset,
-                                    slab_capacity_used,
-                                );
-                                let persisted_state = doc.buffer.content_state_id();
-                                doc.buffer.retain_swaps_after_state(persisted_state);
-                                eprintln!(
-                                    "[wal] Emergency WAL append preserved {} at LSN {}",
-                                    draft_id, next_lsn
-                                );
-                            }
-                            Ok(None) => {
-                                eprintln!(
-                                    "[wal] Emergency WAL append for {} needs no frame (already persisted)",
-                                    draft_id
-                                );
-                            }
-                            Err(append_err) => {
-                                eprintln!(
-                                    "[wal] Emergency WAL append failed for {}: {}",
-                                    draft_id, append_err
-                                );
-                            }
-                        }
-                    }
-                    let doc = &mut self.documents[doc_idx];
-                    doc.dirty = true;
-                    doc.save_error_notice = Some(msg.clone());
-                    self.set_notice(msg.clone());
-                    if manuscript == PersistenceOutcome::Saved {
-                        manuscript = PersistenceOutcome::Failed(msg);
-                    }
-                }
-            }
-        }
-
-        // Documents undone back to their saved content need no disk write.
-        for doc in &mut self.documents {
-            if !doc.read_only {
-                doc.clear_dirty_if_saved();
-            }
-        }
-        self.update_last_draft_config();
-
-        if self.ime.kkc_engine.user_store.is_learning_dirty() {
-            if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
-                eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
-                ime_learning = PersistenceOutcome::Failed(err.to_string());
-            }
-        }
-        if !self.save_config() {
-            configuration =
-                PersistenceOutcome::Failed(self.config_path.to_string_lossy().to_string());
-        }
-
-        self.sync_learning_dirty();
-        self.clear_dirty_since_if_clean();
-        let result = FlushResult {
-            manuscript,
-            configuration,
-            ime_learning,
-        };
-        if result.all_saved() {
-            if options.show_notice {
-                self.set_notice(format!("保存しました: {}", self.current_draft_id()));
-            }
-        } else {
-            self.flush_retry_after = Some(self.now() + FLUSH_RETRY_BACKOFF);
-            if options.show_notice && result.manuscript_saved() {
-                if let Some(aux_label) = result.auxiliary_failure_label() {
-                    self.set_notice(format!(
-                        "保存しました: {}（{}）",
-                        self.current_draft_id(),
-                        aux_label
-                    ));
-                }
-            } else if options.show_notice && self.save_error_notice().is_none() {
-                self.set_notice("保存に失敗しました。次回の再試行まで変更を保持します");
-            }
-        }
-        result
     }
 
     pub(super) fn create_and_switch_new_draft(&mut self) -> bool {
@@ -1762,9 +1034,7 @@ impl WriterApp {
 impl Drop for WriterApp {
     fn drop(&mut self) {
         self.drain_in_flight_save();
-        if let Some(worker) = &mut self.save_worker {
-            worker.shutdown();
-        }
+        self.persistence.shutdown_worker();
     }
 }
 

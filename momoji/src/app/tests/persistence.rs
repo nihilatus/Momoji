@@ -1,5 +1,6 @@
 use super::super::*;
 use super::*;
+use crate::app::persistence::FlushOptions;
 
 #[test]
 fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
@@ -11,20 +12,20 @@ fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
         config.font_size_px = saved_font_size + 2;
         config.ime.japanese_mode = false;
     });
-    assert!(app.config_dirty);
-    assert!(!app.config_path.exists());
+    assert!(app.persistence.config_dirty);
+    assert!(!app.persistence.config_path.exists());
 
     app.update_config(|config| {
         config.brightness = None;
         config.font_size_px = saved_font_size;
         config.ime.japanese_mode = true;
     });
-    assert!(!app.config_dirty);
+    assert!(!app.persistence.config_dirty);
     assert!(!app.has_dirty_since());
 
     app.update_config(|config| config.font_size_px = saved_font_size);
-    assert!(!app.config_dirty);
-    assert!(!app.config_path.exists());
+    assert!(!app.persistence.config_dirty);
+    assert!(!app.persistence.config_path.exists());
     stop_test_app(app, root);
 }
 
@@ -152,7 +153,7 @@ fn async_autosave_failure_sets_error_notice_and_recovers_on_retry() {
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
 
     fs::remove_dir(&staging_blocker).unwrap();
-    app.flush_retry_after = None;
+    app.persistence.flush_retry_after = None;
     app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
     app.tick_timers();
     app.drain_in_flight_save();
@@ -183,11 +184,11 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
             .unwrap()
             .contains("かな\t仮名")
     );
-    assert!(fs::read_to_string(&app.config_path)
+    assert!(fs::read_to_string(&app.persistence.config_path)
         .unwrap()
         .contains(&format!("font_size_px={}", app.config.font_size_px)));
     assert!(!app.doc_dirty());
-    assert!(!app.config_dirty);
+    assert!(!app.persistence.config_dirty);
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
     assert!(!app.has_dirty_since());
     stop_test_app(app, root);
@@ -223,14 +224,14 @@ fn advance_virtual_time_shifts_learning_dirty_since_without_premature_autosave()
 #[test]
 fn unified_flush_retains_only_the_failed_config_dirty_flag() {
     let (mut app, root) = test_app("flush_failure");
-    fs::create_dir(&app.config_path).unwrap();
+    fs::create_dir(&app.persistence.config_path).unwrap();
     app.doc_buffer_mut().insert("saved despite config error");
     app.mark_doc_dirty();
     app.update_config(|config| config.font_size_px += 2);
 
     assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
     assert!(!app.doc_dirty());
-    assert!(app.config_dirty);
+    assert!(app.persistence.config_dirty);
     assert!(app.has_dirty_since());
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(app.current_draft_id())).unwrap(),
@@ -283,7 +284,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
     let mut hw = KoboHardware::detect();
     let original_id = app.current_draft_id().to_string();
     app.drafts.save_draft("other.txt", "別原稿").unwrap();
-    fs::create_dir(&app.config_path).unwrap();
+    fs::create_dir(&app.persistence.config_path).unwrap();
 
     app.doc_buffer_mut().insert("第一原稿の本文");
     app.mark_doc_dirty();

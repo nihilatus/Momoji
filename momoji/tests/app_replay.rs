@@ -647,7 +647,7 @@ fn run_app_replay(relative_path: &str) {
                     }
                     AppReplayOp::BlockPathWithDir { target } => {
                         let path = match target.as_str() {
-                            "config_path" => s.app.config_path.clone(),
+                            "config_path" => s.app.config_path().to_path_buf(),
                             "learned_freq" => s.sandbox.path("dict/learned_freq.tsv"),
                             "current_draft_tmp_save" => s
                                 .sandbox
@@ -964,14 +964,14 @@ fn assert_app_state(
         }
         "config_file_exists" => {
             assert_eq!(
-                s.app.config_path.exists(),
+                s.app.config_path().exists(),
                 expected_bool.unwrap(),
                 "seq {seq}"
             );
         }
         "config_contains" => {
             let needle = expected_str.unwrap();
-            let text = fs::read_to_string(&s.app.config_path).unwrap();
+            let text = fs::read_to_string(s.app.config_path()).unwrap();
             assert!(text.contains(needle), "seq {seq}: {text:?}");
         }
         "learned_freq_contains" => {

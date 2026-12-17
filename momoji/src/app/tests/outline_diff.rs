@@ -1,5 +1,6 @@
 use super::super::*;
 use super::*;
+use crate::app::persistence::FlushOptions;
 
 #[test]
 fn ctrl_g_outline_lifecycle_and_focus_rules() {

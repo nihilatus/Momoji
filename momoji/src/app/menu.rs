@@ -291,9 +291,9 @@ impl WriterApp {
                         // Never block the menu on the in-flight write:
                         // show the cached summaries now and refresh the
                         // index when the save completes.
-                        self.draft_index_refresh_pending = true;
+                        self.persistence.draft_index_refresh_pending = true;
                     } else {
-                        self.draft_index_refresh_pending = false;
+                        self.persistence.draft_index_refresh_pending = false;
                         self.drafts.refresh_index();
                     }
                 }

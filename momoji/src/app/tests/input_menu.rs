@@ -422,7 +422,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
 
     let (mut app, root) = test_app("keyboard_toggle_dirty");
     assert!(app.config.ime.japanese_mode);
-    assert!(!app.config_dirty);
+    assert!(!app.persistence.config_dirty);
 
     app.handle_key_stroke(HardwareKeyStroke::with_mods(
         KeyCode::Space,
@@ -432,7 +432,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
     ));
     assert!(!app.config.ime.japanese_mode);
     assert_eq!(app.config.ime.mode_badge(), "A");
-    assert!(app.config_dirty);
+    assert!(app.persistence.config_dirty);
     assert!(app.has_dirty_since());
 
     app.handle_key_stroke(HardwareKeyStroke::with_mods(
@@ -443,7 +443,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
     ));
     assert!(app.config.ime.japanese_mode);
     assert_eq!(app.config.ime.mode_badge(), "あ");
-    assert!(!app.config_dirty);
+    assert!(!app.persistence.config_dirty);
     assert!(!app.has_dirty_since());
 
     stop_test_app(app, root);
