@@ -1562,6 +1562,36 @@ mod tests {
     }
 
     #[test]
+    fn six_hundred_undo_and_redo_steps_roundtrip() {
+        let mut buf = WriterDocumentBuffer::new("");
+        let mut expected = String::new();
+        // Newline-terminated chunks stay separate undo steps (no
+        // coalescing); 600 steps exceed the former 500-step cap.
+        for i in 0..600 {
+            let line = format!("文{i}\n");
+            assert!(buf.insert(&line));
+            expected.push_str(&line);
+        }
+        assert_eq!(buf.text(), expected.as_str());
+        let end_cursor = buf.cursor();
+        assert_eq!(end_cursor, expected.len());
+
+        for _ in 0..600 {
+            assert!(buf.undo());
+        }
+        assert_eq!(buf.text(), "");
+        assert_eq!(buf.cursor(), 0);
+        assert!(!buf.undo());
+
+        for _ in 0..600 {
+            assert!(buf.redo());
+        }
+        assert_eq!(buf.text(), expected.as_str());
+        assert_eq!(buf.cursor(), end_cursor);
+        assert!(!buf.redo());
+    }
+
+    #[test]
     fn undo_budget_evicts_oldest_beyond_eight_megabytes_but_keeps_minimum_steps() {
         let mut buf = WriterDocumentBuffer::new("");
         // Newline-terminated paragraph chunks: each insert stays leaf-local

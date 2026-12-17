@@ -836,6 +836,81 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
 }
 
 #[test]
+fn long_paragraph_diff_marks_track_edits_and_survive_cache_clear() {
+    use crate::writer::{diff_paragraph_trees, DiffKind, InlineDiffCache};
+
+    // Two long paragraphs differing only in the first and last
+    // characters, separated by 700 identical Japanese clusters.
+    let middle = "あ".repeat(700);
+    let left_text = format!("x{middle}x");
+    let right_text = format!("y{middle}y");
+    let tail = 1 + middle.len();
+    let left_tree = ParagraphTree::from_str(&left_text);
+    let right_tree = ParagraphTree::from_str(&right_text);
+    let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+    let right_buf = WriterDocumentBuffer::new(&right_text);
+    let cache = InlineDiffCache::new();
+    let ctx = DiffRenderContext {
+        hunks: &hunks,
+        from_left: false,
+        other_tree: &left_tree,
+        inline_cache: Some(&cache),
+    };
+
+    let mark = super::diff_marks::para_diff_mark(&right_buf, Some(ctx), 0, right_text.len(), true)
+        .expect("modified paragraph must carry a diff mark");
+    assert_eq!(mark.kind, DiffKind::Modified);
+    assert_eq!(mark.inline_ranges, vec![0..1, tail..tail + 1]);
+    assert_eq!(cache.len(), 1);
+
+    // A second frame hits the cache and returns identical marks.
+    let mark_hit =
+        super::diff_marks::para_diff_mark(&right_buf, Some(ctx), 0, right_text.len(), true)
+            .expect("modified paragraph must carry a diff mark");
+    assert_eq!(mark_hit.inline_ranges, mark.inline_ranges);
+    assert_eq!(cache.len(), 1);
+
+    // Editing the first character to match the baseline must drop the
+    // head range on the next frame (hash-keyed invalidation), leaving
+    // only the tail difference.
+    let right_text2 = format!("x{middle}y");
+    let right_tree2 = ParagraphTree::from_str(&right_text2);
+    let hunks2 = diff_paragraph_trees(&left_tree, &right_tree2);
+    let right_buf2 = WriterDocumentBuffer::new(&right_text2);
+    let ctx2 = DiffRenderContext {
+        hunks: &hunks2,
+        from_left: false,
+        other_tree: &left_tree,
+        inline_cache: Some(&cache),
+    };
+    let mark2 =
+        super::diff_marks::para_diff_mark(&right_buf2, Some(ctx2), 0, right_text2.len(), true)
+            .expect("modified paragraph must carry a diff mark");
+    assert_eq!(mark2.inline_ranges, vec![tail..tail + 1]);
+
+    // Toggling diff comparison off/on is modelled by clearing the
+    // cache; recomputation reproduces the identical marks, as does
+    // rendering without a cache at all.
+    cache.clear();
+    assert!(cache.is_empty());
+    let mark3 =
+        super::diff_marks::para_diff_mark(&right_buf2, Some(ctx2), 0, right_text2.len(), true)
+            .expect("modified paragraph must carry a diff mark");
+    assert_eq!(mark3.inline_ranges, mark2.inline_ranges);
+
+    let ctx_none = DiffRenderContext {
+        hunks: &hunks2,
+        from_left: false,
+        other_tree: &left_tree,
+        inline_cache: None,
+    };
+    let mark4 =
+        super::diff_marks::para_diff_mark(&right_buf2, Some(ctx_none), 0, right_text2.len(), true)
+            .expect("modified paragraph must carry a diff mark");
+    assert_eq!(mark4.inline_ranges, mark2.inline_ranges);
+}
+
+#[test]
 fn vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters() {
     let mut fonts = SwashFontEngine::empty();
     render_vertical_sample(&mut fonts, "か\u{3099}は\u{309A}ウ\u{3099}葛\u{E0100}");

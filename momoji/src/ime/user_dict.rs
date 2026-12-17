@@ -609,6 +609,71 @@ mod tests {
     }
 
     #[test]
+    fn learning_capacity_eviction_survives_flush_and_reload() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "momoji_user_dict_capacity_reload_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+
+        let mut store = UserDictionaryStore::open(&root);
+        for i in 0..=super::MAX_LEARNING_ENTRIES {
+            store.record_selection(&format!("よみ{i}"), &format!("語{i}"));
+        }
+        // Bump a retained entry twice so its persisted count is checkable
+        // after reload (count 1 + 2 = 3, most recent last_seq).
+        store.record_selection(
+            &format!("よみ{}", super::MAX_LEARNING_ENTRIES),
+            &format!("語{}", super::MAX_LEARNING_ENTRIES),
+        );
+        store.record_selection(
+            &format!("よみ{}", super::MAX_LEARNING_ENTRIES),
+            &format!("語{}", super::MAX_LEARNING_ENTRIES),
+        );
+        store.flush_learning_now().unwrap();
+
+        let expected = super::MAX_LEARNING_ENTRIES - super::MAX_LEARNING_ENTRIES / 10 + 1;
+        let on_disk = std::fs::read_to_string(root.join("learned_freq.tsv")).unwrap();
+        assert_eq!(on_disk.lines().count(), expected);
+
+        let reloaded = UserDictionaryStore::open(&root);
+        assert_eq!(reloaded.learned_count(), expected);
+        assert_eq!(
+            reloaded.learned.values().map(Vec::len).sum::<usize>(),
+            expected
+        );
+        assert!(!reloaded.is_learned("よみ0", "語0"));
+        assert!(!reloaded.is_learned(
+            &format!("よみ{}", super::MAX_LEARNING_ENTRIES / 10 - 1),
+            &format!("語{}", super::MAX_LEARNING_ENTRIES / 10 - 1)
+        ));
+        assert!(reloaded.is_learned(
+            &format!("よみ{}", super::MAX_LEARNING_ENTRIES / 10),
+            &format!("語{}", super::MAX_LEARNING_ENTRIES / 10)
+        ));
+        assert!(reloaded.is_learned(
+            &format!("よみ{}", super::MAX_LEARNING_ENTRIES),
+            &format!("語{}", super::MAX_LEARNING_ENTRIES)
+        ));
+        // count=3, recency diff 0 after reload: -(2600 + 3*350 + 300).
+        assert_eq!(
+            reloaded.learning_cost_delta(
+                &format!("よみ{}", super::MAX_LEARNING_ENTRIES),
+                &format!("語{}", super::MAX_LEARNING_ENTRIES)
+            ),
+            -3950
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn learned_duplicate_surface_overwrites_count_without_growing_store() {
         let mut store = UserDictionaryStore::in_memory();
         store.record_selection("カタカナ", "語");
