@@ -928,7 +928,7 @@ pub fn run_replay_scenario(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // assertion helper takes the session plus expected-state fields
 fn run_assert_state(
     s: &SimSession,
     check_name: &str,

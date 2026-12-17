@@ -22,7 +22,7 @@ impl FbDev {
         self.height
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // mirrors the DisplayBackend::draw_gray signature
     pub fn draw_gray(
         &self,
         data: &[u8],

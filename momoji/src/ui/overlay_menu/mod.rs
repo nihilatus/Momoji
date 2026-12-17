@@ -5,7 +5,7 @@ mod tab_draft;
 mod tab_input;
 mod tab_text;
 
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export kept for menu layout callers and tests
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::bluetooth::BtDeviceRow;

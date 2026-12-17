@@ -110,7 +110,7 @@ impl FbDev {
         self.vinfo.yres.min(u32::from(u16::MAX)) as u16
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // mirrors the DisplayBackend::draw_gray signature
     pub fn draw_gray(
         &self,
         data: &[u8],

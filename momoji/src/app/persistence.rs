@@ -707,12 +707,12 @@ impl WriterApp {
         }
 
         if options.commit_ime {
-            let flushed = self.ime.flush_and_commit_all();
-            if !flushed.is_empty() && !self.active_document().is_read_only() {
-                self.doc_buffer_mut().insert(&flushed);
-                self.mark_doc_dirty();
-                self.workspace.sync_inactive_pane_with_document();
-            }
+            self.commit_ime_into_active_document_with(super::keyboard::CommitImeOptions {
+                show_read_only_notice: false,
+                sync_inactive_pane: true,
+                clear_phantom_gap: false,
+                reset_viewport: false,
+            });
         }
         self.sync_learning_dirty();
 
@@ -991,8 +991,7 @@ impl WriterApp {
         {
             // Documents undone back to their saved content need no disk
             // write at all: clear them in place first so they never force
-            // a genuinely edited document onto the synchronous path
-            // (review P1-6).
+            // a genuinely edited document onto the synchronous path.
             let mut cleared_saved = false;
             for doc in &mut self.workspace.documents {
                 if doc.is_dirty() && !doc.is_read_only() && doc.clear_dirty_if_saved() {

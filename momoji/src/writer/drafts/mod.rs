@@ -34,13 +34,6 @@ pub(crate) fn normalize_line_endings(s: &str) -> Cow<'_, str> {
     Cow::Owned(normalize_line_endings_impl(s))
 }
 
-pub(crate) fn normalize_line_endings_owned(s: String) -> String {
-    if !s.contains('\r') {
-        return s;
-    }
-    normalize_line_endings_impl(&s)
-}
-
 fn normalize_line_endings_impl(s: &str) -> String {
     let mut normalized = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -259,10 +252,12 @@ pub(crate) struct StreamingWriteOutcome {
     pub backup_updated: bool,
 }
 
-/// Writes `req.snapshot` to disk with the exact legacy atomic protocol:
-/// `.tmp.save` staging + `sync_all`, best-effort streaming `.bak` refresh,
-/// then rename (directly onto the target when a recovery `.tmp` is deferred,
-/// otherwise via `.tmp`), and finally a directory sync.
+/// The sole draft write path: writes `req.snapshot` to disk with the
+/// atomic protocol — `.tmp.save` staging + `sync_all`, best-effort
+/// streaming `.bak` refresh, then rename (directly onto the target
+/// when a recovery `.tmp` is deferred, otherwise via `.tmp`), and
+/// finally a directory sync. Every save (sync, background worker,
+/// backup recovery) goes through here.
 pub(crate) fn write_snapshot_to_disk(
     req: &StreamingWriteRequest,
 ) -> io::Result<StreamingWriteOutcome> {
@@ -367,17 +362,11 @@ impl DraftRepository {
         &mut self,
         preferred_id: Option<&str>,
     ) -> io::Result<DraftRecord> {
-        if let Some(id) = preferred_id {
-            if let Some(rec) = self.load_draft(id) {
-                return Ok(rec);
-            }
-        }
-        if let Some(first_id) = self.cached_summaries.first().map(|s| s.id.clone()) {
-            if let Some(rec) = self.load_draft(&first_id) {
-                return Ok(rec);
-            }
-        }
-        self.create_new_draft()
+        let rec = self.load_or_create_initial_tree(preferred_id)?;
+        Ok(DraftRecord {
+            summary: rec.summary,
+            content: rec.tree.to_string_full(),
+        })
     }
 
     /// Path of the `.bak` backup belonging to `id`
@@ -393,48 +382,22 @@ impl DraftRepository {
     }
 
     /// Loads the `.bak` backup of `id` as a standalone record whose
-    /// summary id is `<id>.bak`. The content is line-ending normalized
-    /// exactly like [`Self::load_draft`]; nothing is written back.
+    /// summary id is `<id>.bak`; thin wrapper over
+    /// [`Self::load_backup_tree`]. Nothing is written back.
     pub fn load_backup(&self, id: &str) -> Option<DraftRecord> {
-        let bak_id = format!("{id}.bak");
-        let path = self.backup_path(id);
-        if !path.is_file() {
-            return None;
-        }
-        let content = normalize_line_endings_owned(fs::read_to_string(&path).ok()?);
-        let mtime = file_mtime_secs(&path);
-        let metrics = crate::writer::cjk_rules::measure_text(&content);
+        let rec = self.load_backup_tree(id)?;
         Some(DraftRecord {
-            summary: DraftSummary {
-                id: bak_id.clone(),
-                file_name: bak_id.clone(),
-                title_preview: extract_title_preview(&bak_id, &content),
-                char_count: metrics.visible_grapheme_count,
-                genko_cells: metrics.genko_cells,
-                last_modified_secs: mtime,
-            },
-            content,
+            summary: rec.summary,
+            content: rec.tree.to_string_full(),
         })
     }
 
+    /// Thin wrapper over [`Self::load_draft_tree`].
     pub fn load_draft(&self, id: &str) -> Option<DraftRecord> {
-        let path = self.drafts_dir.join(id);
-        if !path.is_file() {
-            return None;
-        }
-        let content = normalize_line_endings_owned(fs::read_to_string(&path).ok()?);
-        let mtime = file_mtime_secs(&path);
-        let metrics = crate::writer::cjk_rules::measure_text(&content);
+        let rec = self.load_draft_tree(id)?;
         Some(DraftRecord {
-            summary: DraftSummary {
-                id: id.to_string(),
-                file_name: id.to_string(),
-                title_preview: extract_title_preview(id, &content),
-                char_count: metrics.visible_grapheme_count,
-                genko_cells: metrics.genko_cells,
-                last_modified_secs: mtime,
-            },
-            content,
+            summary: rec.summary,
+            content: rec.tree.to_string_full(),
         })
     }
 
@@ -459,22 +422,21 @@ impl DraftRepository {
         })
     }
 
-    /// Streaming counterpart of [`Self::load_draft`]: identical summary,
-    /// `tree.to_string_full()` equals the legacy normalized `content`.
+    /// Streaming load: the summary and `tree.to_string_full()` are
+    /// exactly the normalized record [`Self::load_draft`] returns.
     pub fn load_draft_tree(&self, id: &str) -> Option<DraftTreeRecord> {
         let path = self.drafts_dir.join(id);
         self.load_tree_from_path(&path, id)
     }
 
-    /// Streaming counterpart of [`Self::load_backup`]; the summary id is
-    /// `<id>.bak` exactly like the legacy record.
+    /// Streaming backup load; the summary id is `<id>.bak`.
     pub fn load_backup_tree(&self, id: &str) -> Option<DraftTreeRecord> {
         let bak_id = format!("{id}.bak");
         let path = self.backup_path(id);
         self.load_tree_from_path(&path, &bak_id)
     }
 
-    /// Streaming counterpart of [`Self::load_or_create_initial`].
+    /// Streaming initial load (see [`Self::load_or_create_initial`]).
     pub fn load_or_create_initial_tree(
         &mut self,
         preferred_id: Option<&str>,
@@ -536,7 +498,16 @@ impl DraftRepository {
         content: &str,
         metrics: TextMetrics,
     ) -> io::Result<DraftSummary> {
-        self.write_and_replace_target(id, content, true, metrics)
+        // Unchanged content: skip the write entirely (the main file
+        // already holds exactly this text; any WAL is obsolete).
+        let target = self.drafts_dir.join(id);
+        if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
+            sync_dir(&self.drafts_dir)?;
+            let _ = wal::remove_wal_file(&self.drafts_dir, id);
+            return Ok(self.update_cached_summary(id, content, &target, metrics));
+        }
+        let tree = ParagraphTree::from_str(content);
+        self.save_snapshot(id, &tree.snapshot(), metrics)
     }
 
     /// Prepares a streaming write: folds the backup-interval decision and the
@@ -607,77 +578,6 @@ impl DraftRepository {
 
     pub fn reset_backup_cycle(&mut self) {
         self.last_backup_at.clear();
-    }
-
-    fn write_and_replace_target(
-        &mut self,
-        id: &str,
-        content: &str,
-        create_backup: bool,
-        metrics: TextMetrics,
-    ) -> io::Result<DraftSummary> {
-        fs::create_dir_all(&self.drafts_dir)?;
-        let target = self.drafts_dir.join(id);
-
-        if target.is_file() && fs::read_to_string(&target).ok().as_deref() == Some(content) {
-            sync_dir(&self.drafts_dir)?;
-            let _ = wal::remove_wal_file(&self.drafts_dir, id);
-            return Ok(self.update_cached_summary(id, content, &target, metrics));
-        }
-
-        // 1. .tmp へ書き込み、2. sync_all() で内容をストレージへ同期
-        let staging = self.drafts_dir.join(format!("{}.tmp.save", id));
-        let _ = fs::remove_file(&staging);
-        let write_res = (|| -> io::Result<()> {
-            let mut f = File::create(&staging)?;
-            f.write_all(content.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(e) = write_res {
-            let _ = fs::remove_file(&staging);
-            return Err(e);
-        }
-
-        let now = Instant::now();
-        let backup_due = self
-            .last_backup_at
-            .get(id)
-            .map(|previous| now.duration_since(*previous) >= BACKUP_REFRESH_INTERVAL)
-            .unwrap_or(true);
-        if create_backup && target.is_file() && backup_due {
-            let backup = self.drafts_dir.join(format!("{}.bak", id));
-            if write_backup_best_effort(&target, &backup) {
-                self.last_backup_at.insert(id.to_string(), now);
-            }
-        }
-
-        if self.deferred_temp_ids.contains(id) {
-            // 保留中の復旧候補 .tmp を保護するため、staging から正式ファイルへ直接置換する。
-            // rename 失敗時も staging のみ削除し、既存の .tmp は一切触らない。
-            if let Err(e) = fs::rename(&staging, &target) {
-                let _ = fs::remove_file(&staging);
-                return Err(e);
-            }
-        } else {
-            // staging を .tmp に昇格してから正式ファイルへ置換する。
-            // 書き込み失敗時は既存 .tmp を残し、失敗した staging のみ削除する。
-            let tmp = self.drafts_dir.join(format!("{}.tmp", id));
-            if let Err(e) = fs::rename(&staging, &tmp) {
-                let _ = fs::remove_file(&staging);
-                return Err(e);
-            }
-            fs::rename(&tmp, &target)?;
-        }
-
-        // 4. 親ディレクトリを同期して rename の永続性を確保
-        sync_dir(&self.drafts_dir)?;
-        let _ = wal::remove_wal_file(&self.drafts_dir, id);
-
-        // 5. 成功した場合のみキャッシュを更新
-        let summary = self.update_cached_summary(id, content, &target, metrics);
-        Ok(summary)
     }
 }
 

@@ -6,10 +6,10 @@ use fbdev::FbDev;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Waveform {
     Du,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // waveform variant reserved for the hwtcon ABI; not yet emitted
     A2,
     Gc16,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // waveform variant reserved for future automatic selection
     Auto,
 }
 
@@ -51,7 +51,7 @@ pub struct NullDisplay;
 
 #[cfg(test)]
 impl DisplayBackend for NullDisplay {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // draw_gray shape mirrors the fbdev/hwtcon hardware call
     fn draw_gray(
         &self,
         data: &[u8],
@@ -71,7 +71,7 @@ impl DisplayBackend for NullDisplay {
 }
 
 pub trait DisplayBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // draw_gray shape mirrors the fbdev/hwtcon hardware call
     fn draw_gray(
         &self,
         data: &[u8],
@@ -102,7 +102,7 @@ impl EinkDisplay {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // draw_gray shape mirrors the fbdev/hwtcon hardware call
     pub fn draw_gray(
         &self,
         data: &[u8],

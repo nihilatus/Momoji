@@ -10,15 +10,9 @@ fn line_ending_normalization_borrows_or_reuses_input_when_possible() {
     assert!(matches!(borrowed, Cow::Borrowed(_)));
     assert_eq!(borrowed.as_ptr(), borrowed_input.as_ptr());
 
-    let owned_input = String::from("甲\n乙");
-    let owned_ptr = owned_input.as_ptr();
-    let owned = normalize_line_endings_owned(owned_input);
-    assert_eq!(owned, "甲\n乙");
-    assert_eq!(owned.as_ptr(), owned_ptr);
-
     assert_eq!(normalize_line_endings("甲\r\n乙\r丙"), "甲\n乙\n丙");
     assert_eq!(
-        normalize_line_endings_owned(String::from("甲\r\n乙\r丙")),
+        normalize_line_endings("甲\r\n乙\r丙").into_owned(),
         "甲\n乙\n丙"
     );
 }

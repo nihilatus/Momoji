@@ -413,15 +413,12 @@ impl WriterApp {
             }
             MenuTouchAction::SetJapaneseMode(en) => {
                 if !en {
-                    let flushed = self.ime.flush_and_commit_all();
-                    if !flushed.is_empty() && !self.active_document().is_read_only() {
-                        self.clear_phantom_gap();
-                        self.doc_buffer_mut().insert(&flushed);
-                        self.mark_doc_dirty();
-                        self.workspace.sync_inactive_pane_with_document();
-                        self.viewport_mut().reset_to_cursor();
-                    }
-                    self.sync_learning_dirty();
+                    self.commit_ime_into_active_document_with(super::keyboard::CommitImeOptions {
+                        show_read_only_notice: false,
+                        sync_inactive_pane: true,
+                        clear_phantom_gap: true,
+                        reset_viewport: true,
+                    });
                 }
                 self.update_config(|config| config.ime.japanese_mode = en);
                 RefreshMode::QualityGc16
@@ -476,8 +473,8 @@ impl WriterApp {
                 self.toggle_split_screen()
             }
             MenuTouchAction::ToggleSplitDiff => {
-                // Always close the menu (review P1): with no `.bak` the
-                // toggle only sets the status-bar notice, which must be
+                // Always close the menu: with no `.bak` the toggle
+                // only sets the status-bar notice, which must be
                 // visible once the menu overlay is gone — hence ForceFull
                 // whenever the menu was up, so no menu pixels linger.
                 let was_menu_open = self.menu.open;
@@ -625,8 +622,8 @@ impl WriterApp {
         if let Some(aux_label) = flush.auxiliary_failure_label() {
             self.set_notice(format!("{}（原稿は保存済）", aux_label));
         }
-        // One-shot flag (review P1): a successful secondary open resets
-        // it, so the next menu visit cannot misroute a primary switch.
+        // One-shot flag: a successful secondary open resets it, so
+        // the next menu visit cannot misroute a primary switch.
         self.menu.open_draft_in_secondary = false;
         self.menu.open = false;
         RefreshMode::ForceFull

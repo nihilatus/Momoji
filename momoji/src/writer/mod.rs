@@ -12,7 +12,7 @@ pub use buffer::{
     translate_position_through_edit, AbsoluteClauseSpan, BufferEdit, WriterDocumentBuffer,
 };
 pub use cjk_rules::detect_heading_level;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export surface for drafting callers and tests
 pub use cjk_rules::{
     compute_genko_grid, compute_page_numbers, format_genko_sheets, map_for_vertical, measure_text,
     page_step_next, page_step_prev, TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS,

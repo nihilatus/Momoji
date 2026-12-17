@@ -8,6 +8,29 @@ use std::time::Duration;
 
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
 
+/// Side-effect switches for
+/// [`WriterApp::commit_ime_into_active_document_with`]. Defaults match
+/// the plain commit path: read-only notice shown, no phantom clear,
+/// no inactive-pane sync, viewport reset to the cursor.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CommitImeOptions {
+    pub show_read_only_notice: bool,
+    pub sync_inactive_pane: bool,
+    pub clear_phantom_gap: bool,
+    pub reset_viewport: bool,
+}
+
+impl Default for CommitImeOptions {
+    fn default() -> Self {
+        Self {
+            show_read_only_notice: true,
+            sync_inactive_pane: false,
+            clear_phantom_gap: false,
+            reset_viewport: true,
+        }
+    }
+}
+
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
         let mode = self.handle_key_stroke_inner(stroke);
@@ -16,8 +39,8 @@ impl WriterApp {
         // pane's cursor is translated through the intervening BufferEdits.
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.sync_inactive_pane_with_document();
-        // Phase 4C review P0: split-diff viewport synchronization is NOT
-        // unconditional here. Alt+PageUp/Down diff jumps and Ctrl+W pane
+        // Split-diff viewport synchronization is NOT unconditional
+        // here. Alt+PageUp/Down diff jumps and Ctrl+W pane
         // switches position both panes deliberately; syncing afterwards
         // would map the active pane's anchor paragraph across the diff
         // (e.g. a pure Deleted hunk's right-side anchor lands on the
@@ -740,6 +763,16 @@ impl WriterApp {
     /// Commits any IME composition into the active document (discarding it
     /// for read-only documents). Returns true when text was inserted.
     pub(super) fn commit_ime_into_active_document(&mut self) -> bool {
+        self.commit_ime_into_active_document_with(CommitImeOptions::default())
+    }
+
+    /// [`Self::commit_ime_into_active_document`] with caller-specific
+    /// side effects, so menu/persistence flushes share one commit path
+    /// instead of drifting copies.
+    pub(super) fn commit_ime_into_active_document_with(
+        &mut self,
+        options: CommitImeOptions,
+    ) -> bool {
         let flushed = self.ime.flush_and_commit_all();
         // Committing clauses records selections in the learning store.
         self.sync_learning_dirty();
@@ -747,12 +780,22 @@ impl WriterApp {
             return false;
         }
         if self.active_document().is_read_only() {
-            self.set_notice(super::READ_ONLY_NOTICE);
+            if options.show_read_only_notice {
+                self.set_notice(super::READ_ONLY_NOTICE);
+            }
             return false;
+        }
+        if options.clear_phantom_gap {
+            self.clear_phantom_gap();
         }
         self.doc_buffer_mut().insert(&flushed);
         self.mark_doc_dirty();
-        self.viewport_mut().reset_to_cursor();
+        if options.sync_inactive_pane {
+            self.workspace.sync_inactive_pane_with_document();
+        }
+        if options.reset_viewport {
+            self.viewport_mut().reset_to_cursor();
+        }
         true
     }
 

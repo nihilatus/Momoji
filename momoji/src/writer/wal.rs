@@ -1484,7 +1484,7 @@ mod tests {
         let _ = fs::remove_dir_all(&drafts_dir);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // test helper mirrors the WAL frame field order
     fn slab_frame(
         drafts_dir: &Path,
         epoch: u64,

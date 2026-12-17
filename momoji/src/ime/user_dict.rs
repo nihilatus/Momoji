@@ -256,6 +256,20 @@ impl UserDictionaryStore {
         }
     }
 
+    /// Writes every learned entry as `{yomi}\t{surface}\t{count}\t{last_seq}\n`.
+    fn write_learned_entries(&self, w: &mut impl Write) -> io::Result<()> {
+        for (yomi, entries) in &self.learned {
+            for entry in entries {
+                writeln!(
+                    w,
+                    "{}\t{}\t{}\t{}",
+                    yomi, entry.surface, entry.count, entry.last_seq
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// 学習データを原子的にディスクへ書き出す（手動保存・原稿切替・終了前用）
     pub fn flush_learning_now(&mut self) -> io::Result<()> {
         if !self.learning_dirty {
@@ -266,18 +280,9 @@ impl UserDictionaryStore {
             return Ok(());
         };
 
-        let learned = &self.learned;
         crate::sys_util::write_atomic_with(&path, |file| {
             let mut writer = BufWriter::new(file);
-            for (yomi, entries) in learned {
-                for entry in entries {
-                    writeln!(
-                        writer,
-                        "{}\t{}\t{}\t{}",
-                        yomi, entry.surface, entry.count, entry.last_seq
-                    )?;
-                }
-            }
+            self.write_learned_entries(&mut writer)?;
             writer.flush()
         })?;
 
@@ -296,15 +301,7 @@ impl UserDictionaryStore {
             return LearningSaveSnapshot::NoBackingFile;
         };
         let mut bytes = Vec::new();
-        for (yomi, entries) in &self.learned {
-            for entry in entries {
-                let _ = writeln!(
-                    bytes,
-                    "{}\t{}\t{}\t{}",
-                    yomi, entry.surface, entry.count, entry.last_seq
-                );
-            }
-        }
+        let _ = self.write_learned_entries(&mut bytes);
         LearningSaveSnapshot::Ready {
             path,
             revision: self.learning_revision(),

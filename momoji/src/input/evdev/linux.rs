@@ -18,7 +18,7 @@ pub(in crate::input) fn probe_caps(file: &File) -> Option<EvdevCaps> {
     if unsafe {
         libc::ioctl(
             fd,
-            ev_iocgbits(EV_SYN, EV_BITS_LEN) as libc::Ioctl,
+            ev_iocgbits(EV_SYN as usize, EV_BITS_LEN) as libc::Ioctl,
             ev_bits.as_mut_ptr(),
         )
     } < 0
@@ -27,13 +27,13 @@ pub(in crate::input) fn probe_caps(file: &File) -> Option<EvdevCaps> {
     }
 
     let mut has_touch = false;
-    if bit_is_set(&ev_bits, EV_ABS) {
+    if bit_is_set(&ev_bits, EV_ABS as usize) {
         let mut abs_bits = [0u8; ABS_BITS_LEN];
         // SAFETY: fd is borrowed from the live File, and abs_bits matches the requested capability buffer.
         if unsafe {
             libc::ioctl(
                 fd,
-                ev_iocgbits(EV_ABS, ABS_BITS_LEN) as libc::Ioctl,
+                ev_iocgbits(EV_ABS as usize, ABS_BITS_LEN) as libc::Ioctl,
                 abs_bits.as_mut_ptr(),
             )
         } >= 0
@@ -44,13 +44,13 @@ pub(in crate::input) fn probe_caps(file: &File) -> Option<EvdevCaps> {
 
     let mut has_power = false;
     let mut has_keyboard = false;
-    if bit_is_set(&ev_bits, EV_KEY) {
+    if bit_is_set(&ev_bits, EV_KEY as usize) {
         let mut key_bits = [0u8; KEY_BITS_LEN];
         // SAFETY: fd is borrowed from the live File, and key_bits matches the requested capability buffer.
         if unsafe {
             libc::ioctl(
                 fd,
-                ev_iocgbits(EV_KEY, KEY_BITS_LEN) as libc::Ioctl,
+                ev_iocgbits(EV_KEY as usize, KEY_BITS_LEN) as libc::Ioctl,
                 key_bits.as_mut_ptr(),
             )
         } >= 0

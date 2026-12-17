@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 impl ParagraphTree {
-    #[allow(clippy::should_implement_trait)]
+    #[allow(clippy::should_implement_trait)] // inherent constructor matches established ParagraphTree::from_str call sites
     pub fn from_str(s: &str) -> Self {
         let paras = split_span(s, true);
         let leaves = pack_paras(&paras);

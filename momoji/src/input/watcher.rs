@@ -478,7 +478,7 @@ fn log_sysfs_changes(logged_sysfs: &mut HashMap<usize, String>) -> bool {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reader-thread state is passed explicitly at the spawn site
 fn spawn_keyboard_reader_thread(
     dev: DiscoveredInput,
     mut file: File,

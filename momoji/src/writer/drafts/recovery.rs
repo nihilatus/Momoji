@@ -455,48 +455,18 @@ impl DraftRepository {
     }
 
     /// ユーザーの承認後に復旧を適用し、キャッシュを更新する
+    /// (thin wrapper over [`Self::apply_recovery_tree`]).
     pub fn apply_recovery(&mut self, candidate: &RecoveryCandidate) -> io::Result<DraftRecord> {
-        fs::create_dir_all(&self.drafts_dir)?;
-        let content = normalize_line_endings_owned(fs::read_to_string(&candidate.recovery_path)?);
-        let target = self.drafts_dir.join(&candidate.draft_id);
-
-        match candidate.kind {
-            RecoveryKind::TempFile => {
-                if target.is_file() && fs::read_to_string(&target).is_ok() {
-                    let backup = self.drafts_dir.join(format!("{}.bak", candidate.draft_id));
-                    if write_backup_best_effort(&target, &backup) {
-                        self.last_backup_at
-                            .insert(candidate.draft_id.clone(), Instant::now());
-                    }
-                }
-                {
-                    let f = OpenOptions::new()
-                        .write(true)
-                        .open(&candidate.recovery_path)?;
-                    f.sync_all()?;
-                }
-                fs::rename(&candidate.recovery_path, &target)?;
-                self.deferred_temp_ids.remove(&candidate.draft_id);
-                sync_dir(&self.drafts_dir)?;
-
-                let metrics = crate::writer::cjk_rules::measure_text(&content);
-                let summary =
-                    self.update_cached_summary(&candidate.draft_id, &content, &target, metrics);
-                Ok(DraftRecord { summary, content })
-            }
-            RecoveryKind::BackupForMissingMain => {
-                // 唯一の有効バックアップである .bak を壊れた正式ファイルで上書きしない
-                let metrics = crate::writer::cjk_rules::measure_text(&content);
-                let summary =
-                    self.write_and_replace_target(&candidate.draft_id, &content, false, metrics)?;
-                Ok(DraftRecord { summary, content })
-            }
-        }
+        let rec = self.apply_recovery_tree(candidate)?;
+        Ok(DraftRecord {
+            summary: rec.summary,
+            content: rec.tree.to_string_full(),
+        })
     }
 
-    /// Streaming counterpart of [`Self::apply_recovery`]: the recovery
-    /// file is loaded as a [`ParagraphTree`] without materializing its
-    /// full text, then persisted with the same atomic protocol.
+    /// Applies a recovery candidate: the recovery file is loaded as a
+    /// [`ParagraphTree`] without materializing its full text, then
+    /// persisted with the same atomic protocol.
     pub fn apply_recovery_tree(
         &mut self,
         candidate: &RecoveryCandidate,

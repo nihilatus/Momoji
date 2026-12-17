@@ -6,7 +6,7 @@ mod pairing;
 mod parser;
 mod radio;
 
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export kept for test/support callers on all platforms
 pub use parser::parse_managed_objects;
 
 use crate::bluetooth::agent::PairingAgent;

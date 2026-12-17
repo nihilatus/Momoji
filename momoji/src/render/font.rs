@@ -1,6 +1,6 @@
 use crate::config::{clamp_font_weight, font_weight_variable_axis, WriterFontFamily};
 use crate::render::canvas::{GrayCanvas, RectF};
-use crate::sys_util::ByteBacking;
+use crate::sys_util::{ByteBacking, LruCache};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::path::Path;
@@ -33,158 +33,6 @@ struct AdvanceCacheKey {
     family: WriterFontFamily,
     size_px: u16,
     glyph: ResolvedGlyph,
-}
-
-struct LruEntry<K, V> {
-    key: K,
-    value: V,
-    prev: Option<usize>,
-    next: Option<usize>,
-}
-
-/// An O(1) LRU whose indices remain stable until their entries are removed.
-/// The head is the most recently used entry and the tail is the eviction candidate.
-struct LruCache<K, V> {
-    entries: Vec<Option<LruEntry<K, V>>>,
-    indices: HashMap<K, usize>,
-    free: Vec<usize>,
-    head: Option<usize>,
-    tail: Option<usize>,
-}
-
-impl<K: Copy + Eq + Hash, V> LruCache<K, V> {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            entries: Vec::with_capacity(capacity.min(1024)),
-            indices: HashMap::with_capacity(capacity.min(1024)),
-            free: Vec::new(),
-            head: None,
-            tail: None,
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.indices.len()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.indices.is_empty()
-    }
-
-    fn contains_key(&self, key: &K) -> bool {
-        self.indices.contains_key(key)
-    }
-
-    fn get(&mut self, key: &K) -> Option<&V> {
-        let index = self.indices.get(key).copied()?;
-        self.touch(index);
-        self.entries[index].as_ref().map(|entry| &entry.value)
-    }
-
-    fn insert(&mut self, key: K, value: V) -> Option<V> {
-        if let Some(index) = self.indices.get(&key).copied() {
-            let old_value = {
-                let entry = self.entries[index]
-                    .as_mut()
-                    .expect("LRU index must reference a live entry");
-                std::mem::replace(&mut entry.value, value)
-            };
-            self.touch(index);
-            return Some(old_value);
-        }
-
-        let index = if let Some(index) = self.free.pop() {
-            index
-        } else {
-            let index = self.entries.len();
-            self.entries.push(None);
-            index
-        };
-        self.entries[index] = Some(LruEntry {
-            key,
-            value,
-            prev: None,
-            next: None,
-        });
-        let previous = self.indices.insert(key, index);
-        debug_assert!(previous.is_none());
-        self.link_front(index);
-        None
-    }
-
-    fn remove(&mut self, key: &K) -> Option<(K, V)> {
-        let index = self.indices.remove(key)?;
-        self.unlink(index);
-        let entry = self.entries[index]
-            .take()
-            .expect("LRU index must reference a live entry");
-        self.free.push(index);
-        Some((entry.key, entry.value))
-    }
-
-    fn remove_lru(&mut self) -> Option<(K, V)> {
-        let key = self.entries[self.tail?]
-            .as_ref()
-            .expect("LRU tail must reference a live entry")
-            .key;
-        self.remove(&key)
-    }
-
-    fn touch(&mut self, index: usize) {
-        if self.head == Some(index) {
-            return;
-        }
-        self.unlink(index);
-        self.link_front(index);
-    }
-
-    fn unlink(&mut self, index: usize) {
-        let (prev, next) = {
-            let entry = self.entries[index]
-                .as_mut()
-                .expect("LRU index must reference a live entry");
-            let links = (entry.prev, entry.next);
-            entry.prev = None;
-            entry.next = None;
-            links
-        };
-        if let Some(prev) = prev {
-            self.entries[prev]
-                .as_mut()
-                .expect("LRU link must reference a live entry")
-                .next = next;
-        } else {
-            self.head = next;
-        }
-        if let Some(next) = next {
-            self.entries[next]
-                .as_mut()
-                .expect("LRU link must reference a live entry")
-                .prev = prev;
-        } else {
-            self.tail = prev;
-        }
-    }
-
-    fn link_front(&mut self, index: usize) {
-        let old_head = self.head;
-        {
-            let entry = self.entries[index]
-                .as_mut()
-                .expect("LRU index must reference a live entry");
-            entry.prev = None;
-            entry.next = old_head;
-        }
-        if let Some(old_head) = old_head {
-            self.entries[old_head]
-                .as_mut()
-                .expect("LRU link must reference a live entry")
-                .prev = Some(index);
-        } else {
-            self.tail = Some(index);
-        }
-        self.head = Some(index);
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -546,7 +394,7 @@ impl SwashFontEngine {
         total
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // text placement parameters mirror the call-site layout values
     pub fn draw_text(
         &mut self,
         canvas: &mut GrayCanvas,
@@ -580,7 +428,7 @@ impl SwashFontEngine {
         pen_x - x
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // text placement parameters mirror the call-site layout values
     pub fn draw_text_centered(
         &mut self,
         canvas: &mut GrayCanvas,

@@ -30,15 +30,15 @@ pub struct HwtconUpdateData {
 pub const FBIOGET_VSCREENINFO: u32 = 0x4600;
 pub const FBIOGET_FSCREENINFO: u32 = 0x4602;
 pub const HWTCON_SEND_UPDATE: u32 = 0x4024_462e;
-#[allow(dead_code)]
+#[allow(dead_code)] // hwtcon ABI constant kept for parity with the kernel header
 pub const HWTCON_WAIT_FOR_UPDATE_SUBMISSION: u32 = 0x4004_4637;
 pub const HWTCON_WAIT_FOR_UPDATE_COMPLETE: u32 = 0xc008_462f;
 
 pub const HWTCON_WAVEFORM_MODE_DU: u32 = 1;
 pub const HWTCON_WAVEFORM_MODE_GC16: u32 = 2;
-#[allow(dead_code)]
+#[allow(dead_code)] // hwtcon waveform ABI value reserved for future partial refreshes
 pub const HWTCON_WAVEFORM_MODE_GL16: u32 = 3;
-#[allow(dead_code)]
+#[allow(dead_code)] // hwtcon waveform ABI value reserved for future partial refreshes
 pub const HWTCON_WAVEFORM_MODE_GLR16: u32 = 4;
 pub const HWTCON_WAVEFORM_MODE_A2: u32 = 6;
 pub const HWTCON_WAVEFORM_MODE_AUTO: u32 = 0x101;

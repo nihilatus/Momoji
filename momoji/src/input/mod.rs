@@ -7,19 +7,19 @@ mod watcher;
 
 use crate::ime::HardwareKeyStroke;
 
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use discovery::{
     discover_input_devices, find_existing_keyboard, find_existing_uhid_keyboard,
     print_input_probe_report, DiscoveredInput,
 };
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use evdev::{parse_input_event_16, parse_input_event_24, RawEvdevEvent};
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use keyboard::{linux_keycode_to_ime, KeyboardStateMachine};
 pub use sysfs::SysfsKeyboardNode;
 pub(crate) use sysfs::{describe_sysfs_input_devices, has_uhid_keyboard, uhid_keyboard_nodes};
 pub use touch::{TouchCalibration, TouchStateMachine};
-#[allow(unused_imports)]
+#[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use watcher::{spawn_input_watchers, PowerKeyStateMachine};
 
 pub(super) const EV_SYN: u16 = 0x00;

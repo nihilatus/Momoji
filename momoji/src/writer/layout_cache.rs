@@ -1,12 +1,12 @@
 use crate::config::WriterFontFamily;
 use crate::ime::WritingDirection;
+use crate::sys_util::LruCache;
 use crate::writer::buffer::{translate_position_through_edit, BufferEdit, WriterDocumentBuffer};
 use crate::writer::layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units,
     place_horizontal_paragraph, place_vertical_paragraph, CursorMoveDirection, ParagraphLayout,
     ParagraphPlaced, TextMeasurer,
 };
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const BLOCK_TARGET: usize = 128;
@@ -771,125 +771,74 @@ fn pack_blocks(entries: Vec<ParaIndexEntry>) -> Vec<ParaBlock> {
 
 #[derive(Debug)]
 struct CachedParagraph {
-    para_id: u64,
     para_version: u64,
     layout: ParagraphLayout,
-    previous: Option<usize>,
-    next: Option<usize>,
 }
 
-/// Safe-Rust O(1) hash map + doubly linked LRU. Nodes are stable vector slots;
-/// removed slots are recycled, so no pointer or `unsafe` machinery is needed.
+/// Paragraph-layout LRU: counting wrapper over the shared
+/// [`LruCache`](crate::sys_util::LruCache) (keyed by paragraph id),
+/// enforcing the paragraph/item caps and the per-version check.
 #[derive(Debug, Default)]
 struct ParagraphLru {
-    by_id: HashMap<u64, usize>,
-    nodes: Vec<Option<CachedParagraph>>,
-    free_slots: Vec<usize>,
-    head: Option<usize>,
-    tail: Option<usize>,
+    inner: LruCache<u64, CachedParagraph>,
     cached_items: usize,
 }
 
 impl ParagraphLru {
     fn clear(&mut self) {
-        self.by_id.clear();
-        self.nodes.clear();
-        self.free_slots.clear();
-        self.head = None;
-        self.tail = None;
+        self.inner = LruCache::default();
         self.cached_items = 0;
     }
 
-    fn detach(&mut self, node_idx: usize) {
-        let node = self.nodes[node_idx].as_ref().unwrap();
-        let previous = node.previous;
-        let next = node.next;
-        if let Some(previous) = previous {
-            self.nodes[previous].as_mut().unwrap().next = next;
-        } else {
-            self.head = next;
-        }
-        if let Some(next) = next {
-            self.nodes[next].as_mut().unwrap().previous = previous;
-        } else {
-            self.tail = previous;
-        }
-        let node = self.nodes[node_idx].as_mut().unwrap();
-        node.previous = None;
-        node.next = None;
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.len()
     }
 
-    fn attach_front(&mut self, node_idx: usize) {
-        let old_head = self.head;
-        {
-            let node = self.nodes[node_idx].as_mut().unwrap();
-            node.previous = None;
-            node.next = old_head;
-        }
-        if let Some(old_head) = old_head {
-            self.nodes[old_head].as_mut().unwrap().previous = Some(node_idx);
-        } else {
-            self.tail = Some(node_idx);
-        }
-        self.head = Some(node_idx);
-    }
-
-    fn make_mru(&mut self, node_idx: usize) {
-        if self.head != Some(node_idx) {
-            self.detach(node_idx);
-            self.attach_front(node_idx);
-        }
+    fn contains_version(&self, para_id: u64, para_version: u64) -> bool {
+        self.inner
+            .peek(&para_id)
+            .is_some_and(|cached| cached.para_version == para_version)
     }
 
     fn get(&mut self, para_id: u64, para_version: u64) -> Option<&ParagraphLayout> {
-        let node_idx = *self.by_id.get(&para_id)?;
-        if self.nodes[node_idx].as_ref().unwrap().para_version != para_version {
+        if !self.contains_version(para_id, para_version) {
             self.remove(para_id);
             return None;
         }
-        self.make_mru(node_idx);
-        Some(&self.nodes[node_idx].as_ref().unwrap().layout)
+        self.inner.get(&para_id).map(|cached| &cached.layout)
     }
 
     fn remove(&mut self, para_id: u64) -> Option<ParagraphLayout> {
-        let node_idx = self.by_id.remove(&para_id)?;
-        self.detach(node_idx);
-        let node = self.nodes[node_idx].take().unwrap();
-        self.free_slots.push(node_idx);
-        self.cached_items -= layout_item_count(&node.layout);
-        Some(node.layout)
+        let (_, cached) = self.inner.remove(&para_id)?;
+        self.cached_items -= layout_item_count(&cached.layout);
+        Some(cached.layout)
     }
 
     fn insert(&mut self, para_id: u64, para_version: u64, layout: ParagraphLayout) {
         self.remove(para_id);
         let item_count = layout_item_count(&layout);
-        while !self.by_id.is_empty()
-            && (self.by_id.len() >= MAX_CACHED_PARAS
+        while !self.inner.is_empty()
+            && (self.inner.len() >= MAX_CACHED_PARAS
                 || self.cached_items.saturating_add(item_count) > MAX_CACHED_ITEMS)
         {
-            let tail_idx = self.tail.unwrap();
-            let tail_id = self.nodes[tail_idx].as_ref().unwrap().para_id;
-            self.remove(tail_id);
+            let (_, tail) = self
+                .inner
+                .remove_lru()
+                .expect("non-empty LRU must have a tail");
+            self.cached_items -= layout_item_count(&tail.layout);
         }
-        // A single oversized paragraph is still admitted after all older entries
-        // have been evicted; the loop above can never spin on that paragraph.
-        let node = CachedParagraph {
-            para_id,
-            para_version,
-            layout,
-            previous: None,
-            next: None,
-        };
-        let node_idx = if let Some(slot) = self.free_slots.pop() {
-            self.nodes[slot] = Some(node);
-            slot
-        } else {
-            self.nodes.push(Some(node));
-            self.nodes.len() - 1
-        };
+        // A single oversized paragraph is still admitted after all
+        // older entries have been evicted; the loop above can never
+        // spin on that paragraph.
         self.cached_items += item_count;
-        self.by_id.insert(para_id, node_idx);
-        self.attach_front(node_idx);
+        self.inner.insert(
+            para_id,
+            CachedParagraph {
+                para_version,
+                layout,
+            },
+        );
     }
 }
 
@@ -1128,9 +1077,7 @@ impl PaneLayoutCache {
         let info = self
             .paragraph_info(para_idx)
             .expect("visible paragraph index must exist");
-        let cache_hit = self.lru.by_id.get(&info.para_id).is_some_and(|&node_idx| {
-            self.lru.nodes[node_idx].as_ref().unwrap().para_version == info.para_version
-        });
+        let cache_hit = self.lru.contains_version(info.para_id, info.para_version);
         if cache_hit {
             return self.lru.get(info.para_id, info.para_version).unwrap();
         }
@@ -1375,7 +1322,7 @@ impl PaneLayoutCache {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // cursor-move parameters mirror the viewport call shape
     pub fn move_cursor_horizontal<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
@@ -1443,7 +1390,7 @@ impl PaneLayoutCache {
 
     #[cfg(test)]
     fn cached_paragraph_count(&self) -> usize {
-        self.lru.by_id.len()
+        self.lru.len()
     }
 }
 
