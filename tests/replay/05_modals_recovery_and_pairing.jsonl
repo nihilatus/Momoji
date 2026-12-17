@@ -1,5 +1,5 @@
-{"seq":1,"op":"seed_file","rel_path":"drafts/draft_1.txt","content":"古い原稿"}
-{"seq":2,"op":"seed_file","rel_path":"drafts/draft_1.txt.tmp","content":"クラッシュ直前の最新原稿"}
+{"seq":1,"op":"seed_file","rel_path":"drafts/draft_1.txt","content":"# 半七捕物帳14　山祝いの夜\n「その頃の箱根はまるで違いますよ」\n半七老人は天保版の道中懐宝図鑑という小形の本をあけて見せた。\n"}
+{"seq":2,"op":"seed_file","rel_path":"drafts/draft_1.txt.tmp","content":"# 半七捕物帳14　山祝いの夜\n「その頃の箱根はまるで違いますよ」\n半七老人は天保版の道中懐宝図鑑という小形の本をあけて見せた。\n「御覧なさい。湯本でも宮の下でもみんな茅葺屋根に描いてあるでしょう。それを思うと、むかしと今とはすっかり変ったもんですよ。その頃は箱根へ湯治に行くなんていうのは一生に一度ぐらいの仕事で、そりゃあ大変でした。いくら金のある人でも、道中がなかなか億劫ですからね。まあ、普通は初めの朝に品川をたって、その晩は程ヶ谷か戸塚にとまって、次の日が小田原泊りというのですが、女や年寄りの足弱連れだと小田原まで三日がかり。それから小田原を発って箱根へのぼるというのですから、湯治もどうして楽じゃありませんでした。\n"}
 {"seq":3,"op":"seed_file","rel_path":"momoji.conf","content":"last_draft_id=draft_1.txt\n"}
 {"seq":4,"op":"assert_state","check":"pending_recovery","expected_str":"true"}
 {"seq":5,"op":"render_initial"}

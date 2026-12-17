@@ -46,6 +46,7 @@ fn parse_key_code(name: &str) -> Result<KeyCode, String> {
         "RightBracket" => Ok(KeyCode::RightBracket),
         "Z" => Ok(KeyCode::Z),
         "Y" => Ok(KeyCode::Y),
+        "W" => Ok(KeyCode::W),
         "S" => Ok(KeyCode::S),
         "L" => Ok(KeyCode::L),
         "D" => Ok(KeyCode::D),
