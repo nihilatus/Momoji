@@ -65,33 +65,33 @@ pub struct DocumentState {
     pub id: DocumentId,
     pub draft_id: String,
     pub buffer: WriterDocumentBuffer,
-    pub dirty: bool,
-    pub read_only: bool,
-    pub save_error_notice: Option<String>,
+    dirty: bool,
+    read_only: bool,
+    save_error_notice: Option<String>,
     /// Start of this document's 30-second silent-flush quiet period.
-    pub dirty_since: Option<Instant>,
+    dirty_since: Option<Instant>,
     /// Most recent edit moment while dirty (large-document autosave
     /// idle trigger). Initialized from `dirty_since` at construction
     /// and refreshed on every dirty marking.
-    pub last_edit_at: Option<Instant>,
+    last_edit_at: Option<Instant>,
     /// `(doc_generation, content_state_id)` of the last persisted state;
     /// `(0, 0)` means nothing was ever persisted for this buffer.
-    pub(crate) last_saved_state: (u64, u64),
+    last_saved_state: (u64, u64),
     /// Snapshot of the last content known to be durably persisted
     /// (main file after compaction, or main+WAL after an append).
     /// `None` until the document has a clean on-disk base.
-    pub(crate) last_persisted_snapshot: Option<DocumentSnapshot>,
+    last_persisted_snapshot: Option<DocumentSnapshot>,
     /// `(byte_len, DocHash)` of the compacted main file (the WAL base
     /// fingerprint). `None` until a clean on-disk base exists.
-    pub(crate) base_disk_fingerprint: Option<(u64, DocHash)>,
+    base_disk_fingerprint: Option<(u64, DocHash)>,
     /// Active slab epoch (0 = no slab on disk yet, >= 1 = pre-allocated slab).
-    pub(crate) wal_epoch: u64,
+    wal_epoch: u64,
     /// Frames written in the current epoch (0 = no uncompacted frame).
-    pub(crate) wal_lsn: u64,
+    wal_lsn: u64,
     /// Next frame write offset within the current slab.
-    pub(crate) wal_write_offset: u64,
+    wal_write_offset: u64,
     /// Pre-allocated slab capacity (0 = no slab yet).
-    pub(crate) wal_slab_capacity: u64,
+    wal_slab_capacity: u64,
 }
 
 impl DocumentState {
@@ -217,6 +217,69 @@ impl DocumentState {
     pub fn is_saved_state(&self) -> bool {
         self.buffer.doc_generation() == self.last_saved_state.0
             && self.buffer.content_state_id() == self.last_saved_state.1
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn save_error_notice(&self) -> Option<&str> {
+        self.save_error_notice.as_deref()
+    }
+
+    pub fn dirty_since(&self) -> Option<Instant> {
+        self.dirty_since
+    }
+
+    pub fn last_edit_at(&self) -> Option<Instant> {
+        self.last_edit_at
+    }
+
+    pub(super) fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    pub(super) fn record_saved_state(&mut self, doc_generation: u64, content_state_id: u64) {
+        self.last_saved_state = (doc_generation, content_state_id);
+    }
+
+    pub(super) fn base_disk_fingerprint(&self) -> Option<(u64, DocHash)> {
+        self.base_disk_fingerprint
+    }
+
+    pub(super) fn last_persisted_snapshot(&self) -> Option<&DocumentSnapshot> {
+        self.last_persisted_snapshot.as_ref()
+    }
+
+    pub(super) fn wal_epoch(&self) -> u64 {
+        self.wal_epoch
+    }
+
+    pub(super) fn wal_lsn(&self) -> u64 {
+        self.wal_lsn
+    }
+
+    pub(super) fn wal_write_offset(&self) -> u64 {
+        self.wal_write_offset
+    }
+
+    pub(super) fn wal_slab_capacity(&self) -> u64 {
+        self.wal_slab_capacity
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_dirty_since_for_test(&mut self, since: Option<Instant>) {
+        self.dirty_since = since;
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_wal_base_for_test(&mut self) {
+        self.last_persisted_snapshot = None;
+        self.base_disk_fingerprint = None;
     }
 
     /// Records the current buffer state as the persisted save point.
@@ -772,7 +835,7 @@ impl Workspace {
     }
 
     pub fn doc_dirty(&self) -> bool {
-        self.active_document().dirty
+        self.active_document().is_dirty()
     }
 
     pub(super) fn set_active_doc_dirty(&mut self, dirty: bool, now: Instant) {
@@ -819,11 +882,13 @@ impl Workspace {
     }
 
     pub fn active_document_read_only(&self) -> bool {
-        self.active_document().read_only
+        self.active_document().is_read_only()
     }
 
     pub fn any_document_dirty(&self) -> bool {
-        self.documents.iter().any(|d| d.dirty && !d.read_only)
+        self.documents
+            .iter()
+            .any(|d| d.is_dirty() && !d.is_read_only())
     }
 
     pub(super) fn allocate_document_id(&mut self) -> DocumentId {
@@ -1242,7 +1307,8 @@ impl super::WriterApp {
             return true;
         }
         let secondary_dirty = self.document(secondary_doc).is_some_and(|doc| {
-            !doc.read_only && ((doc.dirty && !doc.is_saved_state()) || doc.has_uncompacted_wal())
+            !doc.is_read_only()
+                && ((doc.is_dirty() && !doc.is_saved_state()) || doc.has_uncompacted_wal())
         });
         if !secondary_dirty {
             return true;

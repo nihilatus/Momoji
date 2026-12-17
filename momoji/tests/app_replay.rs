@@ -530,7 +530,7 @@ fn run_app_replay(relative_path: &str) {
                     } => {
                         let (nw, nh) = s.app.native_size();
                         let (nx, ny) = logical_to_native_touch(
-                            s.app.config.orientation,
+                            s.app.config().orientation,
                             nw as u16,
                             nh as u16,
                             lx as f32,
@@ -602,13 +602,13 @@ fn run_app_replay(relative_path: &str) {
                     AppReplayOp::TickUntilBtMac { mac, timeout_ms } => {
                         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
                         while Instant::now() < deadline
-                            && s.app.config.bt_last_mac.as_deref() != Some(mac.as_str())
+                            && s.app.config().bt_last_mac.as_deref() != Some(mac.as_str())
                         {
                             let _ = s.app.tick_timers();
                             thread::sleep(Duration::from_millis(10));
                         }
                         assert_eq!(
-                            s.app.config.bt_last_mac.as_deref(),
+                            s.app.config().bt_last_mac.as_deref(),
                             Some(mac.as_str()),
                             "seq {}: timed out waiting for bt_last_mac={:?}",
                             step.seq,
@@ -877,14 +877,10 @@ fn assert_app_state(
             );
         }
         "active_keyboard_name" => {
-            assert_eq!(
-                s.app.active_keyboard_name.as_deref(),
-                expected_str,
-                "seq {seq}"
-            );
+            assert_eq!(s.app.active_keyboard_name(), expected_str, "seq {seq}");
         }
         "active_keyboard_name_none" => {
-            assert_eq!(s.app.active_keyboard_name, None, "seq {seq}");
+            assert_eq!(s.app.active_keyboard_name(), None, "seq {seq}");
         }
         "status_notice" => {
             assert_eq!(s.app.status_notice(), expected_str, "seq {seq}");
@@ -912,14 +908,14 @@ fn assert_app_state(
         }
         "bt_last_mac" => {
             assert_eq!(
-                s.app.config.bt_last_mac.as_deref(),
+                s.app.config().bt_last_mac.as_deref(),
                 expected_str,
                 "seq {seq}"
             );
         }
         "bt_last_name" => {
             assert_eq!(
-                s.app.config.bt_last_name.as_deref(),
+                s.app.config().bt_last_name.as_deref(),
                 expected_str,
                 "seq {seq}"
             );
@@ -1016,7 +1012,7 @@ fn assert_app_state(
             assert_eq!(s.app.current_draft_id(), expected_str.unwrap(), "seq {seq}");
         }
         "exit_requested" => {
-            assert_eq!(s.app.exit_requested, expected_bool.unwrap(), "seq {seq}");
+            assert_eq!(s.app.exit_requested(), expected_bool.unwrap(), "seq {seq}");
         }
         "exit_save_failure_confirmed" => {
             assert_eq!(

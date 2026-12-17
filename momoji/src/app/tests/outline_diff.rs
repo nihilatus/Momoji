@@ -264,24 +264,24 @@ fn outline_focused_ctrl_o_and_ctrl_l_still_switch_screen() {
 
     // Ctrl+O rotated while the outline is focused: screen
     // orientation changes and the outline stays open + focused.
-    let before_orientation: ScreenOrientation = app.config.orientation;
+    let before_orientation: ScreenOrientation = app.config().orientation;
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(crate::ime::KeyCode::O)),
         RefreshMode::ForceFull
     );
-    assert_ne!(app.config.orientation, before_orientation);
+    assert_ne!(app.config().orientation, before_orientation);
     assert!(app.outline_open());
     assert!(app.outline_focused());
 
     // Ctrl+L toggles writing direction the same way.
-    let before_direction = app.config.direction;
+    let before_direction = app.config().direction;
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(crate::ime::KeyCode::L)),
         RefreshMode::ForceFull
     );
-    assert_ne!(app.config.direction, before_direction);
+    assert_ne!(app.config().direction, before_direction);
     assert_eq!(
-        app.config.direction,
+        app.config().direction,
         match before_direction {
             WritingDirection::VerticalRl => WritingDirection::Horizontal,
             WritingDirection::Horizontal => WritingDirection::VerticalRl,
@@ -313,7 +313,9 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::QualityGc16);
     assert!(app.workspace.is_split());
     assert!(!app.outline_open());
-    assert!(app.document_by_draft_id(&other_id).is_some_and(|d| d.dirty));
+    assert!(app
+        .document_by_draft_id(&other_id)
+        .is_some_and(|d| d.is_dirty()));
 
     fs::remove_dir(&blocker).unwrap();
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
@@ -436,7 +438,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     assert_ne!(secondary_doc_id, primary_doc_id);
     let secondary = app.document(secondary_doc_id).unwrap();
     assert_eq!(secondary.draft_id, format!("{primary_id}.bak"));
-    assert!(secondary.read_only);
+    assert!(secondary.is_read_only());
     assert_eq!(secondary.buffer.to_string_full(), bak_text);
     assert_eq!(app.workspace.documents.len(), 2);
     // The shared-instance guard: exactly one document per draft_id.

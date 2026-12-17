@@ -67,16 +67,16 @@ pub enum ExitReason {
 }
 
 pub struct WriterApp {
-    pub config: AppConfig,
+    config: AppConfig,
     pub ime: JapaneseImeController,
     pub drafts: DraftRepository,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
     pub clipboard: String,
-    pub active_keyboard_name: Option<String>,
-    pub device_state: DeviceState,
-    pub exit_requested: bool,
-    pub exit_reason: Option<ExitReason>,
+    pub(super) active_keyboard_name: Option<String>,
+    pub(super) device_state: DeviceState,
+    pub(super) exit_requested: bool,
+    pub(super) exit_reason: Option<ExitReason>,
     pub(super) last_candidate_bar: Option<CandidateBarLayout>,
     pub(super) status_notice: Option<(String, Instant)>,
     pub(super) pending_recoveries: Vec<RecoveryCandidate>,
@@ -179,6 +179,36 @@ impl WriterApp {
         }
     }
 
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn device_state(&self) -> DeviceState {
+        self.device_state
+    }
+
+    pub fn set_device_state(&mut self, state: DeviceState) {
+        self.device_state = state;
+    }
+
+    pub fn active_keyboard_name(&self) -> Option<&str> {
+        self.active_keyboard_name.as_deref()
+    }
+
+    /// Silent state sync for soft-sleep/wake transitions; live hotplug
+    /// events must go through `handle_keyboard_lifecycle_changed`.
+    pub fn set_active_keyboard_name(&mut self, name: Option<String>) {
+        self.active_keyboard_name = name;
+    }
+
+    pub fn exit_requested(&self) -> bool {
+        self.exit_requested
+    }
+
+    pub fn exit_reason(&self) -> Option<ExitReason> {
+        self.exit_reason
+    }
+
     // ---- Phase 4A workspace accessors (active pane/document views) ----
 
     /// Flags a document read-only (or clears the flag). Turning read-only
@@ -191,7 +221,7 @@ impl WriterApp {
             self.clear_phantom_gap();
         }
         if let Some(doc) = self.document_mut(document_id) {
-            doc.read_only = read_only;
+            doc.set_read_only(read_only);
         }
     }
 
@@ -266,7 +296,7 @@ impl WriterApp {
     }
 
     pub fn save_error_notice(&self) -> Option<&str> {
-        if let Some(notice) = self.active_document().save_error_notice.as_deref() {
+        if let Some(notice) = self.active_document().save_error_notice() {
             return Some(notice);
         }
         // Fall back to any other open document's error so a failure in the
@@ -274,7 +304,7 @@ impl WriterApp {
         self.workspace
             .documents
             .iter()
-            .find_map(|doc| doc.save_error_notice.as_deref())
+            .find_map(|doc| doc.save_error_notice())
     }
 
     /// Clears the exit-save-failure latch only once no open document
@@ -284,7 +314,7 @@ impl WriterApp {
             .workspace
             .documents
             .iter()
-            .all(|doc| doc.save_error_notice.is_none())
+            .all(|doc| doc.save_error_notice().is_none())
         {
             self.menu.clear_exit_save_failure();
         }

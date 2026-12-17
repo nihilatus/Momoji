@@ -241,10 +241,12 @@ fn verify_checkpoint_semantics(
     if let Some(orient) = &cp.expect_orientation {
         let expected = parse_orientation(orient)?;
         check(
-            s.app.config.orientation == expected,
+            s.app.config().orientation == expected,
             format!(
                 "[{}] expected orientation {:?}, got {:?}",
-                cp.checkpoint_id, expected, s.app.config.orientation
+                cp.checkpoint_id,
+                expected,
+                s.app.config().orientation
             ),
         )?;
         let (lw, lh) = s.logical_size();
@@ -260,10 +262,12 @@ fn verify_checkpoint_semantics(
     if let Some(dir) = &cp.expect_direction {
         let expected = parse_direction(dir)?;
         check(
-            s.app.config.direction == expected,
+            s.app.config().direction == expected,
             format!(
                 "[{}] expected direction {:?}, got {:?}",
-                cp.checkpoint_id, expected, s.app.config.direction
+                cp.checkpoint_id,
+                expected,
+                s.app.config().direction
             ),
         )?;
     }
@@ -420,7 +424,7 @@ fn verify_checkpoint_semantics(
 
     if let Some(focus) = cp.expect_draft_focus_mode {
         check(
-            s.app.config.draft_focus_mode == focus,
+            s.app.config().draft_focus_mode == focus,
             format!("[{}] expected draft_focus_mode={}", cp.checkpoint_id, focus),
         )?;
     }
@@ -428,40 +432,50 @@ fn verify_checkpoint_semantics(
     if let Some(fam) = &cp.expect_font_family {
         let expected = parse_font_family(fam)?;
         check(
-            s.app.config.font_family == expected,
+            s.app.config().font_family == expected,
             format!(
                 "[{}] expected font_family {:?}, got {:?}",
-                cp.checkpoint_id, expected, s.app.config.font_family
+                cp.checkpoint_id,
+                expected,
+                s.app.config().font_family
             ),
         )?;
     }
 
     if let Some(weight) = cp.expect_font_weight {
         check(
-            s.app.config.font_weight == weight,
+            s.app.config().font_weight == weight,
             format!(
                 "[{}] expected font_weight {}, got {}",
-                cp.checkpoint_id, weight, s.app.config.font_weight
+                cp.checkpoint_id,
+                weight,
+                s.app.config().font_weight
             ),
         )?;
     }
 
     if let Some(b) = cp.expect_brightness {
         check(
-            s.hw.state.brightness == b && s.app.config.brightness == Some(b),
+            s.hw.state.brightness == b && s.app.config().brightness == Some(b),
             format!(
                 "[{}] expected brightness {} (hw={}, cfg={:?})",
-                cp.checkpoint_id, b, s.hw.state.brightness, s.app.config.brightness
+                cp.checkpoint_id,
+                b,
+                s.hw.state.brightness,
+                s.app.config().brightness
             ),
         )?;
     }
 
     if let Some(w) = cp.expect_warmth {
         check(
-            s.hw.state.warmth == w && s.app.config.warmth == Some(w),
+            s.hw.state.warmth == w && s.app.config().warmth == Some(w),
             format!(
                 "[{}] expected warmth {} (hw={}, cfg={:?})",
-                cp.checkpoint_id, w, s.hw.state.warmth, s.app.config.warmth
+                cp.checkpoint_id,
+                w,
+                s.hw.state.warmth,
+                s.app.config().warmth
             ),
         )?;
     }
@@ -490,7 +504,7 @@ fn verify_checkpoint_semantics(
 
     if let Some(req) = cp.expect_exit_requested {
         check(
-            s.app.exit_requested == req,
+            s.app.exit_requested() == req,
             format!("[{}] expected exit_requested={}", cp.checkpoint_id, req),
         )?;
     }
@@ -498,10 +512,12 @@ fn verify_checkpoint_semantics(
     if let Some(reason) = &cp.expect_exit_reason {
         let expected = parse_exit_reason(reason)?;
         check(
-            s.app.exit_reason == Some(expected),
+            s.app.exit_reason() == Some(expected),
             format!(
                 "[{}] expected exit_reason {:?}, got {:?}",
-                cp.checkpoint_id, expected, s.app.exit_reason
+                cp.checkpoint_id,
+                expected,
+                s.app.exit_reason()
             ),
         )?;
     }
@@ -820,7 +836,8 @@ pub fn run_replay_scenario(
                 }
                 ReplayOp::SetHwCharging { is_charging } => {
                     s.hw.state.is_charging = *is_charging;
-                    s.app.device_state = HardwareBackend::read_state(&mut s.hw);
+                    s.app
+                        .set_device_state(HardwareBackend::read_state(&mut s.hw));
                 }
                 ReplayOp::DrainBtUntilDevices {
                     expected_len,
@@ -1017,10 +1034,11 @@ fn run_assert_state(
         "direction" => {
             let expected = parse_direction(expected_str.ok_or("direction requires expected_str")?)?;
             check(
-                s.app.config.direction == expected,
+                s.app.config().direction == expected,
                 format!(
                     "expected direction {:?}, got {:?}",
-                    expected, s.app.config.direction
+                    expected,
+                    s.app.config().direction
                 ),
             )
         }
@@ -1028,10 +1046,11 @@ fn run_assert_state(
             let expected =
                 parse_orientation(expected_str.ok_or("orientation requires expected_str")?)?;
             check(
-                s.app.config.orientation == expected,
+                s.app.config().orientation == expected,
                 format!(
                     "expected orientation {:?}, got {:?}",
-                    expected, s.app.config.orientation
+                    expected,
+                    s.app.config().orientation
                 ),
             )
         }
@@ -1042,7 +1061,7 @@ fn run_assert_state(
                 other => return Err(format!("invalid japanese_mode expected_str: {other:?}")),
             };
             check(
-                s.app.config.ime.japanese_mode == expected,
+                s.app.config().ime.japanese_mode == expected,
                 format!("expected japanese_mode={}", expected),
             )
         }
@@ -1053,7 +1072,7 @@ fn run_assert_state(
                 other => return Err(format!("invalid draft_focus_mode expected_str: {other:?}")),
             };
             check(
-                s.app.config.draft_focus_mode == expected,
+                s.app.config().draft_focus_mode == expected,
                 format!("expected draft_focus_mode={}", expected),
             )
         }
@@ -1082,20 +1101,20 @@ fn run_assert_state(
             check(
                 s.hw.state.brightness == b
                     && s.hw.state.warmth == w
-                    && s.app.config.brightness == Some(b)
-                    && s.app.config.warmth == Some(w),
+                    && s.app.config().brightness == Some(b)
+                    && s.app.config().warmth == Some(w),
                 format!(
                     "frontlight mismatch: hw=({}, {}), cfg=({:?}, {:?})",
                     s.hw.state.brightness,
                     s.hw.state.warmth,
-                    s.app.config.brightness,
-                    s.app.config.warmth
+                    s.app.config().brightness,
+                    s.app.config().warmth
                 ),
             )
         }
         "ime_prefs_input_tab" => check(
-            s.app.config.ime.space_width_mode == SpaceWidthMode::MarkdownHalfWidth
-                && s.app.config.ime.vertical_arrow_mode == VerticalImeArrowMode::VisualDirection,
+            s.app.config().ime.space_width_mode == SpaceWidthMode::MarkdownHalfWidth
+                && s.app.config().ime.vertical_arrow_mode == VerticalImeArrowMode::VisualDirection,
             "Input tab toggles must update ImePrefs",
         ),
         "pending_recovery" => {
@@ -1137,10 +1156,12 @@ fn run_assert_state(
                 expected_str.ok_or("exit_requested requires ExitReason expected_str")?,
             )?;
             check(
-                s.app.exit_requested && s.app.exit_reason == Some(reason),
+                s.app.exit_requested() && s.app.exit_reason() == Some(reason),
                 format!(
                     "expected exit_requested=true and reason={:?}, got ({}, {:?})",
-                    reason, s.app.exit_requested, s.app.exit_reason
+                    reason,
+                    s.app.exit_requested(),
+                    s.app.exit_reason()
                 ),
             )
         }

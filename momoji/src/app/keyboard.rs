@@ -117,21 +117,18 @@ impl WriterApp {
         // 2. Route through Japanese IME
         let was_idle_with_sel =
             self.ime.phase() == ImePhase::Idle && self.doc_buffer().has_selection();
-        let mut ime_prefs = self.config.ime;
+        let mut ime_prefs = self.config().ime;
         let preceding = self.doc_buffer().preceding_context(4);
         let vis_range = self
             .last_candidate_bar
             .as_ref()
             .map(|b| b.visible_range.clone());
 
-        let outcome = self.ime.handle_key(
-            stroke,
-            &mut ime_prefs,
-            self.config.direction,
-            &preceding,
-            vis_range,
-        );
-        if ime_prefs != self.config.ime {
+        let direction = self.config().direction;
+        let outcome = self
+            .ime
+            .handle_key(stroke, &mut ime_prefs, direction, &preceding, vis_range);
+        if ime_prefs != self.config().ime {
             self.update_config(|config| config.ime = ime_prefs);
         }
         self.sync_learning_dirty();
@@ -149,7 +146,7 @@ impl WriterApp {
                 let would_edit = !commit_text.is_empty()
                     || delete_before_chars > 0
                     || self.ime.phase() != ImePhase::Idle;
-                if self.active_document().read_only && would_edit {
+                if self.active_document().is_read_only() && would_edit {
                     if self.ime.phase() != ImePhase::Idle {
                         let _ = self.ime.flush_and_commit_all();
                     }
@@ -214,17 +211,17 @@ impl WriterApp {
             }
             KeyCode::O => {
                 self.clear_phantom_gap();
-                let orientation = self.config.orientation.next();
+                let orientation = self.config().orientation.next();
                 self.update_config(|config| config.orientation = orientation);
                 self.set_notice(format!(
                     "画面の向き: {}",
-                    self.config.orientation.jp_label()
+                    self.config().orientation.jp_label()
                 ));
                 RefreshMode::ForceFull
             }
             KeyCode::L => {
                 self.clear_phantom_gap();
-                let direction = match self.config.direction {
+                let direction = match self.config().direction {
                     WritingDirection::VerticalRl => WritingDirection::Horizontal,
                     WritingDirection::Horizontal => WritingDirection::VerticalRl,
                 };
@@ -260,8 +257,8 @@ impl WriterApp {
             return None;
         }
         let is_idle = self.ime.phase() == ImePhase::Idle;
-        let read_only = self.active_document().read_only;
-        let allow_selection = is_idle && !self.config.draft_focus_mode;
+        let read_only = self.active_document().is_read_only();
+        let allow_selection = is_idle && !self.config().draft_focus_mode;
         let allow_edit = allow_selection && !read_only;
         let block_read_only = allow_selection && read_only;
         let sync_snapshot = self.split_diff_sync_snapshot();
@@ -284,9 +281,9 @@ impl WriterApp {
                 }
             }
             KeyCode::D => {
-                let focus_mode = !self.config.draft_focus_mode;
+                let focus_mode = !self.config().draft_focus_mode;
                 self.update_config(|config| config.draft_focus_mode = focus_mode);
-                self.set_notice(if self.config.draft_focus_mode {
+                self.set_notice(if self.config().draft_focus_mode {
                     "集中打稿モード ON"
                 } else {
                     "通常編集モード"
@@ -395,11 +392,11 @@ impl WriterApp {
         if !stroke.alt
             || stroke.ctrl
             || self.ime.phase() != ImePhase::Idle
-            || self.config.draft_focus_mode
+            || self.config().draft_focus_mode
         {
             return None;
         }
-        let dir = Self::alt_move_direction(self.config.direction, stroke.key)?;
+        let dir = Self::alt_move_direction(self.config().direction, stroke.key)?;
         if let Some(mode) = self.reject_if_read_only(false) {
             return Some(mode);
         }
@@ -420,7 +417,7 @@ impl WriterApp {
         stroke: HardwareKeyStroke,
         was_menu_open: bool,
     ) -> RefreshMode {
-        if self.config.draft_focus_mode
+        if self.config().draft_focus_mode
             && matches!(
                 stroke.key,
                 KeyCode::Up
@@ -558,10 +555,10 @@ impl WriterApp {
                     // Hoist Copy config values before the call: the layout
                     // cache receiver and the fonts-capturing measurer borrow
                     // other fields mutably in the same expression.
-                    let direction = self.config.direction;
-                    let font_family = self.config.font_family;
-                    let font_size_px = self.config.font_size_px as f32;
-                    let font_weight = self.config.font_weight;
+                    let direction = self.config().direction;
+                    let font_family = self.config().font_family;
+                    let font_size_px = self.config().font_size_px as f32;
+                    let font_weight = self.config().font_weight;
                     let cursor_dir = match stroke.key {
                         KeyCode::Up => CursorMoveDirection::Up,
                         KeyCode::Down => CursorMoveDirection::Down,
@@ -662,9 +659,10 @@ impl WriterApp {
                     if matches!(lifecycle, KeyboardLifecycle::ReaderAttached) {
                         let preferred_name = Some(name.clone())
                             .filter(|live| !live.trim().is_empty())
-                            .or_else(|| self.config.bt_last_name.clone());
+                            .or_else(|| self.config().bt_last_name.clone());
+                        let mac = self.config().bt_last_mac.clone();
                         self.bt.send(BtCommand::SetReconnectTarget {
-                            mac: self.config.bt_last_mac.clone(),
+                            mac,
                             name: preferred_name,
                             prefer_live_adoption: true,
                         });
@@ -676,7 +674,7 @@ impl WriterApp {
                 eprintln!("[app] Keyboard reader disconnected");
             }
         }
-        if self.active_keyboard_name == active_name {
+        if self.active_keyboard_name() == active_name.as_deref() {
             if requested_live_adoption {
                 self.bt
                     .send(BtCommand::NotifyEvdevState { connected: true });
@@ -686,7 +684,7 @@ impl WriterApp {
         }
         eprintln!("[app] Active keyboard changed -> {:?}", active_name);
         let connected = active_name.is_some();
-        self.active_keyboard_name = active_name.clone();
+        self.set_active_keyboard_name(active_name.clone());
         match active_name {
             Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
             None => self.set_notice("キーボード切断"),
@@ -748,7 +746,7 @@ impl WriterApp {
         if flushed.is_empty() {
             return false;
         }
-        if self.active_document().read_only {
+        if self.active_document().is_read_only() {
             self.set_notice(super::READ_ONLY_NOTICE);
             return false;
         }
@@ -763,7 +761,7 @@ impl WriterApp {
     /// refresh mode for the rejection (`ForceFull` when a menu was just
     /// closed, otherwise `QualityGc16`). Returns `None` when writable.
     pub(super) fn reject_if_read_only(&mut self, was_menu_open: bool) -> Option<RefreshMode> {
-        if !self.active_document().read_only {
+        if !self.active_document().is_read_only() {
             return None;
         }
         self.set_notice(super::READ_ONLY_NOTICE);

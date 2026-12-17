@@ -101,7 +101,7 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
     let mut hw = KoboHardware::detect();
     let tap = |app: &mut WriterApp, hw: &mut KoboHardware, x: f32, y: f32| {
         let (nx, ny) = logical_to_native_tap(
-            app.config.orientation,
+            app.config().orientation,
             app.native_size().0,
             app.native_size().1,
             x,
@@ -319,7 +319,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
 
     // Tapping outside the modal must NOT close the underlying overlay menu.
     let (out_nx, out_ny) = logical_to_native_tap(
-        app.config.orientation,
+        app.config().orientation,
         app.native_size().0,
         app.native_size().1,
         4.0,
@@ -334,7 +334,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
 
     // Tap the Confirm button using logical coordinates verified against hit_test_pairing_dialog.
     let (lw, lh) = app
-        .config
+        .config()
         .orientation
         .logical_size(app.native_size().0, app.native_size().1);
     assert_eq!(
@@ -342,7 +342,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
         PairingDialogAction::Confirm
     );
     let (conf_nx, conf_ny) = logical_to_native_tap(
-        app.config.orientation,
+        app.config().orientation,
         app.native_size().0,
         app.native_size().1,
         226.0,
@@ -365,7 +365,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
         PairingDialogAction::Cancel
     );
     let (cancel_nx, cancel_ny) = logical_to_native_tap(
-        app.config.orientation,
+        app.config().orientation,
         app.native_size().0,
         app.native_size().1,
         574.0,
@@ -409,7 +409,7 @@ fn non_default_ime_prefs_take_effect_on_startup_without_manual_sync() {
     assert_eq!(app.doc_buffer().text(), "@");
 
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Kana));
-    assert!(app.config.ime.japanese_mode);
+    assert!(app.config().ime.japanese_mode);
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
     assert_eq!(app.doc_buffer().text(), "@ ");
 
@@ -421,7 +421,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
     use crate::ime::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("keyboard_toggle_dirty");
-    assert!(app.config.ime.japanese_mode);
+    assert!(app.config().ime.japanese_mode);
     assert!(!app.config_dirty());
 
     app.handle_key_stroke(HardwareKeyStroke::with_mods(
@@ -430,8 +430,8 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
         true,
         false,
     ));
-    assert!(!app.config.ime.japanese_mode);
-    assert_eq!(app.config.ime.mode_badge(), "A");
+    assert!(!app.config().ime.japanese_mode);
+    assert_eq!(app.config().ime.mode_badge(), "A");
     assert!(app.config_dirty());
     assert!(app.has_dirty_since());
 
@@ -441,8 +441,8 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
         true,
         false,
     ));
-    assert!(app.config.ime.japanese_mode);
-    assert_eq!(app.config.ime.mode_badge(), "あ");
+    assert!(app.config().ime.japanese_mode);
+    assert_eq!(app.config().ime.mode_badge(), "あ");
     assert!(!app.config_dirty());
     assert!(!app.has_dirty_since());
 
@@ -472,14 +472,17 @@ fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
     assert_eq!(app.ime.phase(), ImePhase::Idle);
     assert_eq!(app.doc_buffer().text(), "か");
     assert!(app.doc_dirty());
-    assert!(!app.config.ime.japanese_mode);
+    assert!(!app.config().ime.japanese_mode);
     assert!(!app.build_menu_state().ime.japanese_mode);
 
     app.apply_menu_action(
         MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Jis),
         &mut hw,
     );
-    assert_eq!(app.config.ime.keyboard_layout, PhysicalKeyboardLayout::Jis);
+    assert_eq!(
+        app.config().ime.keyboard_layout,
+        PhysicalKeyboardLayout::Jis
+    );
     assert_eq!(
         app.build_menu_state().ime.keyboard_layout,
         PhysicalKeyboardLayout::Jis
@@ -493,7 +496,7 @@ fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
         &mut hw,
     );
     assert_eq!(
-        app.config.ime.space_width_mode,
+        app.config().ime.space_width_mode,
         SpaceWidthMode::MarkdownHalfWidth
     );
     assert_eq!(
@@ -508,7 +511,7 @@ fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
         &mut hw,
     );
     assert_eq!(
-        app.config.ime.vertical_arrow_mode,
+        app.config().ime.vertical_arrow_mode,
         VerticalImeArrowMode::VisualDirection
     );
     assert_eq!(
@@ -530,7 +533,7 @@ fn keyboard_lifecycle_events_update_active_name_notices_and_deduplicate_refresh(
         ),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+    assert_eq!(app.active_keyboard_name(), Some("WriterDeck KB"));
     assert_eq!(
         app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
         Some("キーボード接続: WriterDeck KB")
@@ -543,7 +546,7 @@ fn keyboard_lifecycle_events_update_active_name_notices_and_deduplicate_refresh(
         ),
         RefreshMode::None
     );
-    assert_eq!(app.active_keyboard_name.as_deref(), Some("WriterDeck KB"));
+    assert_eq!(app.active_keyboard_name(), Some("WriterDeck KB"));
 
     assert_eq!(
         app.handle_keyboard_lifecycle_changed(
@@ -560,7 +563,7 @@ fn keyboard_lifecycle_events_update_active_name_notices_and_deduplicate_refresh(
         ),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.active_keyboard_name.as_deref(), Some("Backup KB"));
+    assert_eq!(app.active_keyboard_name(), Some("Backup KB"));
     assert_eq!(
         app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
         Some("キーボード接続: Backup KB")
@@ -570,7 +573,7 @@ fn keyboard_lifecycle_events_update_active_name_notices_and_deduplicate_refresh(
         app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.active_keyboard_name, None);
+    assert_eq!(app.active_keyboard_name(), None);
     assert_eq!(
         app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
         Some("キーボード切断")
@@ -831,13 +834,16 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline
-        && app.config.bt_last_mac.as_deref() != Some("11:22:33:44:55:66")
+        && app.config().bt_last_mac.as_deref() != Some("11:22:33:44:55:66")
     {
         let _ = app.tick_timers();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(app.config.bt_last_mac.as_deref(), Some("11:22:33:44:55:66"));
-    assert_eq!(app.config.bt_last_name.as_deref(), Some("Live KB"));
+    assert_eq!(
+        app.config().bt_last_mac.as_deref(),
+        Some("11:22:33:44:55:66")
+    );
+    assert_eq!(app.config().bt_last_name.as_deref(), Some("Live KB"));
     assert!(refresh_calls.load(Ordering::SeqCst) >= 1);
 
     // Same-name reader replacement must also trigger Refresh and adopt the updated MAC.
@@ -865,13 +871,16 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline
-        && app.config.bt_last_mac.as_deref() != Some("22:33:44:55:66:77")
+        && app.config().bt_last_mac.as_deref() != Some("22:33:44:55:66:77")
     {
         let _ = app.tick_timers();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(app.config.bt_last_mac.as_deref(), Some("22:33:44:55:66:77"));
-    assert_eq!(app.config.bt_last_name.as_deref(), Some("Live KB"));
+    assert_eq!(
+        app.config().bt_last_mac.as_deref(),
+        Some("22:33:44:55:66:77")
+    );
+    assert_eq!(app.config().bt_last_name.as_deref(), Some("Live KB"));
 
     app.bt.shutdown(Duration::from_secs(2));
     stop_test_app(app, root);

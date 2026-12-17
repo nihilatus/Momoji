@@ -8,7 +8,7 @@ use crate::ui::compute_outline_geometry;
 impl WriterApp {
     fn outline_logical_size(&self) -> (usize, usize) {
         let (native_w, native_h) = self.native_size();
-        self.config.orientation.logical_size(native_w, native_h)
+        self.config().orientation.logical_size(native_w, native_h)
     }
 
     fn outline_per_page(&self) -> usize {
@@ -225,12 +225,12 @@ impl WriterApp {
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
         if self
             .document(primary_doc_id)
-            .is_some_and(|doc| doc.read_only)
+            .is_some_and(|doc| doc.is_read_only())
         {
             self.set_notice(READ_ONLY_NOTICE);
             return RefreshMode::QualityGc16;
         }
-        if self.config.draft_focus_mode {
+        if self.config().draft_focus_mode {
             return RefreshMode::None;
         }
         let selected_para =
@@ -296,7 +296,7 @@ impl WriterApp {
         };
         // Alt+Up/Down (plus vertical-RL Right/Left): whole-section move.
         if stroke.alt && !stroke.ctrl {
-            let dir = Self::alt_move_direction(self.config.direction, stroke.key);
+            let dir = Self::alt_move_direction(self.config().direction, stroke.key);
             return finish(match dir {
                 Some(dir) => self.move_selected_outline_section(dir),
                 None => RefreshMode::None,

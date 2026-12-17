@@ -409,7 +409,10 @@ impl SimSession {
     }
 
     pub fn logical_size(&self) -> (usize, usize) {
-        self.app.config.orientation.logical_size(NATIVE_W, NATIVE_H)
+        self.app
+            .config()
+            .orientation
+            .logical_size(NATIVE_W, NATIVE_H)
     }
 
     pub fn render_initial(&mut self) {
@@ -419,7 +422,7 @@ impl SimSession {
 
     pub fn press(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
         let mode = self.app.handle_key_stroke(stroke);
-        if mode != RefreshMode::None && !self.app.exit_requested {
+        if mode != RefreshMode::None && !self.app.exit_requested() {
             self.app.render_and_flush(&self.display, mode);
         }
         mode
@@ -431,7 +434,7 @@ impl SimSession {
 
     pub fn type_ascii(&mut self, text: &str) -> Result<(), String> {
         for ch in text.chars() {
-            let layout = self.app.config.ime.keyboard_layout;
+            let layout = self.app.config().ime.keyboard_layout;
             let stroke = char_to_keystroke(ch, layout).ok_or_else(|| {
                 format!(
                     "unsupported ASCII character {:?} for layout {:?}",
@@ -445,14 +448,14 @@ impl SimSession {
 
     pub fn tap_logical(&mut self, lx: f32, ly: f32) -> RefreshMode {
         let (nx, ny) = logical_to_native_touch(
-            self.app.config.orientation,
+            self.app.config().orientation,
             NATIVE_W as u16,
             NATIVE_H as u16,
             lx,
             ly,
         );
         let mode = self.app.handle_touch_tap(nx, ny, &mut self.hw);
-        if mode != RefreshMode::None && !self.app.exit_requested {
+        if mode != RefreshMode::None && !self.app.exit_requested() {
             self.app.render_and_flush(&self.display, mode);
         }
         mode
@@ -574,7 +577,7 @@ impl SimSession {
     pub fn advance_time_and_tick(&mut self, delta: Duration) -> RefreshMode {
         self.app.advance_virtual_time(delta);
         let mode = self.app.tick_timers();
-        if mode != RefreshMode::None && !self.app.exit_requested {
+        if mode != RefreshMode::None && !self.app.exit_requested() {
             self.app.render_and_flush(&self.display, mode);
         }
         mode
@@ -582,7 +585,7 @@ impl SimSession {
 
     pub fn tick_and_render(&mut self) -> RefreshMode {
         let mode = self.app.tick_timers();
-        if mode != RefreshMode::None && !self.app.exit_requested {
+        if mode != RefreshMode::None && !self.app.exit_requested() {
             self.app.render_and_flush(&self.display, mode);
         }
         mode
@@ -595,7 +598,7 @@ impl SimSession {
         let deadline = Instant::now() + timeout;
         loop {
             let mode = self.app.tick_timers();
-            if mode != RefreshMode::None && !self.app.exit_requested {
+            if mode != RefreshMode::None && !self.app.exit_requested() {
                 self.app.render_and_flush(&self.display, mode);
             }
             if predicate(&self.app) {
@@ -653,7 +656,7 @@ impl SimSession {
         let (img_w, img_h, gray_pixels) = if self.options.native_orientation {
             (NATIVE_W, NATIVE_H, panel)
         } else {
-            unproject_native_to_logical(&panel, NATIVE_W, NATIVE_H, self.app.config.orientation)
+            unproject_native_to_logical(&panel, NATIVE_W, NATIVE_H, self.app.config().orientation)
         };
 
         let mut raw_rel_path = None;
@@ -685,7 +688,7 @@ impl SimSession {
                                     c.h,
                                     NATIVE_W,
                                     NATIVE_H,
-                                    self.app.config.orientation,
+                                    self.app.config().orientation,
                                 )
                             };
                             LogicalOverlayRect {
@@ -723,11 +726,11 @@ impl SimSession {
             dirty_rel_path,
             image_w: img_w,
             image_h: img_h,
-            orientation_label: self.app.config.orientation.jp_label().to_string(),
-            direction_label: self.app.config.direction.jp_short().to_string(),
-            font_label: self.app.config.font_family.jp_label().to_string(),
-            font_size_px: self.app.config.font_size_px,
-            font_weight: self.app.config.font_weight,
+            orientation_label: self.app.config().orientation.jp_label().to_string(),
+            direction_label: self.app.config().direction.jp_short().to_string(),
+            font_label: self.app.config().font_family.jp_label().to_string(),
+            font_size_px: self.app.config().font_size_px,
+            font_weight: self.app.config().font_weight,
             ime_phase_label,
             char_count: metrics.visible_grapheme_count,
             genko_label: format!("{}枚", format_genko_sheets(metrics.genko_cells)),
@@ -735,7 +738,7 @@ impl SimSession {
             doc_dirty: self.app.doc_dirty(),
             menu_open: self.app.menu_open(),
             has_phantom_gap: self.app.has_phantom_gap(),
-            draft_focus_mode: self.app.config.draft_focus_mode,
+            draft_focus_mode: self.app.config().draft_focus_mode,
             draw_calls: calls.clone(),
             wait_calls_delta,
         });

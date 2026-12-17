@@ -9,7 +9,7 @@ mod tab_text;
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::bluetooth::BtDeviceRow;
-use crate::config::{ScreenOrientation, WriterFontFamily};
+use crate::config::{AppConfig, ScreenOrientation, WriterFontFamily};
 use crate::ime::{
     ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
 };
@@ -81,6 +81,46 @@ pub struct OverlayMenuState {
     pub bt_active_keyboard_name: Option<String>,
     pub bt_devices: Vec<BtDeviceRow>,
     pub bt_page: usize,
+}
+
+impl Default for OverlayMenuState {
+    fn default() -> Self {
+        // Writing defaults track `AppConfig::default()` so the menu DTO
+        // and the persisted config can never drift apart silently.
+        let config = AppConfig::default();
+        Self {
+            active_tab: MenuTab::Basic,
+            exit_confirm_armed: false,
+            brightness: 0,
+            warmth: 0,
+            has_brightness: false,
+            has_warmth: false,
+            battery_pct: 0,
+            is_charging: false,
+            direction: config.direction,
+            orientation: config.orientation,
+            font_size_px: config.font_size_px,
+            font_weight: config.font_weight,
+            font_family: config.font_family,
+            ime: config.ime,
+            draft_focus_mode: config.draft_focus_mode,
+            drafts: Vec::new(),
+            current_draft_id: String::new(),
+            draft_page: 0,
+            user_dict_word_count: 0,
+            outline_open: false,
+            split_enabled: false,
+            split_diff_enabled: false,
+            open_draft_in_secondary: false,
+            bt_powered: false,
+            bt_scanning: false,
+            bt_status_text: String::new(),
+            bt_connecting_mac: None,
+            bt_active_keyboard_name: None,
+            bt_devices: Vec::new(),
+            bt_page: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -46,6 +46,27 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn overlay_menu_state_default_aligns_with_app_config_defaults() {
+        use crate::config::AppConfig;
+
+        let state = OverlayMenuState::default();
+        let config = AppConfig::default();
+        assert_eq!(state.active_tab, MenuTab::Basic);
+        assert_eq!(state.direction, config.direction);
+        assert_eq!(state.orientation, config.orientation);
+        assert_eq!(state.font_family, config.font_family);
+        assert_eq!(state.font_size_px, config.font_size_px);
+        assert_eq!(state.font_weight, config.font_weight);
+        assert_eq!(state.ime, config.ime);
+        assert_eq!(state.draft_focus_mode, config.draft_focus_mode);
+        assert_eq!(state.brightness, 0);
+        assert_eq!(state.warmth, 0);
+        assert!(!state.has_brightness && !state.has_warmth);
+        assert!(state.drafts.is_empty() && state.current_draft_id.is_empty());
+        assert!(state.bt_devices.is_empty() && state.bt_status_text.is_empty());
+    }
+
+    #[test]
     fn five_tab_menu_hit_tests_bluetooth_tab_and_buttons() {
         let mut state = OverlayMenuState {
             active_tab: MenuTab::Basic,

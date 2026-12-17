@@ -88,7 +88,7 @@ pub(super) fn autosave_ceiling_for_bytes(byte_len: usize) -> Duration {
 /// files (> 256 KiB) — the user has been idle for 10 seconds since
 /// the last edit.
 pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
-    let Some(dirty_since) = doc.dirty_since else {
+    let Some(dirty_since) = doc.dirty_since() else {
         return false;
     };
     if now.duration_since(dirty_since) < AUTOSAVE_INTERVAL {
@@ -99,8 +99,8 @@ pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
     // keep the plain 30-second trigger instead of the Phase 1
     // size-adaptive ceiling backoff.
     if byte_len > WAL_MIN_FILE_BYTES
-        && doc.last_persisted_snapshot.is_some()
-        && doc.base_disk_fingerprint.is_some()
+        && doc.last_persisted_snapshot().is_some()
+        && doc.base_disk_fingerprint().is_some()
     {
         return true;
     }
@@ -109,7 +109,7 @@ pub(super) fn is_doc_autosave_due(doc: &DocumentState, now: Instant) -> bool {
     }
     byte_len > 256 * 1024
         && doc
-            .last_edit_at
+            .last_edit_at()
             .is_some_and(|last_edit| now.duration_since(last_edit) >= Duration::from_secs(10))
 }
 
@@ -276,7 +276,9 @@ impl WriterApp {
     }
 
     pub fn save_config(&mut self) -> bool {
-        self.persistence.save_config(&self.config)
+        // Field-level borrow stays disjoint from `&mut self.persistence`.
+        let config = &self.config;
+        self.persistence.save_config(config)
     }
 
     /// Enables background autosave and lazily spawns the save worker thread.
@@ -323,7 +325,10 @@ impl WriterApp {
         let now = self.now();
         for offset in 0..self.workspace.documents.len() {
             let doc = &self.workspace.documents[(start + offset) % self.workspace.documents.len()];
-            if doc.dirty && !doc.read_only && !doc.is_saved_state() && is_doc_autosave_due(doc, now)
+            if doc.is_dirty()
+                && !doc.is_read_only()
+                && !doc.is_saved_state()
+                && is_doc_autosave_due(doc, now)
             {
                 return Some(doc.id);
             }
@@ -345,8 +350,8 @@ impl WriterApp {
             }
         };
         for doc in &self.workspace.documents {
-            if doc.dirty && !doc.read_only {
-                consider(doc.dirty_since);
+            if doc.is_dirty() && !doc.is_read_only() {
+                consider(doc.dirty_since());
             }
         }
         if self.persistence.config_dirty {
@@ -417,7 +422,7 @@ impl WriterApp {
             self.persistence.config_dirty_since = None;
             self.persistence.flush_retry_after = None;
             for doc in &mut self.workspace.documents {
-                if !doc.dirty {
+                if !doc.is_dirty() {
                     doc.clear_dirty_timers();
                 }
             }
@@ -430,7 +435,7 @@ impl WriterApp {
             .workspace
             .documents
             .iter()
-            .map(|d| d.save_error_notice.clone())
+            .map(|d| d.save_error_notice().map(str::to_string))
             .collect();
         let now = self.now();
         let mut any_failed = false;
@@ -455,7 +460,7 @@ impl WriterApp {
             .workspace
             .documents
             .iter()
-            .map(|d| d.save_error_notice.clone())
+            .map(|d| d.save_error_notice().map(str::to_string))
             .collect();
         let mut refresh = if (self.any_document_dirty() != prev_dirty || next_error != prev_error)
             && !self.menu.open
@@ -502,8 +507,10 @@ impl WriterApp {
                         if doc.buffer.doc_generation() == draft_done.doc_generation {
                             let state_matches =
                                 doc.buffer.content_state_id() == draft_done.content_state_id;
-                            doc.last_saved_state =
-                                (draft_done.doc_generation, draft_done.content_state_id);
+                            doc.record_saved_state(
+                                draft_done.doc_generation,
+                                draft_done.content_state_id,
+                            );
                             match &write_outcome {
                                 DraftWriteOutcome::Compacted { slab_state, .. } => {
                                     // Typed-during-flight: the disk now holds
@@ -619,7 +626,7 @@ impl WriterApp {
                 if let Some(saved_config) = saved_config {
                     self.persistence.last_saved_config = saved_config;
                 }
-                if self.config == self.persistence.last_saved_config {
+                if *self.config() == self.persistence.last_saved_config {
                     self.persistence.config_dirty = false;
                     self.persistence.config_dirty_since = None;
                 } else {
@@ -701,7 +708,7 @@ impl WriterApp {
 
         if options.commit_ime {
             let flushed = self.ime.flush_and_commit_all();
-            if !flushed.is_empty() && !self.active_document().read_only {
+            if !flushed.is_empty() && !self.active_document().is_read_only() {
                 self.doc_buffer_mut().insert(&flushed);
                 self.mark_doc_dirty();
                 self.workspace.sync_inactive_pane_with_document();
@@ -777,10 +784,10 @@ impl WriterApp {
             let doc = &self.workspace.documents[doc_idx];
             (
                 doc.draft_id.clone(),
-                doc.dirty,
-                doc.read_only,
+                doc.is_dirty(),
+                doc.is_read_only(),
                 doc.has_uncompacted_wal(),
-                doc.base_disk_fingerprint,
+                doc.base_disk_fingerprint(),
             )
         };
         if read_only || (!dirty && !has_uncompacted_wal) {
@@ -923,27 +930,27 @@ impl WriterApp {
         // WAL route while the slab still has frame slots;
         // at the frame ceiling the background compaction
         // below still keeps (and epoch-flips) the slab.
-        let wal_route = doc.base_disk_fingerprint.filter(|_| {
+        let wal_route = doc.base_disk_fingerprint().filter(|_| {
             doc.buffer.byte_len() > WAL_MIN_FILE_BYTES
-                && doc.last_persisted_snapshot.is_some()
-                && doc.wal_lsn < WAL_COMPACT_MAX_FRAMES
+                && doc.last_persisted_snapshot().is_some()
+                && doc.wal_lsn() < WAL_COMPACT_MAX_FRAMES
         });
         let mode = if let Some((base_byte_len, base_doc_hash)) = wal_route {
-            let slab_capacity = if doc.wal_slab_capacity > 0 {
-                doc.wal_slab_capacity
+            let slab_capacity = if doc.wal_slab_capacity() > 0 {
+                doc.wal_slab_capacity()
             } else {
                 wal_slab_capacity_for_base(base_byte_len)
             };
             DraftWriteMode::WalOrCompact {
                 prev_snapshot: doc
-                    .last_persisted_snapshot
-                    .clone()
+                    .last_persisted_snapshot()
+                    .cloned()
                     .expect("checked by wal_route filter"),
                 base_byte_len,
                 base_doc_hash,
-                next_lsn: doc.wal_lsn + 1,
-                wal_epoch: doc.wal_epoch,
-                write_offset: doc.wal_write_offset,
+                next_lsn: doc.wal_lsn() + 1,
+                wal_epoch: doc.wal_epoch(),
+                write_offset: doc.wal_write_offset(),
                 slab_capacity,
                 pending_swaps: doc.buffer.pending_swaps_snapshot(),
                 keep_slab_on_compact: true,
@@ -952,9 +959,9 @@ impl WriterApp {
         } else {
             DraftWriteMode::FullCompact {
                 request,
-                keep_slab_on_compact: doc.wal_epoch >= 1,
-                wal_epoch: doc.wal_epoch,
-                slab_capacity: doc.wal_slab_capacity,
+                keep_slab_on_compact: doc.wal_epoch() >= 1,
+                wal_epoch: doc.wal_epoch(),
+                slab_capacity: doc.wal_slab_capacity(),
             }
         };
         DraftSavePart {
@@ -988,7 +995,7 @@ impl WriterApp {
             // (review P1-6).
             let mut cleared_saved = false;
             for doc in &mut self.workspace.documents {
-                if doc.dirty && !doc.read_only && doc.clear_dirty_if_saved() {
+                if doc.is_dirty() && !doc.is_read_only() && doc.clear_dirty_if_saved() {
                     cleared_saved = true;
                 }
             }
@@ -1039,12 +1046,12 @@ impl WriterApp {
                     let config_part = if self.persistence.config_dirty {
                         Some(ConfigSavePart {
                             path: self.persistence.config_path.clone(),
-                            bytes: self.config.to_conf_string().into_bytes(),
+                            bytes: self.config().to_conf_string().into_bytes(),
                         })
                     } else {
                         None
                     };
-                    let config_saved_snapshot = config_part.as_ref().map(|_| self.config.clone());
+                    let config_saved_snapshot = config_part.as_ref().map(|_| self.config().clone());
                     if draft_part.is_some() || learning_part.is_some() || config_part.is_some() {
                         let job = SaveJob {
                             draft: draft_part,

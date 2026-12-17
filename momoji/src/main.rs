@@ -178,11 +178,14 @@ fn run_sleep_cycle(
                 Instant::now() + Duration::from_secs(SOFT_SLEEP_RETRY_SECS[0]);
             while running.load(Ordering::Relaxed)
                 && !TERMINATION_REQUESTED.load(Ordering::Relaxed)
-                && !app.exit_requested
+                && !app.exit_requested()
             {
                 match input_rx.recv_timeout(Duration::from_millis(150)) {
                     Ok(ev) => {
-                        if handle_soft_sleep_input_event(&mut app.active_keyboard_name, ev) {
+                        let mut kb_name = app.active_keyboard_name().map(str::to_string);
+                        let wake = handle_soft_sleep_input_event(&mut kb_name, ev);
+                        app.set_active_keyboard_name(kb_name);
+                        if wake {
                             break;
                         }
                     }
@@ -191,12 +194,12 @@ fn run_sleep_cycle(
                 }
 
                 if last_battery_check.elapsed() >= SOFT_SLEEP_BATTERY_CHECK_INTERVAL {
-                    app.device_state = hw.read_state();
+                    app.set_device_state(hw.read_state());
                     last_battery_check = Instant::now();
-                    if app.device_state.is_low_battery_exit() {
+                    if app.device_state().is_low_battery_exit() {
                         eprintln!(
                             "[sleep] Low battery during soft sleep ({}%, not charging) — exiting...",
-                            app.device_state.battery_pct
+                            app.device_state().battery_pct
                         );
                         app.request_exit(ExitReason::LowBattery);
                         break;
@@ -232,7 +235,7 @@ fn run_sleep_cycle(
 
     if TERMINATION_REQUESTED.load(Ordering::Relaxed)
         || !running.load(Ordering::Relaxed)
-        || app.exit_requested
+        || app.exit_requested()
     {
         return Instant::now() + WAKE_COOLDOWN;
     }
@@ -245,21 +248,21 @@ fn run_sleep_cycle(
     while input_rx.try_recv().is_ok() {}
 
     let existing_keyboard = find_existing_keyboard(fb.width, fb.height);
-    app.active_keyboard_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());
+    app.set_active_keyboard_name(existing_keyboard.as_ref().map(|(name, _)| name.clone()));
     app.clear_transient_notice();
     app.reset_pairing_modal_state();
 
-    app.device_state = hw.read_state();
-    if app.device_state.is_low_battery_exit() {
+    app.set_device_state(hw.read_state());
+    if app.device_state().is_low_battery_exit() {
         eprintln!(
             "[battery] Low battery on wake ({}%, not charging) — exiting...",
-            app.device_state.battery_pct
+            app.device_state().battery_pct
         );
         app.request_exit(ExitReason::LowBattery);
     } else {
         app.drafts.reset_backup_cycle();
         hw.resume_frontlight(saved_fl);
-        app.device_state = hw.read_state();
+        app.set_device_state(hw.read_state());
         let evdev_connected = existing_keyboard
             .as_ref()
             .map(|(_, is_uhid)| *is_uhid)
@@ -390,7 +393,7 @@ fn main() {
     let mut wake_cooldown_until: Option<Instant> = None;
 
     while running.load(Ordering::Relaxed)
-        && !app.exit_requested
+        && !app.exit_requested()
         && !TERMINATION_REQUESTED.load(Ordering::Relaxed)
     {
         let mut pending_refresh = RefreshMode::None;
@@ -430,12 +433,12 @@ fn main() {
                             }
                         }
                     }
-                    if app.exit_requested {
+                    if app.exit_requested() {
                         break;
                     }
                 }
 
-                if sleep_requested && !app.exit_requested {
+                if sleep_requested && !app.exit_requested() {
                     wake_cooldown_until =
                         Some(run_sleep_cycle(&mut app, &fb, &mut hw, &input_rx, &running));
                     last_battery_check = Instant::now();
@@ -450,14 +453,14 @@ fn main() {
 
         if last_battery_check.elapsed() >= BATTERY_POLL_INTERVAL {
             let new_state = hw.read_state();
-            if new_state != app.device_state {
-                app.device_state = new_state;
+            if new_state != app.device_state() {
+                app.set_device_state(new_state);
                 pending_refresh = pending_refresh.merge(RefreshMode::QualityGc16);
             }
-            if app.device_state.is_low_battery_exit() {
+            if app.device_state().is_low_battery_exit() {
                 eprintln!(
                     "[battery] Low battery ({}%, not charging) — saving and exiting...",
-                    app.device_state.battery_pct
+                    app.device_state().battery_pct
                 );
                 app.request_exit(ExitReason::LowBattery);
                 break;
@@ -465,12 +468,12 @@ fn main() {
             last_battery_check = Instant::now();
         }
 
-        if !app.exit_requested && pending_refresh != RefreshMode::None {
+        if !app.exit_requested() && pending_refresh != RefreshMode::None {
             app.render_and_flush(&fb, pending_refresh);
         }
     }
 
-    if app.exit_reason.is_none() {
+    if app.exit_reason().is_none() {
         app.request_exit(ExitReason::ReturnToKobo);
     }
 
@@ -502,7 +505,7 @@ fn main() {
     app.bt.shutdown(bt_suspend_ack_timeout());
     hw.restore_initial_frontlight();
 
-    let exit_reason = app.exit_reason.unwrap_or(ExitReason::ReturnToKobo);
+    let exit_reason = app.exit_reason().unwrap_or(ExitReason::ReturnToKobo);
     let low_battery_manuscript_saved =
         matches!(exit_reason, ExitReason::LowBattery) && final_shutdown_flush.manuscript_saved();
     let (status, exit_code, command, fallback) = match exit_reason {

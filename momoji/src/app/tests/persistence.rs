@@ -5,7 +5,7 @@ use crate::app::persistence::FlushOptions;
 #[test]
 fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
     let (mut app, root) = test_app("config_dirty");
-    let saved_font_size = app.config.font_size_px;
+    let saved_font_size = app.config().font_size_px;
 
     app.update_config(|config| {
         config.brightness = Some(60);
@@ -33,7 +33,7 @@ fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
 fn first_edit_after_idle_waits_for_a_full_autosave_period() {
     let (mut app, root) = test_app("autosave_period");
     let draft_path = root.root().join("drafts").join(app.current_draft_id());
-    app.active_document_mut().dirty_since = None;
+    app.active_document_mut().set_dirty_since_for_test(None);
     app.doc_buffer_mut().insert("first");
     app.mark_doc_dirty();
 
@@ -41,7 +41,8 @@ fn first_edit_after_idle_waits_for_a_full_autosave_period() {
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "");
     assert!(app.doc_dirty());
 
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers();
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "first");
     assert!(!app.doc_dirty());
@@ -76,7 +77,8 @@ fn async_autosave_preserves_dirty_when_user_edits_during_inflight_save() {
 
     app.doc_buffer_mut().insert("version1");
     app.mark_doc_dirty();
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers(); // submits snapshot "version1" to the worker
 
     // Type while the background write is (or may be) in flight.
@@ -87,7 +89,8 @@ fn async_autosave_preserves_dirty_when_user_edits_during_inflight_save() {
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1");
     assert!(app.doc_dirty(), "in-flight edit must not be swallowed");
 
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers();
     app.drain_in_flight_save();
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "version1X");
@@ -108,7 +111,8 @@ fn sync_save_and_draft_switch_drain_inflight_async_save_safely() {
 
     app.doc_buffer_mut().insert("draft-one");
     app.mark_doc_dirty();
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers(); // background job in flight for draft-one
 
     // Ctrl+S-style synchronous flush must fence the background writer.
@@ -119,7 +123,8 @@ fn sync_save_and_draft_switch_drain_inflight_async_save_safely() {
     // SelectDraft must also drain before switching buffers.
     app.doc_buffer_mut().insert("-more");
     app.mark_doc_dirty();
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers();
     let mut hw = KoboHardware::detect();
     app.apply_menu_action(
@@ -145,7 +150,8 @@ fn async_autosave_failure_sets_error_notice_and_recovers_on_retry() {
 
     app.doc_buffer_mut().insert("will fail");
     app.mark_doc_dirty();
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers();
     app.drain_in_flight_save();
     assert!(app.doc_dirty());
@@ -154,7 +160,8 @@ fn async_autosave_failure_sets_error_notice_and_recovers_on_retry() {
 
     fs::remove_dir(&staging_blocker).unwrap();
     app.persistence.clear_flush_retry_after();
-    app.active_document_mut().dirty_since = Some(Instant::now() - AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - AUTOSAVE_INTERVAL));
     app.tick_timers();
     app.drain_in_flight_save();
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), "will fail");
@@ -186,7 +193,7 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
     );
     assert!(fs::read_to_string(app.config_path())
         .unwrap()
-        .contains(&format!("font_size_px={}", app.config.font_size_px)));
+        .contains(&format!("font_size_px={}", app.config().font_size_px)));
     assert!(!app.doc_dirty());
     assert!(!app.config_dirty());
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
@@ -263,14 +270,14 @@ fn unified_flush_keeps_learning_dirty_when_learning_file_cannot_be_replaced() {
 fn exit_requests_record_manual_and_low_battery_reasons() {
     let (mut manual_app, manual_root) = test_app("manual_exit_reason");
     manual_app.request_exit(ExitReason::ReturnToKobo);
-    assert!(manual_app.exit_requested);
-    assert_eq!(manual_app.exit_reason, Some(ExitReason::ReturnToKobo));
+    assert!(manual_app.exit_requested());
+    assert_eq!(manual_app.exit_reason(), Some(ExitReason::ReturnToKobo));
     stop_test_app(manual_app, manual_root);
 
     let (mut low_battery_app, low_battery_root) = test_app("low_battery_exit_reason");
     low_battery_app.request_exit(ExitReason::LowBattery);
-    assert!(low_battery_app.exit_requested);
-    assert_eq!(low_battery_app.exit_reason, Some(ExitReason::LowBattery));
+    assert!(low_battery_app.exit_requested());
+    assert_eq!(low_battery_app.exit_reason(), Some(ExitReason::LowBattery));
     stop_test_app(low_battery_app, low_battery_root);
 }
 
@@ -349,8 +356,8 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
     let new_id = app.current_draft_id().to_string();
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::None);
-    assert!(app.exit_requested);
-    assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
+    assert!(app.exit_requested());
+    assert_eq!(app.exit_reason(), Some(ExitReason::ReturnToKobo));
     assert!(!app.menu.exit_save_failure_confirmed);
     assert!(app.save_error_notice().is_none());
     assert_eq!(
@@ -409,7 +416,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::None
     );
-    assert!(app.exit_requested);
+    assert!(app.exit_requested());
     assert!(!app.menu.exit_save_failure_confirmed);
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(&third_id)).unwrap(),
@@ -527,7 +534,7 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
     assert!(!app.menu.open);
-    assert!(!app.exit_requested);
+    assert!(!app.exit_requested());
     assert!(app.menu.exit_save_failure_confirmed);
     assert_eq!(
         app.status_notice.as_ref().map(|(s, _)| s.as_str()),
@@ -537,8 +544,8 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
     app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::None);
-    assert!(app.exit_requested);
-    assert_eq!(app.exit_reason, Some(ExitReason::ReturnToKobo));
+    assert!(app.exit_requested());
+    assert_eq!(app.exit_reason(), Some(ExitReason::ReturnToKobo));
     stop_test_app(app, root);
 
     // accept_current_recovery も現在原稿の保存に失敗した場合はブロックする
@@ -615,7 +622,7 @@ fn undo_to_saved_content_after_save_failure_clears_error_and_exit_latch() {
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::ForceFull
     );
-    assert!(!app.exit_requested);
+    assert!(!app.exit_requested());
     assert!(app.doc_dirty());
     assert!(app
         .save_error_notice()

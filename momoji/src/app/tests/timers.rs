@@ -15,7 +15,7 @@ fn wal_ready_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox, Str
     assert!(!app.active_document().has_uncompacted_wal());
     assert_eq!(
         app.active_document()
-            .base_disk_fingerprint
+            .base_disk_fingerprint()
             .map(|(len, _)| len),
         Some(big.len() as u64)
     );
@@ -33,8 +33,7 @@ fn big_dirty_app(tag: &str) -> (WriterApp, momoji_test_support::TestSandbox) {
     // Phase 2: a WAL-eligible doc would autosave at 30s via WAL.
     // Clear the WAL base so these tests keep exercising the
     // Phase 1 adaptive-ceiling path for non-WAL large files.
-    app.active_document_mut().last_persisted_snapshot = None;
-    app.active_document_mut().base_disk_fingerprint = None;
+    app.active_document_mut().clear_wal_base_for_test();
     (app, root)
 }
 
@@ -120,7 +119,7 @@ fn async_tick_flushes_only_config_and_learning_via_worker() {
     assert!(!app.has_dirty_since());
     assert!(fs::read_to_string(app.config_path())
         .unwrap()
-        .contains(&format!("font_size_px={}", app.config.font_size_px)));
+        .contains(&format!("font_size_px={}", app.config().font_size_px)));
     assert!(
         fs::read_to_string(root.root().join("dict").join("learned_freq.tsv"))
             .unwrap()
@@ -196,7 +195,8 @@ fn draft_tab_defers_index_refresh_while_save_in_flight() {
     let draft_path = root.root().join("drafts").join(app.current_draft_id());
     app.doc_buffer_mut().insert("version1");
     app.mark_doc_dirty();
-    app.active_document_mut().dirty_since = Some(Instant::now() - crate::app::AUTOSAVE_INTERVAL);
+    app.active_document_mut()
+        .set_dirty_since_for_test(Some(Instant::now() - crate::app::AUTOSAVE_INTERVAL));
     app.tick_timers();
     assert!(app.save_worker_is_busy());
 
@@ -263,7 +263,7 @@ fn wal_background_appends_then_lifecycle_flush_compacts() {
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
     assert!(app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_lsn, 1);
+    assert_eq!(app.active_document().wal_lsn(), 1);
     assert!(wal_path.is_file());
     assert_eq!(
         fs::read_to_string(&draft_path).unwrap(),
@@ -277,7 +277,7 @@ fn wal_background_appends_then_lifecycle_flush_compacts() {
     app.advance_virtual_time(Duration::from_secs(30));
     app.tick_timers();
     app.drain_in_flight_save();
-    assert_eq!(app.active_document().wal_lsn, 2);
+    assert_eq!(app.active_document().wal_lsn(), 2);
     assert!(!app.doc_dirty());
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
 
@@ -285,7 +285,7 @@ fn wal_background_appends_then_lifecycle_flush_compacts() {
     let result = app.flush_and_save_draft_result(false);
     assert!(result.manuscript_saved());
     assert!(!app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_lsn, 0);
+    assert_eq!(app.active_document().wal_lsn(), 0);
     assert!(!wal_path.exists());
     assert_eq!(
         fs::read_to_string(&draft_path).unwrap(),
@@ -312,7 +312,7 @@ fn wal_undo_back_to_base_clears_wal_without_rewriting_main_or_bak() {
     app.advance_virtual_time(Duration::from_secs(30));
     app.tick_timers();
     app.drain_in_flight_save();
-    assert_eq!(app.active_document().wal_lsn, 1);
+    assert_eq!(app.active_document().wal_lsn(), 1);
     assert!(wal_path.is_file());
 
     // Undo to the exact on-disk base content, then let the next
@@ -325,7 +325,7 @@ fn wal_undo_back_to_base_clears_wal_without_rewriting_main_or_bak() {
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
     assert!(!app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_lsn, 0);
+    assert_eq!(app.active_document().wal_lsn(), 0);
     assert!(!wal_path.exists());
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
     assert_eq!(fs::read(&bak_path).unwrap(), bak_before);
@@ -357,7 +357,7 @@ fn wal_emergency_append_preserves_edits_when_compaction_fails() {
     assert!(app.save_error_notice().is_some());
     // …while the emergency WAL frame preserves the latest edit.
     assert!(app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_lsn, 1);
+    assert_eq!(app.active_document().wal_lsn(), 1);
     assert!(wal_path.is_file());
     assert_eq!(fs::read_to_string(&draft_path).unwrap(), big);
 
@@ -380,7 +380,7 @@ fn wal_compaction_failure_after_wal_save_keeps_dirty_and_error_notice() {
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
     assert!(app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_lsn, 1);
+    assert_eq!(app.active_document().wal_lsn(), 1);
     assert!(app.is_saved_state());
 
     // No further editing: a lifecycle flush now tries to compact the
@@ -444,9 +444,9 @@ fn outline_move_section_on_large_doc_uses_compact_swap_blocks_wal_and_replays() 
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
     assert!(app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_epoch, 1);
-    assert_eq!(app.active_document().wal_lsn, 1);
-    let wal_frame_bytes = app.active_document().wal_write_offset - 1024;
+    assert_eq!(app.active_document().wal_epoch(), 1);
+    assert_eq!(app.active_document().wal_lsn(), 1);
+    let wal_frame_bytes = app.active_document().wal_write_offset() - 1024;
     assert!(
         wal_frame_bytes < 512,
         "swap WAL frame must stay tiny, got {wal_frame_bytes} bytes"
@@ -502,11 +502,11 @@ fn slab_overflow_compacts_and_flips_epoch_in_place_reusing_same_slab() {
         app.advance_virtual_time(Duration::from_secs(30));
         app.tick_timers();
         app.drain_in_flight_save();
-        assert_eq!(app.active_document().wal_epoch, 1, "iter {i}");
-        assert_eq!(app.active_document().wal_lsn, i + 1, "iter {i}");
+        assert_eq!(app.active_document().wal_epoch(), 1, "iter {i}");
+        assert_eq!(app.active_document().wal_lsn(), i + 1, "iter {i}");
         assert!(!app.doc_dirty(), "iter {i}");
     }
-    let slab_capacity = app.active_document().wal_slab_capacity;
+    let slab_capacity = app.active_document().wal_slab_capacity();
     assert!(slab_capacity >= 128 * 1024);
     assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
 
@@ -517,10 +517,10 @@ fn slab_overflow_compacts_and_flips_epoch_in_place_reusing_same_slab() {
     app.advance_virtual_time(Duration::from_secs(30));
     app.tick_timers();
     app.drain_in_flight_save();
-    assert_eq!(app.active_document().wal_epoch, 2);
-    assert_eq!(app.active_document().wal_lsn, 0);
-    assert_eq!(app.active_document().wal_write_offset, 1024);
-    assert_eq!(app.active_document().wal_slab_capacity, slab_capacity);
+    assert_eq!(app.active_document().wal_epoch(), 2);
+    assert_eq!(app.active_document().wal_lsn(), 0);
+    assert_eq!(app.active_document().wal_write_offset(), 1024);
+    assert_eq!(app.active_document().wal_slab_capacity(), slab_capacity);
     assert!(wal_path.is_file(), "slab must be reused, not deleted");
     assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
     assert_eq!(
@@ -534,16 +534,16 @@ fn slab_overflow_compacts_and_flips_epoch_in_place_reusing_same_slab() {
     app.advance_virtual_time(Duration::from_secs(30));
     app.tick_timers();
     app.drain_in_flight_save();
-    assert_eq!(app.active_document().wal_epoch, 2);
-    assert_eq!(app.active_document().wal_lsn, 1);
-    assert!(app.active_document().wal_write_offset > 1024);
+    assert_eq!(app.active_document().wal_epoch(), 2);
+    assert_eq!(app.active_document().wal_lsn(), 1);
+    assert!(app.active_document().wal_write_offset() > 1024);
     assert_eq!(fs::metadata(&wal_path).unwrap().len(), slab_capacity);
 
     // Lifecycle flush removes the slab entirely.
     let result = app.flush_and_save_draft_result(false);
     assert!(result.manuscript_saved());
     assert!(!app.active_document().has_uncompacted_wal());
-    assert_eq!(app.active_document().wal_epoch, 0);
+    assert_eq!(app.active_document().wal_epoch(), 0);
     assert!(!wal_path.exists());
     assert_eq!(
         fs::read_to_string(&draft_path).unwrap(),

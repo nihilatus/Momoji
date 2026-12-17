@@ -164,8 +164,8 @@ fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
     let (mut app, root, primary_id, other_id) = open_dual_dirty_app("dual_ctrl_s");
     let primary_path = root.root().join("drafts").join(&primary_id);
     let other_path = root.root().join("drafts").join(&other_id);
-    assert!(app.document_by_draft_id(&primary_id).unwrap().dirty);
-    assert!(app.document_by_draft_id(&other_id).unwrap().dirty);
+    assert!(app.document_by_draft_id(&primary_id).unwrap().is_dirty());
+    assert!(app.document_by_draft_id(&other_id).unwrap().is_dirty());
 
     // Ctrl+S flushes ALL dirty open documents.
     assert_eq!(
@@ -174,8 +174,8 @@ fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
     );
     assert_eq!(fs::read_to_string(&primary_path).unwrap(), "P");
     assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-baseS");
-    assert!(!app.document_by_draft_id(&primary_id).unwrap().dirty);
-    assert!(!app.document_by_draft_id(&other_id).unwrap().dirty);
+    assert!(!app.document_by_draft_id(&primary_id).unwrap().is_dirty());
+    assert!(!app.document_by_draft_id(&other_id).unwrap().is_dirty());
 
     // Background autosave: single in-flight job, then rotation.
     app.enable_async_autosave();
@@ -189,7 +189,7 @@ fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
     app.mark_doc_dirty();
     let past = Instant::now() - AUTOSAVE_INTERVAL;
     for doc in &mut app.workspace.documents {
-        doc.dirty_since = Some(past);
+        doc.set_dirty_since_for_test(Some(past));
     }
     app.tick_timers(); // submits the first dirty document
     app.drain_in_flight_save();
@@ -227,14 +227,14 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
     app.menu.open = true;
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.exit_requested);
+    assert!(!app.exit_requested());
     assert!(app.exit_save_failure_confirmed());
     // The healthy document was still saved; the blocked one stays dirty.
     assert_eq!(fs::read_to_string(&primary_path).unwrap(), "P");
     assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-base");
     let other = app.document_by_draft_id(&other_id).unwrap();
-    assert!(other.dirty);
-    assert!(other.save_error_notice.is_some());
+    assert!(other.is_dirty());
+    assert!(other.save_error_notice().is_some());
 
     fs::remove_dir(&blocker).unwrap();
     app.menu.open = true;
@@ -242,7 +242,7 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::None
     );
-    assert!(app.exit_requested);
+    assert!(app.exit_requested());
     assert_eq!(fs::read_to_string(&other_path).unwrap(), "other-baseS");
 
     stop_test_app(app, root);
@@ -312,7 +312,7 @@ fn saved_state_dirty_doc_does_not_block_background_rotation() {
     app.mark_doc_dirty();
     let primary_doc = app.active_document_id();
     assert!(app.document(primary_doc).unwrap().is_saved_state());
-    assert!(app.document(primary_doc).unwrap().dirty);
+    assert!(app.document(primary_doc).unwrap().is_dirty());
 
     // Secondary genuinely modified.
     assert_eq!(
@@ -325,7 +325,7 @@ fn saved_state_dirty_doc_does_not_block_background_rotation() {
     app.enable_async_autosave();
     let past = Instant::now() - AUTOSAVE_INTERVAL;
     for doc in &mut app.workspace.documents {
-        doc.dirty_since = Some(past);
+        doc.set_dirty_since_for_test(Some(past));
     }
     app.tick_timers();
     assert!(
@@ -337,7 +337,7 @@ fn saved_state_dirty_doc_does_not_block_background_rotation() {
         fs::read_to_string(root.root().join("drafts").join("other.txt")).unwrap(),
         "other-baseS"
     );
-    assert!(!app.document(primary_doc).unwrap().dirty);
+    assert!(!app.document(primary_doc).unwrap().is_dirty());
 
     stop_test_app(app, root);
 }
@@ -361,7 +361,9 @@ fn toggling_split_off_blocks_when_distinct_secondary_save_fails() {
     assert!(!app.workspace.is_split());
     assert_eq!(app.workspace.active_pane, PaneId::Primary);
     assert_eq!(app.workspace.documents.len(), 1);
-    assert!(app.document_by_draft_id(&other_id).is_none_or(|d| !d.dirty));
+    assert!(app
+        .document_by_draft_id(&other_id)
+        .is_none_or(|d| !d.is_dirty()));
 
     stop_test_app(app, root);
 }
@@ -382,7 +384,7 @@ fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
         app.switch_active_pane(PaneId::Secondary),
         RefreshMode::QualityGc16
     );
-    assert!(app.active_document().read_only);
+    assert!(app.active_document().is_read_only());
     let original = app.doc_buffer().to_string_full();
     app.clipboard = "貼付".to_string();
 
@@ -429,7 +431,7 @@ fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
     );
     assert_eq!(app.clipboard, "第二行です");
     assert_eq!(app.doc_buffer().to_string_full(), original);
-    assert!(!app.active_document().dirty);
+    assert!(!app.active_document().is_dirty());
 
     // The writable primary pane still edits normally.
     assert_eq!(
@@ -462,7 +464,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     app.render_and_flush(&fb, RefreshMode::ForceFull);
 
     let (lw, lh) = app
-        .config
+        .config()
         .orientation
         .logical_size(app.native_size().0, app.native_size().1);
     let geometry = crate::ui::compute_split_geometry(lw, lh, WritingDirection::VerticalRl);
@@ -481,7 +483,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
         app.pane(PaneId::Primary).viewport.manual_start_unit,
     );
     let (nx, ny) = logical_to_native_tap(
-        app.config.orientation,
+        app.config().orientation,
         app.native_size().0,
         app.native_size().1,
         geometry.secondary.center_x(),
@@ -516,7 +518,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     let zone_x = geometry.secondary.left + geometry.secondary.width() * 0.1;
     let zone_y = geometry.secondary.center_y();
     let (nx, ny) = logical_to_native_tap(
-        app.config.orientation,
+        app.config().orientation,
         app.native_size().0,
         app.native_size().1,
         zone_x,

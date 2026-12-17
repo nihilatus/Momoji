@@ -86,7 +86,8 @@ impl WriterApp {
     /// resets the viewport to the cursor. Returns whether the viewport
     /// changed. Callers own the bounds check for their rect.
     fn handle_body_page_tap(&mut self, body_rect: RectF, lx: f32, ly: f32) -> bool {
-        match self.config.direction {
+        let direction = self.config().direction;
+        match direction {
             WritingDirection::VerticalRl => {
                 let ratio_x = (lx - body_rect.left) / body_rect.width().max(1.0);
                 if ratio_x >= 0.72 {
@@ -117,9 +118,9 @@ impl WriterApp {
         hw: &mut H,
     ) -> RefreshMode {
         let (native_w, native_h) = self.native_size();
-        let (lw, lh) = self.config.orientation.logical_size(native_w, native_h);
+        let (lw, lh) = self.config().orientation.logical_size(native_w, native_h);
         let (lx, ly) = native_touch_to_logical(
-            self.config.orientation,
+            self.config().orientation,
             native_w as u16,
             native_h as u16,
             nx,
@@ -296,7 +297,7 @@ impl WriterApp {
         // focus (never pages); a tap in the active pane applies the usual
         // page zones scoped to that pane's rect.
         if self.workspace.is_split() {
-            let geometry = compute_split_geometry(lw, lh, self.config.direction);
+            let geometry = compute_split_geometry(lw, lh, self.config().direction);
             if geometry.divider.contains(lx, ly) {
                 return RefreshMode::None;
             }
@@ -375,13 +376,13 @@ impl WriterApp {
             MenuTouchAction::SetBrightness(pct) => {
                 self.update_config(|config| config.brightness = Some(pct));
                 hw.set_frontlight(Some(pct), None);
-                self.device_state = hw.read_state();
+                self.set_device_state(hw.read_state());
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetWarmth(pct) => {
                 self.update_config(|config| config.warmth = Some(pct));
                 hw.set_frontlight(None, Some(pct));
-                self.device_state = hw.read_state();
+                self.set_device_state(hw.read_state());
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetDirection(dir) => {
@@ -413,7 +414,7 @@ impl WriterApp {
             MenuTouchAction::SetJapaneseMode(en) => {
                 if !en {
                     let flushed = self.ime.flush_and_commit_all();
-                    if !flushed.is_empty() && !self.active_document().read_only {
+                    if !flushed.is_empty() && !self.active_document().is_read_only() {
                         self.clear_phantom_gap();
                         self.doc_buffer_mut().insert(&flushed);
                         self.mark_doc_dirty();
@@ -550,7 +551,7 @@ impl WriterApp {
             }
             MenuTouchAction::BtRemoveDevice(mac) => {
                 if self
-                    .config
+                    .config()
                     .bt_last_mac
                     .as_deref()
                     .map(|m| m.eq_ignore_ascii_case(&mac))
@@ -636,19 +637,19 @@ impl WriterApp {
         OverlayMenuState {
             active_tab: self.menu.active_tab,
             exit_confirm_armed: self.menu.exit_confirm_armed,
-            brightness: self.device_state.brightness,
-            warmth: self.device_state.warmth,
-            has_brightness: self.device_state.has_brightness,
-            has_warmth: self.device_state.has_warmth,
-            battery_pct: self.device_state.battery_pct,
-            is_charging: self.device_state.is_charging,
-            direction: self.config.direction,
-            orientation: self.config.orientation,
-            font_size_px: self.config.font_size_px,
-            font_weight: self.config.font_weight,
-            font_family: self.config.font_family,
-            ime: self.config.ime,
-            draft_focus_mode: self.config.draft_focus_mode,
+            brightness: self.device_state().brightness,
+            warmth: self.device_state().warmth,
+            has_brightness: self.device_state().has_brightness,
+            has_warmth: self.device_state().has_warmth,
+            battery_pct: self.device_state().battery_pct,
+            is_charging: self.device_state().is_charging,
+            direction: self.config().direction,
+            orientation: self.config().orientation,
+            font_size_px: self.config().font_size_px,
+            font_weight: self.config().font_weight,
+            font_family: self.config().font_family,
+            ime: self.config().ime,
+            draft_focus_mode: self.config().draft_focus_mode,
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.menu.draft_page,
@@ -661,7 +662,7 @@ impl WriterApp {
             bt_scanning: bt_snap.scanning,
             bt_status_text: bt_snap.status_text.clone(),
             bt_connecting_mac: bt_snap.connecting_mac.clone(),
-            bt_active_keyboard_name: self.active_keyboard_name.clone(),
+            bt_active_keyboard_name: self.active_keyboard_name().map(str::to_string),
             bt_devices: bt_snap.devices.clone(),
             bt_page: self.menu.bt_page,
         }

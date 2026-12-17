@@ -316,7 +316,7 @@ impl WriterApp {
         mode: RefreshMode,
         newly_rendered_prompt_id: Option<u64>,
     ) {
-        let orientation = self.config.orientation;
+        let orientation = self.config().orientation;
         // Same clock as `WriterApp::now` (frozen base included),
         // captured by value so the retry deadline is taken at the
         // failure branch exactly as before.
@@ -358,7 +358,7 @@ impl WriterApp {
         PaneRenderSnapshot {
             file_name: doc.draft_id.clone(),
             notice_owned,
-            doc_dirty: doc.dirty,
+            doc_dirty: doc.is_dirty(),
             committed_char_count: metrics.visible_grapheme_count,
             committed_genko_cells: metrics.genko_cells,
         }
@@ -382,11 +382,11 @@ impl WriterApp {
             doc_dirty: snapshot.doc_dirty,
             committed_char_count: snapshot.committed_char_count,
             committed_genko_cells: snapshot.committed_genko_cells,
-            ime_mode_badge: self.config.ime.mode_badge(),
-            draft_focus_mode: self.config.draft_focus_mode,
-            battery_pct: self.device_state.battery_pct,
-            is_charging: self.device_state.is_charging,
-            bt_keyboard_connected: self.active_keyboard_name.is_some(),
+            ime_mode_badge: self.config().ime.mode_badge(),
+            draft_focus_mode: self.config().draft_focus_mode,
+            battery_pct: self.device_state().battery_pct,
+            is_charging: self.device_state().is_charging,
+            bt_keyboard_connected: self.active_keyboard_name().is_some(),
             status_notice: snapshot.notice_owned.as_deref(),
             show_candidate_bar,
             candidates,
@@ -415,20 +415,22 @@ impl WriterApp {
             ime_state.selected_candidate_index,
             show_candidate,
         );
+        let direction = self.config().direction;
         render_status_bar(
             &mut self.display.logical_canvas,
             &mut self.fonts,
             &self.workspace.panes[pane_id.index()].viewport,
-            self.config.direction,
+            direction,
             &global_model,
         );
         if show_candidate && !ime_state.active_candidates.is_empty() {
+            let font_size_px = self.config().font_size_px as f32;
             let layout = compute_candidate_bar_layout(
                 lw,
                 lh,
                 &ime_state.active_candidates,
                 ime_state.selected_candidate_index,
-                self.config.font_size_px as f32,
+                font_size_px,
                 &mut self.fonts,
             );
             if let Some(layout) = layout {
@@ -491,7 +493,7 @@ impl WriterApp {
         // split-preservation tracking so re-enabling split redraws fully.
         self.invalidate_split_cache();
         let (lw, lh) = self
-            .config
+            .config()
             .orientation
             .logical_size(self.display.native_w, self.display.native_h);
         self.display.logical_canvas.resize_and_clear(lw, lh, 0xFF);
@@ -518,10 +520,10 @@ impl WriterApp {
         let phantom_owned = self.workspace.panes[active_pane_idx].phantom_gap.clone();
         let input = WriterFrameInput {
             typography: WriterTypography {
-                direction: self.config.direction,
-                family: self.config.font_family,
-                font_size_px: self.config.font_size_px as f32,
-                weight_level: self.config.font_weight,
+                direction: self.config().direction,
+                family: self.config().font_family,
+                font_size_px: self.config().font_size_px as f32,
+                weight_level: self.config().font_weight,
             },
             model: &model,
             buf: &self.workspace.documents[active_doc_idx].buffer,
@@ -641,10 +643,10 @@ impl WriterApp {
             0xFF,
         );
         let model = self.build_writer_render_model(&snapshot, &[], 0, false);
-        let direction = self.config.direction;
-        let font_family = self.config.font_family;
-        let font_size_px = self.config.font_size_px as f32;
-        let font_weight = self.config.font_weight;
+        let direction = self.config().direction;
+        let font_family = self.config().font_family;
+        let font_size_px = self.config().font_size_px as f32;
+        let font_weight = self.config().font_weight;
         // Phase 4C: only an active split-diff pane carries a diff context
         // (Secondary = left/baseline, Primary = right/current); every
         // other render passes `None` and is pixel-identical to before.
@@ -734,10 +736,10 @@ impl WriterApp {
     /// `plan_dirty_rects` skips that half entirely.
     fn render_and_flush_split<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
         let (lw, lh) = self
-            .config
+            .config()
             .orientation
             .logical_size(self.display.native_w, self.display.native_h);
-        let geometry = compute_split_geometry(lw, lh, self.config.direction);
+        let geometry = compute_split_geometry(lw, lh, self.config().direction);
         let ime_state = self.ime.render_state();
         let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
         let show_candidate = !self.menu.open
@@ -749,9 +751,9 @@ impl WriterApp {
             || self.has_pending_recovery()
             || show_candidate;
         let font_key = (
-            self.config.font_size_px,
-            self.config.font_family,
-            self.config.font_weight,
+            self.config().font_size_px,
+            self.config().font_family,
+            self.config().font_weight,
         );
         let active_id = self.workspace.active_pane;
         let inactive_id = active_id.other();
@@ -820,7 +822,7 @@ impl WriterApp {
             let doc_id = self.pane(pane_id).document_id;
             let (file_name, dirty, read_only) = {
                 let doc = self.document(doc_id).expect("pane document must be open");
-                (doc.draft_id.clone(), doc.dirty, doc.read_only)
+                (doc.draft_id.clone(), doc.is_dirty(), doc.is_read_only())
             };
             let (cur_page, total_pages) = {
                 let viewport = &self.pane(pane_id).viewport;
@@ -876,7 +878,7 @@ impl WriterApp {
     fn render_and_flush_outline<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
         self.invalidate_split_cache();
         let (lw, lh) = self
-            .config
+            .config()
             .orientation
             .logical_size(self.display.native_w, self.display.native_h);
         self.refresh_outline_cache();
@@ -921,37 +923,39 @@ impl WriterApp {
     }
 
     pub fn render_sleep_screen(&mut self) -> Vec<u8> {
+        let orientation = self.config().orientation;
+        let direction = self.config().direction;
+        let font_family = self.config().font_family;
+        let font_weight = self.config().font_weight;
         render_sleep_screen_native(
             self.display.native_w,
             self.display.native_h,
-            self.config.orientation,
-            self.config.direction,
-            self.config.font_family,
-            self.config.font_weight,
+            orientation,
+            direction,
+            font_family,
+            font_weight,
             &mut self.fonts,
         )
     }
 
     pub fn render_status_screen(&mut self, message: &str) -> Vec<u8> {
         let (lw, lh) = self
-            .config
+            .config()
             .orientation
             .logical_size(self.display.native_w, self.display.native_h);
         let mut canvas = crate::render::GrayCanvas::new(lw, lh);
         canvas.clear(0xFF);
 
+        let font_family = self.config().font_family;
+        let font_weight = self.config().font_weight;
         if !message.is_empty() && lw > 0 && lh > 0 {
             let lines: Vec<&str> = message.split('\n').collect();
             let target_size = 72.0f32;
             let max_line_width = lines
                 .iter()
                 .map(|line| {
-                    self.fonts.measure_text(
-                        line,
-                        self.config.font_family,
-                        target_size,
-                        self.config.font_weight,
-                    )
+                    self.fonts
+                        .measure_text(line, font_family, target_size, font_weight)
                 })
                 .fold(0.0f32, f32::max);
             let width_scale = if max_line_width > 0.0 {
@@ -969,20 +973,17 @@ impl WriterApp {
             let start_y = (lh as f32 - total_height) * 0.5 + font_size * 0.85;
 
             for (index, line) in lines.iter().enumerate() {
-                let width = self.fonts.measure_text(
-                    line,
-                    self.config.font_family,
-                    font_size,
-                    self.config.font_weight,
-                );
+                let width = self
+                    .fonts
+                    .measure_text(line, font_family, font_size, font_weight);
                 self.fonts.draw_text(
                     &mut canvas,
                     line,
                     (lw as f32 - width) * 0.5,
                     start_y + index as f32 * line_step,
-                    self.config.font_family,
+                    font_family,
                     font_size,
-                    self.config.font_weight,
+                    font_weight,
                     0x00,
                     None,
                 );
@@ -991,7 +992,7 @@ impl WriterApp {
 
         let mut native = vec![0xFFu8; self.display.native_w * self.display.native_h];
         canvas.project_to_native(
-            self.config.orientation,
+            self.config().orientation,
             self.display.native_w,
             self.display.native_h,
             &mut native,
