@@ -5,6 +5,9 @@ The packer is tuned for browser chat LLMs: bundles are split by a character
 budget (a token approximation), inline `#[cfg(test)]` code is stripped by
 default, and a small INDEX file maps every tracked file to its bundle and line
 range so a conversation can start with the index and pull parts on demand.
+
+`--zip` instead packs the working tree unmodified, for chats that can unzip
+and search files.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import re
 import shlex
 import subprocess
 import sys
+import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -2217,6 +2221,111 @@ def prompt_selection(
 
 
 # ---------------------------------------------------------------------------
+# Zip mode
+# ---------------------------------------------------------------------------
+
+# Flags that are either meaningful with --zip or already implied by it.
+ZIP_COMPATIBLE = {
+    "zip", "changed", "since", "dry_run", "diff", "all", "everything",
+    "include_tests", "include_fixtures", "include_meta",
+}
+
+
+def module_doc(relative_path: str, data: bytes) -> str:
+    """Return the first non-empty `//!` line of a Rust file, if any."""
+    if not relative_path.endswith(".rs"):
+        return ""
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("//!") and line[3:].strip():
+            return line[3:].strip()
+    return ""
+
+
+def pack_zip(args: argparse.Namespace) -> int:
+    """Zip the working tree unmodified, for chats that can unzip and search.
+
+    Unread files cost no context there, so nothing is stripped or split.
+    """
+    unsupported = [
+        "--" + name.replace("_", "-")
+        for name, value in vars(args).items()
+        if name not in ZIP_COMPATIBLE and value not in (None, False, [])
+    ]
+    if unsupported:
+        raise RuntimeError(f"--zip 不支援: {', '.join(unsupported)}")
+
+    delta = bool(args.changed or args.since)
+    reference = args.since or "HEAD"
+    is_range = ".." in reference
+    untracked = set() if is_range else set(git_untracked_files())
+    names = set(tracked_files()) | untracked
+    if delta:
+        names &= set(git_diff_names(reference)) | untracked
+
+    included: list[tuple[str, bytes]] = []
+    omitted: list[tuple[str, str]] = []
+    for name in sorted(names):
+        path = ROOT / name
+        if any(part in SKIPPED_DIRECTORIES for part in PurePosixPath(name).parts[:-1]):
+            omitted.append((name, "generated directory"))
+        elif path.is_symlink():
+            omitted.append((name, "symbolic link"))
+        elif not path.is_file():
+            omitted.append((name, "missing file"))
+        elif not path.resolve().is_relative_to(ROOT):
+            omitted.append((name, "path outside repository"))
+        else:
+            included.append((name, path.read_bytes()))
+    diff_text = git_diff_text(None, reference)
+    if delta and not included and not diff_text.strip():
+        raise RuntimeError("目前沒有可打包的變更。")
+
+    present = {classify(name)[0] for name, _ in included}
+    lines = ["# Momoji — 打包索引", "", "> 檔案原樣打包（測試沒剝、沒切分），行號就是真實行號。"]
+    if delta:
+        lines.append(f"> 增量包：只含相對 {inline_code(reference)} 有變動的檔案。")
+    lines.append("")
+    lines.extend(git_snapshot_lines())
+    lines += ["## 模組", ""]
+    lines += [
+        f"- {inline_code(module)}：{MODULE_DESCRIPTIONS[module]}"
+        for module in MODULE_ORDER
+        if module in present
+    ]
+    lines += ["", "## 檔案", ""]
+    for name, data in included:
+        size = f"binary {len(data):,} B" if b"\0" in data else f"{len(data.splitlines()):,} 行"
+        note = "（未追蹤）" if name in untracked else ""
+        doc = module_doc(name, data)
+        lines.append(f"- {inline_code(name)} {size}{note}" + (f" — {doc}" if doc else ""))
+    if omitted:
+        lines += ["", "## 沒打包", ""]
+        lines += [f"- {inline_code(name)} ({reason})" for name, reason in omitted]
+
+    dirty = "-dirty" if _git(["status", "--porcelain"]).strip() else ""
+    zip_path = OUTPUT_DIR / f"momoji-{git_head()}{dirty}{'-delta' if delta else ''}.zip"
+    total = sum(len(data) for _, data in included)
+    print(
+        f"{'Dry run: ' if args.dry_run else ''}{len(included)} files, "
+        f"{total:,} bytes -> {zip_path.relative_to(ROOT)}"
+    )
+    for name, _ in included:
+        if name in untracked:
+            print(f"  未追蹤，也打包了: {name}")
+    if args.dry_run:
+        return 0
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("00-INDEX.md", "\n".join(lines) + "\n")
+        if diff_text.strip():
+            archive.writestr("changes.diff", diff_text)
+        for name, _ in included:
+            archive.write(ROOT / name, name)
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -2279,6 +2388,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="單包字元預算：s=230k, m=460k（預設）, l=920k。",
     )
     parser.add_argument("--max-chars", type=int, metavar="N", help="自訂單包字元預算（覆寫 --size）。")
+    parser.add_argument(
+        "--zip",
+        action="store_true",
+        help="工作區原樣打包成單一 zip（給能解壓搜尋的對話）；可搭配 --changed / --since / --dry-run。",
+    )
     return parser.parse_args(argv)
 
 
@@ -2365,6 +2479,8 @@ def initial_selection(
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.zip:
+        return pack_zip(args)
     entries, skipped, omitted_items = collect_entries()
     modules = ordered_modules(entries)
     stats = module_stats(entries, modules)
