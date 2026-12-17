@@ -17,13 +17,14 @@
 ## 3. Verification Split & Real-Asset Integration Tests (AI vs. GitHub CI)
 
 - **Default AI verification (local Windows 11 / cloud Linux)**: Run static syntax and formatting checks only (`cargo check --workspace --all-targets` and `cargo fmt --all -- --check`). Do not download fonts, compile the Mozc dictionary, or cross-compile ARMv7 locally.
-- **Skip vs. hard-fail guard (`MOMOJI_REQUIRE_REAL_ASSETS`)**: `ime::tests::real_mozc_mmap_and_swash_font_integration` reads `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")`:
+- **Skip vs. hard-fail guard (`MOMOJI_REQUIRE_REAL_ASSETS`)**: `ime::tests::real_mozc_mmap_integration` reads `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")`:
   - Unset: silently skips if required files are absent under `target/momoji-assets/` (friendly to local unit testing).
-  - Set to `1`: **panics immediately** if any of `momoji_mozc.bin`, `momoji_conn.bin`, or `NotoSerifJP-VF.ttf` is missing.
+  - Set to `1`: **panics immediately** if any of `momoji_mozc.bin` or `momoji_conn.bin` is missing. (The Swash variable-weight integration test now lives in `render::font::tests::real_swash_font_variable_weight_integration`.)
 - **GitHub CI gate**: Full real-asset tests (`MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` and real-asset `cargo xtask sim --no-png`) and ARMv7 packaging run in GitHub CI (`.github/workflows/build-kobo.yml`). To reproduce locally (Bash syntax; on Windows PowerShell, set `$env:MOMOJI_REQUIRE_REAL_ASSETS="1"` on a separate line):
   ```bash
   cargo run --release -p xtask -- prepare-assets
   MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
+  ```
 
 ## 4. 32-bit `mmap` Safety & Hand-Written Parsing Boundaries
 

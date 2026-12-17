@@ -1312,4 +1312,54 @@ mod tests {
             }));
         }
     }
+
+    #[test]
+    fn real_swash_font_variable_weight_integration() {
+        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let assets_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
+        let fonts_dir = assets_root.join("fonts");
+        let serif_path = fonts_dir.join("NotoSerifJP-VF.ttf");
+        if serif_path.is_file() {
+            let mut fonts = SwashFontEngine::load_from_dir(&fonts_dir);
+            let mut c_thin = GrayCanvas::new(128, 128);
+            let mut c_bold = GrayCanvas::new(128, 128);
+            fonts.draw_text(
+                &mut c_thin,
+                "漢",
+                16.0,
+                96.0,
+                WriterFontFamily::Mincho,
+                64.0,
+                -2,
+                0x00,
+                None,
+            );
+            fonts.draw_text(
+                &mut c_bold,
+                "漢",
+                16.0,
+                96.0,
+                WriterFontFamily::Mincho,
+                64.0,
+                4,
+                0x00,
+                None,
+            );
+            let ink_thin: u64 = c_thin.pixels.iter().map(|&p| (255 - p) as u64).sum();
+            let ink_bold: u64 = c_bold.pixels.iter().map(|&p| (255 - p) as u64).sum();
+            assert!(ink_thin > 0, "thin kanji glyph must render non-empty ink");
+            assert!(
+                ink_bold > ink_thin,
+                "variable font weight +4 ({}) must be darker than -2 ({})",
+                ink_bold,
+                ink_thin
+            );
+        } else if require_real_assets {
+            panic!(
+                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                serif_path.display()
+            );
+        }
+    }
 }
