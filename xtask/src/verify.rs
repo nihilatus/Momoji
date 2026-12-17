@@ -2,8 +2,12 @@
 //!
 //! Modes:
 //! - `--fast` (default): formatting, type check, clippy with
-//!   `-D warnings` (zero-warning hard gate), the `arch_deps` /
-//!   `repo_hygiene` guard tests, and a normal-dependency tree ban check.
+//!   `-D warnings` (zero-warning hard gate) on the host plus, for
+//!   `momoji`, cross-target Clippy (`-D warnings`) for
+//!   `x86_64-unknown-linux-gnu` and `armv7-unknown-linux-musleabihf`
+//!   (skipping whichever target is the current host), the
+//!   `arch_deps` / `repo_hygiene` guard tests, and a
+//!   normal-dependency tree ban check.
 //! - `--host`: `--fast` plus the full workspace test suite and the
 //!   empty-assets simulator regression.
 //! - `--ci`: `--fast` plus the workspace tests with real assets required
@@ -41,6 +45,46 @@ const BANNED_TREE_CRATES: [&str; 9] = [
 /// (notably `tokio`, which a `zbus` default-features regression would
 /// introduce) fails the check at any depth.
 const TRANSITIVE_ALLOWED_VIA_ZBUS: [&str; 2] = ["serde", "tracing"];
+
+/// Linux targets cross-checked with Clippy for `momoji` in addition to
+/// the host workspace Clippy run. GitHub Actions hosts already are
+/// `x86_64-unknown-linux-gnu`, so that entry is skipped there (see
+/// `cross_clippy_targets_for_host`); on Windows both are run.
+const CROSS_CLIPPY_TARGETS: [&str; 2] =
+    ["x86_64-unknown-linux-gnu", "armv7-unknown-linux-musleabihf"];
+
+/// Pure host filter: the cross Clippy targets still to run when the
+/// current host target is `host_target`. A host matching neither entry
+/// (for example Windows) runs both; a host matching one entry runs
+/// only the other, avoiding a duplicate of the host Clippy pass.
+fn cross_clippy_targets_for_host(host_target: &str) -> Vec<&'static str> {
+    CROSS_CLIPPY_TARGETS
+        .iter()
+        .copied()
+        .filter(|target| *target != host_target)
+        .collect()
+}
+
+/// Best-effort host target triple derived from `cfg!`. Recognizes the
+/// two cross Clippy targets; any other host falls back to `""`, which
+/// matches neither entry so both cross runs still execute.
+fn host_target_triple() -> &'static str {
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(
+        target_arch = "arm",
+        target_os = "linux",
+        target_env = "musl"
+    )) {
+        "armv7-unknown-linux-musleabihf"
+    } else {
+        ""
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerifyMode {
@@ -256,6 +300,25 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
             "warnings",
         ],
     )?;
+    // Cross-target Clippy for `momoji` on both Linux targets. Clippy is
+    // check-like, so no target linker is invoked. The current host
+    // target is skipped to avoid duplicating the host pass above.
+    for target in cross_clippy_targets_for_host(host_target_triple()) {
+        run_step(
+            &format!("clippy (momoji, {target})"),
+            &[
+                "clippy",
+                "-p",
+                "momoji",
+                "--target",
+                target,
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )?;
+    }
     run_step(
         "architecture and hygiene guards",
         &[
@@ -288,7 +351,10 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_banned_tree_crates, parse_mode, VerifyMode, BANNED_TREE_CRATES};
+    use super::{
+        cross_clippy_targets_for_host, find_banned_tree_crates, parse_mode, VerifyMode,
+        BANNED_TREE_CRATES,
+    };
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -306,6 +372,27 @@ mod tests {
         );
         assert!(parse_mode(&args(&["--host", "--ci"])).is_err());
         assert!(parse_mode(&args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn cross_clippy_targets_skip_only_the_current_host() {
+        // Windows host: neither Linux target is the host, so both run.
+        assert_eq!(
+            cross_clippy_targets_for_host("x86_64-pc-windows-msvc"),
+            vec!["x86_64-unknown-linux-gnu", "armv7-unknown-linux-musleabihf"]
+        );
+        // Linux x86_64 host (GitHub CI): only ARMv7 is added.
+        assert_eq!(
+            cross_clippy_targets_for_host("x86_64-unknown-linux-gnu"),
+            vec!["armv7-unknown-linux-musleabihf"]
+        );
+        // Linux ARMv7 host: only x86_64 Linux is added.
+        assert_eq!(
+            cross_clippy_targets_for_host("armv7-unknown-linux-musleabihf"),
+            vec!["x86_64-unknown-linux-gnu"]
+        );
+        // Unknown / unmatched hosts conservatively run both.
+        assert_eq!(cross_clippy_targets_for_host("").len(), 2);
     }
 
     #[test]

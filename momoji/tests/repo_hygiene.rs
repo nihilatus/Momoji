@@ -27,6 +27,12 @@
 //!    files confirmed by inventory.
 //! 7. Non-test, non-comment string literals in `momoji/src/` never
 //!    reference `/var/log` or `/var/lib`.
+//! 8. Non-test `momoji/src/` uses no blanket `allow`: no inner
+//!    `#![allow(...)]` attribute (whitespace-insensitive) and no
+//!    `allow(warnings)` / `allow(clippy::all)` anywhere in an
+//!    attribute list (including `cfg_attr(...)` and multi-item
+//!    lists). Pinpoint allows such as
+//!    `#[allow(clippy::too_many_arguments)]` remain permitted.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1582,6 +1588,131 @@ fn src_strings_do_not_reference_var_log_or_var_lib() {
 }
 
 // ---------------------------------------------------------------------------
+// 8. No blanket `allow` in non-test code
+// ---------------------------------------------------------------------------
+
+/// Whether the parenthesized list starting at `open_paren` (a `(` in
+/// `chars`) contains a blanket item: a top-level comma-separated
+/// entry that, ignoring all whitespace, is exactly `warnings` or
+/// `clippy::all`. Pinpoint items (`dead_code`,
+/// `clippy::too_many_arguments`, `clippy::alloy`, ...) never match.
+fn allow_paren_list_is_blanket(chars: &[char], open_paren: usize) -> bool {
+    fn item_is_blanket(item: &str) -> bool {
+        let compact: String = item.chars().filter(|c| !c.is_whitespace()).collect();
+        compact == "warnings" || compact == "clippy::all"
+    }
+
+    let mut depth = 0usize;
+    let mut current = String::new();
+    let mut i = open_paren;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '(' => {
+                depth += 1;
+                if depth > 1 {
+                    current.push(c);
+                }
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return item_is_blanket(&current);
+                }
+                current.push(c);
+            }
+            ',' if depth == 1 => {
+                if item_is_blanket(&current) {
+                    return true;
+                }
+                current.clear();
+            }
+            _ => {
+                if depth >= 1 {
+                    current.push(c);
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Line numbers of blanket `allow` uses in the non-test view of
+/// `source`: every inner `#![allow(...)]` (any item, whitespace
+/// ignored) and every `allow(...)` list containing `warnings` or
+/// `clippy::all` as a top-level item, whether written directly as
+/// `#[allow(...)]` or nested in `#[cfg_attr(..., allow(...))]`.
+/// Comments, string literals, and `#[cfg(test)]` modules are masked
+/// out by `mask_test_code`, and an inner allow that is also blanket
+/// is reported only once.
+fn blanket_allow_violations(source: &str) -> Vec<usize> {
+    let (_, stripped, _) = mask_test_code(source);
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut flagged: Vec<(usize, usize)> = Vec::new();
+    let mut flagged_allow_starts: HashSet<usize> = HashSet::new();
+
+    for occ in find_word_occurrences(&stripped, "allow") {
+        let open_paren = skip_whitespace(&chars, occ.char_index + "allow".len());
+        if open_paren >= chars.len() || chars[open_paren] != '(' {
+            continue;
+        }
+        if allow_paren_list_is_blanket(&chars, open_paren)
+            && flagged_allow_starts.insert(occ.char_index)
+        {
+            flagged.push((occ.char_index, occ.line));
+        }
+    }
+
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '#' {
+            let mut j = skip_whitespace(&chars, i + 1);
+            if j < chars.len() && chars[j] == '!' {
+                j = skip_whitespace(&chars, j + 1);
+                if j < chars.len() && chars[j] == '[' {
+                    let allow_start = skip_whitespace(&chars, j + 1);
+                    let (word, after) = read_word(&chars, allow_start);
+                    if word == "allow" {
+                        let open_paren = skip_whitespace(&chars, after);
+                        if open_paren < chars.len()
+                            && chars[open_paren] == '('
+                            && flagged_allow_starts.insert(allow_start)
+                        {
+                            let line = chars[..i].iter().filter(|c| **c == '\n').count() + 1;
+                            flagged.push((allow_start, line));
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    flagged.sort_by_key(|&(allow_start, _)| allow_start);
+    flagged.into_iter().map(|(_, line)| line).collect()
+}
+
+#[test]
+fn non_test_src_has_no_blanket_allow() {
+    let src_root = src_root_path();
+    let mut violations = Vec::new();
+    for file in collect_src_rs_files(&src_root) {
+        let content = read_text_file(&file);
+        for line_no in blanket_allow_violations(&content) {
+            violations.push(format!(
+                "{}:{line_no}: blanket `allow` is forbidden in non-test code \
+                 (no inner `#![allow(...)]`, `allow(warnings)`, or \
+                 `allow(clippy::all)`; use a pinpoint `#[allow(...)]` \
+                 with a reason comment instead)",
+                file.display()
+            ));
+        }
+    }
+    assert_no_violations("blanket allow", &violations);
+}
+
+// ---------------------------------------------------------------------------
 // Parser unit tests
 // ---------------------------------------------------------------------------
 
@@ -1590,12 +1721,12 @@ mod parser_tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        case_collision_violations, direct_dependency_violations, extract_markdown_relative_links,
-        filename_violation_reasons, find_word_occurrences, is_windows_reserved_name,
-        parse_toml_section_entries, println_violations, relative_markdown_target,
-        relative_path_components, relative_path_name_violations, strip_html_comments,
-        text_hygiene_violations, toolchain_violations, unsafe_violations, var_path_violations,
-        zbus_violations, HashSet,
+        blanket_allow_violations, case_collision_violations, direct_dependency_violations,
+        extract_markdown_relative_links, filename_violation_reasons, find_word_occurrences,
+        is_windows_reserved_name, parse_toml_section_entries, println_violations,
+        relative_markdown_target, relative_path_components, relative_path_name_violations,
+        strip_html_comments, text_hygiene_violations, toolchain_violations, unsafe_violations,
+        var_path_violations, zbus_violations, HashSet,
     };
 
     #[test]
@@ -2052,5 +2183,90 @@ clap = "4"
         assert!(var_path_violations(in_tests).is_empty());
         // Raw string literals are still string literals.
         assert_eq!(var_path_violations("let p = r\"/var/log\";\n").len(), 1);
+    }
+
+    #[test]
+    fn blanket_allow_flags_inner_and_blanket_items() {
+        // Any inner allow is blanket scope, even for a pinpoint lint,
+        // and whitespace between `# ! [ allow (` is ignored.
+        assert_eq!(blanket_allow_violations("#![allow(dead_code)]\n"), vec![1]);
+        assert_eq!(
+            blanket_allow_violations("# ! [ allow ( warnings ) ]\n"),
+            vec![1]
+        );
+        // An inner blanket allow is reported once, not twice.
+        assert_eq!(
+            blanket_allow_violations("#![allow(warnings)]\nfn f() {}\n"),
+            vec![1]
+        );
+        assert_eq!(
+            blanket_allow_violations("fn f() {}\n#![allow(clippy::all)]\n"),
+            vec![2]
+        );
+
+        // Outer blanket items, including in multi-item lists.
+        assert_eq!(
+            blanket_allow_violations("#[allow(warnings)]\nfn f() {}\n"),
+            vec![1]
+        );
+        assert_eq!(
+            blanket_allow_violations("#[allow(dead_code, warnings)]\nfn f() {}\n"),
+            vec![1]
+        );
+        assert_eq!(
+            blanket_allow_violations("#[allow(warnings, dead_code)]\nfn f() {}\n"),
+            vec![1]
+        );
+        assert_eq!(
+            blanket_allow_violations("#[allow(clippy::all)]\nfn f() {}\n"),
+            vec![1]
+        );
+        assert_eq!(
+            blanket_allow_violations("#[allow(clippy :: all)]\nfn f() {}\n"),
+            vec![1]
+        );
+        // Multi-line lists are still a single attribute.
+        assert_eq!(
+            blanket_allow_violations("#[allow(\n    dead_code,\n    warnings\n)]\nfn f() {}\n"),
+            vec![1]
+        );
+
+        // Nested inside cfg_attr.
+        assert_eq!(
+            blanket_allow_violations(
+                "#[cfg_attr(not(target_os = \"linux\"), allow(clippy::all))]\nfn f() {}\n"
+            ),
+            vec![1]
+        );
+        assert_eq!(
+            blanket_allow_violations("#[cfg_attr(test, allow(warnings))]\nfn f() {}\n"),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn blanket_allow_permits_pinpoint_allows_and_masked_code() {
+        // Pinpoint outer allows are legitimate.
+        assert!(
+            blanket_allow_violations("#[allow(clippy::too_many_arguments)]\nfn f() {}\n")
+                .is_empty()
+        );
+        assert!(
+            blanket_allow_violations("#[allow(clippy::unnecessary_cast)]\nfn f() {}\n").is_empty()
+        );
+        assert!(blanket_allow_violations("#[allow(dead_code)]\nfn f() {}\n").is_empty());
+        assert!(blanket_allow_violations(
+            "#[cfg_attr(not(target_os = \"linux\"), allow(clippy::drop_non_drop))]\nfn f() {}\n"
+        )
+        .is_empty());
+        // Token boundaries: longer identifiers are not blanket items.
+        assert!(blanket_allow_violations("#[allow(clippy::alloy)]\nfn f() {}\n").is_empty());
+        assert!(blanket_allow_violations("#[allow(warnings_count)]\nfn f() {}\n").is_empty());
+
+        // Comments, string literals, and test modules are masked out.
+        let innocuous = "// #![allow(warnings)]\nlet s = \"#[allow(clippy::all)]\";\n";
+        assert!(blanket_allow_violations(innocuous).is_empty());
+        let in_tests = "#[cfg(test)]\nmod tests {\n    #![allow(warnings)]\n    fn t() {}\n}\n";
+        assert!(blanket_allow_violations(in_tests).is_empty());
     }
 }
