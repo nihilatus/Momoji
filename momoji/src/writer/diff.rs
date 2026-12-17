@@ -13,25 +13,93 @@
 //! The inline tier likewise caps its LCS input and degrades to whole-range
 //! marking, so no frame can stall on a mega-paragraph.
 
+use crate::sys_util::LruCache;
 use crate::writer::paragraph_tree::ParagraphTree;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum number of remaining grapheme clusters on either side of an
 /// inline diff before it degrades to whole-range marking.
-pub const MAX_INLINE_DIFF_CLUSTERS: usize = 512;
+pub const MAX_INLINE_DIFF_CLUSTERS: usize = 1024;
 
 // The inline LCS table stores lengths up to `MAX_INLINE_DIFF_CLUSTERS`,
-// so `u16` cells are always sufficient (worst case ~526 KB, half of the
-// previous `u32` table).
+// so `u16` cells are always sufficient (worst case ~2 MiB transient).
 const _: () = assert!(MAX_INLINE_DIFF_CLUSTERS <= u16::MAX as usize);
 
 /// Cell budget for the paragraph-level bounded LCS fallback
 /// (`fallback_tasks` only). The inline tier (`diff_paragraph_inline`) is
 /// bounded separately by `MAX_INLINE_DIFF_CLUSTERS` and does not use this
 /// budget.
-const MAX_LCS_CELLS: usize = 65_536;
+const MAX_LCS_CELLS: usize = 262_144;
+
+// `n * m <= MAX_LCS_CELLS` bounds the longest LCS by
+// `min(n, m) <= floor(sqrt(MAX_LCS_CELLS)) = 512 <= u16::MAX`, so the
+// Tier-1 table fits in `u16` cells.
+const _: () = assert!((MAX_LCS_CELLS as u64) <= (u16::MAX as u64) * (u16::MAX as u64));
+
+/// Maximum entries retained by [`InlineDiffCache`].
+const MAX_INLINE_DIFF_CACHE_ENTRIES: usize = 64;
+
+/// Changed byte ranges of one inline diff: `(left_ranges, right_ranges)`.
+pub(crate) type InlineDiffRanges = (Vec<Range<usize>>, Vec<Range<usize>>);
+
+/// Cache key for one inline paragraph diff, in canonical
+/// (baseline, current) order: each side contributes its 128-bit
+/// paragraph hash (`content_hash`, `doc_hash_hi`) plus its body length.
+/// Editing other paragraphs never invalidates an untouched pair.
+pub type InlineDiffKey = (u64, u64, u32, u64, u64, u32);
+
+/// Small LRU cache of Tier-2 inline diffs so every frame does not
+/// recompute `diff_paragraph_inline` for each visible `Modified`
+/// paragraph. Interior mutability (`RefCell`) keeps the render
+/// contexts `Copy`; rendering is main-thread only and the compute
+/// closure never re-enters the cache.
+#[derive(Debug, Default)]
+pub struct InlineDiffCache {
+    inner: RefCell<LruCache<InlineDiffKey, InlineDiffRanges>>,
+}
+
+impl InlineDiffCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.borrow().is_empty()
+    }
+
+    pub fn clear(&self) {
+        self.inner.borrow_mut().clear();
+    }
+
+    /// Returns the cached ranges for `key`, or computes, stores and
+    /// returns them. `compute` runs only on a miss and never while the
+    /// cache is borrowed.
+    pub fn get_or_compute(
+        &self,
+        key: InlineDiffKey,
+        compute: impl FnOnce() -> InlineDiffRanges,
+    ) -> InlineDiffRanges {
+        if let Some(hit) = self.inner.borrow_mut().get(&key) {
+            return hit.clone();
+        }
+        let computed = compute();
+        let mut cache = self.inner.borrow_mut();
+        while cache.len() >= MAX_INLINE_DIFF_CACHE_ENTRIES {
+            if cache.remove_lru().is_none() {
+                break;
+            }
+        }
+        cache.insert(key, computed.clone());
+        computed
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffKind {
@@ -391,7 +459,7 @@ fn lcs_hunk_tasks(
     let m = right_end - right_start;
     // dp[i][j] over suffixes is avoided; use the classic prefix table.
     let width = m + 1;
-    let mut dp: Vec<u32> = vec![0; (n + 1) * width];
+    let mut dp: Vec<u16> = vec![0; (n + 1) * width];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
             dp[i * width + j] = if sig_eq(left[left_start + i], right[right_start + j]) {
@@ -1047,6 +1115,77 @@ mod tests {
         assert!(l.is_empty());
         assert_eq!(r.len(), 1);
         assert_eq!(&right_mega[r[0].clone()], "変");
+    }
+
+    #[test]
+    fn inline_diff_cache_hits_evicts_lru_and_diffs_beyond_old_cluster_cap() {
+        use std::cell::Cell;
+
+        let cache = InlineDiffCache::new();
+        let key = |n: u64| (n, n + 100, 3, n + 200, n + 300, 3);
+        let compute_calls = Cell::new(0usize);
+
+        let first = cache.get_or_compute(key(1), || {
+            compute_calls.set(compute_calls.get() + 1);
+            diff_paragraph_inline("あいう", "あいXう")
+        });
+        assert_eq!(first, diff_paragraph_inline("あいう", "あいXう"));
+        assert_eq!(compute_calls.get(), 1);
+
+        // A hit returns the same ranges without running the closure.
+        let hit = cache.get_or_compute(key(1), || {
+            compute_calls.set(99);
+            (Vec::new(), Vec::new())
+        });
+        assert_eq!(hit, first);
+        assert_eq!(compute_calls.get(), 1);
+
+        // Fill to capacity (key(1) was just touched, so key(2) is LRU),
+        // then one more insert must evict key(2) only.
+        for n in 2..=super::MAX_INLINE_DIFF_CACHE_ENTRIES as u64 {
+            cache.get_or_compute(key(n), || (Vec::new(), Vec::new()));
+        }
+        assert_eq!(cache.len(), super::MAX_INLINE_DIFF_CACHE_ENTRIES);
+        // Touching key(1) makes it most-recently-used again, so the next
+        // insert evicts key(2) instead.
+        let k1_retouched = Cell::new(false);
+        cache.get_or_compute(key(1), || {
+            k1_retouched.set(true);
+            (Vec::new(), Vec::new())
+        });
+        assert!(!k1_retouched.get());
+        cache.get_or_compute(key(65), || (Vec::new(), Vec::new()));
+        assert_eq!(cache.len(), super::MAX_INLINE_DIFF_CACHE_ENTRIES);
+
+        let k1_recomputed = Cell::new(false);
+        let k1_hit = cache.get_or_compute(key(1), || {
+            k1_recomputed.set(true);
+            (Vec::new(), Vec::new())
+        });
+        assert_eq!(k1_hit, first);
+        assert!(!k1_recomputed.get(), "recently touched key(1) must survive");
+
+        let k2_recomputed = Cell::new(false);
+        cache.get_or_compute(key(2), || {
+            k2_recomputed.set(true);
+            (Vec::new(), Vec::new())
+        });
+        assert!(k2_recomputed.get(), "LRU key(2) must have been evicted");
+
+        cache.clear();
+        assert!(cache.is_empty());
+
+        // Two edits separated by 700 unchanged clusters: after
+        // prefix/suffix stripping 702 clusters remain, which fell back
+        // to whole-paragraph marking under the old 512 cap but stays
+        // fine-grained under the 1,024 cap.
+        let middle = "あ".repeat(700);
+        let left = format!("x{middle}x");
+        let right = format!("y{middle}y");
+        let (l, r) = diff_paragraph_inline(&left, &right);
+        let tail = 1 + middle.len();
+        assert_eq!(l, vec![0..1, tail..tail + 1]);
+        assert_eq!(r, vec![0..1, tail..tail + 1]);
     }
 
     #[test]

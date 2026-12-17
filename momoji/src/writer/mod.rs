@@ -27,8 +27,8 @@ pub use paragraph_tree::{
 
 pub use diff::{
     diff_hunk_index_at, diff_kind_at, diff_paragraph_inline, diff_paragraph_trees,
-    map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind,
-    MAX_INLINE_DIFF_CLUSTERS,
+    map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind, InlineDiffCache,
+    InlineDiffKey, MAX_INLINE_DIFF_CLUSTERS,
 };
 pub use drafts::{
     DraftRepository, DraftSummary, DraftTreeRecord, RecoveryCandidate, RecoveryKind,

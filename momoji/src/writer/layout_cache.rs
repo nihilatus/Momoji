@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 const BLOCK_TARGET: usize = 128;
 const BLOCK_MAX: usize = 256;
 const BLOCK_MIN: usize = 64;
-const MAX_CACHED_PARAS: usize = 128;
-const MAX_CACHED_ITEMS: usize = 32_768;
+const MAX_CACHED_PARAS: usize = 512;
+const MAX_CACHED_ITEMS: usize = 65_536;
 const SHORT_DOCUMENT_PARAS: usize = 64;
 
 /// Measurer for vertical layouts, which never measure glyphs: the vertical

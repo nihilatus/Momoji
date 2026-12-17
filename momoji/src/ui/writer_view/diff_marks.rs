@@ -1,6 +1,6 @@
 use crate::writer::{
     diff_hunk_index_at, diff_paragraph_inline, map_para_across_diff, DiffHunk, DiffKind,
-    ParagraphTree, WriterDocumentBuffer,
+    InlineDiffCache, InlineDiffKey, ParaMeta, ParagraphTree, WriterDocumentBuffer,
 };
 use std::ops::Range;
 
@@ -17,6 +17,20 @@ pub struct DiffRenderContext<'a> {
     pub hunks: &'a [DiffHunk],
     pub from_left: bool,
     pub other_tree: &'a ParagraphTree,
+    /// Tier-2 inline-diff memo shared by both panes; `None` recomputes
+    /// `diff_paragraph_inline` directly.
+    pub inline_cache: Option<&'a InlineDiffCache>,
+}
+
+fn inline_diff_key(left: &ParaMeta, right: &ParaMeta) -> InlineDiffKey {
+    (
+        left.content_hash,
+        left.doc_hash_hi,
+        left.byte_len.saturating_sub(left.nl_len as u32),
+        right.content_hash,
+        right.doc_hash_hi,
+        right.byte_len.saturating_sub(right.nl_len as u32),
+    )
 }
 
 /// Per-layout-paragraph diff mark: the hunk kind plus, for `Modified`
@@ -50,17 +64,47 @@ pub(super) fn para_diff_mark(
     }
     let mut inline_ranges: Vec<Range<usize>> = Vec::new();
     if include_inline && hunk.kind == DiffKind::Modified {
-        let (tree_start, _) = tree.paragraph_meta(tree_para);
+        let (tree_start, this_meta) = tree.paragraph_meta(tree_para);
         let rel_start = layout_para_start_byte.saturating_sub(tree_start);
         let rel_end = rel_start.saturating_add(layout_body_len);
         let other_para = map_para_across_diff(diff.hunks, diff.from_left, tree_para);
         if other_para < diff.other_tree.para_count() {
-            let this_body = tree.paragraph_body(tree_para);
-            let other_body = diff.other_tree.paragraph_body(other_para);
-            let (left_ranges, right_ranges) = if diff.from_left {
-                diff_paragraph_inline(this_body, other_body)
-            } else {
-                diff_paragraph_inline(other_body, this_body)
+            let (_, other_meta) = diff.other_tree.paragraph_meta(other_para);
+            // Canonical (baseline, current) order regardless of which
+            // pane is rendering, so both panes share cache entries.
+            let (left_tree, left_para, left_meta, right_tree, right_para, right_meta) =
+                if diff.from_left {
+                    (
+                        tree,
+                        tree_para,
+                        &this_meta,
+                        diff.other_tree,
+                        other_para,
+                        &other_meta,
+                    )
+                } else {
+                    (
+                        diff.other_tree,
+                        other_para,
+                        &other_meta,
+                        tree,
+                        tree_para,
+                        &this_meta,
+                    )
+                };
+            // The compute closure fetches paragraph bodies lazily, so a
+            // cache hit skips both B-tree body lookups as well as the LCS.
+            let compute = || {
+                diff_paragraph_inline(
+                    left_tree.paragraph_body(left_para),
+                    right_tree.paragraph_body(right_para),
+                )
+            };
+            let (left_ranges, right_ranges) = match diff.inline_cache {
+                Some(cache) => {
+                    cache.get_or_compute(inline_diff_key(left_meta, right_meta), compute)
+                }
+                None => compute(),
             };
             let ranges = if diff.from_left {
                 &left_ranges

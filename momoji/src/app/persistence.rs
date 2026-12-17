@@ -11,6 +11,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const FLUSH_RETRY_BACKOFF: Duration = Duration::from_secs(10);
+/// Above this many learned-frequency entries, the background autosave
+/// stretches learning-only writes to a 5-minute period so long novels
+/// do not rewrite a large `learned_freq.tsv` on FAT32 every 30 seconds.
+/// Forced flushes (`flush_all_dirty_detailed`) ignore this period.
+const LARGE_LEARNING_THRESHOLD: usize = 2_000;
+const LARGE_LEARNING_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy)]
 pub(super) struct FlushOptions {
@@ -1013,15 +1019,31 @@ impl WriterApp {
                         .persistence
                         .config_dirty_since
                         .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL);
+                let learning_interval =
+                    if self.ime.kkc_engine.user_store.learned_count() > LARGE_LEARNING_THRESHOLD {
+                        LARGE_LEARNING_AUTOSAVE_INTERVAL
+                    } else {
+                        AUTOSAVE_INTERVAL
+                    };
                 let learning_due = self.ime.kkc_engine.user_store.is_learning_dirty()
                     && self
                         .learning_dirty_since_adjusted()
-                        .is_some_and(|since| now.duration_since(since) >= AUTOSAVE_INTERVAL);
+                        .is_some_and(|since| now.duration_since(since) >= learning_interval);
+                // Small stores keep the original hitchhike behaviour
+                // (any due background job also flushes learning); large
+                // stores only write learning when it is actually due.
+                let should_save_learning = learning_due
+                    || (self.ime.kkc_engine.user_store.is_learning_dirty()
+                        && self.ime.kkc_engine.user_store.learned_count()
+                            <= LARGE_LEARNING_THRESHOLD);
                 if background_doc.is_some() || config_due || learning_due {
                     let draft_part = background_doc
                         .map(|document_id| self.build_async_draft_save_part(document_id));
-                    let learning_snapshot =
-                        self.ime.kkc_engine.user_store.snapshot_learning_for_save();
+                    let learning_snapshot = if should_save_learning {
+                        self.ime.kkc_engine.user_store.snapshot_learning_for_save()
+                    } else {
+                        LearningSaveSnapshot::Clean
+                    };
                     let learning_part = match learning_snapshot {
                         LearningSaveSnapshot::Ready {
                             path,

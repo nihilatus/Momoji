@@ -768,6 +768,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
                     hunks: &hunks,
                     from_left: false,
                     other_tree: &left_tree,
+                    inline_cache: None,
                 }),
             );
             let without = render_diff_pane(&right_buf, direction, w, h, None);
@@ -786,6 +787,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
                     hunks: &hunks,
                     from_left: true,
                     other_tree: &right_tree,
+                    inline_cache: None,
                 }),
             );
             let without = render_diff_pane(&left_buf, direction, w, h, None);
@@ -825,6 +827,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
                 hunks: &cr_hunks,
                 from_left: false,
                 other_tree: &left_cr_tree,
+                inline_cache: None,
             }),
         );
         let without = render_diff_pane(&cr_buf, direction, 800, 600, None);
@@ -1131,6 +1134,7 @@ fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
                         hunks: &hunks,
                         from_left: false,
                         other_tree: &left_tree,
+                        inline_cache: None,
                     }),
                 },
             );
@@ -1467,6 +1471,7 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
                     hunks: &hunks,
                     from_left: false,
                     other_tree: &left_tree,
+                    inline_cache: None,
                 }),
             },
         );

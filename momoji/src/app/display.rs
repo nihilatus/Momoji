@@ -652,6 +652,7 @@ impl WriterApp {
                                 other_tree: self.workspace.documents[other_idx]
                                     .buffer
                                     .paragraph_tree(),
+                                inline_cache: Some(&state.cache.inline_cache),
                             })
                         }
                         _ => None,

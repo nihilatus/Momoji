@@ -129,6 +129,114 @@ fn async_tick_flushes_only_config_and_learning_via_worker() {
 }
 
 #[test]
+fn large_learning_defers_background_flush_to_five_minutes_but_forced_flush_is_immediate() {
+    let (mut app, root) = test_app("async_large_learning_defer");
+    app.enable_async_autosave();
+    let learned_path = root.root().join("dict").join("learned_freq.tsv");
+    for i in 0..2_001 {
+        app.ime
+            .kkc_engine
+            .user_store
+            .record_selection(&format!("よみ{i}"), &format!("語{i}"));
+    }
+    assert_eq!(app.ime.kkc_engine.user_store.learned_count(), 2_001);
+    app.doc_buffer_mut().insert("本文");
+    app.mark_doc_dirty();
+
+    // At 31s the dirty draft flushes through the worker, but the large
+    // learning store must not hitchhike on that job.
+    app.advance_virtual_time(Duration::from_secs(31));
+    app.tick_timers();
+    assert!(app.save_worker_is_busy(), "draft part must submit at 31s");
+    app.drain_in_flight_save();
+    assert!(!app.doc_dirty());
+    assert!(
+        app.ime.kkc_engine.user_store.is_learning_dirty(),
+        "large learning store stays dirty until its 5-minute period"
+    );
+    assert!(
+        !fs::read_to_string(&learned_path)
+            .unwrap_or_default()
+            .contains("よみ2000\t語2000"),
+        "learned_freq.tsv must not be rewritten at 31s"
+    );
+
+    // At 300s the background worker finally persists learning.
+    app.advance_virtual_time(Duration::from_secs(269));
+    app.tick_timers();
+    assert!(
+        app.save_worker_is_busy(),
+        "learning part must submit at 300s"
+    );
+    app.drain_in_flight_save();
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(fs::read_to_string(&learned_path)
+        .unwrap()
+        .contains("よみ2000\t語2000"));
+
+    // A forced flush ignores the 5-minute period entirely.
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("よみ追加", "語追加");
+    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    let result = app.flush_and_save_draft_result(false);
+    assert!(result.manuscript_saved());
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(fs::read_to_string(&learned_path)
+        .unwrap()
+        .contains("よみ追加\t語追加"));
+    stop_test_app(app, root);
+}
+
+#[test]
+fn small_learning_never_triggers_a_background_job_before_its_cooldown() {
+    let (mut app, root) = big_dirty_app("async_small_learning_no_early_trigger");
+    let draft_path = root.root().join("drafts").join(app.current_draft_id());
+    let learned_path = root.root().join("dict").join("learned_freq.tsv");
+
+    // Large draft edited at t=25s (autosave needs 10s idle or the 60s
+    // ceiling); a small-store learning selection lands at t=29s.
+    app.advance_virtual_time(Duration::from_secs(25));
+    app.doc_buffer_mut().insert("x");
+    app.mark_doc_dirty();
+    app.advance_virtual_time(Duration::from_secs(4));
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("かな", "仮名");
+    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+
+    // At t=30s neither the draft (only 5s idle) nor learning (1s into
+    // its cooldown) is due: the small-store hitchhike must not let the
+    // learning dirty flag trigger an early background write.
+    app.advance_virtual_time(Duration::from_secs(1));
+    app.tick_timers();
+    assert!(
+        !app.save_worker_is_busy(),
+        "fresh small-store learning must not trigger a job at 30s"
+    );
+    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!fs::read_to_string(&learned_path)
+        .unwrap_or_default()
+        .contains("かな\t仮名"));
+
+    // At t=35s the draft's 10s idle gate fires and the small learning
+    // store hitchhikes on that job as before.
+    app.advance_virtual_time(Duration::from_secs(5));
+    app.tick_timers();
+    assert!(app.save_worker_is_busy(), "10s idle must trigger");
+    app.drain_in_flight_save();
+    assert!(!app.doc_dirty());
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(fs::read_to_string(&draft_path).unwrap().ends_with('x'));
+    assert!(fs::read_to_string(&learned_path)
+        .unwrap()
+        .contains("かな\t仮名"));
+    stop_test_app(app, root);
+}
+
+#[test]
 fn big_document_idle_autosaves_ten_seconds_after_thirty_second_gate() {
     let (mut app, root) = big_dirty_app("async_big_idle");
     let draft_path = root.root().join("drafts").join(app.current_draft_id());
