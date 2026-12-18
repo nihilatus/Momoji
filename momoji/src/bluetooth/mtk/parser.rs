@@ -66,6 +66,9 @@ pub(super) fn parse_connect_info(getall_out: &str) -> DeviceConnectInfo {
 }
 
 /// Trims long dbus-send error output (`Error org.bluez.Error.Failed: ...`) for the status bar.
+/// The MTK Bluedroid first line is almost entirely ASCII (error name, English message,
+/// object path), so a 60-scalar budget effectively equals 60 graphemes here. Classification
+/// always happens on the untruncated stderr before this boundary-only truncation.
 pub(super) fn short_err(e: &str) -> String {
     let first = e.lines().next().unwrap_or(e).trim();
     let first = first.strip_prefix("Error ").unwrap_or(first);
