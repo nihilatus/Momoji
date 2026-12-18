@@ -1,10 +1,12 @@
 mod fallback_dict;
 mod gallery;
+mod golden;
 mod harness;
 mod image;
 mod replay;
 mod scenarios;
 
+use golden::GoldenContext;
 use harness::{ScenarioResult, SimAssets, SimRenderOptions};
 use momoji::config::WriterFontFamily;
 use momoji::ime::MozcMmapDictionary;
@@ -23,6 +25,7 @@ struct SimConfig {
     dirty_overlay: bool,
     native_orientation: bool,
     allow_empty_assets: bool,
+    update_golden: bool,
 }
 
 impl Default for SimConfig {
@@ -36,6 +39,7 @@ impl Default for SimConfig {
             dirty_overlay: true,
             native_orientation: false,
             allow_empty_assets: false,
+            update_golden: false,
         }
     }
 }
@@ -59,6 +63,9 @@ fn print_sim_help() {
     eprintln!("  --no-dirty-overlay       Skip *.dirty.png overlay output");
     eprintln!("  --native-orientation     Export native 1072x1448 panel orientation");
     eprintln!("  --allow-empty-assets     Run without bundled fonts/Mozc dict (for CI)");
+    eprintln!(
+        "  --update-golden          Rewrite golden-manifest.txt from this run (real assets only)"
+    );
     eprintln!("  -h, --help               Show this help");
 }
 
@@ -108,6 +115,10 @@ fn parse_args(args: &[String]) -> Result<Option<SimConfig>, String> {
                 cfg.allow_empty_assets = true;
                 i += 1;
             }
+            "--update-golden" => {
+                cfg.update_golden = true;
+                i += 1;
+            }
             "-h" | "--help" => {
                 print_sim_help();
                 return Ok(None);
@@ -153,9 +164,11 @@ fn load_sim_assets(assets_dir: &Path, allow_empty: bool) -> Result<SimAssets, St
                 e
             )
         })?;
+        let fingerprint = golden::asset_fingerprint(assets_dir)?;
         return Ok(SimAssets::Real {
             fonts_dir: assets_dir.join("fonts"),
             dict: Arc::new(dict),
+            fingerprint,
         });
     }
 
@@ -225,6 +238,30 @@ fn write_text_report(
     fs::write(&path, txt).map_err(|e| format!("failed to write {}: {}", path.display(), e))
 }
 
+fn build_golden_context(
+    cfg: &SimConfig,
+    assets: &SimAssets,
+) -> Result<Option<Arc<GoldenContext>>, String> {
+    let path = golden::manifest_path();
+    if cfg.update_golden {
+        if !assets.is_real() {
+            return Err(
+                "--update-golden requires real assets (bundled fonts + Mozc dictionary)"
+                    .to_string(),
+            );
+        }
+        return Ok(Some(Arc::new(GoldenContext::load_update(&path)?)));
+    }
+    if !assets.is_real() {
+        eprintln!("[sim] Warning: asset-free mode, golden pixel comparison skipped");
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(GoldenContext::load_compare(
+        &path,
+        assets.fingerprint(),
+    )?)))
+}
+
 fn run_cli_inner(args: &[String]) -> Result<(), i32> {
     let cfg = match parse_args(args) {
         Ok(Some(c)) => c,
@@ -289,10 +326,18 @@ fn run_cli_inner(args: &[String]) -> Result<(), i32> {
         }
     }
 
+    let golden = match build_golden_context(&cfg, &assets) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            eprintln!("[sim] {err}");
+            return Err(1);
+        }
+    };
     let render_opts = SimRenderOptions {
         write_pngs: cfg.write_pngs,
         dirty_overlay: cfg.dirty_overlay,
         native_orientation: cfg.native_orientation,
+        golden,
     };
     let out_opt = cfg.write_pngs.then_some(cfg.out_dir.as_path());
 
@@ -304,7 +349,7 @@ fn run_cli_inner(args: &[String]) -> Result<(), i32> {
 
     let mut results = Vec::with_capacity(selected.len());
     for sc in selected {
-        let res = (sc.run)(&assets, out_opt, render_opts);
+        let res = (sc.run)(&assets, out_opt, render_opts.clone());
         if let Some(err) = &res.error {
             eprintln!("[FAIL] {} ({} frames): {}", res.id, res.frames.len(), err);
         } else {
@@ -338,6 +383,28 @@ fn run_cli_inner(args: &[String]) -> Result<(), i32> {
         results.len(),
         total_frames
     );
+
+    if let Some(gctx) = &render_opts.golden {
+        if gctx.update {
+            if failed > 0 {
+                eprintln!(
+                    "[sim] --update-golden refused: {failed} scenario(s) failed; manifest unchanged"
+                );
+                return Err(1);
+            }
+            match gctx.write_manifest(assets.fingerprint()) {
+                Ok(count) => println!(
+                    "[sim] Golden manifest updated: {} ({count} checkpoints, fingerprint {})",
+                    gctx.path.display(),
+                    assets.fingerprint()
+                ),
+                Err(err) => {
+                    eprintln!("[sim] {err}");
+                    return Err(1);
+                }
+            }
+        }
+    }
 
     if failed > 0 {
         Err(1)

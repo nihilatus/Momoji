@@ -35,6 +35,7 @@ pub enum SimAssets {
     Real {
         fonts_dir: PathBuf,
         dict: Arc<dyn KkcDictionary + Send + Sync>,
+        fingerprint: String,
     },
     Empty,
 }
@@ -50,13 +51,23 @@ impl SimAssets {
     pub fn is_real(&self) -> bool {
         matches!(self, Self::Real { .. })
     }
+
+    /// Content fingerprint of the loaded assets (`"empty"` when the
+    /// asset-free fallback is active); golden comparison binds to it.
+    pub fn fingerprint(&self) -> &str {
+        match self {
+            Self::Real { fingerprint, .. } => fingerprint,
+            Self::Empty => "empty",
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SimRenderOptions {
     pub write_pngs: bool,
     pub dirty_overlay: bool,
     pub native_orientation: bool,
+    pub golden: Option<Arc<crate::sim::golden::GoldenContext>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,7 +387,9 @@ impl SimSession {
 
         let (fonts, dict_box): (SwashFontEngine, Box<dyn KkcDictionary + Send + Sync>) =
             match assets {
-                SimAssets::Real { fonts_dir, dict } => (
+                SimAssets::Real {
+                    fonts_dir, dict, ..
+                } => (
                     SwashFontEngine::load_from_dir(fonts_dir),
                     Box::new(SharedKkcDictionary(Arc::clone(dict))),
                 ),
@@ -434,6 +447,19 @@ impl SimSession {
             .config()
             .orientation
             .logical_size(NATIVE_W, NATIVE_H)
+    }
+
+    /// FNV-1a fingerprint of the current native panel pixels, in the
+    /// same form the golden manifest stores per checkpoint.
+    pub fn panel_fingerprint(&self) -> String {
+        format!(
+            "{:016x}",
+            crate::sim::golden::fnv1a64(&self.display.panel_pixels())
+        )
+    }
+
+    pub fn golden_context(&self) -> Option<&Arc<crate::sim::golden::GoldenContext>> {
+        self.options.golden.as_ref()
     }
 
     pub fn render_initial(&mut self) {
@@ -676,11 +702,7 @@ impl SimSession {
         // Stable FNV-1a hash of the native panel pixels, printed so
         // CI logs carry a comparable per-checkpoint fingerprint
         // (golden-pixel comparisons read this line).
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in &panel {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        let hash = crate::sim::golden::fnv1a64(&panel);
         println!(
             "[sim-hash] {}/{:02}_{} {:016x}",
             self.scenario_id, idx, slug, hash

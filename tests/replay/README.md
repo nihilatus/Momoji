@@ -28,9 +28,11 @@ and zero symlinks.
 | `06_sleep_and_exit_screens.jsonl` | synthetic | Sleep screen rendering, two-stage exit confirm, ReturnToKobo / LowBattery status screens |
 | `07_workspace_outline_split_diff.jsonl` | synthetic | Outline mode (`Ctrl+G`), split screen with a second draft in the secondary pane, `Ctrl+B` `.bak` split-diff and `Alt+PageDown` hunk jump |
 | `checkpoints.jsonl` | synthetic | 35 semantic runtime checkpoints (1-to-1 with `checkpoint` ops in `01..07.jsonl`, no fragile source line numbers) |
+| `golden-manifest.txt` | synthetic | Golden expected outputs: asset fingerprint (SHA-256 over bundled fonts + Mozc bins) + per-checkpoint native panel pixel hashes, exact-match compared on real-assets runs. Regenerate deliberately with `cargo xtask sim --update-golden` (real assets only), then review PNG diffs under `target/sim-output/` before committing |
 | `app_display_retry_and_recovery.jsonl` | synthetic | App-level `hwtcon` failure injection (`EBUSY`/`EAGAIN`/`EIO`), partial dirty-rect commit, 100/250/500ms retry backoff, and `wait_for_complete` pairing ack gate |
 | `app_bt_lifecycle_adoption.jsonl` | synthetic | `ReaderAttached` same-name MAC adoption, BT tab refresh deduplication, and Pairing Modal key/touch interception |
 | `app_persistence_and_recovery.jsonl` | synthetic | 30s unified flush, revert-to-saved dirty clear, 3-track persistence failure isolation, and deferred `.tmp` recovery protection |
 
-Note: Existing simulator PNG/HTML/report outputs under `target/sim-output/` are
-viewing artifacts, not golden replay inputs.
+Note: Simulator PNG/HTML/report outputs under `target/sim-output/` are viewing artifacts.
+The golden expected outputs are the panel pixel hashes in `golden-manifest.txt`
+(exact-match, real-assets runs only, bound to the asset fingerprint).

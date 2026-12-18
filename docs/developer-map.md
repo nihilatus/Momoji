@@ -145,12 +145,13 @@ cargo run --release -p xtask -- prepare-assets
 cargo run --release -p xtask -- prepare-assets --out-dir dist/.adds/momoji/assets
 cargo run -p xtask -- prepare-fonts [--out-dir <dir>]
 cargo run -p xtask -- compile-mozc  [--out-dir <dir>] [--cache-dir <dir>]
-# real-asset 測試與模擬器（輸出至 target/sim-output，CI 用 --no-png）
+# real-asset 測試與模擬器（輸出至 target/sim-output；verify --host/--ci 會生圖並全等比對 tests/replay/golden-manifest.txt，僅 real assets 模式，資產指紋須相符）
 MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
 cargo xtask sim
 cargo xtask sim --list
 cargo xtask sim --scenario 02_ime
 cargo xtask sim --allow-empty-assets --no-png
+cargo xtask sim --update-golden   # 人工審核 target/sim-output 圖片差異後才可重生 golden 基準
 # Kobo ARMv7 交叉建置（CI 使用 cross 容器並自動偵測 linker）
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
   cargo build --release -p momoji --target armv7-unknown-linux-musleabihf

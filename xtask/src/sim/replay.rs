@@ -904,6 +904,15 @@ pub fn run_replay_scenario(
                         ),
                     )?;
                     verify_checkpoint_semantics(&s, assets, &calls, &cp)?;
+                    if let Some(golden) = s.golden_context() {
+                        let key = format!("{}/{:02}_{}", scenario_id, frame_idx, slug);
+                        let actual = s.panel_fingerprint();
+                        if golden.update {
+                            golden.record(&key, actual);
+                        } else {
+                            golden.compare(&key, &actual)?;
+                        }
+                    }
                     observed_checkpoint_ids.push(id.clone());
                 }
             }

@@ -140,10 +140,11 @@ mod tests {
             write_pngs: false,
             dirty_overlay: false,
             native_orientation: false,
+            golden: None,
         };
         let mut total_frames = 0usize;
         for def in all_scenarios() {
-            let res = (def.run)(&SimAssets::Empty, None, opts);
+            let res = (def.run)(&SimAssets::Empty, None, opts.clone());
             assert!(
                 res.error.is_none(),
                 "scenario {} failed: {:?}",
