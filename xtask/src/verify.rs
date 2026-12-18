@@ -13,9 +13,10 @@
 //! - `--ci`: `--fast` plus the workspace tests with real assets required
 //!   (`MOMOJI_REQUIRE_REAL_ASSETS=1`) and the real-assets simulator.
 //!
-//! All cargo invocations go through `std::process::Command` using the
-//! `CARGO` environment variable (default `cargo`), so no shell syntax is
-//! assumed on Windows PowerShell or Linux Bash.
+//! All hosts are Linux: local WSL2, cloud AI Linux, and GitHub Actions
+//! Ubuntu (Bash). All cargo invocations go through
+//! `std::process::Command` using the `CARGO` environment variable
+//! (default `cargo`), so no shell syntax is assumed.
 
 use std::env;
 use std::ffi::OsString;
@@ -47,16 +48,16 @@ const BANNED_TREE_CRATES: [&str; 9] = [
 const TRANSITIVE_ALLOWED_VIA_ZBUS: [&str; 2] = ["serde", "tracing"];
 
 /// Linux targets cross-checked with Clippy for `momoji` in addition to
-/// the host workspace Clippy run. GitHub Actions hosts already are
-/// `x86_64-unknown-linux-gnu`, so that entry is skipped there (see
-/// `cross_clippy_targets_for_host`); on Windows both are run.
+/// the host workspace Clippy run. An `x86_64-unknown-linux-gnu` host
+/// skips its own entry (see `cross_clippy_targets_for_host`) and only
+/// adds the other target; any other Linux host runs both.
 const CROSS_CLIPPY_TARGETS: [&str; 2] =
     ["x86_64-unknown-linux-gnu", "armv7-unknown-linux-musleabihf"];
 
 /// Pure host filter: the cross Clippy targets still to run when the
 /// current host target is `host_target`. A host matching neither entry
-/// (for example Windows) runs both; a host matching one entry runs
-/// only the other, avoiding a duplicate of the host Clippy pass.
+/// runs both; a host matching one entry runs only the other, avoiding
+/// a duplicate of the host Clippy pass.
 fn cross_clippy_targets_for_host(host_target: &str) -> Vec<&'static str> {
     CROSS_CLIPPY_TARGETS
         .iter()
@@ -284,7 +285,7 @@ fn find_banned_tree_crates(output: &str, banned: &[&str]) -> Vec<String> {
 fn run_steps(mode: VerifyMode) -> Result<(), String> {
     run_step("formatting check", &["fmt", "--all", "--", "--check"])?;
     // Clippy warnings are promoted to errors (`-D warnings`): the
-    // workspace must stay at zero warnings on both Windows and Linux.
+    // workspace must stay at zero warnings on every Linux host.
     run_step(
         "clippy",
         &[

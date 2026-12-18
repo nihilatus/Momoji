@@ -1,16 +1,19 @@
 //! Repository hygiene guard (pure `std` lexer from `momoji-test-support`, no external crates).
 //!
 //! Like `arch_deps.rs`, this test locates the workspace root from
-//! `CARGO_MANIFEST_DIR` and builds every path with `Path`/`PathBuf`, so it
-//! runs identically on Windows 11 and Linux. It enforces:
+//! `CARGO_MANIFEST_DIR` and builds every path with `Path`/`PathBuf`.
+//! All hosts are Linux (local WSL2 / cloud AI / GitHub Actions Ubuntu).
+//! It enforces:
 //!
 //! 1. `momoji` direct runtime dependencies stay on the allowlist
 //!    (`libc`, `swash`, `unicode-segmentation`, `zbus`) and `zbus` keeps
 //!    `default-features = false` with `async-io` + `blocking-api`.
-//! 2. Cross-platform / FAT32 file hygiene: no Windows-forbidden file name
-//!    characters, trailing dots/spaces, reserved device names, same-dir
-//!    case-only collisions, or symlinks; text files carry no UTF-8 BOM
-//!    and no CRLF (except `.bat`/`.cmd`/`.ps1`).
+//! 2. FAT32 / cross-OS file hygiene (protects Kobo FAT32 `/mnt/onboard`
+//!    and files copied across systems, including from Windows hosts):
+//!    no forbidden file name characters (`<>:"/\|?*`), trailing
+//!    dots/spaces, reserved device names, same-dir case-only collisions,
+//!    or symlinks; text files carry no UTF-8 BOM and no CRLF (except
+//!    `.bat`/`.cmd`/`.ps1`).
 //! 3. Root `Cargo.toml` `rust-version` matches `rust-toolchain.toml`
 //!    `channel`.
 //! 4. Relative Markdown links in every `AGENTS.md` / `README.md` resolve.
@@ -283,7 +286,7 @@ fn collect_dir(dir: &Path, files: &mut Vec<PathBuf>, violations: &mut Vec<String
     entries.sort();
 
     // Same-directory case-only collisions (case-insensitive filesystems
-    // such as Windows / default macOS would clash).
+    // used when copying files to/from FAT32 would clash).
     let mut by_lowercase: HashMap<String, String> = HashMap::new();
     for entry in &entries {
         let name = entry

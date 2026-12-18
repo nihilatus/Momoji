@@ -31,6 +31,8 @@ Run the workspace gate instead of relying on per-suite counts here:
   `cargo run --release -p xtask -- prepare-assets` (see the root
   `AGENTS.md` §1).
 
-Platform-gated tests (`#[cfg(unix)]` / `#[cfg(target_os = "linux")]`)
-only execute on matching hosts; the cross-target Clippy passes in
-`verify` still type-check those code paths everywhere.
+All hosts are Linux (local WSL2 / cloud AI Linux / GitHub Actions
+Ubuntu), so tests need no platform-conditional gates; non-Linux hosts
+are rejected by the `compile_error!` guard in `momoji/src/lib.rs`. The
+cross-target Clippy passes in `verify` still type-check the non-host
+Linux target (including ARMv7).

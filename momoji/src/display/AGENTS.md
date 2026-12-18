@@ -21,5 +21,5 @@
 
 ## 4. Non-Target Host & Test Behavior
 
-- `display/fbdev/` is split into `mod.rs` (cross-platform UAPI/blitting), `linux.rs` (real `/dev/fb0` `FbDev`), and `stub.rs` (non-Linux in-memory `1072x1448` mock). Linux `linux::FbDev` participates in compilation under `cargo test` as well (no test-exclusion gate); tests must not call `FbDev::open()`/`EinkDisplay::open()` against `/dev/fb0` — use `display::NullDisplay` (test-only) or test `blit_gray`/`validate_gray_buffer` directly.
+- `display/fbdev/` is split into `mod.rs` (shared UAPI/blitting) and `linux.rs` (real `/dev/fb0` `FbDev`; there is no non-Linux fallback — non-Linux hosts are rejected by the `compile_error!` guard in `momoji/src/lib.rs`). Linux `linux::FbDev` participates in compilation under `cargo test` as well (no test-exclusion gate); tests must not call `FbDev::open()`/`EinkDisplay::open()` against `/dev/fb0` — use `display::NullDisplay` (test-only) or test `blit_gray`/`validate_gray_buffer` directly.
 - Compiling and running non-test `cargo run -p momoji` on a standard Linux desktop links targets the real `/dev/fb0` + `hwtcon` ioctls and cannot render on desktop (use `cargo xtask sim` for visual verification).

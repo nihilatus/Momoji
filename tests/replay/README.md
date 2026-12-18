@@ -5,7 +5,7 @@ semantic checkpoint manifest (`checkpoints.jsonl`). Static single-point fixtures
 belong in `tests/fixtures/` and must not be mixed into `tests/replay/`.
 
 All files under `tests/replay/` must use Unix `LF` line endings, UTF-8 encoding,
-Windows-safe filenames (no `:`, `<`, `>`, `"`, `|`, `?`, `*`, or reserved names),
+FAT32 / cross-OS safe filenames (no `:`, `<`, `>`, `"`, `|`, `?`, `*`, or reserved names),
 and zero symlinks.
 
 ## Provenance labels

@@ -83,7 +83,7 @@ impl TestSandbox {
 
     /// Recursively copies a fixture directory into the sandbox without modifying `tests/fixtures/`.
     ///
-    /// Refuses symlinks under the fixture directory to maintain cross-platform fixture hygiene.
+    /// Refuses symlinks under the fixture directory to keep fixture trees symlink-free.
     pub fn copy_fixture_dir(
         &self,
         fixture_relative_dir: &str,

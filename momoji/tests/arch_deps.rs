@@ -13,8 +13,7 @@
 //! `dep_rule` allowlist: a module may only depend on itself plus the
 //! top-level modules listed for it, so a new cross-layer edge fails here
 //! instead of slipping in unnoticed. Paths are built from
-//! `CARGO_MANIFEST_DIR` with `Path`/`PathBuf`, so the test works on
-//! Windows and Linux.
+//! `CARGO_MANIFEST_DIR` with `Path`/`PathBuf` (all hosts are Linux).
 
 use momoji_test_support::rust_lex::strip_comments_and_strings;
 use std::fs;

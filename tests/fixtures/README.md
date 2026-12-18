@@ -39,11 +39,10 @@ asymmetric test addresses and update every corresponding assertion explicitly.
 ## Input capabilities, sysfs trees, and watcher sequences
 
 All input fixtures are plain-text LF TSV files with no symlinks and no
-Windows-forbidden filename characters (such as `:`). Tests that require sysfs
+FAT32/cross-OS-unsafe filename characters (such as `:`). Tests that require sysfs
 symlinks or mutable directories materialize them dynamically inside a per-test
-`TestSandbox` at runtime (keeping symlinks gated under `#[cfg(unix)]`), while
-preserving capability and sysfs attribute strings byte-for-byte without adding
-extra trailing newlines.
+`TestSandbox` at runtime, while preserving capability and sysfs attribute
+strings byte-for-byte without adding extra trailing newlines.
 
 | Fixture | Case / Entry | Provenance | Note |
 | --- | --- | --- | --- |

@@ -16,11 +16,11 @@
 
 ## 3. Verification Split & Real-Asset Integration Tests (AI vs. GitHub CI)
 
-- **Default AI verification (local Windows 11 / cloud Linux)**: Use `cargo xtask verify` as the single local/AI verification entry point (see root [`AGENTS.md` §1](../../../AGENTS.md) for the authoritative definitions of `--fast`, `--host`, and `--ci`). Unless explicitly requested, do not download font/dictionary assets, compile the Mozc dictionary, or cross-compile ARMv7 locally (`--fast` touches no assets).
+- **Default AI verification (local WSL2 / cloud Linux / GitHub CI)**: Use `cargo xtask verify` as the single local/AI verification entry point (see root [`AGENTS.md` §1](../../../AGENTS.md) for the authoritative definitions of `--fast`, `--host`, and `--ci`). Unless explicitly requested, do not download font/dictionary assets, compile the Mozc dictionary, or cross-compile ARMv7 locally (`--fast` touches no assets).
 - **Skip vs. hard-fail guard (`MOMOJI_REQUIRE_REAL_ASSETS`)**: `ime::tests::real_mozc_mmap_integration` reads `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")`:
   - Unset: silently skips if required files are absent under `target/momoji-assets/` (friendly to local unit testing).
   - Set to `1`: **panics immediately** if either `momoji_mozc.bin` or `momoji_conn.bin` is missing. (The Swash variable-weight integration test lives in `render::font::tests::real_swash_font_variable_weight_integration`.)
-- **GitHub CI gate**: `.github/workflows/build-kobo.yml` enforces `cargo xtask verify --ci` (setting `MOMOJI_REQUIRE_REAL_ASSETS=1` on the test process to activate the hard-fail guard above) alongside separate ARMv7 packaging. To reproduce the full CI gate locally (cross-platform; requires network and `curl`):
+- **GitHub CI gate**: `.github/workflows/build-kobo.yml` enforces `cargo xtask verify --ci` (setting `MOMOJI_REQUIRE_REAL_ASSETS=1` on the test process to activate the hard-fail guard above) alongside separate ARMv7 packaging. To reproduce the full CI gate locally on Linux (requires network and `curl`):
   ```bash
   cargo run --release -p xtask -- prepare-assets
   cargo xtask verify --ci
