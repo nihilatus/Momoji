@@ -87,7 +87,9 @@ fn discover_input_device_name(idx: usize) -> String {
 
 pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInput> {
     let mut results = Vec::new();
-    let custom_touch = env::var("MOMOJI_TOUCH_DEV").ok().map(PathBuf::from);
+    let custom_touch = env::var(crate::sys_util::ENV_TOUCH_DEV)
+        .ok()
+        .map(PathBuf::from);
 
     for idx in enumerate_event_indices(Path::new("/sys")) {
         let Some(sysfs_target) = read_sysfs_target(idx) else {
@@ -237,10 +239,12 @@ fn probe_device(
             max_y,
             screen_w,
             screen_h,
-            swap_xy: crate::sys_util::env_bool("MOMOJI_TOUCH_SWAP_XY").unwrap_or(auto_swap),
-            mirror_x: crate::sys_util::env_bool("MOMOJI_TOUCH_MIRROR_X")
-                .unwrap_or(default_mirror_x),
-            mirror_y: crate::sys_util::env_bool("MOMOJI_TOUCH_MIRROR_Y").unwrap_or(false),
+            swap_xy: crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_SWAP_XY, auto_swap),
+            mirror_x: crate::sys_util::env_bool_or(
+                crate::sys_util::ENV_TOUCH_MIRROR_X,
+                default_mirror_x,
+            ),
+            mirror_y: crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_MIRROR_Y, false),
         })
     } else {
         None

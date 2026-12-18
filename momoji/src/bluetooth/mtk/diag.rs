@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 
 pub(super) fn bt_debug_enabled() -> bool {
-    crate::sys_util::env_flag_enabled("MOMOJI_BT_DEBUG")
+    crate::sys_util::env_flag_enabled(crate::sys_util::ENV_BT_DEBUG)
 }
 
 pub(super) fn log_introspection() {

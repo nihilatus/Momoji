@@ -106,14 +106,14 @@ pub struct KoboHardware {
 impl KoboHardware {
     pub fn detect() -> Self {
         let brightness_overrides = AxisOverrides::from_env(
-            "MOMOJI_BRIGHTNESS_PATH",
-            "MOMOJI_BRIGHTNESS_MAX",
-            "MOMOJI_BRIGHTNESS_INVERTED",
+            crate::sys_util::ENV_BRIGHTNESS_PATH,
+            crate::sys_util::ENV_BRIGHTNESS_MAX,
+            crate::sys_util::ENV_BRIGHTNESS_INVERTED,
         );
         let warmth_overrides = AxisOverrides::from_env(
-            "MOMOJI_WARMTH_PATH",
-            "MOMOJI_WARMTH_MAX",
-            "MOMOJI_WARMTH_INVERTED",
+            crate::sys_util::ENV_WARMTH_PATH,
+            crate::sys_util::ENV_WARMTH_MAX,
+            crate::sys_util::ENV_WARMTH_INVERTED,
         );
         let (battery_capacity, battery_status) = detect_battery_paths();
         if brightness_overrides.path.is_none() && warmth_overrides.path.is_none() {

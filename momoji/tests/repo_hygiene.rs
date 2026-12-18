@@ -21,20 +21,23 @@
 //!    `#anchor` links are skipped; `#anchor` suffixes are stripped.)
 //! 5. Non-test, non-comment string literals in `momoji/src/` never
 //!    reference `/var/log` or `/var/lib`.
-//! 6. Non-test `momoji/src/` uses no blanket `allow`: no inner
+//! 6. Non-test Rust code uses the central `MOMOJI_*` env registry rather than
+//!    raw names outside `sys_util.rs`; registry entries are unique and documented.
+//! 7. Non-test `momoji/src/` uses no blanket `allow`: no inner
 //!    `#![allow(...)]` attribute (whitespace-insensitive) and no
 //!    `allow(warnings)` / `allow(clippy::all)` anywhere in an
 //!    attribute list (including `cfg_attr(...)` and multi-item
 //!    lists). Pinpoint allows such as
 //!    `#[allow(clippy::too_many_arguments)]` remain permitted.
-//! 7. Repo paths in check-4 Markdown resolve; link `#fragment`s match heading slugs.
-//! 8. `lib.rs` keeps the Linux-only `compile_error!` guard.
-//! 9. CI push / pull-request path filters cover root guidance, README, docs,
-//!    and the LLM context packer.
+//! 8. Repo paths in check-4 Markdown resolve; link `#fragment`s match heading slugs.
+//! 9. `lib.rs` keeps the Linux-only `compile_error!` guard.
+//! 10. CI push / pull-request path filters cover root guidance, README, docs,
+//!     and the LLM context packer.
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
 
+use momoji::sys_util::ENV_VAR_REGISTRY;
 use momoji_test_support::rust_lex::strip_comments_and_maybe_strings;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1432,7 +1435,93 @@ fn src_strings_do_not_reference_var_log_or_var_lib() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. No blanket `allow` in non-test code
+// 6. Central MOMOJI_* environment-variable registry
+// ---------------------------------------------------------------------------
+
+fn env_literal_violations(
+    source: &str,
+    registered: &[&str],
+    is_registry_file: bool,
+) -> Vec<(usize, String)> {
+    let (_, _, preserved) = mask_test_code(source);
+    let mut violations = Vec::new();
+    for (index, _) in preserved.match_indices("MOMOJI_") {
+        let previous = preserved[..index].chars().next_back();
+        if previous.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+            continue;
+        }
+        let name: String = preserved[index..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || *ch == '_')
+            .collect();
+        let line_no = preserved[..index].matches('\n').count() + 1;
+        if is_registry_file {
+            if !registered.contains(&name.as_str()) {
+                violations.push((
+                    line_no,
+                    format!("{name} is missing from sys_util::ENV_VAR_REGISTRY"),
+                ));
+            }
+        } else {
+            violations.push((
+                line_no,
+                format!(
+                    "raw env name {name}; use a sys_util constant (new names must be added to ENV_VAR_REGISTRY and docs/environment.md)"
+                ),
+            ));
+        }
+    }
+    violations
+}
+
+#[test]
+fn env_names_use_registry_and_are_documented() {
+    let root = workspace_root();
+    let registry_path = root.join("momoji").join("src").join("sys_util.rs");
+    let docs_path = root.join("docs").join("environment.md");
+    let docs = read_text_file(&docs_path);
+    let mut violations = Vec::new();
+    let mut unique = HashSet::new();
+
+    for name in ENV_VAR_REGISTRY {
+        if !unique.insert(name) {
+            violations.push(format!("duplicate ENV_VAR_REGISTRY entry `{name}`"));
+        }
+        if !docs.contains(&format!("`{name}`")) {
+            violations.push(format!(
+                "{}: registry entry `{name}` is not documented",
+                docs_path.display()
+            ));
+        }
+    }
+
+    for src_root in [
+        root.join("momoji").join("src"),
+        root.join("xtask").join("src"),
+    ] {
+        for file in collect_src_rs_files(&src_root) {
+            let dedicated_test = file.strip_prefix(&src_root).is_ok_and(|relative| {
+                relative
+                    .components()
+                    .any(|part| part.as_os_str() == "tests")
+            }) || file.file_name().is_some_and(|name| name == "tests.rs");
+            if dedicated_test {
+                continue;
+            }
+            let content = read_text_file(&file);
+            for (line_no, message) in
+                env_literal_violations(&content, ENV_VAR_REGISTRY, file == registry_path)
+            {
+                violations.push(format!("{}:{line_no}: {message}", file.display()));
+            }
+        }
+    }
+
+    assert_no_violations("environment-variable registry", &violations);
+}
+
+// ---------------------------------------------------------------------------
+// 7. No blanket `allow` in non-test code
 // ---------------------------------------------------------------------------
 
 /// Whether the parenthesized list starting at `open_paren` (a `(` in
@@ -1566,8 +1655,8 @@ mod parser_tests {
 
     use super::{
         blanket_allow_violations, case_collision_violations, direct_dependency_violations,
-        extract_markdown_relative_links, filename_violation_reasons, find_word_occurrences,
-        heading_slugs, is_reserved_device_name, parse_toml_section_entries,
+        env_literal_violations, extract_markdown_relative_links, filename_violation_reasons,
+        find_word_occurrences, heading_slugs, is_reserved_device_name, parse_toml_section_entries,
         relative_markdown_target, relative_path_components, relative_path_name_violations,
         strip_html_comments, text_hygiene_violations, toolchain_violations, var_path_violations,
         zbus_violations, HashSet,
@@ -1965,6 +2054,29 @@ clap = "4"
         assert!(var_path_violations(in_tests).is_empty());
         // Raw string literals are still string literals.
         assert_eq!(var_path_violations("let p = r\"/var/log\";\n").len(), 1);
+    }
+
+    #[test]
+    fn env_literals_require_registration_and_central_constants() {
+        let registered = ["MOMOJI_HOME"];
+        let registry_entry = "pub const ENV_HOME: &str = \"MOMOJI_HOME\";\n";
+        assert!(env_literal_violations(registry_entry, &registered, true).is_empty());
+
+        let missing = "pub const ENV_NEW: &str = \"MOMOJI_NEW_FLAG\";\n";
+        let violations = env_literal_violations(missing, &registered, true);
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].1.contains("ENV_VAR_REGISTRY"));
+
+        let raw_consumer = "fn f() { let _ = env::var(\"MOMOJI_HOME\"); }\n";
+        let violations = env_literal_violations(raw_consumer, &registered, false);
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].1.contains("use a sys_util constant"));
+
+        let ignored = "// MOMOJI_HOME in a comment\n#[cfg(test)]\nmod tests { fn t() { let _ = \"MOMOJI_UNSET_TEST\"; } }\n";
+        assert!(env_literal_violations(ignored, &registered, false).is_empty());
+        assert!(
+            env_literal_violations("let name = \"OTHER_FLAG\";\n", &registered, false).is_empty()
+        );
     }
 
     #[test]

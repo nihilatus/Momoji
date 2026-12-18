@@ -8,7 +8,7 @@
 
 | 模組 | 負責 | 不負責（邊界） | 先讀 |
 | :--- | :--- | :--- | :--- |
-| `sys_util`（`momoji/src/sys_util.rs`） | 原子寫入（`write_atomic_with`／`write_atomic_bytes`）、`sync_dir`、env 解析、時區診斷與 perf 格式化 | 不做領域策略、不持有狀態、不產生 UI 文案 | — |
+| `sys_util`（`momoji/src/sys_util.rs`） | 原子寫入（`write_atomic_with`／`write_atomic_bytes`）、`sync_dir`、env 名稱 registry／解析、時區診斷與 perf 格式化 | 不做領域策略、不持有狀態、不產生 UI 文案 | [environment.md](environment.md) |
 | `display` | `/dev/fb0` 與 MTK `hwtcon`：`EinkDisplay::draw_gray`、`Waveform`、`DisplayError`、UAPI 結構與 ioctl | 不排版面、不量字、不管前光；只接收已投影的原生像素 | [display/AGENTS.md](../momoji/src/display/AGENTS.md)、[硬體 SSOT §4](hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
 | `ime` | 無 UI、無硬體的日文轉換核心：`JapaneseImeController::handle_key`、`ImePrefs` 型別、Mozc mmap 辭典（`KkcDictionary`）與 Viterbi 轉換、使用者辭典與學習字頻 | 不存設定值（值由 `AppConfig.ime` 擁有）、不排程存檔、不畫候選字列、不解 evdev 碼、不直接編輯文件 | [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
 | `hardware`（單檔 `momoji/src/hardware.rs`） | `KoboHardware`：前光（設定／休眠／喚醒／還原）、`DeviceState`／`BatteryTelemetry` 讀取、`suspend_to_ram()` | 不碰 framebuffer、不決定退出時機（主迴圈讀狀態後決策） | [硬體 SSOT §4](hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
@@ -128,7 +128,7 @@ NickelMenu: Momoji / Momoji Debug
 | 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `ime::ImePrefs`，值存於 `AppConfig.ime` |
 | 主迴圈節奏、事件合併、退出碼 | `momoji/src/main.rs`、`momoji/src/app/timers.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers` |
 | 新增／修改測試 | 與模組同置：`momoji/src/app/tests/`、`momoji/src/writer/drafts/tests.rs`、`momoji/src/writer/paragraph_tree/tests.rs`、`momoji/src/ui/writer_view/tests.rs`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
-| 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`、`MOMOJI_HOME`）、`momoji/src/sys_util.rs` 的 env 解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；旗標分散在 main 與各模組，改名前先全域搜尋該 env 名稱 |
+| 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`）、`momoji/src/sys_util.rs` 的 env registry／解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；env 名稱一律用 `ENV_*` constant 並登記，完整介面見 [environment.md](environment.md)，由 `repo_hygiene` 強制同步 |
 | 打包、launcher 腳本、CI、驗證門禁、模擬器 | `.github/workflows/build-kobo.yml`、`momoji/scripts/`、`xtask/src/verify.rs`、`xtask/src/sim/` | 本機驗證門禁定義見根 AGENTS.md §1 |
 
 ## 4. SSOT 索引 vs 呼叫者／介面
@@ -138,7 +138,7 @@ NickelMenu: Momoji / Momoji Debug
 | SSOT | [docs/hardware/kobo-clara-bw.md](hardware/kobo-clara-bw.md) | 實測硬體／OS 事實，不得以桌面 Linux 或一般 BlueZ 假設覆寫 |
 | SSOT | [momoji/tests/arch_deps.rs 的 `dep_rule()`](../momoji/tests/arch_deps.rs) | 依賴邊界唯一清單；新增頂層模組須在此註冊 |
 | SSOT | [AGENTS.md](../AGENTS.md) 與各子模組 `AGENTS.md` | 產品與品質規則 |
-| SSOT | `momoji/src/sys_util.rs` | 原子寫入、目錄同步、env 布林解析的唯一實作 |
+| SSOT | `momoji/src/sys_util.rs` | 原子寫入、目錄同步、`ENV_*`／`ENV_VAR_REGISTRY` 與 env 布林解析的唯一實作 |
 | SSOT | `momoji/src/writer/cjk_rules.rs` | 字簇邊界、禁則、排版量測常數的唯一定義處 |
 | SSOT | `momoji/src/config.rs` 的 `AppConfig` | 設定值的擁有者；`ime::ImePrefs` 是型別定義，值存於 `AppConfig.ime` |
 | SSOT | `momoji/src/ime/mozc_dict.rs`＋`momoji/src/ime/user_dict.rs`＋`xtask/src/main.rs` 建置端 | Mozc 二進位格式（KDMD/KDCN）與 POS 跨模組契約，規則見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |

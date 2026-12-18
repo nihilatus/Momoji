@@ -541,7 +541,7 @@ fn spawn_keyboard_reader_thread(
 
     thread::spawn(move || {
         let mut ksm = KeyboardStateMachine::new();
-        let input_debug = crate::sys_util::env_flag_enabled("MOMOJI_INPUT_DEBUG");
+        let input_debug = crate::sys_util::env_flag_enabled(crate::sys_util::ENV_INPUT_DEBUG);
         let mut unmapped_reporter = UnmappedKeycodeReporter::new(input_debug);
         let mut logged_first_key = false;
         let mut input_observed_sent = false;

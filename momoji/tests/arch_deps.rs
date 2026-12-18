@@ -45,7 +45,8 @@ const TOP_LEVEL_MODULES: [&str; 11] = [
 /// Panics if `source` has no explicit arm.
 fn dep_rule(source: &str) -> &'static [&'static str] {
     match source {
-        "sys_util" | "display" => &[],
+        "sys_util" => &[],
+        "display" => &["sys_util"],
         "ime" | "hardware" => &["sys_util"],
         "config" | "input" => &["sys_util", "ime"],
         "render" => &["sys_util", "config"],
@@ -694,7 +695,7 @@ mod parser_tests {
     #[test]
     fn allowlist_rules_cover_every_module() {
         assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
-        assert_eq!(dep_rule("display"), &[] as &[&str]);
+        assert_eq!(dep_rule("display"), &["sys_util"]);
         assert_eq!(dep_rule("ime"), &["sys_util"]);
         assert_eq!(dep_rule("hardware"), &["sys_util"]);
         assert_eq!(dep_rule("config"), &["sys_util", "ime"]);
@@ -769,7 +770,7 @@ mod parser_tests {
         for module in TOP_LEVEL_MODULES {
             let _ = dep_rule(module);
         }
-        assert_eq!(dep_rule("display"), &[] as &[&str]);
+        assert_eq!(dep_rule("display"), &["sys_util"]);
     }
 
     #[test]

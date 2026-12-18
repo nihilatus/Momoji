@@ -5,12 +5,7 @@ pub use linux::FbDev;
 use super::DisplayError;
 
 pub(super) fn perf_debug_env() -> bool {
-    std::env::var("MOMOJI_PERF_DEBUG").ok().is_some_and(|val| {
-        matches!(
-            val.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    crate::sys_util::env_flag_enabled(crate::sys_util::ENV_PERF_DEBUG)
 }
 
 pub(super) fn duration_us(d: std::time::Duration) -> u64 {

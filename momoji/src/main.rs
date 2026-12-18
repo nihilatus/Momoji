@@ -35,7 +35,7 @@ const PERF_IDLE_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn bt_suspend_ack_timeout() -> Duration {
-    if sys_util::env_flag_enabled("MOMOJI_BT_POWER_OFF_ON_SUSPEND") {
+    if sys_util::env_flag_enabled(sys_util::ENV_BT_POWER_OFF_ON_SUSPEND) {
         BT_SUSPEND_POWER_OFF_ACK_TIMEOUT
     } else {
         BT_SUSPEND_ACK_TIMEOUT
@@ -509,7 +509,7 @@ extern "C" fn request_termination(_: libc::c_int) {
 }
 
 fn resolve_base_dir() -> PathBuf {
-    env::var("MOMOJI_HOME")
+    env::var(sys_util::ENV_HOME)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
@@ -570,7 +570,7 @@ fn run_sleep_cycle(
     running: &AtomicBool,
 ) -> Instant {
     eprintln!("[sleep] Entering Momoji sleep...");
-    if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {
+    if sys_util::env_flag_enabled(sys_util::ENV_MANAGED_LAUNCHER) {
         if let Err(e) = trim_tmp_log_if_needed(Path::new("/tmp/momoji.log"), 2 * 1024 * 1024, 1000)
         {
             eprintln!("[sleep] Could not trim /tmp/momoji.log: {}", e);
@@ -862,7 +862,7 @@ fn main() {
         return;
     }
     if perf_enabled {
-        eprintln!("[perf] MOMOJI_PERF_DEBUG enabled");
+        eprintln!("[perf] {} enabled", sys_util::ENV_PERF_DEBUG);
     }
 
     let base_dir = resolve_base_dir();

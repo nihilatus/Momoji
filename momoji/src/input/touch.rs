@@ -124,7 +124,7 @@ impl TouchStateMachine {
                     .map(|t| now.duration_since(t) < TAP_DEBOUNCE)
                     .unwrap_or(false);
                 let screen = self.cal.map_to_screen(self.raw_x, self.raw_y);
-                if crate::sys_util::env_flag_enabled("MOMOJI_INPUT_DEBUG") {
+                if crate::sys_util::env_flag_enabled(crate::sys_util::ENV_INPUT_DEBUG) {
                     if debounced {
                         eprintln!(
                             "[touch-input] Tap dropped (debounce) raw=({},{}) -> screen=({},{})",
@@ -144,7 +144,7 @@ impl TouchStateMachine {
             }
             EV_SYN if ev.code == SYN_REPORT && self.saw_release_in_frame && !self.has_coords => {
                 self.saw_release_in_frame = false;
-                if crate::sys_util::env_flag_enabled("MOMOJI_INPUT_DEBUG") {
+                if crate::sys_util::env_flag_enabled(crate::sys_util::ENV_INPUT_DEBUG) {
                     eprintln!("[touch-input] Tap dropped (missing coordinates)");
                 }
             }

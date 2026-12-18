@@ -24,6 +24,7 @@
 //! `std::process::Command` using the `CARGO` environment variable
 //! (default `cargo`), so no shell syntax is assumed.
 
+use momoji::sys_util::ENV_REQUIRE_REAL_ASSETS;
 use std::env;
 use std::ffi::OsString;
 use std::process::Command;
@@ -229,13 +230,13 @@ fn run_packer_tests() -> Result<(), String> {
 fn run_workspace_tests_with_real_assets() -> Result<(), String> {
     let cargo = cargo_program();
     println!(
-        "[xtask verify] workspace tests (real assets required): \
-         {} MOMOJI_REQUIRE_REAL_ASSETS=1 test --workspace",
-        cargo.to_string_lossy()
+        "[xtask verify] workspace tests (real assets required): {} {}=1 test --workspace",
+        cargo.to_string_lossy(),
+        ENV_REQUIRE_REAL_ASSETS
     );
     match Command::new(&cargo)
         .args(["test", "--workspace"])
-        .env("MOMOJI_REQUIRE_REAL_ASSETS", "1")
+        .env(ENV_REQUIRE_REAL_ASSETS, "1")
         .status()
     {
         Ok(status) if status.success() => Ok(()),
