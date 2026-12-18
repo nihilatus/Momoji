@@ -1232,7 +1232,7 @@ mod tests {
 
     #[test]
     fn real_swash_font_variable_weight_integration() {
-        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let require_real_assets = crate::sys_util::real_assets_required_for_tests();
         let assets_root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
         let fonts_dir = assets_root.join("fonts");
@@ -1240,7 +1240,7 @@ mod tests {
         if serif_path.is_file() {
             let mut fonts = if require_real_assets {
                 SwashFontEngine::load_from_dir_strict(&fonts_dir)
-                    .expect("MOMOJI_REQUIRE_REAL_ASSETS=1 requires every production font")
+                    .expect("all production fonts are required by default for real-asset tests")
             } else {
                 SwashFontEngine::load_from_dir(&fonts_dir)
             };
@@ -1279,7 +1279,7 @@ mod tests {
             );
         } else if require_real_assets {
             panic!(
-                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                "required real asset is missing: {}; run `cargo run --release -p xtask -- prepare-assets`, or set MOMOJI_REQUIRE_REAL_ASSETS=0 only for intentionally partial tests",
                 serif_path.display()
             );
         }

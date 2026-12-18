@@ -391,6 +391,38 @@ pub fn env_flag_enabled(key: &str) -> bool {
     env_bool(key).unwrap_or(false)
 }
 
+#[cfg(test)]
+const REQUIRE_REAL_ASSETS_ENV: &str = "MOMOJI_REQUIRE_REAL_ASSETS";
+
+#[cfg(test)]
+fn real_assets_required_from_value(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None => Ok(true),
+        Some(value) => parse_bool_str(value).ok_or_else(|| {
+            format!(
+                "invalid {REQUIRE_REAL_ASSETS_ENV} value {value:?}; expected 1/0, true/false, yes/no, or on/off (unset defaults to required)"
+            )
+        }),
+    }
+}
+
+/// Real-asset tests are strict by default. Setting the flag to false is an
+/// explicit request for partial tests; an invalid value is never a skip opt-out.
+#[cfg(test)]
+pub(crate) fn real_assets_required_for_tests() -> bool {
+    let result = match env::var(REQUIRE_REAL_ASSETS_ENV) {
+        Ok(value) => real_assets_required_from_value(Some(&value)),
+        Err(env::VarError::NotPresent) => real_assets_required_from_value(None),
+        Err(env::VarError::NotUnicode(_)) => Err(format!(
+            "{REQUIRE_REAL_ASSETS_ENV} must be valid UTF-8 when set; expected 1/0, true/false, yes/no, or on/off"
+        )),
+    };
+    match result {
+        Ok(required) => required,
+        Err(error) => panic!("{error}"),
+    }
+}
+
 pub fn perf_debug_enabled() -> bool {
     static PERF_DEBUG: OnceLock<bool> = OnceLock::new();
     *PERF_DEBUG.get_or_init(|| env_flag_enabled("MOMOJI_PERF_DEBUG"))
@@ -779,6 +811,32 @@ mod tests {
         let missing_key = format!("MOMOJI_UNSET_BOOL_KEY_{}", std::process::id());
         assert_eq!(env_bool(&missing_key), None);
         assert!(!env_flag_enabled(&missing_key));
+    }
+
+    #[test]
+    fn real_assets_policy_defaults_to_required_and_rejects_invalid_values() {
+        assert_eq!(real_assets_required_from_value(None), Ok(true));
+        for truthy in ["1", "true", "TRUE", " Yes ", "oN"] {
+            assert_eq!(
+                real_assets_required_from_value(Some(truthy)),
+                Ok(true),
+                "truthy={truthy:?}"
+            );
+        }
+        for falsy in ["0", "false", "FALSE", " No ", "OfF"] {
+            assert_eq!(
+                real_assets_required_from_value(Some(falsy)),
+                Ok(false),
+                "falsy={falsy:?}"
+            );
+        }
+        for invalid in ["", "2", "maybe", "trueish"] {
+            let error = real_assets_required_from_value(Some(invalid))
+                .expect_err("invalid real-assets flags must not become an opt-out");
+            assert!(error.contains(REQUIRE_REAL_ASSETS_ENV), "{error}");
+            assert!(error.contains(&format!("{invalid:?}")), "{error}");
+            assert!(error.contains("unset defaults to required"), "{error}");
+        }
     }
 
     #[test]

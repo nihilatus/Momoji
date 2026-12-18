@@ -17,9 +17,10 @@
 ## 3. Verification Split & Real-Asset Integration Tests (AI vs. GitHub CI)
 
 - **Default AI verification (local WSL2 / cloud Linux / GitHub CI)**: Use `cargo xtask verify` as the single local/AI verification entry point (see root [`AGENTS.md` §1](../../../AGENTS.md) for the authoritative definitions of `--fast`, `--host`, and `--ci`). Unless explicitly requested—or required to prepare assets for `--host`/`--ci`—do not download font/dictionary assets, compile the Mozc dictionary, or cross-compile ARMv7 locally (`--fast` touches no assets; `--host` and `--ci` require the prepared assets under `target/momoji-assets/`).
-- **Skip vs. hard-fail guard (`MOMOJI_REQUIRE_REAL_ASSETS`)**: `ime::tests::real_mozc_mmap_integration` reads `crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS")`:
-  - Unset (direct `cargo test --workspace`): silently skips if required files are absent under `target/momoji-assets/` (friendly to local unit testing).
-  - Set to `1`: **panics immediately** if either `momoji_mozc.bin` or `momoji_conn.bin` is missing. (The Swash variable-weight integration test lives in `render::font::tests::real_swash_font_variable_weight_integration`.)
+- **Require-by-default guard (`MOMOJI_REQUIRE_REAL_ASSETS`)**: All real-asset integration tests read `crate::sys_util::real_assets_required_for_tests()` instead of interpreting the flag independently:
+  - Unset or set to `1`/`true`/`yes`/`on` (direct `cargo test --workspace`): required files under `target/momoji-assets/` are mandatory; missing files panic immediately. This is the default full-test policy.
+  - Set to `0`/`false`/`no`/`off`: explicitly requests partial tests, allowing real-asset tests to skip missing files. Report the result only as partial coverage.
+  - Any other set value (including `2` or a typo): panics with the invalid value and accepted inputs; it is never interpreted as false. (The Swash variable-weight integration test lives in `render::font::tests::real_swash_font_variable_weight_integration`.)
 - **Real-assets gate (local `--host` / GitHub CI `--ci`)**: Both modes set `MOMOJI_REQUIRE_REAL_ASSETS=1` on the workspace test process (activating the hard-fail guard above) and run the simulator without `--allow-empty-assets`, so missing assets fail instead of silently skipping or falling back. GitHub CI enforces this via `cargo xtask verify --ci` alongside separate ARMv7 packaging. To reproduce the full gate locally on Linux (requires network and `curl`):
   ```bash
   cargo run --release -p xtask -- prepare-assets

@@ -15,6 +15,10 @@
 //!   the asset-free inner loop.
 //! - `--ci`: the same real-assets-required gate as `--host`, run by GitHub CI.
 //!
+//! Successful runs end with an explicit coverage report. In particular, `--fast`
+//! marks general workspace tests, real assets, packer tests, and the simulator
+//! as not run/checked so a fast pass cannot be mistaken for full verification.
+//!
 //! All hosts are Linux: local WSL2, cloud AI Linux, and GitHub Actions
 //! Ubuntu (Bash). All cargo invocations go through
 //! `std::process::Command` using the `CARGO` environment variable
@@ -105,9 +109,18 @@ impl VerifyMode {
         }
     }
 
-    fn runs_packer_tests(self) -> bool {
+    fn runs_host_tiers(self) -> bool {
         matches!(self, VerifyMode::Host | VerifyMode::Ci)
     }
+}
+
+fn coverage_report(mode: VerifyMode) -> String {
+    let full = mode.runs_host_tiers();
+    let run_status = if full { "PASS" } else { "NOT_RUN" };
+    let asset_status = if full { "PASS" } else { "NOT_CHECKED" };
+    format!(
+        "[xtask verify] coverage:\n  format/clippy/architecture/repo-hygiene/tree-ban = PASS\n  general-workspace-tests = {run_status}\n  real-assets = {asset_status}\n  packer-tests = {run_status}\n  simulator = {run_status}"
+    )
 }
 
 pub fn run_cli(args: &[String]) {
@@ -153,6 +166,7 @@ fn run_cli_inner(args: &[String]) -> Result<(), i32> {
         return Err(1);
     }
     println!("[xtask verify] OK ({})", mode.label());
+    println!("{}", coverage_report(mode));
     Ok(())
 }
 
@@ -355,24 +369,19 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
     )?;
     run_tree_ban_check()?;
 
-    if mode.runs_packer_tests() {
+    if mode.runs_host_tiers() {
         run_packer_tests()?;
+        run_workspace_tests_with_real_assets()?;
+        run_step("simulator (real assets)", &["xtask", "sim"])?;
     }
-
-    match mode {
-        VerifyMode::Fast => Ok(()),
-        VerifyMode::Host | VerifyMode::Ci => {
-            run_workspace_tests_with_real_assets()?;
-            run_step("simulator (real assets)", &["xtask", "sim"])
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        cross_clippy_targets_for_host, find_banned_tree_crates, parse_mode, VerifyMode,
-        BANNED_TREE_CRATES,
+        coverage_report, cross_clippy_targets_for_host, find_banned_tree_crates, parse_mode,
+        VerifyMode, BANNED_TREE_CRATES,
     };
 
     fn args(values: &[&str]) -> Vec<String> {
@@ -394,10 +403,29 @@ mod tests {
     }
 
     #[test]
-    fn packer_tests_run_only_for_host_and_ci_modes() {
-        assert!(!VerifyMode::Fast.runs_packer_tests());
-        assert!(VerifyMode::Host.runs_packer_tests());
-        assert!(VerifyMode::Ci.runs_packer_tests());
+    fn host_tiers_run_only_for_host_and_ci_modes() {
+        assert!(!VerifyMode::Fast.runs_host_tiers());
+        assert!(VerifyMode::Host.runs_host_tiers());
+        assert!(VerifyMode::Ci.runs_host_tiers());
+    }
+
+    #[test]
+    fn coverage_report_distinguishes_fast_from_full_verification() {
+        let fast = coverage_report(VerifyMode::Fast);
+        assert!(fast.contains("general-workspace-tests = NOT_RUN"), "{fast}");
+        assert!(fast.contains("real-assets = NOT_CHECKED"), "{fast}");
+        assert!(fast.contains("packer-tests = NOT_RUN"), "{fast}");
+        assert!(fast.contains("simulator = NOT_RUN"), "{fast}");
+
+        for mode in [VerifyMode::Host, VerifyMode::Ci] {
+            let full = coverage_report(mode);
+            assert!(full.contains("general-workspace-tests = PASS"), "{full}");
+            assert!(full.contains("real-assets = PASS"), "{full}");
+            assert!(full.contains("packer-tests = PASS"), "{full}");
+            assert!(full.contains("simulator = PASS"), "{full}");
+            assert!(!full.contains("NOT_RUN"), "{full}");
+            assert!(!full.contains("NOT_CHECKED"), "{full}");
+        }
     }
 
     #[test]

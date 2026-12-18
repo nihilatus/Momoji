@@ -154,13 +154,14 @@ NickelMenu: Momoji / Momoji Debug
 | 指令 | 涵蓋範圍 | 資產缺失時 |
 | :--- | :--- | :--- |
 | `cargo xtask verify`（預設 `--fast`） | fmt、host／cross-target Clippy、`arch_deps`／`repo_hygiene` guard tests、tree ban | 不使用資產；不跑其餘 workspace tests、packer tests 或 simulator |
-| `cargo test --workspace` | workspace tests | 未設 `MOMOJI_REQUIRE_REAL_ASSETS` 時，缺少資產的 real-asset tests 靜默跳過 |
-| `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` | workspace tests | real-asset tests 因缺資產失敗 |
+| `cargo test --workspace` | workspace tests；real assets 預設必要 | 缺資產即失敗；未設旗標不代表允許跳過 |
+| `MOMOJI_REQUIRE_REAL_ASSETS=0 cargo test --workspace` | 明確要求的 partial workspace tests | real-asset tests 可跳過，結果只能回報為部分覆蓋 |
+| `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` | 明確要求完整 real-asset workspace tests（與預設相同） | real-asset tests 因缺資產失敗 |
 | `cargo xtask verify --host`／`--ci` | `--fast` 加上強制 real-assets workspace tests、packer tests、simulator | 缺資產失敗 |
 
 - GitHub CI（[`.github/workflows/build-kobo.yml`](../.github/workflows/build-kobo.yml)）：`test-host` 先以 `cargo fmt --all -- --check` 快速失敗，建置或還原資產快取（`target/momoji-assets`、`target/asset-cache`）後執行單一門禁 `cargo xtask verify --ci`（與本機 `--host` 同為真資產門禁）；`build-kobo-armv7` 共用同一快取建置 ARMv7 release bundle。
-- 設定 `MOMOJI_REQUIRE_REAL_ASSETS=1` 時，real-asset 測試在缺任一資產（Mozc 辭典或 Noto 字型）時立即 `panic!`；未設定時，本機 `cargo test --workspace` 會在資產不存在時靜默跳過缺少該資產的 real-asset tests（細節見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) §3）。`cargo xtask verify --host`/`--ci` 一律替 workspace 測試設定此變數，且模擬器不帶 `--allow-empty-assets`，缺資產時直接失敗（執行前先備資產，見下方 `prepare-assets`）；`--fast` 不觸及資產。
-- `cargo xtask verify --host` 與 `--ci` 也會執行 `python3 -B -m unittest tests/test_pack_for_llm.py`，確保 LLM context 打包工具沒有退化；`--fast` 不執行 Python 測試。
+- Real-asset 測試預設要求完整資產：未設定 `MOMOJI_REQUIRE_REAL_ASSETS` 或設為 `1`/`true`/`yes`/`on` 時，缺任一資產（Mozc 辭典或 Noto 字型）立即 `panic!`；只有明確設為 `0`/`false`/`no`/`off` 才允許 partial tests 跳過缺資產項目，其他無效值一律報錯而不得視為 false（細節見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) §3）。`cargo xtask verify --host`/`--ci` 一律替 workspace 測試設定 `MOMOJI_REQUIRE_REAL_ASSETS=1`，且模擬器不帶 `--allow-empty-assets`，缺資產時直接失敗（執行前先備資產，見下方 `prepare-assets`）；`--fast` 不觸及資產。
+- `cargo xtask verify --host` 與 `--ci` 也會執行 `python3 -B -m unittest tests/test_pack_for_llm.py`，確保 LLM context 打包工具沒有退化；`--fast` 不執行 Python 測試。所有成功的 verify 模式最後都會列出 coverage；`--fast` 明確標示 general workspace tests、packer tests、simulator 為 `NOT_RUN`，real assets 為 `NOT_CHECKED`。
 
 ```bash
 # 字型＋Mozc 辭典資產（需網路＋curl）
@@ -170,6 +171,7 @@ cargo run -p xtask -- prepare-fonts [--out-dir <dir>]
 cargo run -p xtask -- compile-mozc  [--out-dir <dir>] [--cache-dir <dir>]
 # real-asset 測試與模擬器（輸出至 target/sim-output；verify --host/--ci 會生圖並全等比對 tests/replay/golden-manifest.txt，僅 real assets 模式，資產指紋須相符）
 MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
+MOMOJI_REQUIRE_REAL_ASSETS=0 cargo test --workspace   # 明確 partial tests；不得回報為完整覆蓋
 cargo xtask sim
 cargo xtask sim --list
 cargo xtask sim --scenario 02_ime

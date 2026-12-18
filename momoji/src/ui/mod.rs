@@ -329,7 +329,7 @@ mod tests {
         use std::fs;
         use std::path::Path;
 
-        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let require_real_assets = crate::sys_util::real_assets_required_for_tests();
         let fonts_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../target/momoji-assets")
             .join("fonts");
@@ -337,7 +337,7 @@ mod tests {
         if !gothic_path.is_file() {
             if require_real_assets {
                 panic!(
-                    "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                    "required real asset is missing: {}; run `cargo run --release -p xtask -- prepare-assets`, or set MOMOJI_REQUIRE_REAL_ASSETS=0 only for intentionally partial tests",
                     gothic_path.display()
                 );
             }

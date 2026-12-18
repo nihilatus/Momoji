@@ -26,14 +26,15 @@ Run the workspace gate instead of relying on per-suite counts here:
   (host + both Linux targets), architecture/hygiene guards, the full
   workspace test suite with real assets required, and the real-assets
   simulator scenarios.
-- With a direct `cargo test --workspace`, real-asset tests skip cleanly
-  when `target/momoji-assets` is absent, unless
-  `MOMOJI_REQUIRE_REAL_ASSETS=1` is set, in which case they fail
-  immediately with the missing path. `verify --host`/`--ci` always set
-  that variable and run the simulator without `--allow-empty-assets`,
-  so they fail when assets are missing. Build real assets with
-  `cargo run --release -p xtask -- prepare-assets` (see the root
-  `AGENTS.md` §1).
+- With a direct `cargo test --workspace`, real assets are required by default:
+  an unset flag or `MOMOJI_REQUIRE_REAL_ASSETS=1` fails immediately with the
+  missing path when `target/momoji-assets` is incomplete. Set
+  `MOMOJI_REQUIRE_REAL_ASSETS=0` only to request partial tests explicitly;
+  any other non-boolean value fails instead of becoming a skip opt-out.
+  `verify --host`/`--ci` always set the variable to `1` and run the simulator
+  without `--allow-empty-assets`, so they fail when assets are missing. Build
+  real assets with `cargo run --release -p xtask -- prepare-assets` (see the
+  root `AGENTS.md` §1).
 
 Production startup is different from the explicit host-only asset-free simulator:
 Kobo requires all three fonts and both Mozc binary assets, and strict loader /

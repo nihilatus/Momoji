@@ -943,7 +943,7 @@ fn vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters() {
         }));
     }
 
-    let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
     let fonts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/momoji-assets")
         .join("fonts");
@@ -961,7 +961,7 @@ fn vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters() {
         assert_ne!(canvas_nfd.pixels, canvas_stripped.pixels);
     } else if require_real_assets {
         panic!(
-                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                "required real asset is missing: {}; run `cargo run --release -p xtask -- prepare-assets`, or set MOMOJI_REQUIRE_REAL_ASSETS=0 only for intentionally partial tests",
                 serif_path.display()
             );
     }

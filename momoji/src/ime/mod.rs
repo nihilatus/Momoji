@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn real_mozc_mmap_integration() {
-        let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
+        let require_real_assets = crate::sys_util::real_assets_required_for_tests();
         let assets_root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
         let dict_path = assets_root.join("ime/momoji_mozc.bin");
@@ -656,7 +656,7 @@ mod tests {
             );
         } else if require_real_assets {
             panic!(
-                "MOMOJI_REQUIRE_REAL_ASSETS=1 requires {} and {}; run `cargo run --release -p xtask -- prepare-assets` first",
+                "required real assets are missing: {} and/or {}; run `cargo run --release -p xtask -- prepare-assets`, or set MOMOJI_REQUIRE_REAL_ASSETS=0 only for intentionally partial tests",
                 dict_path.display(),
                 conn_path.display()
             );
