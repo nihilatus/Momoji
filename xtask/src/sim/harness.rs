@@ -381,7 +381,8 @@ impl SimSession {
         }
 
         let config_path = sandbox_dir.join("momoji.conf");
-        let config = AppConfig::load_file(&config_path);
+        let config = AppConfig::load_file_strict(&config_path)
+            .expect("simulator config must contain only valid settings");
         let drafts = DraftRepository::open(drafts_dir);
         let user_store = UserDictionaryStore::open(&sandbox_dir.join("dict"));
 

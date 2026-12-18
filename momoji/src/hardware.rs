@@ -918,9 +918,28 @@ struct AxisOverrides {
 
 impl AxisOverrides {
     fn from_env(path_key: &str, max_key: &str, inverted_key: &str) -> Self {
+        let path = env::var_os(path_key).map(PathBuf::from);
+        let max = match env::var(max_key) {
+            Ok(value) => Some(value),
+            Err(env::VarError::NotPresent) => None,
+            Err(env::VarError::NotUnicode(_)) => {
+                eprintln!("[hw] {max_key} must be valid UTF-8; the axis override will be rejected");
+                Some(String::new())
+            }
+        };
+        if let Some(configured) = max.as_deref() {
+            if !matches!(configured.parse::<i32>(), Ok(value) if value > 0) {
+                eprintln!(
+                    "[hw] Invalid {max_key}={configured:?}; expected a positive integer, so an axis using this override will be disabled"
+                );
+            }
+            if path.is_none() {
+                eprintln!("[hw] {max_key} has no effect without {path_key}; using automatic axis detection");
+            }
+        }
         Self {
-            path: env::var(path_key).ok().map(PathBuf::from),
-            max: env::var(max_key).ok(),
+            path,
+            max,
             inverted: crate::sys_util::env_bool(inverted_key),
         }
     }
@@ -928,12 +947,23 @@ impl AxisOverrides {
 
 fn detect_brightness_axis_at(root: &Path, overrides: &AxisOverrides) -> Option<SysfsAxis> {
     if let Some(path) = &overrides.path {
-        return validated_axis(
-            path.clone(),
-            overrides.max.as_deref(),
-            100,
-            overrides.inverted.unwrap_or(false),
-        );
+        let inverted = overrides.inverted.unwrap_or(false);
+        let axis = validated_axis(path.clone(), overrides.max.as_deref(), 100, inverted);
+        match &axis {
+            Some(valid) => eprintln!(
+                "[hw] Brightness override active: path={} max={} inverted={}",
+                valid.path.display(),
+                valid.max_val,
+                valid.inverted
+            ),
+            None => eprintln!(
+                "[hw] Brightness override rejected; axis disabled without automatic fallback: path={} configured_max={:?} inverted={}",
+                path.display(),
+                overrides.max,
+                inverted
+            ),
+        }
+        return axis;
     }
 
     // This is the documented Clara BW master; do not let model fallbacks preempt it.
@@ -978,11 +1008,30 @@ fn is_excluded_brightness_path(path: &Path, root: &Path) -> bool {
 
 fn detect_warmth_axis_at(_root: &Path, overrides: &AxisOverrides) -> Option<SysfsAxis> {
     if let Some(path) = &overrides.path {
-        let max_val = match overrides.max.as_deref() {
-            Some(configured) => configured.parse::<i32>().ok().filter(|max| *max > 0)?,
-            None => 10,
+        let inverted = overrides.inverted.unwrap_or(true);
+        let axis = match overrides.max.as_deref() {
+            Some(configured) => configured
+                .parse::<i32>()
+                .ok()
+                .filter(|max| *max > 0)
+                .and_then(|max_val| validated_axis_with_max(path.clone(), max_val, inverted)),
+            None => validated_axis_with_max(path.clone(), 10, inverted),
         };
-        return validated_axis_with_max(path.clone(), max_val, overrides.inverted.unwrap_or(true));
+        match &axis {
+            Some(valid) => eprintln!(
+                "[hw] Warmth override active: path={} max={} inverted={}",
+                valid.path.display(),
+                valid.max_val,
+                valid.inverted
+            ),
+            None => eprintln!(
+                "[hw] Warmth override rejected; axis disabled without automatic fallback: path={} configured_max={:?} inverted={}",
+                path.display(),
+                overrides.max,
+                inverted
+            ),
+        }
+        return axis;
     }
 
     // No color attribute is automatically selected without verified hardware semantics.

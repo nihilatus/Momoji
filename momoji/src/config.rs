@@ -1,7 +1,9 @@
 use crate::ime::{
     ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
 };
+use std::fmt;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,13 +31,13 @@ impl ScreenOrientation {
         }
     }
 
-    pub fn from_degrees(deg: u16) -> Self {
+    pub fn from_degrees(deg: u16) -> Option<Self> {
         match deg {
-            0 => Self::Portrait0,
-            90 => Self::Landscape90,
-            180 => Self::Portrait180,
-            270 => Self::Landscape270,
-            _ => Self::Landscape90,
+            0 => Some(Self::Portrait0),
+            90 => Some(Self::Landscape90),
+            180 => Some(Self::Portrait180),
+            270 => Some(Self::Landscape270),
+            _ => None,
         }
     }
 
@@ -108,11 +110,12 @@ impl WriterFontFamily {
         }
     }
 
-    pub fn from_conf_str(s: &str) -> Self {
+    pub fn from_conf_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "gothic" => Self::Gothic,
-            "kyokasho" => Self::Kyokasho,
-            _ => Self::Mincho,
+            "mincho" => Some(Self::Mincho),
+            "gothic" => Some(Self::Gothic),
+            "kyokasho" => Some(Self::Kyokasho),
+            _ => None,
         }
     }
 }
@@ -165,6 +168,24 @@ pub fn font_weight_jp_label(level: i8) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigIssue {
+    pub line: usize,
+    pub message: String,
+}
+
+impl ConfigIssue {
+    fn new(line: usize, message: String) -> Self {
+        Self { line, message }
+    }
+}
+
+impl fmt::Display for ConfigIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub orientation: ScreenOrientation,
     pub direction: WritingDirection,
@@ -202,69 +223,196 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    pub fn load_file(path: &Path) -> Self {
-        let mut cfg = Self::default();
-        if let Ok(text) = fs::read_to_string(path) {
-            cfg.apply_str(&text);
+    fn read_file(path: &Path) -> io::Result<(Self, Vec<ConfigIssue>)> {
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                let mut config = Self::default();
+                let issues = config.apply_str(&text);
+                Ok((config, issues))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok((Self::default(), Vec::new()))
+            }
+            Err(error) => Err(error),
         }
-        cfg
     }
 
-    pub fn apply_str(&mut self, text: &str) {
-        for raw in text.lines() {
+    /// Loads with safe fallbacks for normal runtime use, making every fallback
+    /// visible instead of conflating a missing file with an I/O failure.
+    pub fn load_file(path: &Path) -> Self {
+        match Self::read_file(path) {
+            Ok((config, issues)) => {
+                for issue in issues {
+                    eprintln!("[config] {}: {}", path.display(), issue);
+                }
+                config
+            }
+            Err(error) => {
+                eprintln!(
+                    "[config] Could not read {}: {}; using default settings",
+                    path.display(),
+                    error
+                );
+                Self::default()
+            }
+        }
+    }
+
+    /// Loads configuration for tests and simulator fixtures. A missing file is
+    /// still a default config, but malformed content or another I/O error fails.
+    pub fn load_file_strict(path: &Path) -> io::Result<Self> {
+        let (config, issues) = Self::read_file(path)?;
+        if issues.is_empty() {
+            return Ok(config);
+        }
+        let details = issues
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid configuration {}: {details}", path.display()),
+        ))
+    }
+
+    #[must_use]
+    pub fn apply_str(&mut self, text: &str) -> Vec<ConfigIssue> {
+        const BOOL_EXPECTED: &str = "1/0, true/false, yes/no, or on/off";
+
+        fn invalid(line: usize, key: &str, value: &str, expected: &str) -> ConfigIssue {
+            ConfigIssue::new(
+                line,
+                format!("invalid {key}={value:?}; expected {expected}; keeping the previous value"),
+            )
+        }
+
+        fn clamped(line: usize, key: &str, value: &str, actual: impl fmt::Display) -> ConfigIssue {
+            ConfigIssue::new(
+                line,
+                format!("{key}={value:?} is out of range; clamped to {actual}"),
+            )
+        }
+
+        let mut issues = Vec::new();
+        for (line_index, raw) in text.lines().enumerate() {
+            let line_no = line_index + 1;
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
+                issues.push(ConfigIssue::new(
+                    line_no,
+                    format!("expected key=value, got {line:?}"),
+                ));
                 continue;
             };
             let k = k.trim();
             let v = v.trim();
+            if k.is_empty() {
+                issues.push(ConfigIssue::new(
+                    line_no,
+                    "empty key; ignoring this entry".to_string(),
+                ));
+                continue;
+            }
             match k {
                 "orientation" => {
-                    if let Ok(deg) = v.parse::<u16>() {
-                        self.orientation = ScreenOrientation::from_degrees(deg);
+                    match v
+                        .parse::<u16>()
+                        .ok()
+                        .and_then(ScreenOrientation::from_degrees)
+                    {
+                        Some(orientation) => self.orientation = orientation,
+                        None => issues.push(invalid(line_no, k, v, "0, 90, 180, or 270")),
                     }
                 }
-                "direction" => self.direction = WritingDirection::from_conf_str(v),
-                "font_family" => self.font_family = WriterFontFamily::from_conf_str(v),
-                "font_size_px" => {
-                    if let Ok(px) = v.parse::<u16>() {
-                        self.font_size_px = clamp_font_size(px);
+                "direction" => match WritingDirection::from_conf_str(v) {
+                    Some(direction) => self.direction = direction,
+                    None => issues.push(invalid(line_no, k, v, "vertical or horizontal")),
+                },
+                "font_family" => match WriterFontFamily::from_conf_str(v) {
+                    Some(family) => self.font_family = family,
+                    None => issues.push(invalid(line_no, k, v, "mincho, gothic, or kyokasho")),
+                },
+                "font_size_px" => match v.parse::<u16>() {
+                    Ok(px) => {
+                        let actual = clamp_font_size(px);
+                        self.font_size_px = actual;
+                        if actual != px {
+                            issues.push(clamped(line_no, k, v, actual));
+                        }
                     }
-                }
-                "font_weight" => {
-                    if let Ok(w) = v.parse::<i8>() {
-                        self.font_weight = clamp_font_weight(w);
+                    Err(_) => issues.push(invalid(line_no, k, v, "an integer from 28 to 72")),
+                },
+                "font_weight" => match v.parse::<i8>() {
+                    Ok(weight) => {
+                        let actual = clamp_font_weight(weight);
+                        self.font_weight = actual;
+                        if actual != weight {
+                            issues.push(clamped(line_no, k, v, actual));
+                        }
                     }
-                }
-                "brightness" => {
-                    if let Ok(b) = v.parse::<u8>() {
-                        self.brightness = Some(b.min(100));
+                    Err(_) => issues.push(invalid(line_no, k, v, "an integer from -2 to 4")),
+                },
+                "brightness" => match v.parse::<u8>() {
+                    Ok(value) => {
+                        let actual = value.min(100);
+                        self.brightness = Some(actual);
+                        if actual != value {
+                            issues.push(clamped(line_no, k, v, actual));
+                        }
                     }
-                }
-                "warmth" => {
-                    if let Ok(w) = v.parse::<u8>() {
-                        self.warmth = Some(w.min(100));
+                    Err(_) => issues.push(invalid(line_no, k, v, "an integer from 0 to 100")),
+                },
+                "warmth" => match v.parse::<u8>() {
+                    Ok(value) => {
+                        let actual = value.min(100);
+                        self.warmth = Some(actual);
+                        if actual != value {
+                            issues.push(clamped(line_no, k, v, actual));
+                        }
                     }
-                }
-                "japanese_mode" => self.ime.japanese_mode = parse_bool(v, true),
-                "keyboard_layout" => {
-                    self.ime.keyboard_layout = PhysicalKeyboardLayout::from_conf_str(v)
-                }
-                "space_width_mode" => self.ime.space_width_mode = SpaceWidthMode::from_conf_str(v),
-                "vertical_arrow_mode" => {
-                    self.ime.vertical_arrow_mode = VerticalImeArrowMode::from_conf_str(v)
-                }
-                "draft_focus_mode" => self.draft_focus_mode = parse_bool(v, false),
+                    Err(_) => issues.push(invalid(line_no, k, v, "an integer from 0 to 100")),
+                },
+                "japanese_mode" => match crate::sys_util::parse_bool_str(v) {
+                    Some(value) => self.ime.japanese_mode = value,
+                    None => issues.push(invalid(line_no, k, v, BOOL_EXPECTED)),
+                },
+                "keyboard_layout" => match PhysicalKeyboardLayout::from_conf_str(v) {
+                    Some(layout) => self.ime.keyboard_layout = layout,
+                    None => issues.push(invalid(line_no, k, v, "us or jis")),
+                },
+                "space_width_mode" => match SpaceWidthMode::from_conf_str(v) {
+                    Some(mode) => self.ime.space_width_mode = mode,
+                    None => issues.push(invalid(line_no, k, v, "full or half")),
+                },
+                "vertical_arrow_mode" => match VerticalImeArrowMode::from_conf_str(v) {
+                    Some(mode) => self.ime.vertical_arrow_mode = mode,
+                    None => issues.push(invalid(line_no, k, v, "standard or visual")),
+                },
+                "draft_focus_mode" => match crate::sys_util::parse_bool_str(v) {
+                    Some(value) => self.draft_focus_mode = value,
+                    None => issues.push(invalid(line_no, k, v, BOOL_EXPECTED)),
+                },
                 "last_draft_id" if !v.is_empty() => self.last_draft_id = Some(v.to_string()),
                 "bt_last_mac" if !v.is_empty() => self.bt_last_mac = Some(v.to_string()),
                 "bt_last_name" if !v.is_empty() => self.bt_last_name = Some(v.to_string()),
-                "bt_auto_connect" => self.bt_auto_connect = parse_bool(v, true),
-                _ => {}
+                "last_draft_id" | "bt_last_mac" | "bt_last_name" => {
+                    issues.push(invalid(line_no, k, v, "a non-empty string"));
+                }
+                "bt_auto_connect" => match crate::sys_util::parse_bool_str(v) {
+                    Some(value) => self.bt_auto_connect = value,
+                    None => issues.push(invalid(line_no, k, v, BOOL_EXPECTED)),
+                },
+                _ => issues.push(ConfigIssue::new(
+                    line_no,
+                    format!("unknown key {k:?}; ignoring this entry"),
+                )),
             }
         }
+        issues
     }
 
     pub fn to_conf_string(&self) -> String {
@@ -326,10 +474,6 @@ fn filter_conf_line_breaks(value: &str) -> String {
     value.replace(['\r', '\n'], "")
 }
 
-fn parse_bool(s: &str, default: bool) -> bool {
-    crate::sys_util::parse_bool_str(s).unwrap_or(default)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,8 +514,68 @@ mod tests {
         assert!(serialized.contains("vertical_arrow_mode=visual\n"));
 
         let mut parsed = AppConfig::default();
-        parsed.apply_str(&serialized);
+        let issues = parsed.apply_str(&serialized);
+        assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(parsed.ime, config.ime);
+    }
+
+    #[test]
+    fn malformed_values_produce_line_diagnostics_and_preserve_valid_values() {
+        let mut config = AppConfig {
+            orientation: ScreenOrientation::Portrait180,
+            font_family: WriterFontFamily::Gothic,
+            ..AppConfig::default()
+        };
+        let original = config.clone();
+        let issues = config.apply_str(
+            "orientation=45\nfont_family=unknown\njapanese_mode=maybe\nbroken line\nmystery=1\nfont_size_px=100\n",
+        );
+
+        assert_eq!(issues.len(), 6, "{issues:?}");
+        assert_eq!(
+            issues.iter().map(|issue| issue.line).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+        assert!(issues[0].message.contains("orientation"), "{issues:?}");
+        assert!(issues[0].message.contains("45"), "{issues:?}");
+        assert!(issues[0].message.contains("previous value"), "{issues:?}");
+        assert!(issues[3].message.contains("key=value"), "{issues:?}");
+        assert!(issues[4].message.contains("unknown key"), "{issues:?}");
+        assert!(issues[5].message.contains("clamped to 72"), "{issues:?}");
+
+        assert_eq!(config.orientation, original.orientation);
+        assert_eq!(config.font_family, original.font_family);
+        assert_eq!(config.ime.japanese_mode, original.ime.japanese_mode);
+        assert_eq!(config.font_size_px, FONT_SIZE_MAX_PX);
+    }
+
+    #[test]
+    fn strict_loader_distinguishes_missing_files_from_invalid_content() {
+        let sandbox = momoji_test_support::TestSandbox::new("config_strict");
+        let path = sandbox.path("momoji.conf");
+        assert_eq!(
+            AppConfig::load_file_strict(&path).expect("missing config uses defaults"),
+            AppConfig::default()
+        );
+
+        sandbox.write_text(
+            "momoji.conf",
+            "orientation=0\norientation=45\nunknown=true\n",
+        );
+        let error = AppConfig::load_file_strict(&path)
+            .expect_err("malformed simulator config must fail closed");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let message = error.to_string();
+        assert!(
+            message.contains(path.to_string_lossy().as_ref()),
+            "{message}"
+        );
+        assert!(message.contains("line 2"), "{message}");
+        assert!(message.contains("line 3"), "{message}");
+
+        let lenient = AppConfig::load_file(&path);
+        assert_eq!(lenient.orientation, ScreenOrientation::Portrait0);
+        assert_eq!(lenient.font_family, WriterFontFamily::Mincho);
     }
 
     #[test]

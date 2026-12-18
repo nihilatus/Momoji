@@ -30,11 +30,13 @@ impl WritingDirection {
         }
     }
 
-    pub fn from_conf_str(s: &str) -> Self {
+    pub fn from_conf_str(s: &str) -> Option<Self> {
         if s.trim().eq_ignore_ascii_case("horizontal") {
-            Self::Horizontal
+            Some(Self::Horizontal)
+        } else if s.trim().eq_ignore_ascii_case("vertical") {
+            Some(Self::VerticalRl)
         } else {
-            Self::VerticalRl
+            None
         }
     }
 }

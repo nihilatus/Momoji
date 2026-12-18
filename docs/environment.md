@@ -28,6 +28,8 @@
 | `MOMOJI_WARMTH_INVERTED` | bool；`true` | 覆寫 warmth raw 值是否反向。 |
 | `MOMOJI_REQUIRE_REAL_ASSETS` | bool；`true` | Host real-asset tests 預設要求完整資產；設為 false 僅表示明確的 partial tests。 |
 
+前光 path override 若無法驗證，該 axis 會停用且**不會改走另一條自動偵測 path**；log 會列出 `override active` 的實際值或 `override rejected` 的原因資訊。只設 max、未設對應 path 時也會警告該 max 不生效。觸控裝置 override 會報告 path 是否匹配，校正 bool override 則會列出最終 `swap_xy`／`mirror_x`／`mirror_y`。
+
 ## Launcher-private names
 
 `MOMOJI_DETACHED` 與 `MOMOJI_DEBUG_DETACHED` 只是 shell script re-exec guard，不由 Rust binary 讀取，因此不屬於 `ENV_VAR_REGISTRY`。`MOMOJI_DIR`、`MOMOJI_BIN`、`MOMOJI_ARGS` 等則是 script-local shell variables，也不是跨 process 的公開介面。

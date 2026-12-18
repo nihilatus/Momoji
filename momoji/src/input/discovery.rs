@@ -87,9 +87,7 @@ fn discover_input_device_name(idx: usize) -> String {
 
 pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInput> {
     let mut results = Vec::new();
-    let custom_touch = env::var(crate::sys_util::ENV_TOUCH_DEV)
-        .ok()
-        .map(PathBuf::from);
+    let custom_touch = env::var_os(crate::sys_util::ENV_TOUCH_DEV).map(PathBuf::from);
 
     for idx in enumerate_event_indices(Path::new("/sys")) {
         let Some(sysfs_target) = read_sysfs_target(idx) else {
@@ -137,6 +135,20 @@ pub fn discover_input_devices(screen_w: u16, screen_h: u16) -> Vec<DiscoveredInp
                 has_keyboard,
                 calibration,
             });
+        }
+    }
+
+    if let Some(forced) = custom_touch {
+        if results
+            .iter()
+            .any(|device| device.has_touch && device.path.as_path() == forced.as_path())
+        {
+            eprintln!("[input] Touch device override active: {}", forced.display());
+        } else {
+            eprintln!(
+                "[input] Touch device override did not match a discovered device: {}",
+                forced.display()
+            );
         }
     }
 
@@ -232,6 +244,23 @@ fn probe_device(
         let auto_swap = span_x > 0 && span_y > 0 && ((span_x > span_y) != (screen_w > screen_h));
         let default_mirror_x = auto_swap;
 
+        let swap_xy = crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_SWAP_XY, auto_swap);
+        let mirror_x =
+            crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_MIRROR_X, default_mirror_x);
+        let mirror_y = crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_MIRROR_Y, false);
+        let has_calibration_override = [
+            crate::sys_util::ENV_TOUCH_SWAP_XY,
+            crate::sys_util::ENV_TOUCH_MIRROR_X,
+            crate::sys_util::ENV_TOUCH_MIRROR_Y,
+        ]
+        .into_iter()
+        .any(|key| env::var_os(key).is_some());
+        if has_calibration_override {
+            eprintln!(
+                "[input] Touch calibration overrides effective: swap_xy={swap_xy} mirror_x={mirror_x} mirror_y={mirror_y}"
+            );
+        }
+
         Some(TouchCalibration {
             min_x,
             max_x,
@@ -239,12 +268,9 @@ fn probe_device(
             max_y,
             screen_w,
             screen_h,
-            swap_xy: crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_SWAP_XY, auto_swap),
-            mirror_x: crate::sys_util::env_bool_or(
-                crate::sys_util::ENV_TOUCH_MIRROR_X,
-                default_mirror_x,
-            ),
-            mirror_y: crate::sys_util::env_bool_or(crate::sys_util::ENV_TOUCH_MIRROR_Y, false),
+            swap_xy,
+            mirror_x,
+            mirror_y,
         })
     } else {
         None

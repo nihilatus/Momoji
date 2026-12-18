@@ -19,11 +19,13 @@ impl PhysicalKeyboardLayout {
         }
     }
 
-    pub fn from_conf_str(s: &str) -> Self {
+    pub fn from_conf_str(s: &str) -> Option<Self> {
         if s.trim().eq_ignore_ascii_case("jis") {
-            Self::Jis
+            Some(Self::Jis)
+        } else if s.trim().eq_ignore_ascii_case("us") {
+            Some(Self::Us)
         } else {
-            Self::Us
+            None
         }
     }
 }
@@ -49,11 +51,13 @@ impl SpaceWidthMode {
         }
     }
 
-    pub fn from_conf_str(s: &str) -> Self {
+    pub fn from_conf_str(s: &str) -> Option<Self> {
         if s.trim().eq_ignore_ascii_case("half") {
-            Self::MarkdownHalfWidth
+            Some(Self::MarkdownHalfWidth)
+        } else if s.trim().eq_ignore_ascii_case("full") {
+            Some(Self::GenkoFullWidth)
         } else {
-            Self::GenkoFullWidth
+            None
         }
     }
 }
@@ -79,11 +83,13 @@ impl VerticalImeArrowMode {
         }
     }
 
-    pub fn from_conf_str(s: &str) -> Self {
+    pub fn from_conf_str(s: &str) -> Option<Self> {
         if s.trim().eq_ignore_ascii_case("visual") {
-            Self::VisualDirection
+            Some(Self::VisualDirection)
+        } else if s.trim().eq_ignore_ascii_case("standard") {
+            Some(Self::StandardIme)
         } else {
-            Self::StandardIme
+            None
         }
     }
 }
