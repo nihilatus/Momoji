@@ -15,7 +15,8 @@
 //!    or symlinks; text files carry no UTF-8 BOM and no CRLF.
 //! 3. Root `Cargo.toml` `rust-version` matches `rust-toolchain.toml`
 //!    `channel`.
-//! 4. Relative Markdown links in every `AGENTS.md` / `README.md` resolve.
+//! 4. Relative Markdown links in every `AGENTS.md` / `README.md` and
+//!    every Markdown file under `docs/` resolve.
 //!    (Fenced code blocks, HTML comments, external URLs, and pure
 //!    `#anchor` links are skipped; `#anchor` suffixes are stripped.)
 //! 5. Every non-test `unsafe` in `momoji/src/` is covered by a safety
@@ -35,6 +36,8 @@
 //!    attribute list (including `cfg_attr(...)` and multi-item
 //!    lists). Pinpoint allows such as
 //!    `#[allow(clippy::too_many_arguments)]` remain permitted.
+//! 9. Repo paths in check-4 Markdown resolve; link `#fragment`s match heading slugs.
+//! 10. `lib.rs` keeps the Linux-only `compile_error!` guard.
 
 use momoji_test_support::rust_lex::strip_comments_and_maybe_strings;
 use std::collections::{HashMap, HashSet};
@@ -799,7 +802,7 @@ fn toolchain_channel_matches_workspace_rust_version() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Markdown relative-link check (AGENTS.md / README.md)
+// 4. Markdown relative-link check (AGENTS.md / README.md / docs/*.md)
 // ---------------------------------------------------------------------------
 
 fn strip_html_comments(input: &str) -> String {
@@ -890,10 +893,11 @@ fn relative_markdown_target(destination: &str) -> Option<String> {
     Some(percent_decode(path))
 }
 
-/// Extract `(target, 1-based line)` for every relative Markdown link
-/// `[text](target)`, skipping fenced code blocks, HTML comments, and
-/// inline code spans (`` `...` `` / `` ``...`` ``).
-fn extract_markdown_relative_links(content: &str) -> Vec<(String, usize)> {
+/// Extract `(destination, 1-based line)` for every Markdown link
+/// `[text](destination)`, skipping fenced code blocks, HTML comments, and
+/// inline code spans (`` `...` `` / `` ``...`` ``). Destinations are raw
+/// (external URLs included); callers classify them.
+fn extract_markdown_link_destinations(content: &str) -> Vec<(String, Option<String>, usize)> {
     let without_comments = strip_html_comments(content);
     let mut links = Vec::new();
     let mut in_fence = false;
@@ -951,49 +955,135 @@ fn extract_markdown_relative_links(content: &str) -> Vec<(String, usize)> {
             };
             let dest_end = dest_start + close_rel;
             let destination = parse_link_destination(&line[dest_start..dest_end]);
-            if let Some(target) = relative_markdown_target(&destination) {
-                links.push((target, index + 1));
-            }
+            let fragment = destination
+                .split_once('#')
+                .and_then(|(_, f)| (!f.is_empty()).then(|| percent_decode(f)));
+            links.push((destination, fragment, index + 1));
             cursor = dest_end + 1;
         }
     }
     links
 }
 
-#[test]
-fn markdown_relative_links_in_agents_and_readme_resolve() {
-    let root = workspace_root();
-    let (files, _) = collect_workspace_files(&root);
-    let mut violations = Vec::new();
-    let mut scanned = 0usize;
-    for file in &files {
-        let is_agents = file.file_name().is_some_and(|name| name == "AGENTS.md");
-        let is_readme = file.file_name().is_some_and(|name| name == "README.md");
-        if !is_agents && !is_readme {
+fn extract_markdown_relative_links(content: &str) -> Vec<(String, usize)> {
+    extract_markdown_link_destinations(content)
+        .into_iter()
+        .filter_map(|(d, _, l)| relative_markdown_target(&d).map(|t| (t, l)))
+        .collect()
+}
+
+fn heading_slugs(content: &str) -> HashSet<String> {
+    let stripped = strip_html_comments(content);
+    let (mut slugs, mut in_fence) = (HashSet::new(), false);
+    for line in stripped.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
             continue;
         }
-        scanned += 1;
-        let content = match fs::read_to_string(file) {
-            Ok(content) => content,
-            Err(err) => {
-                violations.push(format!("cannot read {}: {err}", file.display()));
-                continue;
-            }
+        if in_fence {
+            continue;
+        }
+        let Some(h) = line.trim_start().strip_prefix('#') else {
+            continue;
         };
-        let Some(dir) = file.parent() else { continue };
-        for (target, line_no) in extract_markdown_relative_links(&content) {
-            let resolved = dir.join(&target);
-            if !resolved.exists() {
-                violations.push(format!(
-                    "{}:{line_no}: broken Markdown link `{target}` (resolved: {})",
-                    file.display(),
-                    resolved.display()
-                ));
+        let heading = h.trim_start_matches('#').trim();
+        let mut slug: String = heading
+            .chars()
+            .flat_map(|c| c.to_lowercase())
+            .map(|c| if c == ' ' { '-' } else { c })
+            .filter(|&c| c.is_alphanumeric() || c == '_' || c == '-')
+            .collect();
+        let (base, mut n) = (slug.clone(), 0);
+        while slugs.contains(&slug) {
+            n += 1;
+            slug = format!("{base}-{n}");
+        }
+        slugs.insert(slug);
+    }
+    slugs
+}
+fn extract_repo_path_candidates(content: &str) -> Vec<(String, usize)> {
+    let stripped = strip_html_comments(content);
+    let mut out = Vec::new();
+    for (index, line) in stripped.lines().enumerate() {
+        for t in
+            line.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '.')))
+        {
+            let t = t.trim_end_matches('.');
+            if ["momoji", "xtask", "docs", ".github"]
+                .contains(&t.split('/').next().unwrap_or_default())
+            {
+                out.push((t.to_string(), index + 1));
             }
         }
     }
-    assert!(scanned > 0, "no AGENTS.md / README.md files found");
-    assert_no_violations("Markdown relative links", &violations);
+    out
+}
+fn broken_ref(file: &Path, line: usize, kind: &str, what: &str, resolved: &Path) -> String {
+    let mut s = file.display().to_string();
+    s.push_str(&format!(
+        ":{line}: broken {kind} `{what}` ({})",
+        resolved.display()
+    ));
+    s
+}
+#[test]
+fn markdown_links_fragments_and_paths_resolve() {
+    let root = workspace_root();
+    let (files, _) = collect_workspace_files(&root);
+    let (mut violations, mut scanned) = (Vec::new(), 0);
+    for file in files.iter().filter(|f| {
+        f.file_name()
+            .is_some_and(|n| n == "AGENTS.md" || n == "README.md")
+            || (f.starts_with(root.join("docs")) && f.extension().is_some_and(|e| e == "md"))
+    }) {
+        scanned += 1;
+        let content = match fs::read_to_string(file) {
+            Ok(c) => c,
+            Err(e) => panic!("cannot read {}: {e}", file.display()),
+        };
+        let Some(dir) = file.parent() else { continue };
+        for (destination, fragment, line_no) in extract_markdown_link_destinations(&content) {
+            if let Some(target) = relative_markdown_target(&destination) {
+                let resolved = dir.join(&target);
+                if !resolved.exists() {
+                    violations.push(broken_ref(file, line_no, "link", &target, &resolved));
+                }
+            }
+            let Some(fragment) = fragment else { continue };
+            let tf = match destination.split('#').next() {
+                Some("") | None => file.clone(),
+                Some(p) => dir.join(percent_decode(p)),
+            };
+            if !tf.exists() || !tf.extension().is_some_and(|e| e == "md") {
+                continue;
+            }
+            let slugs = fs::read_to_string(&tf)
+                .map(|c| heading_slugs(&c))
+                .unwrap_or_default();
+            if !slugs.contains(&fragment) {
+                violations.push(broken_ref(file, line_no, "anchor", &fragment, &tf));
+            }
+        }
+        for (token, line_no) in extract_repo_path_candidates(&content) {
+            let resolved = root.join(&token);
+            if !resolved.exists() {
+                violations.push(broken_ref(file, line_no, "repo path", &token, &resolved));
+            }
+        }
+    }
+    assert!(scanned > 0, "no scanned Markdown files found");
+    assert_no_violations("Markdown links, fragments, and repo paths", &violations);
+}
+
+#[test]
+fn lib_rs_keeps_linux_only_compile_guard() {
+    let content = fs::read_to_string(workspace_root().join("momoji/src/lib.rs"))
+        .expect("momoji/src/lib.rs must be readable");
+    assert!(
+        content.contains("#[cfg(not(target_os = \"linux\"))]")
+            && content.contains("compile_error!")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1562,7 +1652,7 @@ mod parser_tests {
     use super::{
         blanket_allow_violations, case_collision_violations, direct_dependency_violations,
         extract_markdown_relative_links, filename_violation_reasons, find_word_occurrences,
-        is_reserved_device_name, parse_toml_section_entries, println_violations,
+        heading_slugs, is_reserved_device_name, parse_toml_section_entries, println_violations,
         relative_markdown_target, relative_path_components, relative_path_name_violations,
         strip_html_comments, text_hygiene_violations, toolchain_violations, unsafe_violations,
         var_path_violations, zbus_violations, HashSet,
@@ -1919,6 +2009,20 @@ clap = "4"
                 ("missing2.md".to_string(), 3usize),
                 ("linked.md".to_string(), 4usize),
             ]
+        );
+    }
+
+    #[test]
+    fn heading_slugs_cover_existing_anchors_and_duplicates() {
+        // Real-world anchors (incl. the double-hyphen cases), CJK-safe
+        // lowering, duplicate suffixes, and fenced `#` lines ignored.
+        let slugs = heading_slugs("## 2. Bluetooth Architecture (MTK Bluedroid over System D-Bus)\n## 3. Input / `evdev` & Virtual Input Nodes\n## 4. Display, Frontlight, Power & Suspend\n## Dup\n## Dup\n```\n# Dup\n```\n");
+        assert!(
+            slugs.contains("2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus")
+                && slugs.contains("3-input--evdev--virtual-input-nodes")
+                && slugs.contains("4-display-frontlight-power--suspend")
+                && slugs.contains("dup-1")
+                && !slugs.contains("dup-2")
         );
     }
 
