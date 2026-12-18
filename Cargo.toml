@@ -5,8 +5,12 @@ resolver = "2"
 [workspace.package]
 rust-version = "1.100.1"
 
+# Release profile decided 2026-12-18 by maintainer review: opt-level 2 balances speed/size,
+# codegen-units 16 enables parallel compilation, strip = "debuginfo" keeps symbols for solo
+# on-device debugging, lto = false (release default) for faster builds and faithful backtraces.
+# Revisit if binary size measurably hurts.
 [profile.release]
 opt-level = 2
-lto = true
+lto = false
 codegen-units = 16
 strip = "debuginfo"
