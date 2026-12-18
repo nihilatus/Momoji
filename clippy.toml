@@ -1,0 +1,4 @@
+# Test code may print diagnostics; production stdout requires an explicit probe expectation.
+allow-print-in-tests = true
+# Private unsafe functions must document their caller contract too.
+check-private-items = true

@@ -19,25 +19,19 @@
 //!    every Markdown file under `docs/` resolve.
 //!    (Fenced code blocks, HTML comments, external URLs, and pure
 //!    `#anchor` links are skipped; `#anchor` suffixes are stripped.)
-//! 5. Every non-test `unsafe` in `momoji/src/` is covered by a safety
-//!    comment directly above it: `// SAFETY:` (or `/* SAFETY:`) for
-//!    unsafe blocks and `unsafe impl`, and additionally a `/// # Safety`
-//!    doc section for `unsafe fn` / `unsafe trait` declarations only.
-//!    Intervening attributes, multi-line comments, and
-//!    incomplete-expression lines are tolerated, but the search stops
-//!    at a blank line, a completed statement, or a line ending in `{`.
-//! 6. Non-test `println!` is confined to the `--probe-hw` reporting
-//!    files confirmed by inventory.
-//! 7. Non-test, non-comment string literals in `momoji/src/` never
+//! 5. Non-test, non-comment string literals in `momoji/src/` never
 //!    reference `/var/log` or `/var/lib`.
-//! 8. Non-test `momoji/src/` uses no blanket `allow`: no inner
+//! 6. Non-test `momoji/src/` uses no blanket `allow`: no inner
 //!    `#![allow(...)]` attribute (whitespace-insensitive) and no
 //!    `allow(warnings)` / `allow(clippy::all)` anywhere in an
 //!    attribute list (including `cfg_attr(...)` and multi-item
 //!    lists). Pinpoint allows such as
 //!    `#[allow(clippy::too_many_arguments)]` remain permitted.
-//! 9. Repo paths in check-4 Markdown resolve; link `#fragment`s match heading slugs.
-//! 10. `lib.rs` keeps the Linux-only `compile_error!` guard.
+//! 7. Repo paths in check-4 Markdown resolve; link `#fragment`s match heading slugs.
+//! 8. `lib.rs` keeps the Linux-only `compile_error!` guard.
+//!
+//! `unsafe` safety documentation and `println!` usage are enforced separately
+//! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
 
 use momoji_test_support::rust_lex::strip_comments_and_maybe_strings;
 use std::collections::{HashMap, HashSet};
@@ -57,17 +51,6 @@ const BINARY_EXTENSIONS: [&str; 24] = [
 const RESERVED_DEVICE_NAMES: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
-/// Files (relative to `momoji/src/`, `/`-separated) whose non-test code may
-/// use `println!` because they implement `--probe-hw` reporting.
-/// `main.rs` prints the `[probe]` screen line and delegates to the
-/// `print_probe_*` helpers in the other three files.
-const PRINTLN_ALLOWED_SRC_FILES: [&str; 4] = [
-    "display/fbdev/linux.rs",
-    "hardware.rs",
-    "input/discovery.rs",
-    "main.rs",
 ];
 
 const VAR_PATH_NEEDLES: [&str; 2] = ["/var/log", "/var/lib"];
@@ -1253,7 +1236,6 @@ fn mask_test_code(input: &str) -> (String, String, String) {
 struct WordOccurrence {
     line: usize,
     char_index: usize,
-    line_start: usize,
 }
 
 fn find_word_occurrences(code: &str, word: &str) -> Vec<WordOccurrence> {
@@ -1261,12 +1243,10 @@ fn find_word_occurrences(code: &str, word: &str) -> Vec<WordOccurrence> {
     let mut occurrences = Vec::new();
     let mut i = 0usize;
     let mut line = 1usize;
-    let mut line_start = 0usize;
     while i < chars.len() {
         let c = chars[i];
         if c == '\n' {
             line += 1;
-            line_start = i + 1;
             i += 1;
             continue;
         }
@@ -1277,7 +1257,6 @@ fn find_word_occurrences(code: &str, word: &str) -> Vec<WordOccurrence> {
                 occurrences.push(WordOccurrence {
                     line,
                     char_index: start,
-                    line_start,
                 });
             }
             i = after;
@@ -1319,167 +1298,7 @@ fn src_root_path() -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// 5. unsafe must carry a safety comment
-// ---------------------------------------------------------------------------
-
-fn is_safety_comment_line(trimmed: &str, allow_doc_safety: bool) -> bool {
-    let is_comment =
-        trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*');
-    if !is_comment {
-        return false;
-    }
-    // `// SAFETY:` (or `/* SAFETY:`) is required for unsafe blocks and
-    // `unsafe impl`. A `/// # Safety` doc section documents the caller
-    // contract of an `unsafe fn` / `unsafe trait` declaration only, so
-    // it is honored solely when `allow_doc_safety` is set.
-    trimmed.contains("SAFETY:") || (allow_doc_safety && trimmed.contains("# Safety"))
-}
-
-/// Whether the `unsafe` token starting at `unsafe_start` (a char index in
-/// `chars`) begins an `unsafe fn` or `unsafe trait` declaration, as
-/// opposed to an `unsafe { ... }` block or an `unsafe impl`.
-fn unsafe_keyword_allows_doc_safety(chars: &[char], unsafe_start: usize) -> bool {
-    let mut pos = skip_whitespace(chars, unsafe_start + "unsafe".len());
-    let (first, after) = read_word(chars, pos);
-    if first == "fn" || first == "trait" {
-        return true;
-    }
-    if first == "auto" {
-        pos = skip_whitespace(chars, after);
-        let (second, _) = read_word(chars, pos);
-        return second == "trait";
-    }
-    false
-}
-
-fn has_safety_above(lines: &[&str], line_number: usize, allow_doc_safety: bool) -> bool {
-    // `line_number` is 1-based. Walk upwards over the contiguous block of
-    // comments / attributes directly above the `unsafe`, allowing
-    // incomplete-expression lines such as `let frame =` and multi-line
-    // attribute continuations. Stop at a blank line or at the end of a
-    // completed statement / block / signature: a line ending in `{`
-    // (for example `unsafe fn ioctl_ptr(...) {`) must not let the doc
-    // comment above that declaration leak into the function body and
-    // wrongly satisfy an inner `unsafe { ... }` block.
-    let mut idx = line_number - 1;
-    for _ in 0..12 {
-        if idx == 0 {
-            break;
-        }
-        idx -= 1;
-        let trimmed = lines[idx].trim();
-        if trimmed.is_empty() {
-            break;
-        }
-        if is_safety_comment_line(trimmed, allow_doc_safety) {
-            return true;
-        }
-        if trimmed.starts_with("//")
-            || trimmed.starts_with("/*")
-            || trimmed.starts_with('*')
-            || trimmed.starts_with("#[")
-        {
-            continue;
-        }
-        if trimmed.ends_with(';') || trimmed.ends_with('}') || trimmed.ends_with('{') {
-            break;
-        }
-        // Incomplete expression or attribute continuation: keep looking.
-    }
-    false
-}
-
-fn unsafe_violations(source: &str) -> Vec<usize> {
-    let (masked_original, stripped, _) = mask_test_code(source);
-    let lines: Vec<&str> = masked_original.split('\n').collect();
-    let original_chars: Vec<char> = masked_original.chars().collect();
-    let stripped_chars: Vec<char> = stripped.chars().collect();
-    let mut violations = Vec::new();
-    for occ in find_word_occurrences(&stripped, "unsafe") {
-        let allow_doc_safety = unsafe_keyword_allows_doc_safety(&stripped_chars, occ.char_index);
-        let prefix: String = original_chars[occ.line_start..occ.char_index]
-            .iter()
-            .collect();
-        if prefix.contains("SAFETY:") || (allow_doc_safety && prefix.contains("# Safety")) {
-            continue;
-        }
-        if !has_safety_above(&lines, occ.line, allow_doc_safety) {
-            violations.push(occ.line);
-        }
-    }
-    violations
-}
-
-#[test]
-fn non_test_unsafe_in_src_has_safety_comment() {
-    let src_root = src_root_path();
-    let mut violations = Vec::new();
-    for file in collect_src_rs_files(&src_root) {
-        let content = read_text_file(&file);
-        for line_no in unsafe_violations(&content) {
-            violations.push(format!(
-                "{}:{line_no}: `unsafe` without a preceding `// SAFETY:` comment \
-                 (`/// # Safety` counts only for `unsafe fn` / `unsafe trait`)",
-                file.display()
-            ));
-        }
-    }
-    assert_no_violations("unsafe SAFETY comments", &violations);
-}
-
-// ---------------------------------------------------------------------------
-// 6. println! confined to --probe-hw reporting files
-// ---------------------------------------------------------------------------
-
-fn println_violations(source: &str, allowed_file: bool) -> Vec<usize> {
-    if allowed_file {
-        return Vec::new();
-    }
-    let (_, stripped, _) = mask_test_code(source);
-    let chars: Vec<char> = stripped.chars().collect();
-    let mut violations = Vec::new();
-    for occ in find_word_occurrences(&stripped, "println") {
-        let mut j = occ.char_index + "println".len();
-        while j < chars.len() && chars[j].is_whitespace() {
-            j += 1;
-        }
-        if j < chars.len() && chars[j] == '!' {
-            violations.push(occ.line);
-        }
-    }
-    violations
-}
-
-fn src_relative_slash_path(file: &Path, src_root: &Path) -> String {
-    let relative = file.strip_prefix(src_root).unwrap_or(file);
-    relative
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-#[test]
-fn println_in_src_is_limited_to_probe_hw_files() {
-    let src_root = src_root_path();
-    let mut violations = Vec::new();
-    for file in collect_src_rs_files(&src_root) {
-        let relative = src_relative_slash_path(&file, &src_root);
-        let allowed = PRINTLN_ALLOWED_SRC_FILES.contains(&relative.as_str());
-        let content = read_text_file(&file);
-        for line_no in println_violations(&content, allowed) {
-            violations.push(format!(
-                "{}:{line_no}: non-test `println!` outside the `--probe-hw` reporting files {:?}",
-                file.display(),
-                PRINTLN_ALLOWED_SRC_FILES
-            ));
-        }
-    }
-    assert_no_violations("println! scope", &violations);
-}
-
-// ---------------------------------------------------------------------------
-// 7. No /var/log or /var/lib in non-test string literals
+// 5. No /var/log or /var/lib in non-test string literals
 // ---------------------------------------------------------------------------
 
 fn var_path_violations(source: &str) -> Vec<(usize, String)> {
@@ -1517,7 +1336,7 @@ fn src_strings_do_not_reference_var_log_or_var_lib() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. No blanket `allow` in non-test code
+// 6. No blanket `allow` in non-test code
 // ---------------------------------------------------------------------------
 
 /// Whether the parenthesized list starting at `open_paren` (a `(` in
@@ -1652,10 +1471,10 @@ mod parser_tests {
     use super::{
         blanket_allow_violations, case_collision_violations, direct_dependency_violations,
         extract_markdown_relative_links, filename_violation_reasons, find_word_occurrences,
-        heading_slugs, is_reserved_device_name, parse_toml_section_entries, println_violations,
+        heading_slugs, is_reserved_device_name, parse_toml_section_entries,
         relative_markdown_target, relative_path_components, relative_path_name_violations,
-        strip_html_comments, text_hygiene_violations, toolchain_violations, unsafe_violations,
-        var_path_violations, zbus_violations, HashSet,
+        strip_html_comments, text_hygiene_violations, toolchain_violations, var_path_violations,
+        zbus_violations, HashSet,
     };
 
     #[test]
@@ -2032,84 +1851,6 @@ clap = "4"
         assert_eq!(occ.len(), 2);
         assert_eq!(occ[0].line, 1);
         assert_eq!(occ[1].line, 1);
-    }
-
-    #[test]
-    fn unsafe_requires_safety_comment_above() {
-        // Compliant: SAFETY immediately above, also with an intervening
-        // attribute line and with an incomplete-expression line.
-        let ok = "fn f() {\n    // SAFETY: pointer is valid.\n    unsafe { g() }\n}\n";
-        assert!(unsafe_violations(ok).is_empty());
-        let ok_attr =
-            "// SAFETY: the impl is sound.\n#[allow(dead_code)]\nunsafe impl Send for X {}\n";
-        assert!(unsafe_violations(ok_attr).is_empty());
-        let ok_split = "fn f() {\n    // SAFETY: valid for the frame lifetime.\n    // second line.\n    let frame =\n        unsafe { h() };\n}\n";
-        assert!(unsafe_violations(ok_split).is_empty());
-        let ok_fn = "/// # Safety\n/// Caller guarantees validity.\n#[cfg(not(test))]\nunsafe fn ioctl_ptr() {}\n";
-        assert!(unsafe_violations(ok_fn).is_empty());
-        let ok_block = "fn f() {\n    /* SAFETY: valid. */\n    unsafe { g() }\n}\n";
-        assert!(unsafe_violations(ok_block).is_empty());
-
-        // Missing entirely.
-        let bad = "fn f() {\n    unsafe { g() }\n}\n";
-        assert_eq!(unsafe_violations(bad), vec![2]);
-        // SAFETY separated by a blank line no longer belongs to the block.
-        let detached = "fn f() {\n    // SAFETY: stale comment.\n\n    unsafe { g() }\n}\n";
-        assert_eq!(unsafe_violations(detached), vec![4]);
-        // SAFETY for a previous completed statement must not leak over.
-        let leaked = "fn f() {\n    // SAFETY: for g only.\n    g();\n    unsafe { h() }\n}\n";
-        assert_eq!(unsafe_violations(leaked), vec![4]);
-        // The word inside comments / strings / doc text is not code.
-        let innocuous = "/// no `unsafe` machinery needed.\nlet s = \"unsafe\";\n";
-        assert!(unsafe_violations(innocuous).is_empty());
-        // unsafe inside #[cfg(test)] modules is out of scope.
-        let in_tests = "#[cfg(test)]\nmod tests {\n    fn t() { unsafe { g() } }\n}\nfn f() {}\n";
-        assert!(unsafe_violations(in_tests).is_empty());
-        let tail_tests = "fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() { unsafe { g() } }\n}\n";
-        assert!(unsafe_violations(tail_tests).is_empty());
-    }
-
-    #[test]
-    fn unsafe_doc_safety_does_not_leak_into_function_body() {
-        // Key regression case: `/// # Safety` above an `unsafe fn`
-        // satisfies the declaration itself, but must not leak through
-        // the `{` ending the signature to excuse an inner unsafe block
-        // that has no `// SAFETY:` of its own.
-        let leaking = "/// # Safety\n/// Caller guarantees validity.\nunsafe fn ioctl_ptr() {\n    unsafe { g() }\n}\n";
-        assert_eq!(unsafe_violations(leaking), vec![4]);
-        // The `#[cfg]` attribute between doc comment and declaration
-        // (the real `ioctl_ptr` shape) behaves the same way.
-        let leaking_cfg = "/// # Safety\n/// Caller guarantees validity.\n#[cfg(not(test))]\nunsafe fn ioctl_ptr() {\n    unsafe { g() }\n}\n";
-        assert_eq!(unsafe_violations(leaking_cfg), vec![5]);
-
-        // An inner block with its own `// SAFETY:` inside an
-        // `unsafe fn` is compliant.
-        let covered = "/// # Safety\n/// Caller guarantees validity.\nunsafe fn f() {\n    // SAFETY: pointer is valid here.\n    unsafe { g() }\n}\n";
-        assert!(unsafe_violations(covered).is_empty());
-
-        // `/// # Safety` also applies to `unsafe trait` declarations.
-        let trait_doc =
-            "/// # Safety\n/// Implementors must uphold the invariant.\nunsafe trait T {}\n";
-        assert!(unsafe_violations(trait_doc).is_empty());
-
-        // ...but a doc section never excuses an unsafe block or impl.
-        let block_doc = "fn f() {\n    /// # Safety\n    /// Not a block justification.\n    unsafe { g() }\n}\n";
-        assert_eq!(unsafe_violations(block_doc), vec![4]);
-        let impl_doc = "/// # Safety\n/// Not an impl justification.\nunsafe impl Send for X {}\n";
-        assert_eq!(unsafe_violations(impl_doc), vec![3]);
-    }
-
-    #[test]
-    fn println_scope_ignores_eprintln_strings_comments_and_tests() {
-        let src = "fn f() {\n    println!(\"hi\");\n    eprintln!(\"err\");\n}\n";
-        assert_eq!(println_violations(src, false), vec![2]);
-        assert!(println_violations(src, true).is_empty());
-        let innocuous = "// println!(\"in comment\")\nlet s = \"println!(\\\"in string\\\")\";\n";
-        assert!(println_violations(innocuous, false).is_empty());
-        let in_tests = "#[cfg(test)]\nmod tests {\n    fn t() { println!(\"test only\"); }\n}\n";
-        assert!(println_violations(in_tests, false).is_empty());
-        // eprintln! must never be reported as println!.
-        assert!(println_violations("fn f() { eprintln!(\"x\"); }\n", false).is_empty());
     }
 
     #[test]

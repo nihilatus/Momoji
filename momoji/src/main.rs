@@ -777,6 +777,10 @@ fn schedule_startup_bluetooth(
     }
 }
 
+#[expect(
+    clippy::print_stdout,
+    reason = "--probe-hw output intentionally uses stdout"
+)]
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--probe-wal") {

@@ -173,6 +173,10 @@ impl KoboHardware {
         hw
     }
 
+    #[expect(
+        clippy::print_stdout,
+        reason = "--probe-hw output intentionally uses stdout"
+    )]
     pub fn print_probe_report(&self) {
         match &self.backend {
             FrontlightBackend::Lm3630aDualChannel {

@@ -150,10 +150,8 @@ RSSI:             -50
     | **10%** | `130` / `0` | `126` / `47` | `117` / `90` | `106` / `108` | `87` / `119` | `0` / `131` |
     | **30%** | `178` / `0` | `175` / `106` | `170` / `143` | `159` / `160` | `142` / `172` | `0` / `180` |
     | **50%** | `202` / `0` | `198` / `128` | `189` / `165` | `177` / `179` | `164` / `192` | `0` / `205` |
-    | **70%** | `221` / `0` | `218` / `146` | `209` / `180` | `196`* / `198` | `177` / `211` | `0` / `224` |
+    | **70%** | `221` / `0` | `218` / `146` | `209` / `180` | `196` / `198` | `177` / `211` | `0` / `224` |
     | **100%** | `251` / `0` | `247` / `173` | `238` / `210` | `226` / `228` | `208` / `241` | `0` / `254` |
-
-    *\*Note: `70%` warmth `5` `leda` was corrected from manual transcription typo `796` to `196` (`221 - 25 = 196`), consistent with the `-25` step delta observed across brightness levels.*
   - **Power-Off Register Retention Quirk:** Setting `lm3630a_led = 0` cuts the frontlight but `lm3630a_leda` / `lm3630a_ledb` retain their previous raw values (observed both `led=0, a=177, b=153` and `led=0, a=0, b=131`). Always turn off in this order: `leda=0` -> `ledb=0` -> `led=0`.
   - **Verified Direct-Write Ordering (`fl_probe.log`, on-device):**
     1. Writing a nonzero `lm3630a_led/brightness` overwrites `leda` with the corresponding pure-white value and sets `ledb=0` (`led=10 -> a=130,b=0`; writing `led=11` after setting `a=106,b=108` produces `a=134,b=0`).

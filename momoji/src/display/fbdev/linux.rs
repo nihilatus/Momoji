@@ -219,6 +219,10 @@ impl FbDev {
         }
     }
 
+    #[expect(
+        clippy::print_stdout,
+        reason = "--probe-hw output intentionally uses stdout"
+    )]
     pub fn print_probe_info(&self) {
         // c_char is i8 on x86_64 Linux and u8 on ARMv7 Linux.
         #[allow(clippy::unnecessary_cast)]

@@ -18,3 +18,8 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 [dev-dependencies]
 momoji-test-support = { path = "../tests/support" }
+
+[lints.clippy]
+missing_safety_doc = "deny"
+print_stdout = "deny"
+undocumented_unsafe_blocks = "deny"

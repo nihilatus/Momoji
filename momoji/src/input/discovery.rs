@@ -161,6 +161,10 @@ pub fn find_existing_keyboard(screen_w: u16, screen_h: u16) -> Option<(String, b
         .map(|device| (device.name.clone(), device.is_uhid))
 }
 
+#[expect(
+    clippy::print_stdout,
+    reason = "--probe-hw output intentionally uses stdout"
+)]
 pub fn print_input_probe_report(screen_w: u16, screen_h: u16) {
     let devices = discover_input_devices(screen_w, screen_h);
     if devices.is_empty() {
