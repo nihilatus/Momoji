@@ -177,6 +177,7 @@ fn log_frame_perf(
     eprintln!("{}", line);
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_proc_interrupts(text: &str) -> (u64, u64) {
     let mut lines = text.lines();
     let Some(header) = lines.next() else {
@@ -228,6 +229,7 @@ fn parse_proc_interrupts(text: &str) -> (u64, u64) {
     (total_irqs, timer_irqs)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_proc_status_ctxt_switches(text: &str) -> (u64, u64) {
     let mut vol = 0u64;
     let mut nonvol = 0u64;
@@ -245,6 +247,7 @@ fn parse_proc_status_ctxt_switches(text: &str) -> (u64, u64) {
     (vol, nonvol)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_proc_stat_cpu_ticks(text: &str) -> Option<u64> {
     let (_, after_comm) = text.rsplit_once(')')?;
     let mut fields = after_comm.split_whitespace();
@@ -827,6 +830,33 @@ fn main() {
         fb.print_probe_info();
         hw.print_probe_report();
         print_input_probe_report(fb.width, fb.height);
+        let time_layout = sys_util::time_layout_snapshot();
+        let fmt_opt = |value: Option<i64>| {
+            value
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unavailable".to_string())
+        };
+        let libc_wall = time_layout
+            .libc_wall
+            .map(|wall| {
+                format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+                    wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second
+                )
+            })
+            .unwrap_or_else(|| "unavailable".to_string());
+        println!(
+            "[probe-time] epoch_secs={} epoch_nanos={} libc_offset_secs={} libc_wall={} kernel_tz_minuteswest={} kernel_offset_secs={} tz_env={} etc_localtime={} diagnosis={}",
+            time_layout.epoch_secs,
+            time_layout.epoch_nanos,
+            fmt_opt(time_layout.libc_offset_secs),
+            libc_wall,
+            fmt_opt(time_layout.kernel_tz_minuteswest),
+            fmt_opt(time_layout.kernel_offset_secs()),
+            time_layout.tz_env.as_deref().unwrap_or("<unset>"),
+            time_layout.etc_localtime,
+            time_layout.diagnosis().as_str(),
+        );
         return;
     }
     if perf_enabled {

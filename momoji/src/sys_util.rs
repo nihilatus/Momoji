@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::ptr::NonNull;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) fn validate_mmap_len(file_len: u64) -> io::Result<usize> {
     let len = usize::try_from(file_len).map_err(|_| {
@@ -454,6 +454,265 @@ pub fn perf_take_body_render() -> (u64, u32) {
     PERF_BODY_RENDER.with(|cell| cell.replace((0, 0)))
 }
 
+/// Broken-down wall-clock fields from `libc::localtime_r` (diagnostic only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeWallClock {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+/// Read-only snapshot of the three clock layers that decide how an epoch
+/// instant is rendered as wall time on device: the kernel `CLOCK_REALTIME`
+/// epoch, the libc local-time offset (from `TZ` / `/etc/localtime`), and the
+/// kernel timezone offset used by the FAT driver. Used only by
+/// `--probe-hw`; never consulted on the normal run path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeLayoutSnapshot {
+    pub epoch_secs: i64,
+    pub epoch_nanos: u32,
+    pub libc_offset_secs: Option<i64>,
+    pub libc_wall: Option<TimeWallClock>,
+    pub kernel_tz_minuteswest: Option<i64>,
+    pub tz_env: Option<String>,
+    pub etc_localtime_exists: bool,
+    pub etc_localtime: String,
+}
+
+impl TimeLayoutSnapshot {
+    /// Kernel timezone expressed as an offset east of UTC, in seconds
+    /// (the kernel stores `tz_minuteswest`, minutes *west* of UTC).
+    pub fn kernel_offset_secs(&self) -> Option<i64> {
+        self.kernel_tz_minuteswest
+            .map(|minutes_west| minutes_west.saturating_mul(-60))
+    }
+
+    pub fn diagnosis(&self) -> TimeLayoutDiagnosis {
+        diagnose_time_layout(
+            self.libc_offset_secs,
+            self.kernel_tz_minuteswest,
+            self.etc_localtime_exists,
+        )
+    }
+}
+
+/// Classification of how the libc and kernel timezone layers line up.
+/// `as_str` values are stable tokens for `--probe-hw` log parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeLayoutDiagnosis {
+    Consistent,
+    LibcOffsetZeroSuspect,
+    KernelTzMismatch,
+    LibcUnavailable,
+    KernelTzUnavailable,
+}
+
+impl TimeLayoutDiagnosis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TimeLayoutDiagnosis::Consistent => "consistent",
+            TimeLayoutDiagnosis::LibcOffsetZeroSuspect => "libc_offset_zero_suspect",
+            TimeLayoutDiagnosis::KernelTzMismatch => "kernel_tz_mismatch",
+            TimeLayoutDiagnosis::LibcUnavailable => "libc_unavailable",
+            TimeLayoutDiagnosis::KernelTzUnavailable => "kernel_tz_unavailable",
+        }
+    }
+}
+
+/// Pure classification of the libc vs kernel timezone offsets. A zero libc
+/// offset while `/etc/localtime` exists is suspect (the zone file was not
+/// picked up), even if the kernel offset happens to also be zero.
+pub fn diagnose_time_layout(
+    libc_offset_secs: Option<i64>,
+    kernel_tz_minuteswest: Option<i64>,
+    etc_localtime_exists: bool,
+) -> TimeLayoutDiagnosis {
+    let Some(libc_offset_secs) = libc_offset_secs else {
+        return TimeLayoutDiagnosis::LibcUnavailable;
+    };
+    let Some(kernel_tz_minuteswest) = kernel_tz_minuteswest else {
+        return TimeLayoutDiagnosis::KernelTzUnavailable;
+    };
+    if libc_offset_secs == 0 && etc_localtime_exists {
+        return TimeLayoutDiagnosis::LibcOffsetZeroSuspect;
+    }
+    let kernel_offset_secs = kernel_tz_minuteswest.saturating_mul(-60);
+    if libc_offset_secs == kernel_offset_secs {
+        TimeLayoutDiagnosis::Consistent
+    } else {
+        TimeLayoutDiagnosis::KernelTzMismatch
+    }
+}
+
+fn system_epoch_secs_nanos(now: SystemTime) -> (i64, u32) {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(duration) => (
+            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+            duration.subsec_nanos(),
+        ),
+        Err(error) => {
+            let duration = error.duration();
+            let secs = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+            if duration.subsec_nanos() == 0 {
+                (secs.saturating_neg(), 0)
+            } else {
+                (
+                    secs.saturating_neg().saturating_sub(1),
+                    1_000_000_000 - duration.subsec_nanos(),
+                )
+            }
+        }
+    }
+}
+
+fn describe_etc_localtime(path: &Path) -> (bool, String) {
+    match fs::symlink_metadata(path) {
+        Err(_) => (false, "missing".to_string()),
+        Ok(metadata) if metadata.file_type().is_symlink() => match fs::read_link(path) {
+            Ok(target) => (true, format!("symlink->{}", target.display())),
+            Err(_) => (true, "symlink".to_string()),
+        },
+        Ok(metadata) => (true, format!("file size={}", metadata.len())),
+    }
+}
+
+/// Days-from-civil (Howard Hinnant's algorithm, proleptic Gregorian):
+/// days between 1970-01-01 and `year-month-day`.
+#[cfg(target_os = "linux")]
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year_adj = if month <= 2 { year - 1 } else { year };
+    let era = if year_adj >= 0 {
+        year_adj
+    } else {
+        year_adj - 399
+    } / 400;
+    let yoe = year_adj - era * 400;
+    let mp = ((month + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Seconds from the Unix epoch treating a wall clock as if it were UTC.
+#[cfg(target_os = "linux")]
+fn epoch_from_wall(wall: &TimeWallClock) -> i64 {
+    days_from_civil(i64::from(wall.year), wall.month, wall.day) * 86_400
+        + i64::from(wall.hour) * 3_600
+        + i64::from(wall.minute) * 60
+        + i64::from(wall.second)
+}
+
+// Declared directly instead of via `libc::localtime_r`: the `libc` crate's
+// `time_t` alias has no usable spelling on 32-bit musl targets without the
+// unstable time64 cfg, while both supported targets (x86_64 gnu and armv7
+// musl under current rustc) use a 64-bit `time_t` at the ABI level.
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn localtime_r(timep: *const i64, result: *mut u8) -> *mut u8;
+}
+
+/// `localtime_r` offset + wall clock for `epoch_secs` (Linux only; this is
+/// the same conversion the C library applies to `TZ` / `/etc/localtime`).
+/// Only the leading `int` fields of `struct tm` (identical layout in glibc
+/// and musl) are read; the offset is derived by treating the wall clock as
+/// UTC, which avoids the layout-divergent `tm_gmtoff` tail field. Returns
+/// `None` off Linux or when conversion fails.
+#[cfg(target_os = "linux")]
+fn libc_local_offset(epoch_secs: i64) -> Option<(i64, TimeWallClock)> {
+    // SAFETY: `epoch_secs` lives through the call; the 128-byte zeroed buffer
+    // exceeds `sizeof(struct tm)` on both supported targets (56 bytes), and
+    // `localtime_r` returns null without writing a complete result on
+    // failure. The leading nine `int` fields have identical offsets in
+    // glibc and musl `struct tm` layouts.
+    unsafe {
+        let time = epoch_secs;
+        let mut tm_buffer = [0u8; 128];
+        let result = localtime_r(&time, tm_buffer.as_mut_ptr());
+        if result.is_null() {
+            return None;
+        }
+        let read_int = |offset: usize| {
+            i32::from_ne_bytes([
+                tm_buffer[offset],
+                tm_buffer[offset + 1],
+                tm_buffer[offset + 2],
+                tm_buffer[offset + 3],
+            ])
+        };
+        let wall = TimeWallClock {
+            year: read_int(20).saturating_add(1900),
+            month: (read_int(16).saturating_add(1)) as u32,
+            day: read_int(12) as u32,
+            hour: read_int(8) as u32,
+            minute: read_int(4) as u32,
+            second: read_int(0) as u32,
+        };
+        let offset_secs = epoch_from_wall(&wall).saturating_sub(epoch_secs);
+        Some((offset_secs, wall))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn libc_local_offset(_epoch_secs: i64) -> Option<(i64, TimeWallClock)> {
+    None
+}
+
+/// Kernel `sys_tz` (`tz_minuteswest`) via a raw `SYS_gettimeofday` syscall.
+/// musl's `gettimeofday` wrapper discards the timezone argument, so calling
+/// `libc::gettimeofday` would always report zero here; the raw syscall
+/// returns the kernel value the FAT driver actually uses.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct KernelTimezone {
+    minutes_west: libc::c_int,
+    dst_time: libc::c_int,
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_tz_minuteswest() -> Option<i64> {
+    // SAFETY: `timeval` and `KernelTimezone` are writable values of the exact
+    // layouts the kernel fills for `struct timeval` / `struct timezone`;
+    // both out-pointers stay valid for the duration of the syscall.
+    unsafe {
+        let mut timeval: libc::timeval = std::mem::zeroed();
+        let mut timezone = KernelTimezone {
+            minutes_west: 0,
+            dst_time: 0,
+        };
+        let rc = libc::syscall(libc::SYS_gettimeofday, &mut timeval, &mut timezone);
+        (rc == 0).then_some(timezone.minutes_west as i64)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn kernel_tz_minuteswest() -> Option<i64> {
+    None
+}
+
+/// Takes the read-only time-layout snapshot used by `--probe-hw`. This
+/// changes no clock, timezone, or filesystem state.
+pub fn time_layout_snapshot() -> TimeLayoutSnapshot {
+    let (epoch_secs, epoch_nanos) = system_epoch_secs_nanos(SystemTime::now());
+    let (libc_offset_secs, libc_wall) = match libc_local_offset(epoch_secs) {
+        Some((offset, wall)) => (Some(offset), Some(wall)),
+        None => (None, None),
+    };
+    let (etc_localtime_exists, etc_localtime) = describe_etc_localtime(Path::new("/etc/localtime"));
+    TimeLayoutSnapshot {
+        epoch_secs,
+        epoch_nanos,
+        libc_offset_secs,
+        libc_wall,
+        kernel_tz_minuteswest: kernel_tz_minuteswest(),
+        tz_env: env::var("TZ").ok(),
+        etc_localtime_exists,
+        etc_localtime,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,5 +844,104 @@ mod tests {
         perf_record_body_render(Duration::from_micros(75));
         perf_reset_body_render();
         assert_eq!(perf_take_body_render(), (0, 0));
+    }
+
+    #[test]
+    fn system_epoch_secs_nanos_handles_post_and_pre_epoch() {
+        assert_eq!(
+            system_epoch_secs_nanos(UNIX_EPOCH + Duration::new(1, 500)),
+            (1, 500)
+        );
+        assert_eq!(system_epoch_secs_nanos(UNIX_EPOCH), (0, 0));
+        // -1.5s floors to secs=-2 with 500ms nanos; -2.0s stays exact.
+        assert_eq!(
+            system_epoch_secs_nanos(UNIX_EPOCH - Duration::new(1, 500_000_000)),
+            (-2, 500_000_000)
+        );
+        assert_eq!(
+            system_epoch_secs_nanos(UNIX_EPOCH - Duration::new(2, 0)),
+            (-2, 0)
+        );
+    }
+
+    #[test]
+    fn diagnose_time_layout_classifies_the_three_clock_layers() {
+        // JST: libc offset +9h matches kernel minuteswest=-540.
+        assert_eq!(
+            diagnose_time_layout(Some(32_400), Some(-540), true),
+            TimeLayoutDiagnosis::Consistent
+        );
+        // Both layers UTC and no zone file: legitimately consistent.
+        assert_eq!(
+            diagnose_time_layout(Some(0), Some(0), false),
+            TimeLayoutDiagnosis::Consistent
+        );
+        // Zone file present but libc still reports UTC.
+        assert_eq!(
+            diagnose_time_layout(Some(0), Some(-540), true),
+            TimeLayoutDiagnosis::LibcOffsetZeroSuspect
+        );
+        assert_eq!(
+            diagnose_time_layout(Some(0), Some(0), true),
+            TimeLayoutDiagnosis::LibcOffsetZeroSuspect
+        );
+        // libc knows JST but the kernel (FAT driver) is still on UTC.
+        assert_eq!(
+            diagnose_time_layout(Some(32_400), Some(0), true),
+            TimeLayoutDiagnosis::KernelTzMismatch
+        );
+        assert_eq!(
+            diagnose_time_layout(None, Some(-540), true),
+            TimeLayoutDiagnosis::LibcUnavailable
+        );
+        assert_eq!(
+            diagnose_time_layout(Some(32_400), None, true),
+            TimeLayoutDiagnosis::KernelTzUnavailable
+        );
+        assert_eq!(
+            TimeLayoutDiagnosis::KernelTzMismatch.as_str(),
+            "kernel_tz_mismatch"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn epoch_from_wall_matches_known_instants() {
+        // 1970-01-01 09:00 wall (JST epoch start) is 32400 as-if-UTC.
+        assert_eq!(
+            epoch_from_wall(&TimeWallClock {
+                year: 1970,
+                month: 1,
+                day: 1,
+                hour: 9,
+                minute: 0,
+                second: 0,
+            }),
+            32_400
+        );
+        // 2026-12-18 19:00 wall == 2026-12-18T10:00:00Z == 1797620400.
+        assert_eq!(
+            epoch_from_wall(&TimeWallClock {
+                year: 2026,
+                month: 12,
+                day: 18,
+                hour: 19,
+                minute: 0,
+                second: 0,
+            }),
+            1_797_620_400
+        );
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
+    #[test]
+    fn describe_etc_localtime_reports_missing_path() {
+        let root = temp_test_dir("tzprobe");
+        let missing = root.join("localtime");
+        assert_eq!(
+            describe_etc_localtime(&missing),
+            (false, "missing".to_string())
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }
