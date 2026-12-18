@@ -863,7 +863,11 @@ pub fn is_fat32_cross_os_safe_filename(name: &str) -> bool {
     )
 }
 
-pub fn verify_directory_cross_platform_hygiene(root: &Path) {
+/// Verifies FAT32 / cross-OS filename and text-encoding hygiene under
+/// `root` (safe names, LF-only text, no symlinks). This is about files
+/// copied to the Kobo FAT32 `/mnt/onboard`, not about supported build
+/// hosts — all hosts are Linux.
+pub fn verify_directory_fat32_cross_os_hygiene(root: &Path) {
     fn walk(dir: &Path, count: &mut usize) {
         let entries = fs::read_dir(dir)
             .unwrap_or_else(|err| panic!("failed to read dir {}: {err}", dir.display()));

@@ -1,5 +1,5 @@
 use momoji_test_support::replay::{
-    load_checkpoint_manifest, load_replay_steps, verify_directory_cross_platform_hygiene, ReplayOp,
+    load_checkpoint_manifest, load_replay_steps, verify_directory_fat32_cross_os_hygiene, ReplayOp,
     VALID_PROVENANCES,
 };
 use momoji_test_support::replay_path;
@@ -37,12 +37,12 @@ const SCENARIO_FILES: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn replay_directory_satisfies_cross_platform_hygiene() {
+fn replay_directory_satisfies_fat32_cross_os_hygiene() {
     let replay_root = replay_path("README.md")
         .parent()
         .expect("replay root")
         .to_path_buf();
-    verify_directory_cross_platform_hygiene(&replay_root);
+    verify_directory_fat32_cross_os_hygiene(&replay_root);
 }
 
 #[test]

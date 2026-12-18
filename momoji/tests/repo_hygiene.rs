@@ -12,8 +12,7 @@
 //!    and files copied across systems, including from Windows hosts):
 //!    no forbidden file name characters (`<>:"/\|?*`), trailing
 //!    dots/spaces, reserved device names, same-dir case-only collisions,
-//!    or symlinks; text files carry no UTF-8 BOM and no CRLF (except
-//!    `.bat`/`.cmd`/`.ps1`).
+//!    or symlinks; text files carry no UTF-8 BOM and no CRLF.
 //! 3. Root `Cargo.toml` `rust-version` matches `rust-toolchain.toml`
 //!    `channel`.
 //! 4. Relative Markdown links in every `AGENTS.md` / `README.md` resolve.
@@ -356,14 +355,9 @@ fn text_hygiene_violations(path: &Path, bytes: &[u8]) -> Vec<String> {
             path.display()
         ));
     }
-    let ext = path
-        .extension()
-        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let crlf_exempt = matches!(ext.as_str(), "bat" | "cmd" | "ps1");
-    if !crlf_exempt && bytes.windows(2).any(|pair| pair == b"\r\n") {
+    if bytes.windows(2).any(|pair| pair == b"\r\n") {
         violations.push(format!(
-            "{}: text file contains CRLF line endings (LF required outside .bat/.cmd/.ps1)",
+            "{}: text file contains CRLF line endings (LF required)",
             path.display()
         ));
     }
@@ -1838,15 +1832,17 @@ clap = "4"
     }
 
     #[test]
-    fn text_hygiene_flags_bom_and_crlf_but_exempts_batch_files() {
+    fn text_hygiene_flags_bom_and_crlf_without_exemptions() {
         let txt = Path::new("notes.txt");
         assert!(text_hygiene_violations(txt, b"hello\n").is_empty());
         assert_eq!(text_hygiene_violations(txt, b"\xef\xbb\xbfhello").len(), 1);
         assert_eq!(text_hygiene_violations(txt, b"hello\r\nworld").len(), 1);
+        // No file type is exempt from LF: Windows batch/script files are
+        // not part of this Linux-only workspace.
         let bat = Path::new("run.bat");
-        assert!(text_hygiene_violations(bat, b"echo hi\r\n").is_empty());
+        assert_eq!(text_hygiene_violations(bat, b"echo hi\r\n").len(), 1);
         let ps1 = Path::new("run.ps1");
-        assert!(text_hygiene_violations(ps1, b"echo hi\r\n").is_empty());
+        assert_eq!(text_hygiene_violations(ps1, b"echo hi\r\n").len(), 1);
     }
 
     #[test]
