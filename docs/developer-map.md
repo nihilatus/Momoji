@@ -22,10 +22,10 @@
 
 非模組入口（不在 `dep_rule()` 管轄內）：
 
-- `momoji/src/main.rs` 與 `momoji/src/lib.rs` 是 composition root：組裝各模組、主事件迴圈、`run_sleep_cycle` 睡眠編排、退出碼協議、探針模式。
+- `momoji/src/main.rs` 與 `momoji/src/lib.rs` 是 composition root：組裝各模組、必要資產 preflight、主事件迴圈、`run_sleep_cycle` 睡眠編排、退出碼協議、探針模式。
 - `xtask/` 是主機側工具，非 runtime 模組；其辭典格式契約見 ime 子模組 `AGENTS.md`。
 
-## 2. 五條完整呼叫路徑
+## 2. 六條完整呼叫路徑
 
 ### 2.1 鍵盤輸入
 
@@ -89,6 +89,22 @@ input 送出 InputEvent::PowerKey → main.rs 主迴圈檢查喚醒冷卻後進 
   → render_and_flush(ForceFull) 全畫面重繪
 ```
 
+### 2.6 必要資產 preflight／Nickel 接管
+
+```text
+NickelMenu: Momoji / Momoji Debug
+  → 短時間 cmd_output（quiet）執行 momoji/scripts/start_momoji.sh --check-assets
+  → main.rs 在開啟 fbdev／輸入／D-Bus 前執行 validate_required_assets
+     → render/font.rs: SwashFontEngine::load_from_dir_strict 驗證三份必要字型
+     → ime/mozc_dict.rs: MozcMmapDictionary::open 驗證辭典與接續矩陣
+  → 失敗：chain_failure 執行 start_momoji.sh --show-asset-help，由 Nickel 顯示完整 momoji-release 與 drafts／user_dict／learned_freq 備份提示；不執行 launcher、不停止 Nickel、不重開機
+  → 成功：chain_success 以 cmd_spawn 啟動正式／除錯 launcher
+     → launcher 內再次 preflight（涵蓋直接腳本啟動），成功才關 Wi-Fi、停止 Nickel
+     → main.rs 正式啟動再以 strict loaders 載入資產；不得以空辭典或整份字型 fallback 降級
+```
+
+`--allow-empty-assets` 與 asset-free font loading 只屬於開發者明確指定的 host 模擬器／測試路徑，不是上述 Kobo 正式啟動流程。
+
 ## 3. 修改需求 → 從哪個檔案開始
 
 | 需求 | 起始檔案 | 備註 |
@@ -96,7 +112,7 @@ input 送出 InputEvent::PowerKey → main.rs 主迴圈檢查喚醒冷卻後進 
 | 新增／修改快捷鍵與按鍵分派 | `momoji/src/app/keyboard.rs`、`momoji/src/app/keymap.rs` | 先看 `handle_key_stroke` 與 `resolve_key` 的分派順序 |
 | 觸控點選、選單互動回應 | `momoji/src/app/menu.rs`（`handle_touch_tap`） | 命中區域定義在對應 `ui/` layout 函式 |
 | IME 轉換、romaji、學習字頻 | `momoji/src/ime/controller.rs`、`momoji/src/ime/viterbi.rs`、`momoji/src/ime/romaji.rs`、`momoji/src/ime/user_dict.rs` | 偏好變更走 `WriterApp::update_config` |
-| Mozc 二進位格式、辭典建置 | `xtask/src/main.rs`（建置端）＋ `momoji/src/ime/mozc_dict.rs`（讀取端） | 改格式須升版並要求重下載完整包 |
+| Mozc 二進位格式、辭典建置 | `xtask/src/main.rs`（建置端）＋ `momoji/src/ime/mozc_dict.rs`（讀取端） | 改格式須升版並要求重下載完整包；缺檔／不相容由 preflight 阻止啟動 |
 | 直排／橫排版式、禁則、原稿用紙換算 | `momoji/src/writer/cjk_rules.rs`、`momoji/src/writer/layout.rs` | 量測經 `TextMeasurer` trait，勿讓 `writer` 依賴 `render` |
 | 游標移動、刪除、選取的字簇邊界 | `momoji/src/writer/cjk_rules.rs`、`momoji/src/writer/layout_cache.rs` | 禁止以 `.chars()`／原始位元組偏移切割 |
 | 大綱／分割／差分模式（行為） | `momoji/src/app/workspace.rs`、`momoji/src/app/outline.rs`、`momoji/src/app/diff_mode.rs` | 檢視分別在 `momoji/src/ui/outline_view.rs`、`momoji/src/ui/split_view.rs`、`momoji/src/ui/writer_view/diff_marks.rs` |
@@ -112,7 +128,7 @@ input 送出 InputEvent::PowerKey → main.rs 主迴圈檢查喚醒冷卻後進 
 | 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `ime::ImePrefs`，值存於 `AppConfig.ime` |
 | 主迴圈節奏、事件合併、退出碼 | `momoji/src/main.rs`、`momoji/src/app/timers.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers` |
 | 新增／修改測試 | 與模組同置：`momoji/src/app/tests/`、`momoji/src/writer/drafts/tests.rs`、`momoji/src/writer/paragraph_tree/tests.rs`、`momoji/src/ui/writer_view/tests.rs`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
-| 環境變數、探針模式 | `momoji/src/main.rs`（`--probe-hw`／`--probe-wal`、`MOMOJI_HOME`）、`momoji/src/sys_util.rs` 的 env 解析 | 旗標分散在 main 與各模組，改名前先全域搜尋該 env 名稱 |
+| 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`、`MOMOJI_HOME`）、`momoji/src/sys_util.rs` 的 env 解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；旗標分散在 main 與各模組，改名前先全域搜尋該 env 名稱 |
 | 打包、launcher 腳本、CI、驗證門禁、模擬器 | `.github/workflows/build-kobo.yml`、`momoji/scripts/`、`xtask/src/verify.rs`、`xtask/src/sim/` | 本機驗證門禁定義見根 AGENTS.md §1 |
 
 ## 4. SSOT 索引 vs 呼叫者／介面
@@ -157,7 +173,7 @@ MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace
 cargo xtask sim
 cargo xtask sim --list
 cargo xtask sim --scenario 02_ime
-cargo xtask sim --allow-empty-assets --no-png   # 手動 asset-free 降級範例（verify --host/--ci 不帶此旗標，缺資產直接失敗）
+cargo xtask sim --allow-empty-assets --no-png   # 僅開發用 host 模擬器的明確 asset-free 模式；Kobo 正式啟動不允許（verify --host/--ci 不帶此旗標）
 cargo xtask sim --update-golden   # 人工審核 target/sim-output 圖片差異後才可重生 golden 基準
 # Kobo ARMv7 交叉建置（CI 使用 cross 容器並自動偵測 linker）
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \

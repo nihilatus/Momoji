@@ -1,8 +1,12 @@
 # 將此檔案複製到 Kobo 的 .adds/nm/momoji（無副檔名）
 
-menu_item :main :Momoji :cmd_spawn :quiet :/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh
+menu_item :main :Momoji :cmd_output :9000:quiet:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --check-assets
+  chain_success :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh
+  chain_failure :cmd_output :9000:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --show-asset-help
 
-menu_item :main :Momoji Debug :cmd_spawn :quiet :/bin/sh /mnt/onboard/.adds/momoji/debug_momoji.sh
+menu_item :main :Momoji Debug :cmd_output :9000:quiet:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --check-assets
+  chain_success :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/momoji/debug_momoji.sh
+  chain_failure :cmd_output :9000:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --show-asset-help
 menu_item :main :Check Uptime :cmd_output :5000:uptime; ls -la /sys/fs/pstore 2>/dev/null || echo no_pstore
 menu_item :main :Check Debug Sh :cmd_output :5000:ls -l /mnt/onboard/.adds/momoji/debug_momoji.sh 2>&1; echo -n "CR_count="; tr -cd '\r' < /mnt/onboard/.adds/momoji/debug_momoji.sh 2>/dev/null | wc -c; /bin/sh -n /mnt/onboard/.adds/momoji/debug_momoji.sh 2>&1; echo done
 

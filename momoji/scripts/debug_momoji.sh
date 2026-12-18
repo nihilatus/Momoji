@@ -20,6 +20,13 @@ if [ "${MOMOJI_DEBUG_DETACHED:-0}" != "1" ]; then
     exec setsid env MOMOJI_DEBUG_DETACHED=1 /bin/sh "$0" "$@" </dev/null >>"$LOG" 2>&1
 fi
 
+# Keep Nickel alive when required assets are unavailable, including direct
+# debug-script launches outside the NickelMenu preflight chain.
+if ! /bin/sh "$MOMOJI_DIR/start_momoji.sh" --check-assets; then
+    echo "[assets] Required assets are unavailable; leaving Nickel untouched" >>"$LOG"
+    exit 1
+fi
+
 BIN_NAME=$(basename "$MOMOJI_BIN")
 
 read_bl() {

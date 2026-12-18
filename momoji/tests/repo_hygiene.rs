@@ -1090,6 +1090,72 @@ fn ci_triggers_for_documentation_and_llm_context_changes() {
 }
 
 #[test]
+fn kobo_launch_chains_gate_takeover_on_required_assets() {
+    let root = workspace_root();
+    let config = read_text_file(&root.join("momoji/scripts/nickelmenu_config"));
+    let normal = config
+        .split_once("menu_item :main :Momoji :")
+        .and_then(|(_, tail)| tail.split_once("\nmenu_item :main :"))
+        .expect("Momoji menu chain must exist")
+        .0;
+    let debug = config
+        .split_once("menu_item :main :Momoji Debug :")
+        .and_then(|(_, tail)| tail.split_once("\nmenu_item :main :"))
+        .expect("Momoji Debug menu chain must exist")
+        .0;
+
+    for (name, section) in [("Momoji", normal), ("Momoji Debug", debug)] {
+        let preflight = section
+            .find("cmd_output :9000:quiet:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --check-assets")
+            .unwrap_or_else(|| panic!("{name} must start with quiet asset preflight"));
+        let launch = section
+            .find("chain_success :cmd_spawn")
+            .unwrap_or_else(|| panic!("{name} must spawn its launcher only after preflight"));
+        let help = section
+            .find("chain_failure :cmd_output :9000:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --show-asset-help")
+            .unwrap_or_else(|| panic!("{name} must show asset help on failure"));
+        assert!(preflight < launch && launch < help, "{name} chain order");
+    }
+
+    let start = read_text_file(&root.join("momoji/scripts/start_momoji.sh"));
+    let direct_guard = start
+        .find("if ! check_assets; then")
+        .expect("direct launcher must repeat preflight");
+    let wifi_shutdown = start
+        .find("\ndisable_wifi\n")
+        .expect("launcher Wi-Fi shutdown call must exist");
+    let nickel_stop = start
+        .find("\nstop_native\n")
+        .expect("launcher Nickel stop call must exist");
+    let reboot_trap = start
+        .find("trap 'APP_RC=$?; finish' EXIT")
+        .expect("launcher reboot trap must exist");
+    assert!(direct_guard < wifi_shutdown && direct_guard < nickel_stop);
+    assert!(direct_guard < reboot_trap);
+    for required in [
+        "momoji-release",
+        "momoji-update",
+        ".adds/momoji/drafts/",
+        ".adds/momoji/dict/user_dict.tsv",
+        ".adds/momoji/dict/learned_freq.tsv",
+    ] {
+        assert!(
+            start.contains(required),
+            "asset help must contain {required}"
+        );
+    }
+
+    let debug_script = read_text_file(&root.join("momoji/scripts/debug_momoji.sh"));
+    let debug_guard = debug_script
+        .find("start_momoji.sh\" --check-assets")
+        .expect("debug launcher must repeat preflight");
+    let debug_wifi = debug_script
+        .find("\ndisable_wifi\n")
+        .expect("debug Wi-Fi shutdown call must exist");
+    assert!(debug_guard < debug_wifi);
+}
+
+#[test]
 fn lib_rs_keeps_linux_only_compile_guard() {
     let content = fs::read_to_string(workspace_root().join("momoji/src/lib.rs"))
         .expect("momoji/src/lib.rs must be readable");

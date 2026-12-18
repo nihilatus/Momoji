@@ -9,10 +9,53 @@ PERSIST_LOG_FILE="$MOMOJI_DIR/momoji.log"
 PREV_LOG_FILE="$MOMOJI_DIR/momoji.log.prev"
 PID_FILE="/tmp/momoji.pid"
 
+print_asset_help() {
+    cat <<'EOF'
+Momoji を起動できません。
+必要なフォント／辞書がないか、互換性がありません。
+完全版 momoji-release を上書きインストールしてください。
+（momoji-update にはフォント・辞書が含まれていません）
+
+インストール前に USB でバックアップ：
+.adds/momoji/drafts/
+.adds/momoji/dict/user_dict.tsv
+.adds/momoji/dict/learned_freq.tsv
+
+dict/ と drafts/ は削除しないでください。
+EOF
+}
+
+check_assets() {
+    if [ ! -f "$APP_BIN" ]; then
+        echo "[assets] Missing executable: $APP_BIN" >>"$LOG_FILE"
+        return 1
+    fi
+    chmod +x "$APP_BIN" 2>/dev/null
+    MOMOJI_HOME="$MOMOJI_DIR" "$APP_BIN" --check-assets >>"$LOG_FILE" 2>&1
+}
+
+case "${1:-}" in
+    --check-assets)
+        check_assets
+        exit $?
+        ;;
+    --show-asset-help)
+        print_asset_help
+        exit 0
+        ;;
+esac
+
 trap '' HUP
 
 if [ "${MOMOJI_DETACHED:-0}" != "1" ]; then
     exec setsid env MOMOJI_DETACHED=1 /bin/sh "$0" "$@" </dev/null >>"$LOG_FILE" 2>&1
+fi
+
+# This second guard covers direct script launches. It runs before the PID
+# handling, Wi-Fi shutdown, Nickel termination, and the rebooting EXIT trap.
+if ! check_assets; then
+    echo "[start] Required assets are unavailable; leaving Nickel untouched" >>"$LOG_FILE"
+    exit 1
 fi
 
 disable_wifi() {

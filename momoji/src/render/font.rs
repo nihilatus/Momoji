@@ -3,6 +3,7 @@ use crate::render::canvas::{GrayCanvas, RectF};
 use crate::sys_util::{is_variation_selector, ByteBacking, LruCache};
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::io;
 use std::path::Path;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
@@ -325,21 +326,7 @@ pub struct SwashFontEngine {
 }
 
 impl SwashFontEngine {
-    pub fn load_from_dir(fonts_dir: &Path) -> Self {
-        let mut font_data = HashMap::new();
-        for family in WriterFontFamily::ALL {
-            let path = fonts_dir.join(family.asset_file());
-            if let Ok(backing) = ByteBacking::mmap_file(&path) {
-                eprintln!(
-                    "[font] Loaded {} ({} KB)",
-                    family.asset_file(),
-                    backing.as_slice().len() / 1024
-                );
-                font_data.insert(family, backing);
-            } else {
-                eprintln!("[font] Warning: missing font {}", path.display());
-            }
-        }
+    fn with_font_data(font_data: HashMap<WriterFontFamily, ByteBacking>) -> Self {
         Self {
             font_data,
             scale_ctx: ScaleContext::new(),
@@ -347,6 +334,66 @@ impl SwashFontEngine {
             glyph_cache: LruCache::with_capacity(MAX_BITMAP_CACHE_ENTRIES),
             glyph_cache_bitmap_bytes: 0,
         }
+    }
+
+    fn read_valid_font(path: &Path) -> io::Result<ByteBacking> {
+        let backing = ByteBacking::mmap_file(path)?;
+        if FontRef::from_index(backing.as_slice(), 0).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid OpenType/TrueType font",
+            ));
+        }
+        Ok(backing)
+    }
+
+    /// Best-effort loader for tests and the explicit asset-free simulator path.
+    /// Production startup uses `load_from_dir_strict` so missing assets cannot
+    /// silently degrade into placeholder glyphs.
+    pub fn load_from_dir(fonts_dir: &Path) -> Self {
+        let mut font_data = HashMap::new();
+        for family in WriterFontFamily::ALL {
+            let path = fonts_dir.join(family.asset_file());
+            match Self::read_valid_font(&path) {
+                Ok(backing) => {
+                    eprintln!(
+                        "[font] Loaded {} ({} KB)",
+                        family.asset_file(),
+                        backing.as_slice().len() / 1024
+                    );
+                    font_data.insert(family, backing);
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[font] Warning: could not load font {}: {}",
+                        path.display(),
+                        error
+                    );
+                }
+            }
+        }
+        Self::with_font_data(font_data)
+    }
+
+    /// Loads every required production font and rejects missing or malformed files.
+    pub fn load_from_dir_strict(fonts_dir: &Path) -> io::Result<Self> {
+        let mut font_data = HashMap::new();
+        for family in WriterFontFamily::ALL {
+            let path = fonts_dir.join(family.asset_file());
+            let backing = Self::read_valid_font(&path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("required font {}: {}", path.display(), error),
+                )
+            })?;
+            eprintln!(
+                "[font] Loaded {} ({} KB)",
+                family.asset_file(),
+                backing.as_slice().len() / 1024
+            );
+            font_data.insert(family, backing);
+        }
+        Ok(Self::with_font_data(font_data))
     }
 
     pub fn empty() -> Self {
@@ -1151,6 +1198,39 @@ mod tests {
     }
 
     #[test]
+    fn strict_font_loader_rejects_missing_and_malformed_assets() {
+        let root = std::env::temp_dir().join(format!(
+            "momoji-strict-fonts-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let font_path = root.join(WriterFontFamily::Mincho.asset_file());
+
+        let missing = match SwashFontEngine::load_from_dir_strict(&root) {
+            Err(error) => error,
+            Ok(_) => panic!("missing required fonts must fail strict loading"),
+        };
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(missing.to_string().contains("required font"));
+
+        std::fs::write(&font_path, b"not an OpenType font").unwrap();
+        let malformed = match SwashFontEngine::load_from_dir_strict(&root) {
+            Err(error) => error,
+            Ok(_) => panic!("malformed required fonts must fail strict loading"),
+        };
+        assert_eq!(malformed.kind(), io::ErrorKind::InvalidData);
+        assert!(malformed.to_string().contains("required font"));
+
+        let best_effort = SwashFontEngine::load_from_dir(&root);
+        assert!(best_effort.font_data.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn real_swash_font_variable_weight_integration() {
         let require_real_assets = crate::sys_util::env_flag_enabled("MOMOJI_REQUIRE_REAL_ASSETS");
         let assets_root =
@@ -1158,7 +1238,12 @@ mod tests {
         let fonts_dir = assets_root.join("fonts");
         let serif_path = fonts_dir.join("NotoSerifJP-VF.ttf");
         if serif_path.is_file() {
-            let mut fonts = SwashFontEngine::load_from_dir(&fonts_dir);
+            let mut fonts = if require_real_assets {
+                SwashFontEngine::load_from_dir_strict(&fonts_dir)
+                    .expect("MOMOJI_REQUIRE_REAL_ASSETS=1 requires every production font")
+            } else {
+                SwashFontEngine::load_from_dir(&fonts_dir)
+            };
             let mut c_thin = GrayCanvas::new(128, 128);
             let mut c_bold = GrayCanvas::new(128, 128);
             fonts.draw_text(

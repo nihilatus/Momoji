@@ -5,8 +5,8 @@ use momoji::config::AppConfig;
 use momoji::display::{EinkDisplay, Waveform};
 use momoji::hardware::{self, BatteryTelemetry, DeviceState, KoboHardware};
 use momoji::ime::{
-    EmptyKkcDictionary, HardwareKeyStroke, JapaneseImeController, KeyCode, KkcDictionary,
-    MozcMmapDictionary, UserDictionaryStore, ViterbiKkcEngine,
+    HardwareKeyStroke, JapaneseImeController, KeyCode, KkcDictionary, MozcMmapDictionary,
+    UserDictionaryStore, ViterbiKkcEngine,
 };
 use momoji::input::{
     find_existing_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent,
@@ -16,6 +16,7 @@ use momoji::sys_util::{self, duration_us, perf_debug_enabled, perf_us_display, P
 use momoji::writer::DraftRepository;
 use std::env;
 use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -515,25 +516,33 @@ fn resolve_base_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_BASE_DIR))
 }
 
-fn load_dictionary(ime_dir: &Path) -> Box<dyn KkcDictionary + Send + Sync> {
+fn load_dictionary(ime_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {
     let dict_path = ime_dir.join("momoji_mozc.bin");
     let conn_path = ime_dir.join("momoji_conn.bin");
-    match MozcMmapDictionary::open(&dict_path, &conn_path) {
-        Ok(dict) => {
-            eprintln!(
-                "[ime] mmap-loaded Mozc dictionary ({} POS entries)",
-                dict.pos_count()
-            );
-            Box::new(dict)
-        }
-        Err(e) => {
-            eprintln!(
-                "[ime] Warning: could not load Mozc dictionary from {:?}: {} (running with empty system dict)",
-                ime_dir, e
-            );
-            Box::new(EmptyKkcDictionary)
-        }
-    }
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "required Mozc assets {} and {}: {}",
+                dict_path.display(),
+                conn_path.display(),
+                error
+            ),
+        )
+    })?;
+    eprintln!(
+        "[ime] mmap-loaded Mozc dictionary ({} POS entries)",
+        dict.pos_count()
+    );
+    Ok(Box::new(dict))
+}
+
+/// Validates production assets without opening fbdev, input devices, D-Bus, or
+/// any persistent user-data files. NickelMenu runs this before terminating Nickel.
+fn validate_required_assets(base_dir: &Path) -> io::Result<()> {
+    SwashFontEngine::load_from_dir_strict(&base_dir.join("assets/fonts"))?;
+    load_dictionary(&base_dir.join("assets/ime"))?;
+    Ok(())
 }
 
 /// Handles a single input event while holding in soft sleep.
@@ -783,6 +792,22 @@ fn schedule_startup_bluetooth(
 )]
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--check-assets") {
+        let base_dir = resolve_base_dir();
+        if let Err(error) = validate_required_assets(&base_dir) {
+            eprintln!(
+                "[assets] Required asset validation failed for {}: {}",
+                base_dir.display(),
+                error
+            );
+            eprintln!(
+                "[assets] Install the full momoji-release package; momoji-update has no assets"
+            );
+            std::process::exit(1);
+        }
+        eprintln!("[assets] All required font and Mozc assets are valid");
+        return;
+    }
     if args.iter().any(|a| a == "--probe-wal") {
         momoji::writer::wal::run_wal_io_probe(&resolve_base_dir().join("drafts"));
         return;
@@ -860,11 +885,29 @@ fn main() {
     let device_state = hw.read_state();
 
     let t_fonts = perf_enabled.then(Instant::now);
-    let fonts = SwashFontEngine::load_from_dir(&base_dir.join("assets/fonts"));
+    let fonts = match SwashFontEngine::load_from_dir_strict(&base_dir.join("assets/fonts")) {
+        Ok(fonts) => fonts,
+        Err(error) => {
+            eprintln!("[assets] Cannot start Momoji: {}", error);
+            eprintln!(
+                "[assets] Install the full momoji-release package; no asset fallback is allowed"
+            );
+            std::process::exit(1);
+        }
+    };
     let fonts_us = t_fonts.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_dict = perf_enabled.then(Instant::now);
-    let dict = load_dictionary(&base_dir.join("assets/ime"));
+    let dict = match load_dictionary(&base_dir.join("assets/ime")) {
+        Ok(dict) => dict,
+        Err(error) => {
+            eprintln!("[assets] Cannot start Momoji: {}", error);
+            eprintln!(
+                "[assets] Install the full momoji-release package; no asset fallback is allowed"
+            );
+            std::process::exit(1);
+        }
+    };
     let dict_us = t_dict.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_user_dict = perf_enabled.then(Instant::now);
@@ -1216,6 +1259,42 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn asset_preflight_rejects_missing_assets_without_touching_user_data() {
+        let root = env::temp_dir().join(format!(
+            "momoji-asset-preflight-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let drafts = root.join("drafts");
+        let dict = root.join("dict");
+        std::fs::create_dir_all(&drafts).unwrap();
+        std::fs::create_dir_all(&dict).unwrap();
+        std::fs::write(drafts.join("draft_1.txt"), "原稿").unwrap();
+        std::fs::write(dict.join("user_dict.tsv"), "よみ\t単語\n").unwrap();
+        std::fs::write(dict.join("learned_freq.tsv"), "よみ\t単語\t1\n").unwrap();
+
+        let error = validate_required_assets(&root)
+            .expect_err("empty production asset directories must fail preflight");
+        assert!(error.to_string().contains("required font"));
+        assert_eq!(
+            std::fs::read_to_string(drafts.join("draft_1.txt")).unwrap(),
+            "原稿"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dict.join("user_dict.tsv")).unwrap(),
+            "よみ\t単語\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dict.join("learned_freq.tsv")).unwrap(),
+            "よみ\t単語\t1\n"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

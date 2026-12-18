@@ -6,7 +6,7 @@
 
 - The lightweight CI update package `momoji-update` **does not bundle fonts or binary Mozc dictionaries**.
 - **Never modify** the magic headers or binary field layouts of `momoji_mozc.bin` (`KDMD` v1) and `momoji_conn.bin` (`KDCN`), or the Mozc POS IDs relied upon by the user dictionary (`1851` common noun, `1921` personal name; kept in sync across `xtask/src/main.rs` and `ime/user_dict.rs`).
-- If a binary format change is unavoidable, **bump the format version and instruct users to re-download the full `momoji-release`**; otherwise, binary-only upgrades will fail header validation and silently fall back to `EmptyKkcDictionary`, losing Kanji conversion.
+- If a binary format change is unavoidable, **bump the format version and instruct users to re-download the full `momoji-release`**. Production startup must reject missing, unreadable, malformed, or version-incompatible assets in the pre-Nickel-takeover preflight and must never fall back to `EmptyKkcDictionary`; the NickelMenu failure message includes the full-package requirement and reminders to back up `drafts/`, `dict/user_dict.tsv`, and `dict/learned_freq.tsv`. `EmptyKkcDictionary` remains available only to tests and explicitly asset-free host tooling, not the Kobo production startup path.
 
 ## 2. Single Source of Truth for `ImePrefs` (No Duplicate Caches)
 

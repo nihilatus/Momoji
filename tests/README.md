@@ -35,6 +35,14 @@ Run the workspace gate instead of relying on per-suite counts here:
   `cargo run --release -p xtask -- prepare-assets` (see the root
   `AGENTS.md` §1).
 
+Production startup is different from the explicit host-only asset-free simulator:
+Kobo requires all three fonts and both Mozc binary assets, and strict loader /
+preflight tests reject missing or malformed files without touching `drafts/`,
+`dict/user_dict.tsv`, or `dict/learned_freq.tsv`. `EmptyKkcDictionary` and
+best-effort font loading remain test/tooling facilities, not production
+fallbacks. NickelMenu chain behavior and the guarantee that failed preflight
+leaves Nickel running require the on-device acceptance matrix.
+
 All hosts are Linux (local WSL2 / cloud AI Linux / GitHub Actions
 Ubuntu), so tests need no platform-conditional gates; non-Linux hosts
 are rejected by the `compile_error!` guard in `momoji/src/lib.rs`. The

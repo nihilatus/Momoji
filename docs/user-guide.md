@@ -40,9 +40,10 @@
 
 1. **安裝 NickelMenu**：先依官方說明在 Kobo 上安裝 [NickelMenu](https://pgaskin.net/NickelMenu/)。
 2. **下載建置套件**：前往本專案的 **Actions → Build Momoji Standalone**（需登入 GitHub 帳號才能下載 Artifact）：
-   - **首次安裝**（或更新字型／Mozc 辭典）：下載完整的 **`momoji-release`**。
-   - **僅更新程式**：下載較小的 **`momoji-update`**（不含固定字型與辭典，直接覆蓋既有檔案即可，無須刪除原本的資產）。
-3. **複製檔案至 Kobo 根目錄**：
+   - **首次安裝、補齊必要資產，或更新字型／Mozc 辭典格式**：下載完整的 **`momoji-release`**。
+   - **僅更新相容程式**：下載較小的 **`momoji-update`**（不含固定字型與辭典，直接覆蓋既有檔案即可，無須刪除原本的資產）。
+3. **先備份使用者資料**：透過 USB 另存 `.adds/momoji/drafts/` 整個目錄、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。完整更新是覆蓋程式與資產，**不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`**。
+4. **複製檔案至 Kobo 根目錄**：
    - **完整安裝包**：將 `.adds/momoji/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/momoji` 複製到 Kobo 對應路徑。
    - **程式更新包**：僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典。
    - 複製完成後**安全退出 USB**。
@@ -51,7 +52,7 @@
 
 **怎麼做：**
 
-1. 點擊 Kobo 右下角 **NickelMenu → Momoji**（免開 Wi-Fi，秒速進入原稿畫面）。同份設定檔也會帶來 `Momoji Debug`、硬體 Probe 等除錯項目，見附錄 C。
+1. 點擊 Kobo 右下角 **NickelMenu → Momoji**（免開 Wi-Fi，秒速進入原稿畫面）。啟動前會先檢查三份字型與兩份 Mozc 辭典；任一必要資產缺失、無法讀取或格式不相容時，會顯示完整包與備份提示並留在 Kobo 原生系統，不會降級啟動。同份設定檔也會帶來 `Momoji Debug`、硬體 Probe 等除錯項目，見附錄 C。
 2. 點擊右下角 **`[ ☰ 設定 ]` → `[ 接続 ]`** 開啟藍牙，掃描並點擊你的藍牙鍵盤完成配對。
 
 **做完確認**：之後每次啟動與休眠喚醒都會自動重連，不必重複配對。鍵盤休眠後再喚醒也會自動重新接管。
@@ -272,17 +273,26 @@
 **怎麼做：**
 
 1. 使用設定底部的 **`Koboに戻る`**（兩段確認；會自動存檔並乾淨重開機回到 Kobo）。Momoji 啟動後不會暫停再自動恢復 Nickel，所以離開一定要走這個路徑。
-2. 需要傳檔時，回到 Kobo 後再接上電腦，安全退出 USB 後在電腦開啟「顯示隱藏檔案」，即可存取 `.adds/momoji/drafts/*.txt` 與 `.adds/momoji/dict/user_dict.tsv`。
+2. 需要傳檔時，回到 Kobo 後再接上電腦，安全退出 USB 後在電腦開啟「顯示隱藏檔案」，即可存取 `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。備份稿件時請保留整個 `drafts/`，不要只挑 `.txt`，才能一併保留復舊用備份與暫存資料。
 
 **做完確認**：回到 Kobo 主畫面即代表已乾淨結束；稿件以 `.txt` 形式放在隱藏目錄，電腦上可直接編輯（辭典編輯說明見 §3）。
 
 ### 我想更新程式（不換字型與辭典）
 
-**怎麼做**：下載 `momoji-update` 包，僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典（完整安裝與檔案對照見 §1）。
+**怎麼做**：先備份 `drafts/`、`dict/user_dict.tsv` 與 `dict/learned_freq.tsv`，再下載 `momoji-update` 包，僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典（完整安裝與檔案對照見 §1）。若新版需要不同辭典格式，或啟動檢查指出資產缺失／不相容，就必須改用完整 `momoji-release`；不要刪除 `dict/` 或 `drafts/`。
 
 ---
 
 ## 8. 出狀況時
+
+### 點 Momoji 後提示缺資產，沒有進入原稿畫面
+
+**先這樣處理：**
+
+1. 這是啟動前檢查，不是當機：Momoji 尚未關閉 Wi-Fi、停止 Nickel 或接管畫面，裝置會留在 Kobo 原生系統，也不會因此重開機。
+2. 先透過 USB 備份 `.adds/momoji/drafts/` 整個目錄、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。
+3. 下載完整 **`momoji-release`**，覆蓋程式、三份字型與兩份 Mozc 辭典後安全退出 USB。`momoji-update` 不含這些資產，無法修復缺檔或格式不相容。
+4. 不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`；完整更新不應清除你的稿件、自製字典或學習字頻。補齊後再次點 **NickelMenu → Momoji**。
 
 ### 鍵盤沒反應，或斷線了
 
@@ -357,5 +367,7 @@
 | `Momoji Debug` | 以黑盒子模式啟動並記錄 `crash_repro.log`（每 15 秒心跳：記憶體、背光與 uptime，退出時附 `dmesg` 摘要），發生不明重啟時回報問題可用 |
 | `硬體與鍵盤 Probe` | 執行 `--probe-hw` 並把結果存入 `probe.log`（顯示、背光、輸入裝置探測） |
 | `Check Uptime` / `Check Debug Sh` | 查看開機時間與除錯腳本完整性（換行符號檢查） |
+
+`momoji --check-assets` 是啟動前使用的唯讀資產檢查：驗證三份必要字型與 Mozc 辭典／接續矩陣，不開 framebuffer、不啟動輸入或 D-Bus，也不讀寫 `drafts/`、`dict/`。正常與除錯啟動都會透過 `start_momoji.sh --check-assets` 呼叫；只有檢查成功才停止 Nickel。
 
 另外，執行檔支援 `--probe-wal`：這是會在 `<MOMOJI_HOME>/drafts/.wal/.probe_tmp` 寫入測試資料並於結束時清理的 WAL I/O 基準測試，**不是唯讀的 WAL 狀態檢查**，一般問題回報不需要執行。維護者應依 [Kobo Clara BW 實機驗收矩陣](hardware/kobo-clara-bw-acceptance-matrix.md) 在隔離的 `MOMOJI_HOME` 操作，並檢查 readback、完成訊息與暫存目錄清理結果，不能只看 exit code。正常日誌則保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`）。
