@@ -22,12 +22,16 @@ reject absolute/parent path components, and never trim or normalize payloads.
 
 Run the workspace gate instead of relying on per-suite counts here:
 
-- `cargo xtask verify --host` — formatting, zero-warning Clippy
+- `cargo xtask verify --host`/`--ci` — formatting, zero-warning Clippy
   (host + both Linux targets), architecture/hygiene guards, the full
-  workspace test suite, and the asset-free simulator scenarios.
-- Real-asset tests skip cleanly when `target/momoji-assets` is absent,
-  unless `MOMOJI_REQUIRE_REAL_ASSETS=1` is set, in which case they fail
-  immediately with the missing path. Build real assets with
+  workspace test suite with real assets required, and the real-assets
+  simulator scenarios.
+- With a direct `cargo test --workspace`, real-asset tests skip cleanly
+  when `target/momoji-assets` is absent, unless
+  `MOMOJI_REQUIRE_REAL_ASSETS=1` is set, in which case they fail
+  immediately with the missing path. `verify --host`/`--ci` always set
+  that variable and run the simulator without `--allow-empty-assets`,
+  so they fail when assets are missing. Build real assets with
   `cargo run --release -p xtask -- prepare-assets` (see the root
   `AGENTS.md` §1).
 

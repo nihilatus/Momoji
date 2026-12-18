@@ -35,8 +35,9 @@ impl KkcDictionary for SharedKkcDictionary {
     }
 }
 
-/// Deterministic mini KKC dictionary used ONLY under `--allow-empty-assets` so CI and asset-free
-/// test runs exercise two-stage conversion, candidate bars, homophone notes, and learning persistence.
+/// Deterministic mini KKC dictionary used ONLY for the asset-free fallback (bundled assets
+/// missing and `--allow-empty-assets` set), so such runs still exercise two-stage conversion,
+/// candidate bars, homophone notes, and learning persistence.
 pub struct FallbackSimDictionary {
     entries: Vec<DictToken>,
 }

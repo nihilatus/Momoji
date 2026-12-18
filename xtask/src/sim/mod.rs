@@ -62,7 +62,9 @@ fn print_sim_help() {
     eprintln!("  --no-png                 Run assertions only without writing PNGs/HTML");
     eprintln!("  --no-dirty-overlay       Skip *.dirty.png overlay output");
     eprintln!("  --native-orientation     Export native 1072x1448 panel orientation");
-    eprintln!("  --allow-empty-assets     Run without bundled fonts/Mozc dict (for CI)");
+    eprintln!(
+        "  --allow-empty-assets     Fall back to asset-free only when bundled assets are missing (bundled assets are used when present)"
+    );
     eprintln!(
         "  --update-golden          Rewrite golden-manifest.txt from this run (real assets only)"
     );
@@ -193,7 +195,7 @@ fn load_sim_assets(assets_dir: &Path, allow_empty: bool) -> Result<SimAssets, St
     if assets_dir != Path::new("target/momoji-assets") {
         let _ = write!(msg, " --out-dir {}", assets_dir.display());
     }
-    msg.push_str("\n(Or pass --allow-empty-assets for asset-free CI assertion runs.)");
+    msg.push_str("\n(Or pass --allow-empty-assets to run asset-free instead.)");
     Err(msg)
 }
 

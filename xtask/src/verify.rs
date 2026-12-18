@@ -8,11 +8,12 @@
 //!   (skipping whichever target is the current host), the
 //!   `arch_deps` / `repo_hygiene` guard tests, and a
 //!   normal-dependency tree ban check.
-//! - `--host`: `--fast` plus the full workspace test suite, the Python LLM
-//!   context packer tests, and the empty-assets simulator regression.
-//! - `--ci`: `--fast` plus the workspace tests with real assets required
+//! - `--host`: `--fast` plus the workspace tests with real assets required
 //!   (`MOMOJI_REQUIRE_REAL_ASSETS=1`), the Python LLM context packer tests,
-//!   and the real-assets simulator.
+//!   and the real-assets simulator. Assets must be prepared beforehand
+//!   (`cargo run --release -p xtask -- prepare-assets`); `--fast` remains
+//!   the asset-free inner loop.
+//! - `--ci`: the same real-assets-required gate as `--host`, run by GitHub CI.
 //!
 //! All hosts are Linux: local WSL2, cloud AI Linux, and GitHub Actions
 //! Ubuntu (Bash). All cargo invocations go through
@@ -119,7 +120,7 @@ fn print_verify_help() {
     eprintln!("Usage:");
     eprintln!("  cargo xtask verify [--fast]   Formatting, checks, guard tests, tree ban check");
     eprintln!(
-        "  cargo xtask verify --host     --fast + workspace/packer tests + empty-assets simulator"
+        "  cargo xtask verify --host     --fast + real-asset workspace/packer tests + real-asset simulator"
     );
     eprintln!(
         "  cargo xtask verify --ci       --fast + real-asset workspace/packer tests + real-asset simulator"
@@ -360,14 +361,7 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
 
     match mode {
         VerifyMode::Fast => Ok(()),
-        VerifyMode::Host => {
-            run_step("workspace tests", &["test", "--workspace"])?;
-            run_step(
-                "simulator (empty assets)",
-                &["xtask", "sim", "--allow-empty-assets"],
-            )
-        }
-        VerifyMode::Ci => {
+        VerifyMode::Host | VerifyMode::Ci => {
             run_workspace_tests_with_real_assets()?;
             run_step("simulator (real assets)", &["xtask", "sim"])
         }
