@@ -1147,25 +1147,12 @@ fn main() {
     let exit_reason = app.exit_reason().unwrap_or(ExitReason::ReturnToKobo);
     let low_battery_manuscript_saved =
         matches!(exit_reason, ExitReason::LowBattery) && final_shutdown_flush.manuscript_saved();
-    let (status, exit_code, command, fallback) = match exit_reason {
-        ExitReason::LowBattery if low_battery_manuscript_saved => (
-            "Low battery.\nDraft saved. Powering off...",
-            42,
-            "/sbin/poweroff",
-            "poweroff",
-        ),
-        ExitReason::LowBattery => (
-            "Low battery.\nDraft save failed. Powering off...",
-            42,
-            "/sbin/poweroff",
-            "poweroff",
-        ),
-        ExitReason::ReturnToKobo => (
-            "Returning to Kobo...\n\nRebooting cleanly...",
-            0,
-            "/sbin/reboot",
-            "reboot",
-        ),
+    let (status, exit_code) = match exit_reason {
+        ExitReason::LowBattery if low_battery_manuscript_saved => {
+            ("Low battery.\nDraft saved. Powering off...", 42)
+        }
+        ExitReason::LowBattery => ("Low battery.\nDraft save failed. Powering off...", 42),
+        ExitReason::ReturnToKobo => ("Returning to Kobo...\n\nRebooting cleanly...", 0),
     };
     eprintln!(
         "[momoji] Exit reason={:?}, Bluetooth activated={}",
@@ -1200,7 +1187,7 @@ fn main() {
             error
         );
     }
-    // Run destructors explicitly: the paths below end in
+    // Run destructors explicitly: the path below ends in
     // `std::process::exit`, which skips `Drop`.
     drop(app);
     let _ = Command::new("sync").status();
@@ -1210,17 +1197,9 @@ fn main() {
     // because `std::process::exit` below skips `Drop`.
     drop(fb);
 
-    if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {
-        std::process::exit(exit_code);
-    }
-
-    let succeeded = Command::new(command)
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !succeeded {
-        let _ = Command::new(fallback).status();
-    }
+    // Power and persistent-log handling belong to the launcher scripts
+    // (start_momoji.sh / debug_momoji.sh). The binary only reports its exit
+    // code: 0 = return to Kobo (reboot), 42 = low-battery poweroff.
     std::process::exit(exit_code);
 }
 
