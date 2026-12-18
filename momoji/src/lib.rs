@@ -1,3 +1,6 @@
+#[cfg(not(target_os = "linux"))]
+compile_error!("Momoji only supports Linux hosts and targets.");
+
 pub mod app;
 pub mod bluetooth;
 pub mod config;

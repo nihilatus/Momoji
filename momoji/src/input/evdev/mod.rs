@@ -1,28 +1,18 @@
 use std::fs::File;
 use std::io::Read;
 
-#[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(target_os = "linux"))]
-mod stub;
 
-#[cfg(target_os = "linux")]
-use linux as platform;
-#[cfg(not(target_os = "linux"))]
-use stub as platform;
-
-pub(in crate::input) use platform::{
+pub(in crate::input) use linux::{
     get_abs_range, grab_evdev_device, poll_evdev_readable, probe_caps, read_power_key_pressed,
     stat_evdev_rdev, ungrab_evdev_device,
 };
 
-#[cfg(any(target_os = "linux", test))]
 use super::{
     ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, KEY_POWER,
     KEY_SLEEP,
 };
 
-#[cfg(any(target_os = "linux", test))]
 mod linux_abi {
     use super::{ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y, EV_ABS, KEY_POWER, KEY_SLEEP};
     const EV_MAX: usize = 0x1f;
@@ -108,7 +98,6 @@ mod linux_abi {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
 use linux_abi::{
     bit_is_set, ev_iocgabs, ev_iocgbits, ev_iocgkey, ev_iocgrab, keyboard_keys_present,
     power_key_present, touch_capability, InputAbsInfo, ABS_BITS_LEN, EV_BITS_LEN, KEY_BITS_LEN,
@@ -128,7 +117,6 @@ pub(super) struct EvdevCaps {
     pub has_keyboard: bool,
 }
 
-#[allow(dead_code)] // the non-Linux stub only constructs Ready; Timeout/Hangup are Linux poll outcomes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EvdevPollResult {
     Ready,

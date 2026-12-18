@@ -49,7 +49,7 @@ const BINARY_EXTENSIONS: [&str; 24] = [
     "gz", "xz", "bz2", "7z", "exe", "dll", "so", "dylib", "class", "jar", "mp4",
 ];
 
-const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+const RESERVED_DEVICE_NAMES: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
@@ -58,9 +58,8 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
 /// use `println!` because they implement `--probe-hw` reporting.
 /// `main.rs` prints the `[probe]` screen line and delegates to the
 /// `print_probe_*` helpers in the other three files.
-const PRINTLN_ALLOWED_SRC_FILES: [&str; 5] = [
+const PRINTLN_ALLOWED_SRC_FILES: [&str; 4] = [
     "display/fbdev/linux.rs",
-    "display/fbdev/stub.rs",
     "hardware.rs",
     "input/discovery.rs",
     "main.rs",
@@ -98,23 +97,23 @@ fn assert_no_violations(check: &str, violations: &[String]) {
 // 2. Workspace file walk + file-name / text hygiene
 // ---------------------------------------------------------------------------
 
-fn is_windows_reserved_name(name: &str) -> bool {
+fn is_reserved_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default();
     let stem = stem.trim_end();
     let upper = stem.to_ascii_uppercase();
-    WINDOWS_RESERVED_NAMES.contains(&upper.as_str())
+    RESERVED_DEVICE_NAMES.contains(&upper.as_str())
 }
 
 fn filename_violation_reasons(name: &str) -> Vec<&'static str> {
     let mut reasons = Vec::new();
     if name.chars().any(|c| "<>:\"/\\|?*".contains(c)) {
-        reasons.push("contains a Windows-forbidden character (<>:\"/\\|?*)");
+        reasons.push("contains a FAT32/cross-OS-forbidden character (<>:\"/\\|?*)");
     }
     if name.ends_with(' ') || name.ends_with('.') {
         reasons.push("ends with a space or dot");
     }
-    if is_windows_reserved_name(name) {
-        reasons.push("is a Windows reserved device name");
+    if is_reserved_device_name(name) {
+        reasons.push("is a reserved device name");
     }
     reasons
 }
@@ -1566,7 +1565,7 @@ mod parser_tests {
     use super::{
         blanket_allow_violations, case_collision_violations, direct_dependency_violations,
         extract_markdown_relative_links, filename_violation_reasons, find_word_occurrences,
-        is_windows_reserved_name, parse_toml_section_entries, println_violations,
+        is_reserved_device_name, parse_toml_section_entries, println_violations,
         relative_markdown_target, relative_path_components, relative_path_name_violations,
         strip_html_comments, text_hygiene_violations, toolchain_violations, unsafe_violations,
         var_path_violations, zbus_violations, HashSet,
@@ -1742,14 +1741,14 @@ clap = "4"
     }
 
     #[test]
-    fn filename_helpers_flag_windows_hazards() {
-        assert!(is_windows_reserved_name("CON"));
-        assert!(is_windows_reserved_name("con.txt"));
-        assert!(is_windows_reserved_name("COM1.log"));
-        assert!(is_windows_reserved_name("lpt9"));
-        assert!(!is_windows_reserved_name("console.rs"));
-        assert!(!is_windows_reserved_name("com10.rs"));
-        assert!(!is_windows_reserved_name("auxiliary.md"));
+    fn filename_helpers_flag_reserved_and_forbidden_names() {
+        assert!(is_reserved_device_name("CON"));
+        assert!(is_reserved_device_name("con.txt"));
+        assert!(is_reserved_device_name("COM1.log"));
+        assert!(is_reserved_device_name("lpt9"));
+        assert!(!is_reserved_device_name("console.rs"));
+        assert!(!is_reserved_device_name("com10.rs"));
+        assert!(!is_reserved_device_name("auxiliary.md"));
 
         assert!(filename_violation_reasons("normal_file.rs").is_empty());
         assert!(filename_violation_reasons("trailing.")
@@ -1943,7 +1942,7 @@ clap = "4"
         assert!(unsafe_violations(ok_attr).is_empty());
         let ok_split = "fn f() {\n    // SAFETY: valid for the frame lifetime.\n    // second line.\n    let frame =\n        unsafe { h() };\n}\n";
         assert!(unsafe_violations(ok_split).is_empty());
-        let ok_fn = "/// # Safety\n/// Caller guarantees validity.\n#[cfg(unix)]\nunsafe fn ioctl_ptr() {}\n";
+        let ok_fn = "/// # Safety\n/// Caller guarantees validity.\n#[cfg(not(test))]\nunsafe fn ioctl_ptr() {}\n";
         assert!(unsafe_violations(ok_fn).is_empty());
         let ok_block = "fn f() {\n    /* SAFETY: valid. */\n    unsafe { g() }\n}\n";
         assert!(unsafe_violations(ok_block).is_empty());
@@ -1977,7 +1976,7 @@ clap = "4"
         assert_eq!(unsafe_violations(leaking), vec![4]);
         // The `#[cfg]` attribute between doc comment and declaration
         // (the real `ioctl_ptr` shape) behaves the same way.
-        let leaking_cfg = "/// # Safety\n/// Caller guarantees validity.\n#[cfg(all(target_os = \"linux\", not(test)))]\nunsafe fn ioctl_ptr() {\n    unsafe { g() }\n}\n";
+        let leaking_cfg = "/// # Safety\n/// Caller guarantees validity.\n#[cfg(not(test))]\nunsafe fn ioctl_ptr() {\n    unsafe { g() }\n}\n";
         assert_eq!(unsafe_violations(leaking_cfg), vec![5]);
 
         // An inner block with its own `// SAFETY:` inside an
@@ -2076,9 +2075,7 @@ clap = "4"
 
         // Nested inside cfg_attr.
         assert_eq!(
-            blanket_allow_violations(
-                "#[cfg_attr(not(target_os = \"linux\"), allow(clippy::all))]\nfn f() {}\n"
-            ),
+            blanket_allow_violations("#[cfg_attr(not(test), allow(clippy::all))]\nfn f() {}\n"),
             vec![1]
         );
         assert_eq!(
@@ -2099,7 +2096,7 @@ clap = "4"
         );
         assert!(blanket_allow_violations("#[allow(dead_code)]\nfn f() {}\n").is_empty());
         assert!(blanket_allow_violations(
-            "#[cfg_attr(not(target_os = \"linux\"), allow(clippy::drop_non_drop))]\nfn f() {}\n"
+            "#[cfg_attr(not(test), allow(clippy::drop_non_drop))]\nfn f() {}\n"
         )
         .is_empty());
         // Token boundaries: longer identifiers are not blanket items.

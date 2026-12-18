@@ -826,7 +826,7 @@ pub fn load_checkpoint_manifest(relative_path: &str) -> Vec<CheckpointManifestEn
     entries
 }
 
-pub fn is_windows_safe_filename(name: &str) -> bool {
+pub fn is_fat32_cross_os_safe_filename(name: &str) -> bool {
     if name.is_empty() || name.ends_with('.') || name.ends_with(' ') {
         return false;
     }
@@ -876,8 +876,8 @@ pub fn verify_directory_cross_platform_hygiene(root: &Path) {
                 panic!("non-UTF8 filename in {}", dir.display());
             });
             assert!(
-                is_windows_safe_filename(file_name),
-                "Windows-unsafe filename {:?} under {}",
+                is_fat32_cross_os_safe_filename(file_name),
+                "FAT32/cross-OS-unsafe filename {:?} under {}",
                 file_name,
                 dir.display()
             );

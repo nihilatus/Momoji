@@ -199,7 +199,6 @@ fn describe_sysfs_input_devices_from_sysfs(sysfs_root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::{describe_sysfs_input_devices_from_sysfs, uhid_keyboard_nodes_from_roots};
     use super::{
         enumerate_event_indices, input_caps_have_keyboard, parse_event_index,
@@ -265,7 +264,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn discovers_only_present_uhid_keyboard_nodes_including_high_indices() {
         let sandbox = TestSandbox::new("sysfs_uhid_evdev");
@@ -385,7 +383,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn describe_sysfs_input_devices_checks_ev_key_and_four_keys() {
         let sandbox = TestSandbox::new("sysfs_describe");

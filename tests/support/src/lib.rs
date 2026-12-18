@@ -95,7 +95,6 @@ impl TestSandbox {
         dst_root
     }
 
-    #[cfg(unix)]
     pub fn symlink(&self, target: &Path, link_relative_path: &str) -> PathBuf {
         let link_path = self.path(link_relative_path);
         if let Some(parent) = link_path.parent() {
@@ -510,7 +509,6 @@ pub fn input_sysfs_device_nodes(case: &str) -> Vec<SysfsDeviceNodeFixture> {
 }
 
 /// Materializes a synthetic `/sys` + `/dev/input` tree with Unix symlinks inside `sandbox`.
-#[cfg(unix)]
 pub fn materialize_sysfs_device_tree(sandbox: &TestSandbox, case: &str) {
     sandbox.create_dir_all("sys/class/input");
     for node in input_sysfs_device_nodes(case) {
@@ -919,10 +917,10 @@ mod tests {
 
         assert!(replay::parse_json_object_line(r#"{"a":1,"a":2}"#).is_err());
         assert!(replay::parse_json_object_line("{\"a\":\"raw\nnewline\"}").is_err());
-        assert!(replay::is_windows_safe_filename(
+        assert!(replay::is_fat32_cross_os_safe_filename(
             "01_vertical_novel_typesetting.jsonl"
         ));
-        assert!(!replay::is_windows_safe_filename("bad:name.jsonl"));
-        assert!(!replay::is_windows_safe_filename("CON.jsonl"));
+        assert!(!replay::is_fat32_cross_os_safe_filename("bad:name.jsonl"));
+        assert!(!replay::is_fat32_cross_os_safe_filename("CON.jsonl"));
     }
 }

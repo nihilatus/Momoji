@@ -177,7 +177,6 @@ fn log_frame_perf(
     eprintln!("{}", line);
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn parse_proc_interrupts(text: &str) -> (u64, u64) {
     let mut lines = text.lines();
     let Some(header) = lines.next() else {
@@ -229,7 +228,6 @@ fn parse_proc_interrupts(text: &str) -> (u64, u64) {
     (total_irqs, timer_irqs)
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn parse_proc_status_ctxt_switches(text: &str) -> (u64, u64) {
     let mut vol = 0u64;
     let mut nonvol = 0u64;
@@ -247,7 +245,6 @@ fn parse_proc_status_ctxt_switches(text: &str) -> (u64, u64) {
     (vol, nonvol)
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn parse_proc_stat_cpu_ticks(text: &str) -> Option<u64> {
     let (_, after_comm) = text.rsplit_once(')')?;
     let mut fields = after_comm.split_whitespace();
@@ -256,18 +253,11 @@ fn parse_proc_stat_cpu_ticks(text: &str) -> Option<u64> {
     Some(utime.saturating_add(stime))
 }
 
-#[cfg(target_os = "linux")]
 fn read_proc_interrupts() -> Option<(u64, u64)> {
     let text = std::fs::read_to_string("/proc/interrupts").ok()?;
     Some(parse_proc_interrupts(&text))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn read_proc_interrupts() -> Option<(u64, u64)> {
-    None
-}
-
-#[cfg(target_os = "linux")]
 fn read_process_ctxt_switches() -> Option<(u64, u64)> {
     let mut vol_total = 0u64;
     let mut nonvol_total = 0u64;
@@ -289,32 +279,15 @@ fn read_process_ctxt_switches() -> Option<(u64, u64)> {
     Some(parse_proc_status_ctxt_switches(&text))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn read_process_ctxt_switches() -> Option<(u64, u64)> {
-    None
-}
-
-#[cfg(target_os = "linux")]
 fn read_process_cpu_ticks() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/stat").ok()?;
     parse_proc_stat_cpu_ticks(&text)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn read_process_cpu_ticks() -> Option<u64> {
-    None
-}
-
-#[cfg(target_os = "linux")]
 fn clock_ticks_per_sec() -> u64 {
     // SAFETY: `libc::sysconf(_SC_CLK_TCK)` is a thread-safe query taking only an integer constant.
     let raw = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     u64::try_from(raw).ok().filter(|&n| n > 0).unwrap_or(100)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn clock_ticks_per_sec() -> u64 {
-    100
 }
 
 #[derive(Clone, Copy)]
@@ -1229,9 +1202,8 @@ fn main() {
     let _ = Command::new("sync").status();
     thread::sleep(Duration::from_millis(300));
 
-    // On Linux `EinkDisplay` owns the real fbdev mapping and must be
-    // released explicitly; the non-Linux stub does not implement `Drop`.
-    #[cfg_attr(not(target_os = "linux"), allow(clippy::drop_non_drop))]
+    // `EinkDisplay` owns the real fbdev mapping; release it explicitly
+    // because `std::process::exit` below skips `Drop`.
     drop(fb);
 
     if sys_util::env_flag_enabled("MOMOJI_MANAGED_LAUNCHER") {

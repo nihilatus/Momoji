@@ -5,10 +5,8 @@ use std::fmt;
 use std::fs::{self, File};
 use std::hash::Hash;
 use std::io::{self, Write};
-#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -227,10 +225,12 @@ impl<K: Copy + Eq + Hash, V> LruCache<K, V> {
 
 /// Backing storage that can either be a zero-copy `mmap` file mapping or an owned `Vec<u8>` (for tests).
 pub enum ByteBacking {
-    #[cfg(any(test, not(unix)))]
+    #[cfg(test)]
     Owned(Vec<u8>),
-    #[cfg(unix)]
-    Mmap { ptr: NonNull<u8>, len: usize },
+    Mmap {
+        ptr: NonNull<u8>,
+        len: usize,
+    },
 }
 
 // SAFETY: `ByteBacking::Mmap` maps a private read-only (`PROT_READ | MAP_PRIVATE`) region whose
@@ -240,7 +240,6 @@ unsafe impl Send for ByteBacking {}
 unsafe impl Sync for ByteBacking {}
 
 impl ByteBacking {
-    #[cfg(unix)]
     pub fn mmap_file(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = validate_mmap_len(file.metadata()?.len())?;
@@ -271,21 +270,10 @@ impl ByteBacking {
         Ok(ByteBacking::Mmap { ptr, len })
     }
 
-    #[cfg(not(unix))]
-    pub fn mmap_file(path: &Path) -> io::Result<Self> {
-        let mut file = std::fs::File::open(path)?;
-        let len = validate_mmap_len(file.metadata()?.len())?;
-        let mut bytes = Vec::with_capacity(len);
-        io::Read::read_to_end(&mut file, &mut bytes)?;
-        validate_mmap_len(bytes.len() as u64)?;
-        Ok(ByteBacking::Owned(bytes))
-    }
-
     pub fn as_slice(&self) -> &[u8] {
         match self {
-            #[cfg(any(test, not(unix)))]
+            #[cfg(test)]
             ByteBacking::Owned(v) => v.as_slice(),
-            #[cfg(unix)]
             ByteBacking::Mmap { ptr, len } => {
                 // SAFETY: `ptr` is non-null, points to a live read-only `mmap` of `*len` bytes
                 // (validated <= `isize::MAX`), and is unmapped only in `Drop` after borrows end.
@@ -298,9 +286,8 @@ impl ByteBacking {
 impl Drop for ByteBacking {
     fn drop(&mut self) {
         match self {
-            #[cfg(any(test, not(unix)))]
+            #[cfg(test)]
             ByteBacking::Owned(_) => {}
-            #[cfg(unix)]
             ByteBacking::Mmap { ptr, len } => {
                 // SAFETY: `ptr` and `*len` come directly from the matching `libc::mmap` call,
                 // and `Drop` executes once when the `ByteBacking` is destroyed.
@@ -336,24 +323,16 @@ pub fn parent_dir_or_current(path: &Path) -> &Path {
 /// (such as Kobo's `/mnt/onboard` FAT32) where directory fsync returns
 /// `InvalidInput` or `Unsupported`.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let directory = File::open(dir)?;
-        match directory.sync_all() {
-            Ok(()) => Ok(()),
-            Err(error)
-                if error.kind() == io::ErrorKind::InvalidInput
-                    || error.kind() == io::ErrorKind::Unsupported =>
-            {
-                Ok(())
-            }
-            Err(error) => Err(error),
+    let directory = File::open(dir)?;
+    match directory.sync_all() {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error.kind() == io::ErrorKind::InvalidInput
+                || error.kind() == io::ErrorKind::Unsupported =>
+        {
+            Ok(())
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
+        Err(error) => Err(error),
     }
 }
 
@@ -581,7 +560,6 @@ fn describe_etc_localtime(path: &Path) -> (bool, String) {
 
 /// Days-from-civil (Howard Hinnant's algorithm, proleptic Gregorian):
 /// days between 1970-01-01 and `year-month-day`.
-#[cfg(target_os = "linux")]
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year_adj = if month <= 2 { year - 1 } else { year };
     let era = if year_adj >= 0 {
@@ -597,7 +575,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 /// Seconds from the Unix epoch treating a wall clock as if it were UTC.
-#[cfg(target_os = "linux")]
 fn epoch_from_wall(wall: &TimeWallClock) -> i64 {
     days_from_civil(i64::from(wall.year), wall.month, wall.day) * 86_400
         + i64::from(wall.hour) * 3_600
@@ -609,18 +586,16 @@ fn epoch_from_wall(wall: &TimeWallClock) -> i64 {
 // `time_t` alias has no usable spelling on 32-bit musl targets without the
 // unstable time64 cfg, while both supported targets (x86_64 gnu and armv7
 // musl under current rustc) use a 64-bit `time_t` at the ABI level.
-#[cfg(target_os = "linux")]
 extern "C" {
     fn localtime_r(timep: *const i64, result: *mut u8) -> *mut u8;
 }
 
-/// `localtime_r` offset + wall clock for `epoch_secs` (Linux only; this is
+/// `localtime_r` offset + wall clock for `epoch_secs` (this is
 /// the same conversion the C library applies to `TZ` / `/etc/localtime`).
 /// Only the leading `int` fields of `struct tm` (identical layout in glibc
 /// and musl) are read; the offset is derived by treating the wall clock as
 /// UTC, which avoids the layout-divergent `tm_gmtoff` tail field. Returns
-/// `None` off Linux or when conversion fails.
-#[cfg(target_os = "linux")]
+/// `None` when conversion fails.
 fn libc_local_offset(epoch_secs: i64) -> Option<(i64, TimeWallClock)> {
     // SAFETY: `epoch_secs` lives through the call; the 128-byte zeroed buffer
     // exceeds `sizeof(struct tm)` on both supported targets (56 bytes), and
@@ -655,23 +630,16 @@ fn libc_local_offset(epoch_secs: i64) -> Option<(i64, TimeWallClock)> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn libc_local_offset(_epoch_secs: i64) -> Option<(i64, TimeWallClock)> {
-    None
-}
-
 /// Kernel `sys_tz` (`tz_minuteswest`) via a raw `SYS_gettimeofday` syscall.
 /// musl's `gettimeofday` wrapper discards the timezone argument, so calling
 /// `libc::gettimeofday` would always report zero here; the raw syscall
 /// returns the kernel value the FAT driver actually uses.
-#[cfg(target_os = "linux")]
 #[repr(C)]
 struct KernelTimezone {
     minutes_west: libc::c_int,
     dst_time: libc::c_int,
 }
 
-#[cfg(target_os = "linux")]
 fn kernel_tz_minuteswest() -> Option<i64> {
     // SAFETY: `timeval` and `KernelTimezone` are writable values of the exact
     // layouts the kernel fills for `struct timeval` / `struct timezone`;
@@ -685,11 +653,6 @@ fn kernel_tz_minuteswest() -> Option<i64> {
         let rc = libc::syscall(libc::SYS_gettimeofday, &mut timeval, &mut timezone);
         (rc == 0).then_some(timezone.minutes_west as i64)
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn kernel_tz_minuteswest() -> Option<i64> {
-    None
 }
 
 /// Takes the read-only time-layout snapshot used by `--probe-hw`. This
@@ -742,7 +705,6 @@ mod tests {
             PathBuf::from("momoji.conf.bak.tmp")
         );
 
-        #[cfg(unix)]
         {
             use std::ffi::OsStr;
             use std::os::unix::ffi::OsStrExt;
@@ -904,7 +866,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn epoch_from_wall_matches_known_instants() {
         // 1970-01-01 09:00 wall (JST epoch start) is 32400 as-if-UTC.

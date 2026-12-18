@@ -1,12 +1,6 @@
-#[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(target_os = "linux"))]
-mod stub;
 
-#[cfg(target_os = "linux")]
 pub use linux::FbDev;
-#[cfg(not(target_os = "linux"))]
-pub use stub::FbDev;
 
 use super::DisplayError;
 
@@ -25,7 +19,6 @@ pub(super) fn duration_us(d: std::time::Duration) -> u64 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // non-Linux builds keep the kernel UAPI layout for parity tests
 struct FbBitfield {
     offset: u32,
     length: u32,
@@ -34,7 +27,6 @@ struct FbBitfield {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // non-Linux builds keep the kernel UAPI layout for parity tests
 struct FbFixScreenInfo {
     id: [libc::c_char; 16],
     smem_start: libc::c_ulong,
@@ -62,7 +54,6 @@ impl Default for FbFixScreenInfo {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // non-Linux builds keep the kernel UAPI layout for parity tests
 struct FbVarScreenInfo {
     xres: u32,
     yres: u32,

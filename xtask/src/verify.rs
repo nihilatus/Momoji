@@ -372,9 +372,9 @@ mod tests {
 
     #[test]
     fn cross_clippy_targets_skip_only_the_current_host() {
-        // Windows host: neither Linux target is the host, so both run.
+        // Unmatched Linux host (e.g. ARM64): neither target is the host, so both run.
         assert_eq!(
-            cross_clippy_targets_for_host("x86_64-pc-windows-msvc"),
+            cross_clippy_targets_for_host("aarch64-unknown-linux-gnu"),
             vec!["x86_64-unknown-linux-gnu", "armv7-unknown-linux-musleabihf"]
         );
         // Linux x86_64 host (GitHub CI): only ARMv7 is added.
