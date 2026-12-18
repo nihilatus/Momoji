@@ -364,12 +364,12 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
             run_step("workspace tests", &["test", "--workspace"])?;
             run_step(
                 "simulator (empty assets)",
-                &["xtask", "sim", "--allow-empty-assets", "--no-png"],
+                &["xtask", "sim", "--allow-empty-assets"],
             )
         }
         VerifyMode::Ci => {
             run_workspace_tests_with_real_assets()?;
-            run_step("simulator (real assets)", &["xtask", "sim", "--no-png"])
+            run_step("simulator (real assets)", &["xtask", "sim"])
         }
     }
 }
