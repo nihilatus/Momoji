@@ -308,7 +308,7 @@
 
 ### 發生不明重啟或當機，我想留下診斷資訊回報
 
-**怎麼做**：用安裝包附的 NickelMenu 項目（一般寫作不需要，見附錄 C）：`Momoji Debug` 黑盒子模式、`硬體與鍵盤 Probe`；正常日誌保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`），執行檔另支援 `--probe-wal` 檢視大稿 WAL 記錄狀態。
+**怎麼做**：用安裝包附的 NickelMenu 項目（一般寫作不需要，見附錄 C）：`Momoji Debug` 黑盒子模式、`硬體與鍵盤 Probe`；正常日誌保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`）。維護者專用的 `--probe-wal` 與完整實機驗收程序見附錄 C。
 
 ---
 
@@ -358,4 +358,4 @@
 | `硬體與鍵盤 Probe` | 執行 `--probe-hw` 並把結果存入 `probe.log`（顯示、背光、輸入裝置探測） |
 | `Check Uptime` / `Check Debug Sh` | 查看開機時間與除錯腳本完整性（換行符號檢查） |
 
-另外，執行檔支援 `--probe-wal`（檢視大稿 WAL 記錄狀態），正常日誌則保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`）。
+另外，執行檔支援 `--probe-wal`：這是會在 `<MOMOJI_HOME>/drafts/.wal/.probe_tmp` 寫入測試資料並於結束時清理的 WAL I/O 基準測試，**不是唯讀的 WAL 狀態檢查**，一般問題回報不需要執行。維護者應依 [Kobo Clara BW 實機驗收矩陣](hardware/kobo-clara-bw-acceptance-matrix.md) 在隔離的 `MOMOJI_HOME` 操作，並檢查 readback、完成訊息與暫存目錄清理結果，不能只看 exit code。正常日誌則保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`）。
