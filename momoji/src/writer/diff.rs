@@ -13,11 +13,12 @@
 //! The inline tier likewise caps its LCS input and degrades to whole-range
 //! marking, so no frame can stall on a mega-paragraph.
 
-use crate::sys_util::LruCache;
+use crate::sys_util::{duration_us, perf_debug_enabled, perf_us_display, LruCache};
 use crate::writer::paragraph_tree::ParagraphTree;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum number of remaining grapheme clusters on either side of an
@@ -51,6 +52,33 @@ pub(crate) type InlineDiffRanges = (Vec<Range<usize>>, Vec<Range<usize>>);
 /// Editing other paragraphs never invalidates an untouched pair.
 pub type InlineDiffKey = (u64, u64, u32, u64, u64, u32);
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiffTreePerfStats {
+    pub collect_sigs_us: u64,
+    pub diff_slices_us: u64,
+    pub left_paras: usize,
+    pub right_paras: usize,
+    pub mid_left: usize,
+    pub mid_right: usize,
+    pub hunks: usize,
+    pub changed_hunks: usize,
+}
+
+#[derive(Clone, Copy)]
+struct InlineDiffPerf {
+    left_bytes: usize,
+    right_bytes: usize,
+    left_clusters: usize,
+    right_clusters: usize,
+    left_rem: usize,
+    right_rem: usize,
+    degraded: bool,
+}
+
+thread_local! {
+    static LAST_INLINE_PERF: Cell<Option<InlineDiffPerf>> = const { Cell::new(None) };
+}
+
 /// Small LRU cache of Tier-2 inline diffs so every frame does not
 /// recompute `diff_paragraph_inline` for each visible `Modified`
 /// paragraph. Interior mutability (`RefCell`) keeps the render
@@ -59,6 +87,7 @@ pub type InlineDiffKey = (u64, u64, u32, u64, u64, u32);
 #[derive(Debug, Default)]
 pub struct InlineDiffCache {
     inner: RefCell<LruCache<InlineDiffKey, InlineDiffRanges>>,
+    perf_hits_since_miss: Cell<u64>,
 }
 
 impl InlineDiffCache {
@@ -86,17 +115,65 @@ impl InlineDiffCache {
         key: InlineDiffKey,
         compute: impl FnOnce() -> InlineDiffRanges,
     ) -> InlineDiffRanges {
+        let perf = perf_debug_enabled();
         if let Some(hit) = self.inner.borrow_mut().get(&key) {
+            if perf {
+                self.perf_hits_since_miss
+                    .set(self.perf_hits_since_miss.get().saturating_add(1));
+            }
             return hit.clone();
         }
-        let computed = compute();
-        let mut cache = self.inner.borrow_mut();
-        while cache.len() >= MAX_INLINE_DIFF_CACHE_ENTRIES {
-            if cache.remove_lru().is_none() {
-                break;
-            }
+        if perf {
+            LAST_INLINE_PERF.with(|c| c.set(None));
         }
-        cache.insert(key, computed.clone());
+        let t0 = perf.then(Instant::now);
+        let computed = compute();
+        let dur_us = t0.map(|s| duration_us(s.elapsed())).unwrap_or(0);
+        let inline_stats = if perf {
+            LAST_INLINE_PERF.with(|c| c.replace(None))
+        } else {
+            None
+        };
+        let cache_len = {
+            let mut cache = self.inner.borrow_mut();
+            while cache.len() >= MAX_INLINE_DIFF_CACHE_ENTRIES {
+                if cache.remove_lru().is_none() {
+                    break;
+                }
+            }
+            cache.insert(key, computed.clone());
+            cache.len()
+        };
+        if perf {
+            let prev_hits = self.perf_hits_since_miss.replace(0);
+            let (lb, rb, lc, rc, lr, rr, degraded) = match inline_stats {
+                Some(s) => (
+                    s.left_bytes,
+                    s.right_bytes,
+                    s.left_clusters,
+                    s.right_clusters,
+                    s.left_rem,
+                    s.right_rem,
+                    s.degraded,
+                ),
+                None => (key.2 as usize, key.5 as usize, 0, 0, 0, 0, false),
+            };
+            eprintln!(
+                "[perf][diff][inline_miss] dur={} bytes={}/{} clusters={}/{} rem={}/{} degraded={} ranges={}/{} cache_len={} hits_since_last={}",
+                perf_us_display(dur_us),
+                lb,
+                rb,
+                lc,
+                rc,
+                lr,
+                rr,
+                degraded,
+                computed.0.len(),
+                computed.1.len(),
+                cache_len,
+                prev_hits,
+            );
+        }
         computed
     }
 }
@@ -191,10 +268,41 @@ fn diff_coverage_totals(hunks: &[DiffHunk]) -> (usize, usize) {
 pub fn diff_paragraph_trees(left: &ParagraphTree, right: &ParagraphTree) -> Vec<DiffHunk> {
     let left_sigs = left.collect_para_signatures();
     let right_sigs = right.collect_para_signatures();
-    diff_signature_slices(&left_sigs, &right_sigs)
+    diff_signature_slices_with_mid(&left_sigs, &right_sigs).0
 }
 
-fn diff_signature_slices(left: &[ParaSig<'_>], right: &[ParaSig<'_>]) -> Vec<DiffHunk> {
+pub fn diff_paragraph_trees_timed(
+    left: &ParagraphTree,
+    right: &ParagraphTree,
+) -> (Vec<DiffHunk>, DiffTreePerfStats) {
+    let t_sigs = Instant::now();
+    let left_sigs = left.collect_para_signatures();
+    let right_sigs = right.collect_para_signatures();
+    let collect_sigs_us = duration_us(t_sigs.elapsed());
+    let left_paras = left_sigs.len();
+    let right_paras = right_sigs.len();
+
+    let t_slices = Instant::now();
+    let (hunks, mid_left, mid_right) = diff_signature_slices_with_mid(&left_sigs, &right_sigs);
+    let diff_slices_us = duration_us(t_slices.elapsed());
+    let changed_hunks = hunks.iter().filter(|h| h.kind != DiffKind::Equal).count();
+    let stats = DiffTreePerfStats {
+        collect_sigs_us,
+        diff_slices_us,
+        left_paras,
+        right_paras,
+        mid_left,
+        mid_right,
+        hunks: hunks.len(),
+        changed_hunks,
+    };
+    (hunks, stats)
+}
+
+fn diff_signature_slices_with_mid(
+    left: &[ParaSig<'_>],
+    right: &[ParaSig<'_>],
+) -> (Vec<DiffHunk>, usize, usize) {
     let mut out: Vec<DiffHunk> = Vec::new();
     let mut stack: Vec<DiffTask> = vec![DiffTask::Range {
         left_start: 0,
@@ -202,6 +310,7 @@ fn diff_signature_slices(left: &[ParaSig<'_>], right: &[ParaSig<'_>]) -> Vec<Dif
         right_start: 0,
         right_end: right.len(),
     }];
+    let mut first_range_mid: Option<(usize, usize)> = None;
 
     while let Some(task) = stack.pop() {
         match task {
@@ -226,6 +335,9 @@ fn diff_signature_slices(left: &[ParaSig<'_>], right: &[ParaSig<'_>]) -> Vec<Dif
                     l_end -= 1;
                     r_end -= 1;
                 }
+                if first_range_mid.is_none() {
+                    first_range_mid = Some((l_end.saturating_sub(l), r_end.saturating_sub(r)));
+                }
 
                 // Push order (stack pops in reverse): suffix first, then
                 // the middle tasks reversed, then the prefix on top.
@@ -248,7 +360,12 @@ fn diff_signature_slices(left: &[ParaSig<'_>], right: &[ParaSig<'_>]) -> Vec<Dif
             }
         }
     }
-    merge_hunks(out, left.len(), right.len())
+    let (mid_left, mid_right) = first_range_mid.unwrap_or((0, 0));
+    (
+        merge_hunks(out, left.len(), right.len()),
+        mid_left,
+        mid_right,
+    )
 }
 
 /// Tasks covering the non-equal middle of a stripped range.
@@ -675,13 +792,27 @@ pub fn diff_paragraph_inline(
 
     let left_rem = l_end - l;
     let right_rem = r_end - r;
+    let degraded = left_rem > MAX_INLINE_DIFF_CLUSTERS || right_rem > MAX_INLINE_DIFF_CLUSTERS;
+    if perf_debug_enabled() {
+        LAST_INLINE_PERF.with(|c| {
+            c.set(Some(InlineDiffPerf {
+                left_bytes: left_body.len(),
+                right_bytes: right_body.len(),
+                left_clusters: left_clusters.len(),
+                right_clusters: right_clusters.len(),
+                left_rem,
+                right_rem,
+                degraded,
+            }));
+        });
+    }
     if left_rem == 0 && right_rem == 0 {
         return (Vec::new(), Vec::new());
     }
     let left_range = || left_clusters[l].0..left_end(l_end - 1, &left_clusters, left_body.len());
     let right_range =
         || right_clusters[r].0..left_end(r_end - 1, &right_clusters, right_body.len());
-    if left_rem > MAX_INLINE_DIFF_CLUSTERS || right_rem > MAX_INLINE_DIFF_CLUSTERS {
+    if degraded {
         return (
             if left_rem > 0 {
                 vec![left_range()]

@@ -3,11 +3,12 @@ use super::super::hwtcon::{
     HwtconUpdateMarkerData, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, HWTCON_SEND_UPDATE,
     HWTCON_WAIT_FOR_UPDATE_COMPLETE,
 };
-use super::super::{DisplayError, Waveform};
+use super::super::{DisplayError, DrawGrayStats, Waveform};
 use super::{blit_gray, BlitInfo, Channel, FbBitfield, FbFixScreenInfo, FbVarScreenInfo};
 use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::time::Instant;
 
 fn blit_info(fix: &FbFixScreenInfo, var: &FbVarScreenInfo) -> BlitInfo {
     let channel = |field: FbBitfield| Channel {
@@ -37,6 +38,8 @@ pub struct FbDev {
     vinfo: FbVarScreenInfo,
     update_marker: Cell<u32>,
     last_marker: Cell<u32>,
+    perf_debug: bool,
+    last_draw_stats: Cell<Option<DrawGrayStats>>,
 }
 
 impl FbDev {
@@ -99,6 +102,8 @@ impl FbDev {
             vinfo,
             update_marker: Cell::new(0),
             last_marker: Cell::new(0),
+            perf_debug: super::perf_debug_env(),
+            last_draw_stats: Cell::new(None),
         })
     }
 
@@ -108,6 +113,10 @@ impl FbDev {
 
     pub fn height(&self) -> u16 {
         self.vinfo.yres.min(u32::from(u16::MAX)) as u16
+    }
+
+    pub fn last_draw_stats(&self) -> Option<DrawGrayStats> {
+        self.last_draw_stats.get()
     }
 
     #[allow(clippy::too_many_arguments)] // mirrors the DisplayBackend::draw_gray signature
@@ -121,11 +130,15 @@ impl FbDev {
         waveform: Waveform,
         is_flashing: bool,
     ) -> Result<(), DisplayError> {
+        if self.perf_debug {
+            self.last_draw_stats.set(None);
+        }
+        let t_blit = self.perf_debug.then(Instant::now);
         // SAFETY: The mapping remains valid for the lifetime of FbDev and has mapping_len bytes.
         // FbDev contains Cell and is !Sync, and this call has no reentrancy or aliasing.
         let frame =
             unsafe { std::slice::from_raw_parts_mut(self.mapping.as_ptr(), self.mapping_len) };
-        let Some(rect) = blit_gray(
+        let blit_result = blit_gray(
             frame,
             blit_info(&self.finfo, &self.vinfo),
             data,
@@ -133,8 +146,15 @@ impl FbDev {
             usize::from(height),
             usize::from(x),
             usize::from(y),
-        )?
-        else {
+        );
+        let blit_us = t_blit.map(|s| super::duration_us(s.elapsed())).unwrap_or(0);
+        let Some(rect) = blit_result? else {
+            if self.perf_debug {
+                self.last_draw_stats.set(Some(DrawGrayStats {
+                    blit_us,
+                    ioctl_us: 0,
+                }));
+            }
             return Ok(());
         };
 
@@ -152,9 +172,18 @@ impl FbDev {
             flags: 0,
             dither_mode: 0,
         };
+        let t_ioctl = self.perf_debug.then(Instant::now);
         // SAFETY: `self.fd` is the live `/dev/fb0` descriptor and `update` is a valid `HwtconUpdateData`.
-        if unsafe { ioctl_ptr(self.fd.as_fd(), HWTCON_SEND_UPDATE, &mut update) } < 0 {
-            return Err(DisplayError::Os(last_errno()));
+        let rc = unsafe { ioctl_ptr(self.fd.as_fd(), HWTCON_SEND_UPDATE, &mut update) };
+        let ioctl_err = (rc < 0).then(last_errno);
+        if let Some(s) = t_ioctl {
+            self.last_draw_stats.set(Some(DrawGrayStats {
+                blit_us,
+                ioctl_us: super::duration_us(s.elapsed()),
+            }));
+        }
+        if let Some(errno) = ioctl_err {
+            return Err(DisplayError::Os(errno));
         }
         self.update_marker.set(marker);
         self.last_marker.set(marker);

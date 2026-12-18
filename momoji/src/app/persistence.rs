@@ -306,9 +306,32 @@ impl WriterApp {
     /// finishes and applies its completion. Every synchronous save / draft
     /// switch entry point drains first so disk writes never race.
     pub fn drain_in_flight_save(&mut self) {
-        if let Some(done) = self.persistence.wait_done() {
-            self.apply_async_save_done(done);
+        if !crate::sys_util::perf_debug_enabled() {
+            if let Some(done) = self.persistence.wait_done() {
+                self.apply_async_save_done(done);
+            }
+            return;
         }
+        let was_busy = self.persistence.worker_is_busy();
+        let t_total = Instant::now();
+        let t_wait = Instant::now();
+        let done = self.persistence.wait_done();
+        let wait_us = crate::sys_util::duration_us(t_wait.elapsed());
+        let had_done = done.is_some();
+        let mut apply_us = 0u64;
+        if let Some(done) = done {
+            let t_apply = Instant::now();
+            self.apply_async_save_done(done);
+            apply_us = crate::sys_util::duration_us(t_apply.elapsed());
+        }
+        eprintln!(
+            "[perf][save] op=drain_in_flight_save total={} wait={} apply={} was_busy={} had_done={}",
+            crate::sys_util::PerfMs(t_total.elapsed()),
+            crate::sys_util::perf_us_display(wait_us),
+            crate::sys_util::perf_us_display(apply_us),
+            was_busy,
+            had_done,
+        );
     }
 
     pub fn shutdown_save_worker(&mut self) {
@@ -686,18 +709,39 @@ impl WriterApp {
     /// not saved, otherwise logs any auxiliary failure under `action`
     /// and returns the result (for its auxiliary-failure notice).
     pub(super) fn flush_before_transition(&mut self, action: &str) -> Option<FlushResult> {
+        let t0 = crate::sys_util::perf_debug_enabled().then(Instant::now);
         let flush = self.flush_and_save_draft_result(false);
         if !flush.manuscript_saved() {
             self.ensure_manuscript_save_failure_notice(&flush);
+            if let Some(t) = t0 {
+                eprintln!(
+                    "[perf][save] op=flush_before_transition action={} total={} ok=false",
+                    action,
+                    crate::sys_util::PerfMs(t.elapsed()),
+                );
+            }
             return None;
         }
         self.log_auxiliary_flush_failure(action, &flush);
+        if let Some(t) = t0 {
+            eprintln!(
+                "[perf][save] op=flush_before_transition action={} total={} ok=true",
+                action,
+                crate::sys_util::PerfMs(t.elapsed()),
+            );
+        }
         Some(flush)
     }
 
     pub(super) fn flush_all_dirty_detailed(&mut self, options: FlushOptions) -> FlushResult {
+        let perf = crate::sys_util::perf_debug_enabled();
+        let t_total = perf.then(Instant::now);
+        let t_drain = perf.then(Instant::now);
         // Fence first: never run a synchronous save alongside a background one.
         self.drain_in_flight_save();
+        let drain_us = t_drain
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
         let now = self.now();
         if options.respect_backoff
             && self
@@ -705,6 +749,13 @@ impl WriterApp {
                 .flush_retry_after
                 .is_some_and(|retry_after| now < retry_after)
         {
+            if let Some(t) = t_total {
+                eprintln!(
+                    "[perf][save] op=flush_all total={} drain={} backoff=true",
+                    crate::sys_util::PerfMs(t.elapsed()),
+                    crate::sys_util::perf_us_display(drain_us),
+                );
+            }
             return FlushResult {
                 manuscript: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
                 configuration: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
@@ -728,23 +779,36 @@ impl WriterApp {
         // Phase 4A: flush every writable dirty open document; one
         // document's failure does not stop the others from being saved.
         let document_ids: Vec<DocumentId> = self.workspace.documents.iter().map(|d| d.id).collect();
+        let docs_count = document_ids.len();
+        let t_docs = perf.then(Instant::now);
         for document_id in document_ids {
             self.flush_single_document(document_id, &mut manuscript);
         }
+        let docs_us = t_docs
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
 
         self.update_last_draft_config();
 
+        let t_learning = perf.then(Instant::now);
         if self.ime.kkc_engine.user_store.is_learning_dirty() {
             if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
                 eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
                 ime_learning = PersistenceOutcome::Failed(err.to_string());
             }
         }
+        let learning_us = t_learning
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
+        let t_config = perf.then(Instant::now);
         if !self.save_config() {
             configuration = PersistenceOutcome::Failed(
                 self.persistence.config_path.to_string_lossy().to_string(),
             );
         }
+        let config_us = t_config
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
 
         self.sync_learning_dirty();
         self.clear_dirty_since_if_clean();
@@ -753,6 +817,18 @@ impl WriterApp {
             configuration,
             ime_learning,
         };
+        if let Some(t) = t_total {
+            eprintln!(
+                "[perf][save] op=flush_all total={} drain={} docs={} learning={} config={} docs_count={} all_saved={}",
+                crate::sys_util::PerfMs(t.elapsed()),
+                crate::sys_util::perf_us_display(drain_us),
+                crate::sys_util::perf_us_display(docs_us),
+                crate::sys_util::perf_us_display(learning_us),
+                crate::sys_util::perf_us_display(config_us),
+                docs_count,
+                result.all_saved(),
+            );
+        }
         if result.all_saved() {
             if options.show_notice {
                 self.set_notice(format!("保存しました: {}", self.current_draft_id()));
@@ -799,18 +875,29 @@ impl WriterApp {
         if read_only || (!dirty && !has_uncompacted_wal) {
             return;
         }
+        let perf = crate::sys_util::perf_debug_enabled();
+        let t_total = perf.then(Instant::now);
+        let t_snap = perf.then(Instant::now);
         let snapshot = self.workspace.documents[doc_idx].buffer.snapshot();
         let metrics = self.workspace.documents[doc_idx].buffer.text_metrics();
+        let snap_us = t_snap
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
+        let byte_len = snapshot.byte_len();
         let current_fingerprint = (
-            u64::try_from(snapshot.byte_len()).unwrap_or(u64::MAX),
+            u64::try_from(byte_len).unwrap_or(u64::MAX),
             snapshot.doc_hash(),
         );
         if base_fingerprint == Some(current_fingerprint) {
             // Content already equals the compacted disk base: any
             // WAL is obsolete and the main file needs no rewrite.
+            let t_disk = perf.then(Instant::now);
             if has_uncompacted_wal {
                 let _ = self.drafts.remove_wal_file_for(&draft_id);
             }
+            let disk_us = t_disk
+                .map(|t| crate::sys_util::duration_us(t.elapsed()))
+                .unwrap_or(0);
             {
                 let doc = &mut self.workspace.documents[doc_idx];
                 doc.mark_compacted(snapshot.clone());
@@ -818,14 +905,42 @@ impl WriterApp {
                 doc.mark_clean_and_clear_error();
             }
             self.clear_exit_save_failure_if_no_errors();
+            if let Some(t) = t_total {
+                eprintln!(
+                    "[perf][save] op=flush_single_document id={} bytes={} dirty={} had_wal={} outcome=unchanged_base total={} snap={} disk={}",
+                    draft_id,
+                    byte_len,
+                    dirty,
+                    has_uncompacted_wal,
+                    crate::sys_util::PerfMs(t.elapsed()),
+                    crate::sys_util::perf_us_display(snap_us),
+                    crate::sys_util::perf_us_display(disk_us),
+                );
+            }
             return;
         }
         if !has_uncompacted_wal && self.workspace.documents[doc_idx].is_saved_state() {
             self.workspace.documents[doc_idx].clear_dirty_if_saved();
             self.clear_exit_save_failure_if_no_errors();
+            if let Some(t) = t_total {
+                eprintln!(
+                    "[perf][save] op=flush_single_document id={} bytes={} dirty={} had_wal={} outcome=already_saved total={} snap={} disk=0.000ms",
+                    draft_id,
+                    byte_len,
+                    dirty,
+                    has_uncompacted_wal,
+                    crate::sys_util::PerfMs(t.elapsed()),
+                    crate::sys_util::perf_us_display(snap_us),
+                );
+            }
             return;
         }
-        match self.drafts.save_snapshot(&draft_id, &snapshot, metrics) {
+        let t_disk = perf.then(Instant::now);
+        let save_res = self.drafts.save_snapshot(&draft_id, &snapshot, metrics);
+        let disk_us = t_disk
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
+        match save_res {
             Ok(_) => {
                 {
                     let doc = &mut self.workspace.documents[doc_idx];
@@ -835,6 +950,18 @@ impl WriterApp {
                 }
                 self.clear_exit_save_failure_if_no_errors();
                 eprintln!("[save] Persisted {}", draft_id);
+                if let Some(t) = t_total {
+                    eprintln!(
+                        "[perf][save] op=flush_single_document id={} bytes={} dirty={} had_wal={} outcome=saved total={} snap={} disk={}",
+                        draft_id,
+                        byte_len,
+                        dirty,
+                        has_uncompacted_wal,
+                        crate::sys_util::PerfMs(t.elapsed()),
+                        crate::sys_util::perf_us_display(snap_us),
+                        crate::sys_util::perf_us_display(disk_us),
+                    );
+                }
             }
             Err(err) => {
                 eprintln!("[save] Failed to save {}: {}", draft_id, err);
@@ -848,6 +975,18 @@ impl WriterApp {
                 self.set_notice(msg.clone());
                 if *manuscript == PersistenceOutcome::Saved {
                     *manuscript = PersistenceOutcome::Failed(msg);
+                }
+                if let Some(t) = t_total {
+                    eprintln!(
+                        "[perf][save] op=flush_single_document id={} bytes={} dirty={} had_wal={} outcome=failed total={} snap={} disk={}",
+                        draft_id,
+                        byte_len,
+                        dirty,
+                        has_uncompacted_wal,
+                        crate::sys_util::PerfMs(t.elapsed()),
+                        crate::sys_util::perf_us_display(snap_us),
+                        crate::sys_util::perf_us_display(disk_us),
+                    );
                 }
             }
         }

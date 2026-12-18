@@ -43,6 +43,37 @@ fn split_body_rect(pane_rect: RectF) -> RectF {
 /// Display-side state: logical/native frame buffers, refresh-retry
 /// bookkeeping, the rendered pairing-prompt latch, and split-render
 /// incremental tracking (geometry/font-key/config-epoch/overlay).
+#[derive(Debug, Clone, Copy, Default)]
+struct FlushPerfBreakdown {
+    project_us: u64,
+    dirty_us: u64,
+    extract_us: u64,
+    draw_us: u64,
+    blit_us: u64,
+    ioctl_us: u64,
+    rects: usize,
+    pixels: u64,
+    full_screen: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FramePerfBreakdown {
+    pub total_us: u64,
+    pub body_us: u64,
+    pub body_calls: u32,
+    pub project_us: u64,
+    pub dirty_us: u64,
+    pub extract_us: u64,
+    pub draw_us: u64,
+    pub blit_us: u64,
+    pub ioctl_us: u64,
+    pub rects: usize,
+    pub pixels: u64,
+    pub full_screen: bool,
+    pub mode: RefreshMode,
+    pub preserve_inactive: Option<bool>,
+}
+
 pub(super) struct DisplayState {
     logical_canvas: GrayCanvas,
     submitted_native_gray: Vec<u8>,
@@ -59,6 +90,9 @@ pub(super) struct DisplayState {
     split_last_font_key: Option<(u16, WriterFontFamily, i8)>,
     split_last_config_epoch: u64,
     split_overlay_was_active: bool,
+    last_flush_perf: Option<FlushPerfBreakdown>,
+    last_frame_perf: Option<FramePerfBreakdown>,
+    last_preserve_inactive: Option<bool>,
 }
 
 impl DisplayState {
@@ -79,6 +113,9 @@ impl DisplayState {
             split_last_font_key: None,
             split_last_config_epoch: 0,
             split_overlay_was_active: false,
+            last_flush_perf: None,
+            last_frame_perf: None,
+            last_preserve_inactive: None,
         }
     }
 
@@ -140,16 +177,28 @@ impl DisplayState {
         orientation: ScreenOrientation,
         now: impl Fn() -> Instant,
     ) -> Option<u64> {
+        let perf = crate::sys_util::perf_debug_enabled();
+        let t_proj = perf.then(Instant::now);
         self.logical_canvas.project_to_native(
             orientation,
             self.native_w,
             self.native_h,
             &mut self.rendered_native_gray,
         );
+        let project_us = t_proj
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
 
         let effective_mode = mode.merge(self.pending_retry_mode);
         let full_screen = self.needs_full_refresh || effective_mode == RefreshMode::ForceFull;
         let mut all_submitted = true;
+        let mut dirty_us = 0u64;
+        let mut extract_us = 0u64;
+        let mut draw_us = 0u64;
+        let mut blit_us = 0u64;
+        let mut ioctl_us = 0u64;
+        let mut rect_count = 0usize;
+        let mut pixels_sum = 0u64;
 
         if full_screen {
             let Ok(native_w) = u16::try_from(self.native_w) else {
@@ -160,7 +209,8 @@ impl DisplayState {
                 eprintln!("[display] Native height {} exceeds u16::MAX", self.native_h);
                 return None;
             };
-            match fb.draw_gray(
+            let t_draw = perf.then(Instant::now);
+            let draw_res = fb.draw_gray(
                 &self.rendered_native_gray,
                 native_w,
                 native_h,
@@ -168,7 +218,17 @@ impl DisplayState {
                 0,
                 Waveform::Gc16,
                 true, // flashing full refresh
-            ) {
+            );
+            if let Some(t) = t_draw {
+                draw_us = crate::sys_util::duration_us(t.elapsed());
+                if let Some(stats) = fb.last_draw_stats() {
+                    blit_us = stats.blit_us;
+                    ioctl_us = stats.ioctl_us;
+                }
+                rect_count = 1;
+                pixels_sum = (self.native_w as u64).saturating_mul(self.native_h as u64);
+            }
+            match draw_res {
                 Ok(()) => {
                     self.needs_full_refresh = false;
                     self.submitted_native_gray
@@ -181,19 +241,39 @@ impl DisplayState {
                 }
             }
         } else {
+            let t_dirty = perf.then(Instant::now);
             let rects = plan_dirty_rects(
                 &self.submitted_native_gray,
                 &self.rendered_native_gray,
                 self.native_w,
                 self.native_h,
             );
+            if let Some(t) = t_dirty {
+                dirty_us = crate::sys_util::duration_us(t.elapsed());
+            }
             let waveform = match effective_mode {
                 RefreshMode::FastDu => Waveform::Du,
                 _ => Waveform::Gc16, // non-flashing GC16 for sharp text & menus
             };
             for r in rects {
+                let t_ex = perf.then(Instant::now);
                 let slice = r.extract_pixels(&self.rendered_native_gray, self.native_w);
-                match fb.draw_gray(&slice, r.w, r.h, r.x, r.y, waveform, false) {
+                if let Some(t) = t_ex {
+                    extract_us =
+                        extract_us.saturating_add(crate::sys_util::duration_us(t.elapsed()));
+                }
+                let t_draw = perf.then(Instant::now);
+                let draw_res = fb.draw_gray(&slice, r.w, r.h, r.x, r.y, waveform, false);
+                if let Some(t) = t_draw {
+                    draw_us = draw_us.saturating_add(crate::sys_util::duration_us(t.elapsed()));
+                    if let Some(stats) = fb.last_draw_stats() {
+                        blit_us = blit_us.saturating_add(stats.blit_us);
+                        ioctl_us = ioctl_us.saturating_add(stats.ioctl_us);
+                    }
+                    rect_count = rect_count.saturating_add(1);
+                    pixels_sum = pixels_sum.saturating_add(u64::from(r.w) * u64::from(r.h));
+                }
+                match draw_res {
                     Ok(()) => {
                         r.copy_pixels(
                             &self.rendered_native_gray,
@@ -211,6 +291,20 @@ impl DisplayState {
                     }
                 }
             }
+        }
+
+        if perf {
+            self.last_flush_perf = Some(FlushPerfBreakdown {
+                project_us,
+                dirty_us,
+                extract_us,
+                draw_us,
+                blit_us,
+                ioctl_us,
+                rects: rect_count,
+                pixels: pixels_sum,
+                full_screen,
+            });
         }
 
         if all_submitted {
@@ -472,10 +566,45 @@ impl WriterApp {
         self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
     }
 
+    pub fn take_last_frame_perf(&mut self) -> Option<FramePerfBreakdown> {
+        self.display.last_frame_perf.take()
+    }
+
     pub fn render_and_flush<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
         if mode == RefreshMode::None {
             return;
         }
+        if !crate::sys_util::perf_debug_enabled() {
+            self.render_and_flush_inner(fb, mode);
+            return;
+        }
+        crate::sys_util::perf_reset_body_render();
+        self.display.last_flush_perf = None;
+        self.display.last_preserve_inactive = None;
+        let t0 = Instant::now();
+        self.render_and_flush_inner(fb, mode);
+        let total_us = crate::sys_util::duration_us(t0.elapsed());
+        let (body_us, body_calls) = crate::sys_util::perf_take_body_render();
+        let flush = self.display.last_flush_perf.take().unwrap_or_default();
+        self.display.last_frame_perf = Some(FramePerfBreakdown {
+            total_us,
+            body_us,
+            body_calls,
+            project_us: flush.project_us,
+            dirty_us: flush.dirty_us,
+            extract_us: flush.extract_us,
+            draw_us: flush.draw_us,
+            blit_us: flush.blit_us,
+            ioctl_us: flush.ioctl_us,
+            rects: flush.rects,
+            pixels: flush.pixels,
+            full_screen: flush.full_screen,
+            mode,
+            preserve_inactive: self.display.last_preserve_inactive.take(),
+        });
+    }
+
+    fn render_and_flush_inner<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
         if self.workspace.is_split() {
             self.render_and_flush_split(fb, mode);
             return;
@@ -766,6 +895,7 @@ impl WriterApp {
         let preserve_inactive = can_preserve
             && self.display.logical_canvas.width == lw
             && self.display.logical_canvas.height == lh;
+        self.display.last_preserve_inactive = Some(preserve_inactive);
         if preserve_inactive {
             self.display.logical_canvas.fill_rect(active_rect, 0xFF);
             self.display.logical_canvas.fill_rect(
