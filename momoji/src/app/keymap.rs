@@ -239,7 +239,7 @@ pub(super) fn direct_edit_op_for_stroke(stroke: HardwareKeyStroke) -> Option<Dir
 /// Whether a `[key]` diagnostic line should be emitted for this stroke
 /// (Batch 2): non-editor contexts, any Ctrl/Alt chord, system keys,
 /// IME mode changes, and blocked edits. Plain editor text input is
-/// deliberately excluded (privacy + 500-line log budget).
+/// deliberately excluded (privacy + 1000-line log budget).
 pub(super) fn should_log_key(
     ctx: InputContext,
     stroke: HardwareKeyStroke,

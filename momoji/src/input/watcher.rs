@@ -48,7 +48,7 @@ fn is_modifier_keycode(code: u16) -> bool {
 
 /// Per-reader-session dedup for unmapped-keycode diagnostics: in
 /// resident mode each distinct unknown code is reported once (with a
-/// hard cap so a noisy device cannot flood the 500-line log);
+/// hard cap so a noisy device cannot flood the 1000-line log);
 /// `MOMOJI_INPUT_DEBUG=1` reports every press.
 struct UnmappedKeycodeReporter {
     reported: HashSet<u16>,

@@ -63,7 +63,7 @@ finish() {
     echo "[exit] rc=$APP_RC $(date 2>/dev/null)" >> "$LOG_FILE" 2>/dev/null
 
     if [ -f "$LOG_FILE" ]; then
-        if tail -n 500 "$LOG_FILE" > "$LOG_FILE.restore" 2>/dev/null; then
+        if tail -n 1000 "$LOG_FILE" > "$LOG_FILE.restore" 2>/dev/null; then
             if [ -f "$LOG_FILE.restore" ]; then
                 if [ -f "$PERSIST_LOG_FILE" ]; then
                     mv -f "$PERSIST_LOG_FILE" "$PREV_LOG_FILE" 2>/dev/null || cp -f "$PERSIST_LOG_FILE" "$PREV_LOG_FILE" 2>/dev/null
