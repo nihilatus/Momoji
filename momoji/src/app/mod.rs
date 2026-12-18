@@ -16,7 +16,9 @@ use display::DisplayState;
 use menu::MenuOverlayState;
 use persistence::PersistenceState;
 
+pub use display::FramePerfBreakdown;
 pub use persistence::{FlushResult, PersistenceOutcome};
+pub use timers::TickPerfBreakdown;
 
 use crate::bluetooth::BluetoothService;
 use crate::config::AppConfig;
@@ -92,6 +94,7 @@ pub struct WriterApp {
     persistence: PersistenceState,
     workspace: Workspace,
     menu: MenuOverlayState,
+    last_tick_perf: Option<timers::TickPerfBreakdown>,
 }
 
 impl WriterApp {
@@ -111,12 +114,18 @@ impl WriterApp {
         native_w: usize,
         native_h: usize,
     ) -> Self {
+        let perf = crate::sys_util::perf_debug_enabled();
+        let t_app = perf.then(Instant::now);
         let wal_events = drafts.take_wal_reconcile_events();
         for event in &wal_events {
             eprintln!("[wal] {:?}", event);
         }
         let wal_notice = recovery::wal_reconcile_notice(&wal_events);
+        let t_scan = perf.then(Instant::now);
         let pending_recoveries = drafts.scan_recovery_candidates();
+        let scan_us = t_scan
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
         if !pending_recoveries.is_empty() {
             eprintln!(
                 "[recovery] Found {} recovery candidate(s): {:?}",
@@ -128,6 +137,7 @@ impl WriterApp {
             );
         }
 
+        let t_load = perf.then(Instant::now);
         let document = match drafts.load_or_create_initial_tree(config.last_draft_id.as_deref()) {
             Ok(rec) => {
                 let mut doc_buffer = WriterDocumentBuffer::from_tree(rec.tree);
@@ -151,13 +161,23 @@ impl WriterApp {
                 )
             }
         };
+        let load_us = t_load
+            .map(|t| crate::sys_util::duration_us(t.elapsed()))
+            .unwrap_or(0);
+        let perf_doc_meta = perf.then(|| {
+            (
+                document.draft_id.clone(),
+                document.buffer.byte_len(),
+                document.buffer.paragraph_tree().para_count(),
+            )
+        });
         let (lw, lh) = config.orientation.logical_size(native_w, native_h);
         let last_saved_config = config.clone();
         let primary_pane = PaneState::new(1, &document.buffer);
         let secondary_pane = PaneState::new(1, &document.buffer);
         let documents = vec![document];
 
-        Self {
+        let app = Self {
             config,
             ime,
             drafts,
@@ -177,7 +197,22 @@ impl WriterApp {
             persistence: PersistenceState::new(config_path, last_saved_config),
             workspace: Workspace::new(documents, [primary_pane, secondary_pane]),
             menu: MenuOverlayState::new(),
+            last_tick_perf: None,
+        };
+        if let (Some(t), Some((draft_id, bytes, paras))) = (t_app, perf_doc_meta) {
+            eprintln!(
+                "[perf][startup][app] app_new={} scan_recovery={} (candidates={}) load_initial_tree={} (id={} bytes={} paras={}) wal_events={}",
+                crate::sys_util::PerfMs(t.elapsed()),
+                crate::sys_util::perf_us_display(scan_us),
+                app.pending_recoveries.len(),
+                crate::sys_util::perf_us_display(load_us),
+                draft_id,
+                bytes,
+                paras,
+                wal_events.len(),
+            );
         }
+        app
     }
 
     pub fn config(&self) -> &AppConfig {

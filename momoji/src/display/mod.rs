@@ -13,6 +13,12 @@ pub enum Waveform {
     Auto,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawGrayStats {
+    pub blit_us: u64,
+    pub ioctl_us: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayError {
     InvalidBuffer,
@@ -84,6 +90,10 @@ pub trait DisplayBackend {
     ) -> Result<(), DisplayError>;
 
     fn wait_for_complete(&self) -> Result<(), DisplayError>;
+
+    fn last_draw_stats(&self) -> Option<DrawGrayStats> {
+        None
+    }
 }
 
 pub struct EinkDisplay {
@@ -123,6 +133,10 @@ impl EinkDisplay {
         self.fb.wait_for_complete()
     }
 
+    pub fn last_draw_stats(&self) -> Option<DrawGrayStats> {
+        self.fb.last_draw_stats()
+    }
+
     pub fn print_probe_info(&self) {
         self.fb.print_probe_info();
     }
@@ -144,6 +158,10 @@ impl DisplayBackend for EinkDisplay {
 
     fn wait_for_complete(&self) -> Result<(), DisplayError> {
         EinkDisplay::wait_for_complete(self)
+    }
+
+    fn last_draw_stats(&self) -> Option<DrawGrayStats> {
+        EinkDisplay::last_draw_stats(self)
     }
 }
 

@@ -141,6 +141,7 @@ pub fn render_writer_body_cached(
     cache: &mut PaneLayoutCache,
     input: &WriterBodyInput<'_>,
 ) {
+    let perf_t0 = crate::sys_util::perf_debug_enabled().then(std::time::Instant::now);
     let typography = input.typography;
     let buf = input.buf;
     let ime = input.ime;
@@ -197,6 +198,9 @@ pub fn render_writer_body_cached(
             horizontal::render_horizontal_cached(canvas, fonts, viewport, cache, &ctx)
         }
     });
+    if let Some(t0) = perf_t0 {
+        crate::sys_util::perf_record_body_render(t0.elapsed());
+    }
 }
 
 pub fn render_writer_screen_cached(

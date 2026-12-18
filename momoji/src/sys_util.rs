@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
+use std::fmt;
 use std::fs::{self, File};
 use std::hash::Hash;
 use std::io::{self, Write};
@@ -8,6 +10,8 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::ptr::NonNull;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 pub(crate) fn validate_mmap_len(file_len: u64) -> io::Result<usize> {
     let len = usize::try_from(file_len).map_err(|_| {
@@ -408,6 +412,48 @@ pub fn env_flag_enabled(key: &str) -> bool {
     env_bool(key).unwrap_or(false)
 }
 
+pub fn perf_debug_enabled() -> bool {
+    static PERF_DEBUG: OnceLock<bool> = OnceLock::new();
+    *PERF_DEBUG.get_or_init(|| env_flag_enabled("MOMOJI_PERF_DEBUG"))
+}
+
+pub struct PerfMs(pub Duration);
+
+impl fmt::Display for PerfMs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let us = self.0.as_micros();
+        write!(f, "{}.{:03}ms", us / 1000, us % 1000)
+    }
+}
+
+pub fn perf_us_display(us: u64) -> PerfMs {
+    PerfMs(Duration::from_micros(us))
+}
+
+pub fn duration_us(d: Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
+thread_local! {
+    static PERF_BODY_RENDER: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
+}
+
+pub fn perf_reset_body_render() {
+    PERF_BODY_RENDER.with(|cell| cell.set((0, 0)));
+}
+
+pub fn perf_record_body_render(elapsed: Duration) {
+    let us = duration_us(elapsed);
+    PERF_BODY_RENDER.with(|cell| {
+        let (sum, count) = cell.get();
+        cell.set((sum.saturating_add(us), count.saturating_add(1)));
+    });
+}
+
+pub fn perf_take_body_render() -> (u64, u32) {
+    PERF_BODY_RENDER.with(|cell| cell.replace((0, 0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,5 +558,32 @@ mod tests {
         let missing_key = format!("MOMOJI_UNSET_BOOL_KEY_{}", std::process::id());
         assert_eq!(env_bool(&missing_key), None);
         assert!(!env_flag_enabled(&missing_key));
+    }
+
+    #[test]
+    fn perf_ms_formats_microseconds_with_integer_math() {
+        assert_eq!(PerfMs(Duration::from_micros(0)).to_string(), "0.000ms");
+        assert_eq!(PerfMs(Duration::from_micros(42)).to_string(), "0.042ms");
+        assert_eq!(
+            PerfMs(Duration::from_micros(12_345)).to_string(),
+            "12.345ms"
+        );
+        assert_eq!(perf_us_display(1_005).to_string(), "1.005ms");
+        assert_eq!(duration_us(Duration::from_micros(9_876)), 9_876);
+    }
+
+    #[test]
+    fn perf_body_render_accumulator_tracks_and_resets() {
+        perf_reset_body_render();
+        assert_eq!(perf_take_body_render(), (0, 0));
+
+        perf_record_body_render(Duration::from_micros(120));
+        perf_record_body_render(Duration::from_micros(380));
+        assert_eq!(perf_take_body_render(), (500, 2));
+        assert_eq!(perf_take_body_render(), (0, 0));
+
+        perf_record_body_render(Duration::from_micros(75));
+        perf_reset_body_render();
+        assert_eq!(perf_take_body_render(), (0, 0));
     }
 }

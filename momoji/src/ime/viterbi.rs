@@ -3,7 +3,10 @@ use crate::ime::homophone_notes;
 use crate::ime::mozc_dict::EmptyKkcDictionary;
 use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};
 use crate::ime::user_dict::UserDictionaryStore;
+use crate::sys_util::{duration_us, perf_debug_enabled, perf_us_display};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 pub fn hiragana_to_katakana(input: &str) -> String {
     input
@@ -191,9 +194,21 @@ struct BunsetsuSpan {
     tokens: Vec<DictToken>,
 }
 
+#[derive(Default)]
+struct ConvertPerfStats {
+    viterbi_us: u64,
+    build_clauses_us: u64,
+    inner_viterbi_us: u64,
+    max_clause_us: u64,
+    morphemes: usize,
+    clauses: usize,
+    total_cands: usize,
+}
+
 pub struct ViterbiKkcEngine {
     pub dictionary: Box<dyn KkcDictionary + Send + Sync>,
     pub user_store: UserDictionaryStore,
+    perf_convert_seq: AtomicU64,
 }
 
 impl ViterbiKkcEngine {
@@ -204,6 +219,7 @@ impl ViterbiKkcEngine {
         Self {
             dictionary,
             user_store,
+            perf_convert_seq: AtomicU64::new(0),
         }
     }
 
@@ -219,7 +235,45 @@ impl ViterbiKkcEngine {
         if full_yomi.is_empty() {
             return Vec::new();
         }
+        if !perf_debug_enabled() {
+            return self.convert_sentence_inner(full_yomi, None);
+        }
+        let seq = self.perf_convert_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut stats = ConvertPerfStats::default();
+        let t0 = Instant::now();
+        let result = self.convert_sentence_inner(full_yomi, Some(&mut stats));
+        let total_us = duration_us(t0.elapsed());
+        eprintln!(
+            "[perf][ime] op=convert seq={} yomi_chars={} yomi_bytes={} morphemes={} clauses={} cands={} total={} viterbi={} build_clauses={} inner_viterbi={} max_clause={}",
+            seq,
+            full_yomi.chars().count(),
+            full_yomi.len(),
+            stats.morphemes,
+            stats.clauses,
+            stats.total_cands,
+            perf_us_display(total_us),
+            perf_us_display(stats.viterbi_us),
+            perf_us_display(stats.build_clauses_us),
+            perf_us_display(stats.inner_viterbi_us),
+            perf_us_display(stats.max_clause_us),
+        );
+        result
+    }
+
+    fn convert_sentence_inner(
+        &self,
+        full_yomi: &str,
+        mut stats: Option<&mut ConvertPerfStats>,
+    ) -> Vec<BunsetsuClause> {
+        if full_yomi.is_empty() {
+            return Vec::new();
+        }
+        let t_vit = stats.as_ref().map(|_| Instant::now());
         let morphemes = self.viterbi_best_morphemes(full_yomi, BOS_EOS_ID);
+        if let (Some(t), Some(st)) = (t_vit, stats.as_deref_mut()) {
+            st.viterbi_us = st.viterbi_us.saturating_add(duration_us(t.elapsed()));
+            st.morphemes = st.morphemes.saturating_add(morphemes.len());
+        }
         let grouped = group_morphemes_into_bunsetsu(full_yomi, morphemes);
 
         let mut result = Vec::with_capacity(grouped.len());
@@ -227,8 +281,22 @@ impl ViterbiKkcEngine {
         for span in grouped {
             let clause_yomi = &full_yomi[span.start_byte..span.end_byte];
             let primary_surface: String = span.tokens.iter().map(|t| t.surface.as_str()).collect();
-            let candidates =
-                self.build_clause_candidates(clause_yomi, prev_rid, Some(primary_surface.as_str()));
+            let t_clause = stats.as_ref().map(|_| Instant::now());
+            let mut inner_us = 0u64;
+            let candidates = self.build_clause_candidates(
+                clause_yomi,
+                prev_rid,
+                Some(primary_surface.as_str()),
+                stats.as_ref().map(|_| &mut inner_us),
+            );
+            if let (Some(t), Some(st)) = (t_clause, stats.as_deref_mut()) {
+                let clause_us = duration_us(t.elapsed());
+                st.build_clauses_us = st.build_clauses_us.saturating_add(clause_us);
+                st.inner_viterbi_us = st.inner_viterbi_us.saturating_add(inner_us);
+                st.max_clause_us = st.max_clause_us.max(clause_us);
+                st.clauses = st.clauses.saturating_add(1);
+                st.total_cands = st.total_cands.saturating_add(candidates.len());
+            }
             result.push(BunsetsuClause {
                 yomi: clause_yomi.to_string(),
                 candidates,
@@ -271,13 +339,35 @@ impl ViterbiKkcEngine {
         let resized_yomi = &tail_yomi[..split_byte];
         let rest_yomi = &tail_yomi[split_byte..];
 
+        let perf_t0 = perf_debug_enabled().then(Instant::now);
+        let mut perf_stats = perf_t0.map(|_| ConvertPerfStats::default());
+
+        let t_vit = perf_stats.as_ref().map(|_| Instant::now());
         let resized_morphemes = self.viterbi_best_morphemes(resized_yomi, BOS_EOS_ID);
+        if let (Some(t), Some(st)) = (t_vit, perf_stats.as_mut()) {
+            st.viterbi_us = st.viterbi_us.saturating_add(duration_us(t.elapsed()));
+            st.morphemes = st.morphemes.saturating_add(resized_morphemes.len());
+        }
         let resized_primary: String = resized_morphemes
             .iter()
             .map(|n| n.token.surface.as_str())
             .collect();
-        let resized_candidates =
-            self.build_clause_candidates(resized_yomi, BOS_EOS_ID, Some(&resized_primary));
+        let t_clause = perf_stats.as_ref().map(|_| Instant::now());
+        let mut inner_us = 0u64;
+        let resized_candidates = self.build_clause_candidates(
+            resized_yomi,
+            BOS_EOS_ID,
+            Some(&resized_primary),
+            perf_stats.as_ref().map(|_| &mut inner_us),
+        );
+        if let (Some(t), Some(st)) = (t_clause, perf_stats.as_mut()) {
+            let clause_us = duration_us(t.elapsed());
+            st.build_clauses_us = st.build_clauses_us.saturating_add(clause_us);
+            st.inner_viterbi_us = st.inner_viterbi_us.saturating_add(inner_us);
+            st.max_clause_us = st.max_clause_us.max(clause_us);
+            st.clauses = st.clauses.saturating_add(1);
+            st.total_cands = st.total_cands.saturating_add(resized_candidates.len());
+        }
         let resized_clause = BunsetsuClause {
             yomi: resized_yomi.to_string(),
             candidates: resized_candidates,
@@ -288,7 +378,23 @@ impl ViterbiKkcEngine {
         out.extend_from_slice(&clauses[..clause_index]);
         out.push(resized_clause);
         if !rest_yomi.is_empty() {
-            out.extend(self.convert_sentence(rest_yomi));
+            out.extend(self.convert_sentence_inner(rest_yomi, perf_stats.as_mut()));
+        }
+        if let (Some(t0), Some(st)) = (perf_t0, perf_stats) {
+            let seq = self.perf_convert_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let total_us = duration_us(t0.elapsed());
+            eprintln!(
+                "[perf][ime] op=resize seq={} yomi_chars={} clauses={} cands={} total={} viterbi={} build_clauses={} inner_viterbi={} max_clause={}",
+                seq,
+                tail_chars.len(),
+                st.clauses,
+                st.total_cands,
+                perf_us_display(total_us),
+                perf_us_display(st.viterbi_us),
+                perf_us_display(st.build_clauses_us),
+                perf_us_display(st.inner_viterbi_us),
+                perf_us_display(st.max_clause_us),
+            );
         }
         out
     }
@@ -434,6 +540,7 @@ impl ViterbiKkcEngine {
         clause_yomi: &str,
         prev_rid: usize,
         preferred_first_surface: Option<&str>,
+        mut inner_viterbi_us: Option<&mut u64>,
     ) -> Vec<KkcCandidate> {
         struct Scored {
             surface: String,
@@ -513,7 +620,11 @@ impl ViterbiKkcEngine {
                 let stem_yomi = &clause_yomi[..split_byte];
                 let tail_yomi = &clause_yomi[split_byte..];
 
+                let t_inner = inner_viterbi_us.as_ref().map(|_| Instant::now());
                 let tail_nodes = self.viterbi_best_morphemes(tail_yomi, BOS_EOS_ID);
+                if let (Some(t), Some(acc)) = (t_inner, inner_viterbi_us.as_deref_mut()) {
+                    *acc = acc.saturating_add(duration_us(t.elapsed()));
+                }
                 if tail_nodes.is_empty()
                     || !tail_nodes
                         .iter()

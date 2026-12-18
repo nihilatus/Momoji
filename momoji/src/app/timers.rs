@@ -1,11 +1,26 @@
 use super::{RefreshMode, WriterApp};
 use crate::bluetooth::BtEvent;
+use crate::sys_util::{duration_us, perf_debug_enabled};
 use crate::ui::MenuTab;
 use crate::writer::compute_page_numbers;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TickPerfBreakdown {
+    pub total_us: u64,
+    pub refine_us: u64,
+    pub refine_ran: bool,
+    pub refine_unmeasured_left: bool,
+}
 
 impl WriterApp {
+    pub fn take_last_tick_perf(&mut self) -> Option<TickPerfBreakdown> {
+        self.last_tick_perf.take()
+    }
+
     pub fn tick_timers(&mut self) -> RefreshMode {
+        let perf = perf_debug_enabled();
+        let t_total = perf.then(Instant::now);
         let now = self.now();
         // Apply any completed background save first (non-blocking poll).
         let mut refresh = RefreshMode::None;
@@ -47,35 +62,57 @@ impl WriterApp {
         } else {
             vec![self.workspace.active_pane]
         };
+        let mut refine_us_sum = 0u64;
+        let mut refine_ran_any = false;
+        let mut refine_unmeasured_any = false;
         for pane_id in panes_to_refine {
-            if self.refine_pane_layout(pane_id) {
+            let (repaint, ran, refine_us, unmeasured_left) = self.refine_pane_layout(pane_id, perf);
+            if perf {
+                refine_us_sum = refine_us_sum.saturating_add(refine_us);
+                refine_ran_any |= ran;
+                refine_unmeasured_any |= unmeasured_left;
+            }
+            if repaint {
                 refresh = refresh.merge(RefreshMode::QualityGc16);
             }
         }
 
         refresh = refresh.merge(self.tick_autosave(now));
+        if let Some(t0) = t_total {
+            self.last_tick_perf = Some(TickPerfBreakdown {
+                total_us: duration_us(t0.elapsed()),
+                refine_us: refine_us_sum,
+                refine_ran: refine_ran_any,
+                refine_unmeasured_left: refine_unmeasured_any,
+            });
+        }
         refresh
     }
 
     /// Refines one pane's estimated layout in a small idle batch.
-    /// Returns true when refinement converged and the displayed page
-    /// numbers changed, so the caller should request a repaint.
-    fn refine_pane_layout(&mut self, pane_id: super::PaneId) -> bool {
+    /// Returns `(repaint, ran, elapsed_us, has_unmeasured_left)`.
+    fn refine_pane_layout(
+        &mut self,
+        pane_id: super::PaneId,
+        perf: bool,
+    ) -> (bool, bool, u64, bool) {
         let pane_idx = pane_id.index();
         let doc_id = self.workspace.panes[pane_idx].document_id;
         let Some(doc_idx) = self.workspace.document_index(doc_id) else {
-            return false;
+            return (false, false, 0, false);
         };
         if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured()
             || self.workspace.panes[pane_idx].phantom_deadline.is_some()
         {
-            return false;
+            return (false, false, 0, false);
         }
+        let t_refine = perf.then(Instant::now);
         self.workspace.panes[pane_idx]
             .layout_cache
             .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
         if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
-            return false;
+            let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
+            return (false, false, us, false);
         }
         let old_pages = compute_page_numbers(
             self.workspace.panes[pane_idx]
@@ -95,7 +132,8 @@ impl WriterApp {
                 Duration::from_millis(3),
             );
         if self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
-            return false;
+            let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
+            return (false, true, us, true);
         }
         // Same-document inactive pane: cursor_start must use the pane's
         // saved cursor, not the shared buffer's (active pane) cursor.
@@ -129,7 +167,7 @@ impl WriterApp {
             pane.viewport.last_units_per_page,
             pane.viewport.last_total_units,
         );
-        if new_pages != old_pages
+        let repaint = if new_pages != old_pages
             && !self.menu.open
             && !self.has_active_pairing_prompt()
             && !self.has_pending_recovery()
@@ -138,7 +176,9 @@ impl WriterApp {
             true
         } else {
             false
-        }
+        };
+        let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
+        (repaint, true, us, false)
     }
 
     fn poll_bt_events(&mut self) -> RefreshMode {

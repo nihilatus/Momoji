@@ -8,10 +8,12 @@
 //! paragraphs removed from it read as `Deleted` on the Secondary side.
 
 use super::{DocumentId, PaneId, RefreshMode, WriterApp};
+use crate::sys_util::{perf_debug_enabled, perf_us_display, PerfMs};
 use crate::writer::{
-    diff_hunk_index_at, diff_paragraph_trees, map_para_across_diff, next_diff_hunk, prev_diff_hunk,
-    DiffHunk, DiffKind,
+    diff_hunk_index_at, diff_paragraph_trees, diff_paragraph_trees_timed, map_para_across_diff,
+    next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind,
 };
+use std::time::Instant;
 
 /// Japanese notice shown when `Ctrl+B` finds no `.bak` backup.
 pub(super) const NO_BACKUP_NOTICE: &str = "バックアップ(.bak)がありません";
@@ -156,7 +158,14 @@ impl WriterApp {
             .buffer
             .paragraph_tree()
             .clone();
-        let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+        let perf = perf_debug_enabled();
+        let t0 = perf.then(Instant::now);
+        let (hunks, tier1_stats) = if perf {
+            let (hunks, stats) = diff_paragraph_trees_timed(&left_tree, &right_tree);
+            (hunks, Some(stats))
+        } else {
+            (diff_paragraph_trees(&left_tree, &right_tree), None)
+        };
         let rebuilt_version = if let Some(state) = self.workspace.split_diff_state_mut() {
             state.cache.key = Some(key);
             state.cache.hunks = hunks;
@@ -168,6 +177,21 @@ impl WriterApp {
         };
         if let Some(version) = rebuilt_version {
             self.workspace.diff_version = version;
+            if let (Some(t), Some(stats)) = (t0, tier1_stats) {
+                eprintln!(
+                    "[perf][diff][tier1] version={} total={} collect_sigs={} diff_slices={} paras={}/{} mid={}/{} hunks={} changed={}",
+                    version,
+                    PerfMs(t.elapsed()),
+                    perf_us_display(stats.collect_sigs_us),
+                    perf_us_display(stats.diff_slices_us),
+                    stats.left_paras,
+                    stats.right_paras,
+                    stats.mid_left,
+                    stats.mid_right,
+                    stats.hunks,
+                    stats.changed_hunks,
+                );
+            }
         }
     }
 

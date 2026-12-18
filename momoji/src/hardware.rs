@@ -20,6 +20,14 @@ impl DeviceState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatteryTelemetry {
+    pub capacity_pct: u8,
+    pub is_charging: bool,
+    pub voltage_uv: Option<i64>,
+    pub current_ua: Option<i64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SysfsAxis {
     pub path: PathBuf,
@@ -654,6 +662,19 @@ impl KoboHardware {
         (pct, charging)
     }
 
+    pub fn read_battery_telemetry(&self) -> BatteryTelemetry {
+        let (capacity_pct, is_charging) = self.read_battery();
+        let supply_dir = self.battery_capacity.as_deref().and_then(Path::parent);
+        let voltage_uv = supply_dir.and_then(|dir| read_sysfs_i64(&dir.join("voltage_now")));
+        let current_ua = supply_dir.and_then(|dir| read_sysfs_i64(&dir.join("current_now")));
+        BatteryTelemetry {
+            capacity_pct,
+            is_charging,
+            voltage_uv,
+            current_ua,
+        }
+    }
+
     pub fn read_state(&mut self) -> DeviceState {
         self.refresh_cached_frontlight();
         let (battery_pct, is_charging) = self.read_battery();
@@ -848,6 +869,11 @@ where
 fn read_sysfs_int(path: &Path) -> Option<i32> {
     let text = fs::read_to_string(path).ok()?;
     text.trim().parse::<i32>().ok()
+}
+
+fn read_sysfs_i64(path: &Path) -> Option<i64> {
+    let text = fs::read_to_string(path).ok()?;
+    text.trim().parse::<i64>().ok()
 }
 
 fn write_sysfs_int(path: &Path, val: i32) -> std::io::Result<()> {
@@ -1599,5 +1625,49 @@ mod tests {
         assert_eq!(snapshot.warmth_raw, None);
         hw.resume_frontlight(snapshot);
         assert!(!w_path.exists());
+    }
+
+    #[test]
+    fn read_battery_telemetry_reads_voltage_current_and_handles_missing_files() {
+        let sandbox = TestSandbox::new("hw_battery_telemetry");
+        let dir = sandbox.root();
+        let cap_path = write_attribute(dir, "bat/capacity", "82\n");
+        let status_path = write_attribute(dir, "bat/status", "Discharging\n");
+        write_attribute(dir, "bat/voltage_now", "3985000\n");
+        write_attribute(dir, "bat/current_now", "-145000\n");
+
+        let hw = KoboHardware::from_axes(None, None, Some(cap_path.clone()), Some(status_path));
+        assert_eq!(
+            hw.read_battery_telemetry(),
+            BatteryTelemetry {
+                capacity_pct: 82,
+                is_charging: false,
+                voltage_uv: Some(3_985_000),
+                current_ua: Some(-145_000),
+            }
+        );
+
+        fs::remove_file(dir.join("bat/current_now")).unwrap();
+        fs::write(dir.join("bat/status"), "Charging\n").unwrap();
+        assert_eq!(
+            hw.read_battery_telemetry(),
+            BatteryTelemetry {
+                capacity_pct: 82,
+                is_charging: true,
+                voltage_uv: Some(3_985_000),
+                current_ua: None,
+            }
+        );
+
+        let hw_none = KoboHardware::from_axes(None, None, None, None);
+        assert_eq!(
+            hw_none.read_battery_telemetry(),
+            BatteryTelemetry {
+                capacity_pct: 0xFF,
+                is_charging: false,
+                voltage_uv: None,
+                current_ua: None,
+            }
+        );
     }
 }

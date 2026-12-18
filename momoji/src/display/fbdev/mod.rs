@@ -10,6 +10,19 @@ pub use stub::FbDev;
 
 use super::DisplayError;
 
+pub(super) fn perf_debug_env() -> bool {
+    std::env::var("MOMOJI_PERF_DEBUG").ok().is_some_and(|val| {
+        matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+pub(super) fn duration_us(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // non-Linux builds keep the kernel UAPI layout for parity tests
