@@ -137,6 +137,7 @@ input 送出 InputEvent::PowerKey → main.rs 主迴圈檢查喚醒冷卻後進 
 
 - GitHub CI（[`.github/workflows/build-kobo.yml`](../.github/workflows/build-kobo.yml)）：`test-host` 先以 `cargo fmt --all -- --check` 快速失敗，建置或還原資產快取（`target/momoji-assets`、`target/asset-cache`）後執行單一門禁 `cargo xtask verify --ci`；`build-kobo-armv7` 共用同一快取建置 ARMv7 release bundle。
 - 設定 `MOMOJI_REQUIRE_REAL_ASSETS=1` 時，real-asset 測試在缺任一資產（Mozc 辭典或 Noto 字型）時立即 `panic!`；未設定時本機 `cargo test --workspace` 靜默跳過（細節見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) §3）。
+- `cargo xtask verify --host` 與 `--ci` 也會執行 `python3 -B -m unittest tests/test_pack_for_llm.py`，確保 LLM context 打包工具沒有退化；`--fast` 不執行 Python 測試。
 
 ```bash
 # 字型＋Mozc 辭典資產（需網路＋curl）

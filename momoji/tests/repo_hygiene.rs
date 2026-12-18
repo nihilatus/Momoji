@@ -29,6 +29,8 @@
 //!    `#[allow(clippy::too_many_arguments)]` remain permitted.
 //! 7. Repo paths in check-4 Markdown resolve; link `#fragment`s match heading slugs.
 //! 8. `lib.rs` keeps the Linux-only `compile_error!` guard.
+//! 9. CI push / pull-request path filters cover root guidance, README, docs,
+//!    and the LLM context packer.
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
@@ -1057,6 +1059,34 @@ fn markdown_links_fragments_and_paths_resolve() {
     }
     assert!(scanned > 0, "no scanned Markdown files found");
     assert_no_violations("Markdown links, fragments, and repo paths", &violations);
+}
+
+#[test]
+fn ci_triggers_for_documentation_and_llm_context_changes() {
+    let workflow = read_text_file(&workspace_root().join(".github/workflows/build-kobo.yml"));
+    let (push, after_push) = workflow
+        .split_once("  push:\n")
+        .and_then(|(_, tail)| tail.split_once("  pull_request:\n"))
+        .expect("workflow must contain push and pull_request triggers");
+    let (pull_request, _) = after_push
+        .split_once("  workflow_dispatch:")
+        .expect("workflow must contain workflow_dispatch after pull_request");
+
+    for (event, paths) in [("push", push), ("pull_request", pull_request)] {
+        for required in ["README.md", "AGENTS.md", "docs/**", "pack_for_llm.py"] {
+            let entry = format!("- \"{required}\"");
+            assert!(
+                paths.lines().any(|line| line.trim() == entry.as_str()),
+                "{event} path filters must include `{required}`"
+            );
+        }
+        assert!(
+            !paths
+                .lines()
+                .any(|line| line.trim() == "- \"!**/AGENTS.md\""),
+            "{event} path filters must not exclude the root AGENTS.md"
+        );
+    }
 }
 
 #[test]

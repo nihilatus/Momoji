@@ -8,10 +8,11 @@
 //!   (skipping whichever target is the current host), the
 //!   `arch_deps` / `repo_hygiene` guard tests, and a
 //!   normal-dependency tree ban check.
-//! - `--host`: `--fast` plus the full workspace test suite and the
-//!   empty-assets simulator regression.
+//! - `--host`: `--fast` plus the full workspace test suite, the Python LLM
+//!   context packer tests, and the empty-assets simulator regression.
 //! - `--ci`: `--fast` plus the workspace tests with real assets required
-//!   (`MOMOJI_REQUIRE_REAL_ASSETS=1`) and the real-assets simulator.
+//!   (`MOMOJI_REQUIRE_REAL_ASSETS=1`), the Python LLM context packer tests,
+//!   and the real-assets simulator.
 //!
 //! All hosts are Linux: local WSL2, cloud AI Linux, and GitHub Actions
 //! Ubuntu (Bash). All cargo invocations go through
@@ -102,6 +103,10 @@ impl VerifyMode {
             VerifyMode::Ci => "--ci",
         }
     }
+
+    fn runs_packer_tests(self) -> bool {
+        matches!(self, VerifyMode::Host | VerifyMode::Ci)
+    }
 }
 
 pub fn run_cli(args: &[String]) {
@@ -113,8 +118,12 @@ pub fn run_cli(args: &[String]) {
 fn print_verify_help() {
     eprintln!("Usage:");
     eprintln!("  cargo xtask verify [--fast]   Formatting, checks, guard tests, tree ban check");
-    eprintln!("  cargo xtask verify --host     --fast + workspace tests + empty-assets simulator");
-    eprintln!("  cargo xtask verify --ci       --fast + real-asset tests + real-asset simulator");
+    eprintln!(
+        "  cargo xtask verify --host     --fast + workspace/packer tests + empty-assets simulator"
+    );
+    eprintln!(
+        "  cargo xtask verify --ci       --fast + real-asset workspace/packer tests + real-asset simulator"
+    );
     eprintln!();
     eprintln!("Options:");
     eprintln!("  -h, --help                    Show this help");
@@ -184,6 +193,21 @@ fn run_step(label: &str, args: &[&str]) -> Result<(), String> {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("`{label}` failed with {status}")),
         Err(err) => Err(format!("`{label}` could not be started: {err}")),
+    }
+}
+
+fn run_packer_tests() -> Result<(), String> {
+    let args = ["-B", "-m", "unittest", "tests/test_pack_for_llm.py"];
+    println!(
+        "[xtask verify] LLM context packer tests: python3 {}",
+        args.join(" ")
+    );
+    match Command::new("python3").args(args).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("`LLM context packer tests` failed with {status}")),
+        Err(err) => Err(format!(
+            "`LLM context packer tests` could not be started with `python3`: {err}"
+        )),
     }
 }
 
@@ -330,6 +354,10 @@ fn run_steps(mode: VerifyMode) -> Result<(), String> {
     )?;
     run_tree_ban_check()?;
 
+    if mode.runs_packer_tests() {
+        run_packer_tests()?;
+    }
+
     match mode {
         VerifyMode::Fast => Ok(()),
         VerifyMode::Host => {
@@ -369,6 +397,13 @@ mod tests {
         );
         assert!(parse_mode(&args(&["--host", "--ci"])).is_err());
         assert!(parse_mode(&args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn packer_tests_run_only_for_host_and_ci_modes() {
+        assert!(!VerifyMode::Fast.runs_packer_tests());
+        assert!(VerifyMode::Host.runs_packer_tests());
+        assert!(VerifyMode::Ci.runs_packer_tests());
     }
 
     #[test]

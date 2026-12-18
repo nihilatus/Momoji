@@ -3,6 +3,10 @@
 momoji/target/
 momoji/vendor/
 
+# Python (LLM context packer)
+__pycache__/
+*.py[cod]
+
 # OS / Misc
 .DS_Store
 Thumbs.db

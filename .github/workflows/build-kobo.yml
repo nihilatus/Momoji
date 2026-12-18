@@ -8,11 +8,15 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "clippy.toml"
+      - "README.md"
+      - "AGENTS.md"
+      - "docs/**"
+      - "pack_for_llm.py"
       - "momoji/**"
       - "xtask/**"
       - "tests/**"
       - ".github/workflows/build-kobo.yml"
-      - "!**/AGENTS.md"
+      - "!momoji/**/AGENTS.md"
   pull_request:
     paths:
       - ".cargo/config.toml"
@@ -20,11 +24,15 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "clippy.toml"
+      - "README.md"
+      - "AGENTS.md"
+      - "docs/**"
+      - "pack_for_llm.py"
       - "momoji/**"
       - "xtask/**"
       - "tests/**"
       - ".github/workflows/build-kobo.yml"
-      - "!**/AGENTS.md"
+      - "!momoji/**/AGENTS.md"
   workflow_dispatch:
 
 jobs:
