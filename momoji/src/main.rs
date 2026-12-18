@@ -17,7 +17,7 @@ use momoji::writer::DraftRepository;
 use std::env;
 use std::fmt::Write as _;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -508,12 +508,92 @@ extern "C" fn request_termination(_: libc::c_int) {
     TERMINATION_REQUESTED.store(true, Ordering::Relaxed);
 }
 
-fn resolve_base_dir() -> PathBuf {
-    env::var(sys_util::ENV_HOME)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_BASE_DIR))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaseDirRequirement {
+    DefaultAllowed,
+    IsolatedWalProbe,
+}
+
+fn normalize_probe_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    normalized
+}
+
+fn resolve_base_dir_from_value(
+    value: Option<&str>,
+    requirement: BaseDirRequirement,
+) -> Result<PathBuf, String> {
+    let Some(value) = value else {
+        return match requirement {
+            BaseDirRequirement::DefaultAllowed => Ok(PathBuf::from(DEFAULT_BASE_DIR)),
+            BaseDirRequirement::IsolatedWalProbe => Err(format!(
+                "--probe-wal requires {} to name an isolated absolute directory; refusing the production default {}",
+                sys_util::ENV_HOME,
+                DEFAULT_BASE_DIR
+            )),
+        };
+    };
+    if value.trim().is_empty() {
+        return Err(format!(
+            "{} is set but empty; refusing to fall back to {}",
+            sys_util::ENV_HOME,
+            DEFAULT_BASE_DIR
+        ));
+    }
+
+    let path = PathBuf::from(value);
+    if requirement == BaseDirRequirement::DefaultAllowed {
+        return Ok(path);
+    }
+    if !path.is_absolute() {
+        return Err(format!(
+            "--probe-wal requires an absolute {}; got {value:?}",
+            sys_util::ENV_HOME
+        ));
+    }
+    let normalized = normalize_probe_path(&path);
+    if normalized == Path::new("/") {
+        return Err(format!(
+            "--probe-wal refuses the filesystem root as {}",
+            sys_util::ENV_HOME
+        ));
+    }
+    if normalized.starts_with(DEFAULT_BASE_DIR) {
+        return Err(format!(
+            "--probe-wal refuses the production {} or one of its descendants: {}",
+            sys_util::ENV_HOME,
+            normalized.display()
+        ));
+    }
+    Ok(normalized)
+}
+
+fn resolve_base_dir(requirement: BaseDirRequirement) -> Result<PathBuf, String> {
+    match env::var(sys_util::ENV_HOME) {
+        Ok(value) => resolve_base_dir_from_value(Some(&value), requirement),
+        Err(env::VarError::NotPresent) => resolve_base_dir_from_value(None, requirement),
+        Err(env::VarError::NotUnicode(_)) => Err(format!(
+            "{} must be valid UTF-8 when set",
+            sys_util::ENV_HOME
+        )),
+    }
+}
+
+fn base_dir_or_exit(requirement: BaseDirRequirement) -> PathBuf {
+    resolve_base_dir(requirement).unwrap_or_else(|error| {
+        eprintln!("[env] {error}");
+        std::process::exit(1);
+    })
 }
 
 fn load_dictionary(ime_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {
@@ -793,7 +873,7 @@ fn schedule_startup_bluetooth(
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--check-assets") {
-        let base_dir = resolve_base_dir();
+        let base_dir = base_dir_or_exit(BaseDirRequirement::DefaultAllowed);
         if let Err(error) = validate_required_assets(&base_dir) {
             eprintln!(
                 "[assets] Required asset validation failed for {}: {}",
@@ -809,7 +889,8 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--probe-wal") {
-        momoji::writer::wal::run_wal_io_probe(&resolve_base_dir().join("drafts"));
+        let base_dir = base_dir_or_exit(BaseDirRequirement::IsolatedWalProbe);
+        momoji::writer::wal::run_wal_io_probe(&base_dir.join("drafts"));
         return;
     }
     let probe_only = args.iter().any(|a| a == "--probe-hw");
@@ -865,7 +946,7 @@ fn main() {
         eprintln!("[perf] {} enabled", sys_util::ENV_PERF_DEBUG);
     }
 
-    let base_dir = resolve_base_dir();
+    let base_dir = base_dir_or_exit(BaseDirRequirement::DefaultAllowed);
     eprintln!(
         "[momoji] Starting standalone Writer Deck (base={}, screen={}x{})",
         base_dir.display(),
@@ -1259,6 +1340,72 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn base_dir_policy_distinguishes_unset_empty_and_normal_paths() {
+        assert_eq!(
+            resolve_base_dir_from_value(None, BaseDirRequirement::DefaultAllowed),
+            Ok(PathBuf::from(DEFAULT_BASE_DIR))
+        );
+        assert_eq!(
+            resolve_base_dir_from_value(Some("relative/home"), BaseDirRequirement::DefaultAllowed),
+            Ok(PathBuf::from("relative/home"))
+        );
+        for requirement in [
+            BaseDirRequirement::DefaultAllowed,
+            BaseDirRequirement::IsolatedWalProbe,
+        ] {
+            for empty in ["", "   "] {
+                let error = resolve_base_dir_from_value(Some(empty), requirement)
+                    .expect_err("an explicitly empty home must not select production data");
+                assert!(error.contains(sys_util::ENV_HOME), "{error}");
+                assert!(error.contains("set but empty"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn wal_probe_base_dir_requires_an_isolated_absolute_path() {
+        let unset = resolve_base_dir_from_value(None, BaseDirRequirement::IsolatedWalProbe)
+            .expect_err("WAL probe must not use the production default");
+        assert!(unset.contains(sys_util::ENV_HOME), "{unset}");
+        assert!(unset.contains("isolated absolute"), "{unset}");
+
+        let relative = resolve_base_dir_from_value(
+            Some("tmp/momoji-acceptance"),
+            BaseDirRequirement::IsolatedWalProbe,
+        )
+        .expect_err("WAL probe must require an absolute path");
+        assert!(relative.contains("absolute"), "{relative}");
+
+        let root = resolve_base_dir_from_value(Some("/"), BaseDirRequirement::IsolatedWalProbe)
+            .expect_err("WAL probe must reject the filesystem root");
+        assert!(root.contains("filesystem root"), "{root}");
+
+        let isolated = PathBuf::from("/mnt/onboard/.adds/momoji-acceptance");
+        assert_eq!(
+            resolve_base_dir_from_value(
+                Some("/mnt/onboard/.adds/./momoji-acceptance"),
+                BaseDirRequirement::IsolatedWalProbe,
+            ),
+            Ok(isolated)
+        );
+    }
+
+    #[test]
+    fn wal_probe_base_dir_rejects_production_and_descendants_after_normalization() {
+        for production in [
+            DEFAULT_BASE_DIR,
+            "/mnt/onboard/.adds/momoji/acceptance",
+            "/mnt/onboard/.adds/./momoji",
+            "/mnt/onboard/.adds/momoji-acceptance/../momoji",
+        ] {
+            let error =
+                resolve_base_dir_from_value(Some(production), BaseDirRequirement::IsolatedWalProbe)
+                    .expect_err("WAL probe must not write inside the production home");
+            assert!(error.contains("production"), "{error}");
+        }
     }
 
     #[test]

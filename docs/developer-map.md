@@ -128,7 +128,7 @@ NickelMenu: Momoji / Momoji Debug
 | 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `ime::ImePrefs`，值存於 `AppConfig.ime` |
 | 主迴圈節奏、事件合併、退出碼 | `momoji/src/main.rs`、`momoji/src/app/timers.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers` |
 | 新增／修改測試 | 與模組同置：`momoji/src/app/tests/`、`momoji/src/writer/drafts/tests.rs`、`momoji/src/writer/paragraph_tree/tests.rs`、`momoji/src/ui/writer_view/tests.rs`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
-| 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`）、`momoji/src/sys_util.rs` 的 env registry／解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；env 名稱一律用 `ENV_*` constant 並登記，完整介面見 [environment.md](environment.md)，由 `repo_hygiene` 強制同步 |
+| 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`、base-dir policy）、`momoji/src/sys_util.rs` 的 env registry／解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；`--probe-wal` 在寫入前強制隔離 absolute home；env 名稱一律用 `ENV_*` constant 並登記，完整介面見 [environment.md](environment.md)，由 `repo_hygiene` 強制同步 |
 | 打包、launcher 腳本、CI、驗證門禁、模擬器 | `.github/workflows/build-kobo.yml`、`momoji/scripts/`、`xtask/src/verify.rs`、`xtask/src/sim/` | 本機驗證門禁定義見根 AGENTS.md §1 |
 
 ## 4. SSOT 索引 vs 呼叫者／介面

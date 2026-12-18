@@ -10,7 +10,7 @@
 
 | 名稱 | 型別／未設定預設 | 用途 |
 | :--- | :--- | :--- |
-| `MOMOJI_HOME` | path；`/mnt/onboard/.adds/momoji` | 設定、原稿、字典、資產與持久日誌的 base directory。 |
+| `MOMOJI_HOME` | path；正常啟動預設 `/mnt/onboard/.adds/momoji` | 設定、原稿、字典、資產與持久日誌的 base directory。明確設為空值會報錯；`--probe-wal` 必須另外指定絕對、非正式目錄及其子目錄的隔離 path。 |
 | `MOMOJI_MANAGED_LAUNCHER` | bool；`false` | 表示由受管 launcher 啟動；目前控制 suspend 前的 `/tmp/momoji.log` 修剪。 |
 | `MOMOJI_PERF_DEBUG` | bool；`false` | 啟用主迴圈與 display performance diagnostics。 |
 | `MOMOJI_BT_DEBUG` | bool；`false` | 啟用 MTK Bluetooth 詳細診斷與 introspection dump。 |

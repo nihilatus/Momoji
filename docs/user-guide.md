@@ -370,4 +370,4 @@
 
 `momoji --check-assets` 是啟動前使用的唯讀資產檢查：驗證三份必要字型與 Mozc 辭典／接續矩陣，不開 framebuffer、不啟動輸入或 D-Bus，也不讀寫 `drafts/`、`dict/`。正常與除錯啟動都會透過 `start_momoji.sh --check-assets` 呼叫；只有檢查成功才停止 Nickel。
 
-另外，執行檔支援 `--probe-wal`：這是會在 `<MOMOJI_HOME>/drafts/.wal/.probe_tmp` 寫入測試資料並於結束時清理的 WAL I/O 基準測試，**不是唯讀的 WAL 狀態檢查**，一般問題回報不需要執行。維護者應依 [Kobo Clara BW 實機驗收矩陣](hardware/kobo-clara-bw-acceptance-matrix.md) 在隔離的 `MOMOJI_HOME` 操作，並檢查 readback、完成訊息與暫存目錄清理結果，不能只看 exit code。正常日誌則保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`）。
+另外，執行檔支援 `--probe-wal`：這是會在 `<MOMOJI_HOME>/drafts/.wal/.probe_tmp` 寫入測試資料並於結束時清理的 WAL I/O 基準測試，**不是唯讀的 WAL 狀態檢查**，一般問題回報不需要執行。維護者應依 [Kobo Clara BW 實機驗收矩陣](hardware/kobo-clara-bw-acceptance-matrix.md) 在隔離的 `MOMOJI_HOME` 操作，並檢查 readback、完成訊息與暫存目錄清理結果，不能只看 exit code。程式會在寫入前拒絕未設定、空值、相對路徑、正式目錄或其子目錄，不使用正式預設目錄作為 probe fallback。正常日誌則保留在 `.adds/momoji/momoji.log`（前一份為 `momoji.log.prev`）。

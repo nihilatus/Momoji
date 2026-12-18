@@ -225,8 +225,9 @@ ACCEPT-LARGE-BASE-END
 
 **時機：相關變更。風險：`WRITE`。**
 
-1. 確認沒有 Momoji 執行，且下列 `MOMOJI_HOME` 不是正式資料目錄。
-2. 在裝置維護 shell 執行：
+1. 確認沒有 Momoji 執行，記錄正式資料雜湊，且下列有效案例的 `MOMOJI_HOME` 不是正式資料目錄。
+2. 分別以未設定／空值／相對路徑／正式目錄／正式目錄子路徑執行 `--probe-wal`，確認每例都在任何 `[wal-probe]` 輸出前以 `[env]` 錯誤非零拒絕，且正式資料雜湊不變。
+3. 在裝置維護 shell 執行有效隔離案例：
 
 ```sh
 MOMOJI_HOME=/mnt/onboard/.adds/momoji-acceptance \
@@ -234,10 +235,10 @@ MOMOJI_HOME=/mnt/onboard/.adds/momoji-acceptance \
   >/tmp/momoji-acceptance-wal-probe.log 2>&1
 ```
 
-3. 保存輸出，檢查 `readback verify` 的 content／CRC32、`probe finished`、是否有 `FAILED`，以及隔離目錄下的 `.probe_tmp` 已清理。
-4. 確認正式 `D/` 未新增或改變任何檔案；保存證據後才清理整個 `momoji-acceptance` 測試根目錄。
+4. 保存輸出，檢查 `readback verify` 的 content／CRC32、`probe finished`、是否有 `FAILED`，以及隔離目錄下的 `.probe_tmp` 已清理。
+5. 確認正式資料未新增或改變任何檔案；保存證據後才清理整個 `momoji-acceptance` 測試根目錄。
 
-**預期：** 所有 readback 均為 `OK`，結尾為 `[wal-probe] probe finished`，沒有 `FAILED`，`.probe_tmp` 不存在。`sync_data` 若依設計降級為 `sync_all`，應記錄但不單獨判失敗。
+**預期：** 無效 home 全部在寫入前拒絕；有效案例所有 readback 均為 `OK`，結尾為 `[wal-probe] probe finished`，沒有 `FAILED`，`.probe_tmp` 不存在。`sync_data` 若依設計降級為 `sync_all`，應記錄但不單獨判失敗。
 
 **注意：** 此入口目前即使 probe 內部失敗也可能正常返回，因此 **exit code 0 不是通過依據**。不得在正式 `MOMOJI_HOME` 執行，也不得把它寫成唯讀 WAL 檢查。
 
