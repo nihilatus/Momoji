@@ -71,6 +71,13 @@ jobs:
           cargo run --release -p xtask -- prepare-assets
       - name: Verify workspace (real assets, CI gate)
         run: cargo xtask verify --ci
+      - name: Upload simulator output (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sim-output
+          path: target/sim-output
+          if-no-files-found: ignore
 
   build-kobo-armv7:
     name: Build Standalone Release (ARMv7 Static + Fonts + Mozc Dict)
