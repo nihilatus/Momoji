@@ -21,6 +21,7 @@ use momoji::writer::{format_genko_sheets, DraftRepository};
 use momoji_test_support::TestSandbox;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -351,9 +352,26 @@ impl SimSession {
         let sandbox_dir = sandbox.root().to_path_buf();
         seed_fn(&sandbox_dir);
 
+        // Deterministic boot draft: with no seeded draft, WriterApp
+        // creates one named from SystemTime epoch seconds, which
+        // renders in the status bar and changes every run. Seed a
+        // fixed empty draft when the scenario seeded none.
+        let drafts_dir = sandbox_dir.join("drafts");
+        let has_seeded_draft = fs::read_dir(&drafts_dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().extension().is_some_and(|ext| ext == "txt"))
+            })
+            .unwrap_or(false);
+        if !has_seeded_draft {
+            fs::create_dir_all(&drafts_dir).expect("create sim drafts dir");
+            fs::write(drafts_dir.join("draft_1.txt"), "").expect("write sim initial draft");
+        }
+
         let config_path = sandbox_dir.join("momoji.conf");
         let config = AppConfig::load_file(&config_path);
-        let drafts = DraftRepository::open(sandbox_dir.join("drafts"));
+        let drafts = DraftRepository::open(drafts_dir);
         let user_store = UserDictionaryStore::open(&sandbox_dir.join("dict"));
 
         let (fonts, dict_box): (SwashFontEngine, Box<dyn KkcDictionary + Send + Sync>) =
@@ -378,7 +396,7 @@ impl SimSession {
         let hw = VirtualHardware::default();
         let device_state = hw.state;
 
-        let app = WriterApp::new(
+        let mut app = WriterApp::new(
             config,
             config_path,
             ime,
@@ -389,6 +407,9 @@ impl SimSession {
             NATIVE_W,
             NATIVE_H,
         );
+        // Mirror app_replay: virtual-time boundaries must depend only
+        // on advance_time ops, never on real elapsed time.
+        app.freeze_sim_clock();
 
         Self {
             scenario_id: scenario_id.to_string(),
@@ -652,6 +673,18 @@ impl SimSession {
         let calls = self.display.take_calls();
         let wait_calls_delta = self.display.take_wait_calls_delta();
         let panel = self.display.panel_pixels();
+        // Stable FNV-1a hash of the native panel pixels, printed so
+        // CI logs carry a comparable per-checkpoint fingerprint
+        // (golden-pixel comparisons read this line).
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in &panel {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        println!(
+            "[sim-hash] {}/{:02}_{} {:016x}",
+            self.scenario_id, idx, slug, hash
+        );
 
         let (img_w, img_h, gray_pixels) = if self.options.native_orientation {
             (NATIVE_W, NATIVE_H, panel)
