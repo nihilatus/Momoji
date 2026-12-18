@@ -12,7 +12,7 @@
 - Linux `input_event` is **16 bytes** on 32-bit and **24 bytes** on 64-bit; preserve the `cfg!(target_pointer_width = "32")` branch in `input/evdev/mod.rs` (Linux syscalls live in `input/evdev/linux.rs`; there is no non-Linux fallback — non-Linux hosts are rejected by the `compile_error!` guard in `momoji/src/lib.rs`).
 - When modifying `#[repr(C)]` structs (`InputAbsInfo`) or `evdev` ioctl numbers, preserve 32/64-bit `size_of` / `align_of` / ioctl value test assertions.
 - Use `OwnedFd` / `BorrowedFd` / `AsFd` and `// SAFETY:` comments consistently for FDs and FFI.
-- Build mock `sysfs` test paths with `std::path::Path`/`PathBuf` (avoiding hardcoded OS separators) and keep committed fixtures symlink-free; runtime-created test symlinks inside `TestSandbox` are Linux-only code with no `#[cfg]` gate (all hosts are Linux).
+- Build mock `sysfs` test paths with `std::path::Path`/`PathBuf` (avoiding hardcoded OS separators) and keep committed fixtures symlink-free; runtime-created test symlinks inside `TestSandbox` are created unconditionally (no platform cfg gates; all hosts are Linux).
 
 ## 3. Unified `/sys/class/input` Probing, 4-Key Baseline & `mknod` Repair
 

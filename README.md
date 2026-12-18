@@ -46,11 +46,13 @@ Momoji 是直接在 Kobo 本機執行的單機日文寫作程式：接管前景�
 - 100% 純 Rust 靜態連結（runtime 僅 `libc`、`swash`、`unicode-segmentation`、`zbus`），目標 `armv7-unknown-linux-musleabihf`。
 - 改顯示／輸入／藍牙／前光／存檔前，先讀硬體 SSOT [docs/hardware/kobo-clara-bw.md](docs/hardware/kobo-clara-bw.md) 與各模組 `AGENTS.md`。
 - 模組：`app`（狀態機）· `display` · `input` · `bluetooth` · `ime`（Mozc/Viterbi）· `render` · `ui` · `writer`（WAL/原子存檔）。
+- 工具鏈由 `rust-toolchain.toml` 鎖定（使用 rustup 時會自動切換並安裝所需 components/targets）；ARMv7 交叉建置需 `arm-linux-musleabihf-gcc` 作為 linker（如 CI 的 cross 容器會自動偵測）。
 
 ```bash
 cargo xtask verify          # 格式／Clippy／架構門禁（日常快查）
 cargo run --release -p xtask -- prepare-assets   # 字型＋Mozc 辭典（需網路）
-cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
+CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
+  cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
 ```
 
 ## 安裝（略述）

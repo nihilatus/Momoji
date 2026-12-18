@@ -2,7 +2,7 @@
 
 Fixtures are named by scenario rather than date. Capture dates, firmware, and
 other provenance notes stay in this README; there is no custom metadata parser.
-Files below `tests/fixtures` use LF line endings on every platform.
+Files below `tests/fixtures` use LF line endings.
 
 Provenance labels:
 
