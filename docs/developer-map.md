@@ -162,6 +162,7 @@ NickelMenu: Momoji / Momoji Debug
 | `MOMOJI_REQUIRE_REAL_ASSETS=1 cargo test --workspace` | 明確要求完整 real-asset workspace tests（與預設相同） | real-asset tests 因缺資產失敗 |
 | `cargo xtask verify --host`／`--ci` | `--fast` 加上強制 real-assets workspace tests、packer tests、simulator | 缺資產失敗 |
 
+- 最終測試／交付（含雲端 AI）：先 `prepare-assets`（允許下載）再 `cargo xtask verify --host`；只過 `--fast` 不算完成。`--ci` 僅供 GitHub Actions。權威規則見 [`xtask/src/verify.rs`](../xtask/src/verify.rs) header。
 - GitHub CI（[`.github/workflows/build-kobo.yml`](../.github/workflows/build-kobo.yml)）：`test-host` 先以 `cargo fmt --all -- --check` 快速失敗，建置或還原資產快取（`target/momoji-assets`、`target/asset-cache`）後執行單一門禁 `cargo xtask verify --ci`（與本機 `--host` 同為真資產門禁）；`build-kobo-armv7` 共用同一快取建置 ARMv7 release bundle。
 - Real-asset 測試預設要求完整資產：未設定 `MOMOJI_REQUIRE_REAL_ASSETS` 或設為 `1`/`true`/`yes`/`on` 時，缺任一資產（Mozc 辭典或 Noto 字型）立即 `panic!`；只有明確設為 `0`/`false`/`no`/`off` 才允許 partial tests 跳過缺資產項目，其他無效值一律報錯而不得視為 false（權威定義見 `xtask/src/verify.rs` header 與 [environment.md](environment.md)）。`cargo xtask verify --host`/`--ci` 一律替 workspace 測試設定 `MOMOJI_REQUIRE_REAL_ASSETS=1`，且模擬器不帶 `--allow-empty-assets`，缺資產時直接失敗（執行前先備資產，見下方 `prepare-assets`）；`--fast` 不觸及資產。
 - 診斷工具：裝置上 `momoji --probe-hw`（唯讀，不停止 Nickel）、`momoji --check-assets`（在開啟 fbdev／輸入／D-Bus／使用者資料前唯讀驗證必要字型與辭典）；LLM context 打包用 `python3 pack_for_llm.py`。

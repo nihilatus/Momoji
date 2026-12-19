@@ -27,8 +27,9 @@ L1+ changes update `docs/developer-map.md` in the same change (see its maintenan
 
 ## 2. Verify & Report
 
-- [POLICY] Single entry point `cargo xtask verify`: `--fast` (default, touches no assets) for the inner loop; `--host` before handoff (requires prepared real assets). Do not download assets, compile the Mozc dictionary, or cross-compile ARMv7 unless asked or needed for `--host`.
-- [POLICY] Report exactly which tier ran. A `--fast` pass is not the workspace test suite; runs with `MOMOJI_REQUIRE_REAL_ASSETS=0` are partial and must be reported as partial.
+- [POLICY] Single entry point `cargo xtask verify`. Inner loop (mid-edit only): `--fast`, touches no assets; do not download assets there.
+- [POLICY] **Final test / handoff / "done" (including cloud AI): run `cargo run --release -p xtask -- prepare-assets` (network download is authorized for this), then `cargo xtask verify --host`.** `--fast` alone never counts as finished. `--ci` is for GitHub Actions only; the cloud AI runs `--host`, the same real-assets gate. ARMv7 cross-compiling stays out unless asked.
+- [POLICY] Report exactly which tier ran. A `--fast` pass is not the workspace test suite; runs with `MOMOJI_REQUIRE_REAL_ASSETS=0` are partial and must be reported as partial. If `--host` could not run, say so and why; do not call the work verified.
 - [POLICY] Out-of-scope warnings or issues: report them, do not modify unrelated code. Every pinpoint `#[allow(...)]` carries a one-line reason comment.
 - Do not `cargo run -p momoji` on a desktop host: it opens the real `/dev/fb0`. Use `cargo xtask sim`.
 

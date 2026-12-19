@@ -23,10 +23,13 @@
 //! `docs/developer-map.md` §5 link here instead of restating it.
 //!
 //! Policy (maintainer-decided):
-//! - Use `--fast` for the inner loop / pre-commit and `--host` before handoff;
-//!   GitHub CI runs `--ci`. Do not download font/dictionary assets, compile the
-//!   Mozc dictionary, or cross-compile ARMv7 locally unless explicitly
-//!   requested or required to prepare assets for `--host` / `--ci`.
+//! - Use `--fast` for the inner loop / pre-commit only. Final testing and
+//!   handoff (including cloud AI sessions) MUST run `prepare-assets` (download
+//!   is authorized) and then `--host`; a `--fast` pass alone is never "done".
+//!   GitHub Actions runs `--ci`; cloud AI does not substitute for it with
+//!   `--fast`. Outside that, do not download font/dictionary assets, compile
+//!   the Mozc dictionary, or cross-compile ARMv7 locally unless explicitly
+//!   requested.
 //! - Report only the coverage that actually ran. Apart from the
 //!   `arch_deps` / `repo_hygiene` guard tests, `--fast` does not run the
 //!   general workspace suite, packer tests, or simulator.
