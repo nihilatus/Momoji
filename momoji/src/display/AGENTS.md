@@ -16,8 +16,8 @@
 
 ## 3. `mmap` / `ioctl` Safety Standards
 
-- `fbdev/linux.rs` must consistently use `std::os::fd::{OwnedFd, BorrowedFd, AsFd}`, `std::ptr::NonNull`, `usize::try_from` (including `isize::MAX` bounds checks), and `checked_mul` / `checked_add` to prevent 32-bit truncation and overflow. Shared UAPI structs and pure `blit_gray` logic live in `fbdev/mod.rs`.
-- Every `unsafe` block or impl must carry a `// SAFETY:` comment documenting its preconditions, and `Drop` must call `munmap` before releasing `OwnedFd`.
+- `fbdev/linux.rs` follows the root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) 32-bit/FFI rules. Shared UAPI structs and pure `blit_gray` logic live in `fbdev/mod.rs`.
+- `Drop` must call `munmap` before releasing `OwnedFd`.
 
 ## 4. Desktop Linux & Test Behavior
 
