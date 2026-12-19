@@ -494,6 +494,18 @@ MOMOJI_HOME=/mnt/onboard/.adds/momoji-acceptance \
 
 **證據：** 鍵盤與配列矩陣、必要時的隱私遮罩日誌。
 
+### BT-05 — Classic BT HID 首配單次連線、反序 `uniq` 驗身與重連目標保存
+
+**時機：相關變更／條件具備時。風險：`UI`／`WRITE`／`CONDITIONAL`。**
+
+1. 以 `MOBO K2TF83J`（Classic BT HID，`Class=0x2540`）或其他可重現反序 `uhid` `uniq` 的鍵盤，從未配對且沒有其他活動 `uhid` 鍵盤的狀態開始。
+2. 只點擊一次連線並完成配對，不以第二次手動點擊補救；成功後輸入唯一哨兵，並對照 D-Bus 正序 `Address` 與 sysfs 反序 `uniq`。
+3. 正常離開再啟動，確認重連目標保存的是 D-Bus 正序 MAC，且現有鍵盤可被 live adoption 採用並恢復輸入。
+
+**預期：** 首次配對後的暫態 ACL 若未建立 HID，只在安全條件下重建 ACL 並重試一次；單次點擊即可輸入，不等待 `ServicesResolved`，也不因反序 `uniq` 誤判 HID 未建立或漏存重連目標。沒有符合條件的鍵盤時記為 `N/A` 並列明原因。
+
+**證據：** 鍵盤型號、單次點擊操作紀錄、Pair／Connect／Disconnect 與 `uhid` sysfs 日誌、輸入哨兵及前後重連目標。
+
 ### DISP-01 — 四方向、觸控與工作區
 
 **時機：每次發版。風險：`UI`。**

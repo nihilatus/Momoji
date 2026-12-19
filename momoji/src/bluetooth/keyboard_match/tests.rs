@@ -107,6 +107,87 @@ fn explicit_sysfs_mac_identity_resolves_duplicate_names() {
 }
 
 #[test]
+fn mtk_reversed_uhid_uniq_matches_classic_bt_keyboard() {
+    let connected = connected_devices(&[("D1:01:0C:35:05:72", "MOBO K2TF83J")]);
+    let nodes = [keyboard_node_with_identities(
+        "MOBO K2TF83J",
+        Some("72:05:35:0C:01:D1"),
+        None,
+    )];
+    assert!(has_keyboard_for_device(
+        "D1:01:0C:35:05:72",
+        &connected,
+        &nodes
+    ));
+}
+
+#[test]
+fn reversed_uhid_uniq_disambiguates_same_name_keyboards() {
+    let connected = connected_devices(&[
+        ("D1:01:0C:35:05:72", "Twin Keyboard"),
+        ("11:22:33:44:55:66", "Twin Keyboard"),
+    ]);
+    let nodes = [keyboard_node("Twin Keyboard", Some("72:05:35:0C:01:D1"))];
+    assert!(has_keyboard_for_device(
+        "D1:01:0C:35:05:72",
+        &connected,
+        &nodes
+    ));
+    assert!(!has_keyboard_for_device(
+        "11:22:33:44:55:66",
+        &connected,
+        &nodes
+    ));
+}
+
+#[test]
+fn reversed_uhid_uniq_does_not_depend_on_a_display_name() {
+    for name in ["", "D1:01:0C:35:05:72"] {
+        let connected = connected_devices(&[("D1:01:0C:35:05:72", name)]);
+        let nodes = [keyboard_node(name, Some("72:05:35:0C:01:D1"))];
+        assert!(has_keyboard_for_device(
+            "D1:01:0C:35:05:72",
+            &connected,
+            &nodes
+        ));
+    }
+}
+
+#[test]
+fn reversed_uhid_uniq_fails_closed_when_forward_mac_is_connected() {
+    let connected = connected_devices(&[
+        ("D1:01:0C:35:05:72", "MOBO K2TF83J"),
+        ("72:05:35:0C:01:D1", "Other Keyboard"),
+    ]);
+    let nodes = [keyboard_node("MOBO K2TF83J", Some("72:05:35:0C:01:D1"))];
+    assert!(!has_keyboard_for_device(
+        "D1:01:0C:35:05:72",
+        &connected,
+        &nodes
+    ));
+    assert!(has_keyboard_for_device(
+        "72:05:35:0C:01:D1",
+        &connected,
+        &nodes
+    ));
+}
+
+#[test]
+fn reversed_uhid_uniq_with_conflicting_phys_is_rejected() {
+    let connected = connected_devices(&[("D1:01:0C:35:05:72", "MOBO K2TF83J")]);
+    let nodes = [keyboard_node_with_identities(
+        "MOBO K2TF83J",
+        Some("72:05:35:0C:01:D1"),
+        Some("AA:BB:CC:DD:EE:FF"),
+    )];
+    assert!(!has_keyboard_for_device(
+        "D1:01:0C:35:05:72",
+        &connected,
+        &nodes
+    ));
+}
+
+#[test]
 fn conflicting_uniq_target_and_phys_other_reject_node() {
     let connected = connected_devices(&[("BB:BB:BB:BB:BB:BB", "Keyboard B")]);
     let nodes = [keyboard_node_with_identities(

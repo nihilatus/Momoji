@@ -18,6 +18,7 @@
   - **You MUST set `Device1.Trusted = true` before calling `Pair()` or `Connect()`.**
   - Handle `Name` being cleared after `Pair()` and BLE RPA switching to an Identity Address (new MAC). Display-name resolution order is fixed: non-empty `Alias` -> non-empty `Name` -> cached known `Name` (`known_names`) -> `Address`.
 - **Single true readiness condition**: `Connected == true` **plus** a live corresponding `uhid`/`evdev` keyboard node (this module has a one-way dependency on `input/`; never introduce a reverse dependency).
+- **Reversed `uhid` identity**: Classic BT HID sysfs `uniq` may be a reversed BD_ADDR; keep forward/reversed matching collision-safe and fail-closed as specified in [SSOT §2](../../../docs/hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus).
 - **No dependency on `ui/`**: This module must not depend on `ui/` (`ui/` one-way consumes domain types from `bluetooth/` such as `BtDeviceRow` and `PairingPrompt`).
 
 ## 3. Pairing Agent & Thread Boundaries

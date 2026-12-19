@@ -63,6 +63,30 @@ fn live_hid_adoption_overrides_a_stale_saved_mac() {
 }
 
 #[test]
+fn live_hid_adoption_accepts_mtk_reversed_uhid_uniq() {
+    let mut st = target_state(RetrySchedule::Wake);
+    st.want_name = Some("Stale KB".into());
+    st.prefer_live_adoption = true;
+    st.evdev_connected = true;
+    let live = BtDeviceRow {
+        mac: "D1:01:0C:35:05:72".into(),
+        name: "MOBO K2TF83J".into(),
+        paired: true,
+        connected: true,
+        is_hid_candidate: true,
+        is_keyboard_hint: true,
+    };
+    let nodes = [keyboard_node("MOBO K2TF83J", Some("72:05:35:0C:01:D1"))];
+
+    assert_eq!(
+        st.adopt_connected_device(std::slice::from_ref(&live), &nodes),
+        Some(live)
+    );
+    assert_eq!(st.want_mac.as_deref(), Some("D1:01:0C:35:05:72"));
+    assert_eq!(st.want_name.as_deref(), Some("MOBO K2TF83J"));
+}
+
+#[test]
 fn adopts_connected_ble_keyboard_without_hid_candidate_metadata() {
     let mut st = target_state(RetrySchedule::Wake);
     st.prefer_live_adoption = true;

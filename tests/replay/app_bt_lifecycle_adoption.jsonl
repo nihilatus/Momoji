@@ -51,3 +51,9 @@
 {"seq":51,"op":"assert_app","check":"menu_open","expected_bool":true}
 {"seq":52,"op":"assert_app","check":"has_active_pairing_prompt","expected_bool":false}
 {"seq":53,"op":"assert_app","check":"pairing_actions","expected_list":["Confirm","Cancel"]}
+{"seq":54,"op":"new_session","label":"classic_bt_reversed_uniq_live_adoption","bt_last_mac":"AA:AA:AA:AA:AA:AA","bt_last_name":"Stale KB","bt_devices":[{"mac":"D1:01:0C:35:05:72","name":"MOBO K2TF83J","paired":true,"connected":true,"is_hid_candidate":true,"is_keyboard_hint":true}],"uhid_nodes":[{"name":"MOBO K2TF83J","uniq":"72:05:35:0C:01:D1","sysfs_path":"/sys/devices/virtual/misc/uhid/0005:056E:1050.0001/input/input3/event3"}]}
+{"seq":55,"op":"set_menu_state","menu_open":false}
+{"seq":56,"op":"keyboard_lifecycle","active_name":"MOBO K2TF83J","lifecycle":"ReaderAttached","expect_mode":"QualityGc16"}
+{"seq":57,"op":"tick_until_bt_mac","mac":"D1:01:0C:35:05:72","timeout_ms":2000}
+{"seq":58,"op":"assert_app","check":"bt_last_mac","expected_str":"D1:01:0C:35:05:72"}
+{"seq":59,"op":"assert_app","check":"bt_last_name","expected_str":"MOBO K2TF83J"}

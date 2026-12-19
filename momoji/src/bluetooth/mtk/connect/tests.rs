@@ -3,6 +3,55 @@ use crate::bluetooth::reconnect::ReconnectState;
 use crate::input::SysfsKeyboardNode;
 use std::path::PathBuf;
 
+#[derive(Default)]
+struct FakePostPairAclRetryOps {
+    cancelled: bool,
+    wait_disconnected_result: bool,
+    hid_ready: bool,
+    cancel_after_disconnect: bool,
+    cancel_after_wait_disconnected: bool,
+    cancel_after_reconnect: bool,
+    reconnect_error: Option<ConnectError>,
+    calls: Vec<&'static str>,
+}
+
+impl PostPairAclRetryOps for FakePostPairAclRetryOps {
+    fn is_cancelled(&mut self) -> bool {
+        self.cancelled
+    }
+
+    fn disconnect(&mut self) {
+        self.calls.push("disconnect");
+        if self.cancel_after_disconnect {
+            self.cancelled = true;
+        }
+    }
+
+    fn wait_disconnected(&mut self) -> bool {
+        self.calls.push("wait_disconnected");
+        if self.cancel_after_wait_disconnected {
+            self.cancelled = true;
+        }
+        self.wait_disconnected_result
+    }
+
+    fn reconnect(&mut self) -> Result<(), ConnectError> {
+        self.calls.push("reconnect");
+        if self.cancel_after_reconnect {
+            self.cancelled = true;
+        }
+        match &self.reconnect_error {
+            Some(err) => Err(err.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn wait_for_hid(&mut self) -> bool {
+        self.calls.push("wait_for_hid");
+        self.hid_ready
+    }
+}
+
 #[test]
 fn duplicate_name_devices_keep_raw_name_across_query_connect_outcome_rpa_and_adoption() {
     let mut backend = MtkBluedroidBackend::new();
@@ -157,4 +206,165 @@ fn map_connect_error_hid_cancelled_and_other_do_not_depend_on_japanese_text() {
         ConnectError::Cancelled.to_user_message(),
         "キャンセルされました"
     );
+}
+
+#[test]
+fn post_pair_acl_retry_runs_once_and_accepts_hid_after_reconnect() {
+    let mut ops = FakePostPairAclRetryOps {
+        wait_disconnected_result: true,
+        hid_ready: true,
+        ..FakePostPairAclRetryOps::default()
+    };
+
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut ops, true, false, false),
+        Ok(true)
+    );
+    assert_eq!(
+        ops.calls,
+        [
+            "disconnect",
+            "wait_disconnected",
+            "reconnect",
+            "wait_for_hid"
+        ]
+    );
+}
+
+#[test]
+fn post_pair_acl_retry_skips_already_paired_or_ready_connections() {
+    let mut already_paired = FakePostPairAclRetryOps::default();
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut already_paired, false, false, false),
+        Ok(false)
+    );
+    assert!(already_paired.calls.is_empty());
+
+    let mut already_ready = FakePostPairAclRetryOps::default();
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut already_ready, true, true, false),
+        Ok(true)
+    );
+    assert!(already_ready.calls.is_empty());
+}
+
+#[test]
+fn post_pair_acl_retry_never_disconnects_when_another_uhid_keyboard_is_active() {
+    let mut ops = FakePostPairAclRetryOps::default();
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut ops, true, false, true),
+        Ok(false)
+    );
+    assert!(ops.calls.is_empty());
+}
+
+#[test]
+fn post_pair_acl_retry_cancellation_prevents_or_stops_reconnect() {
+    let mut initially_cancelled = FakePostPairAclRetryOps {
+        cancelled: true,
+        ..FakePostPairAclRetryOps::default()
+    };
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut initially_cancelled, true, false, false),
+        Err(ConnectError::Cancelled)
+    );
+    assert!(initially_cancelled.calls.is_empty());
+
+    for (cancel_after_disconnect, cancel_after_wait_disconnected, expected_calls) in [
+        (true, false, vec!["disconnect"]),
+        (false, true, vec!["disconnect", "wait_disconnected"]),
+    ] {
+        let mut ops = FakePostPairAclRetryOps {
+            wait_disconnected_result: true,
+            cancel_after_disconnect,
+            cancel_after_wait_disconnected,
+            ..FakePostPairAclRetryOps::default()
+        };
+        assert_eq!(
+            run_post_pair_acl_retry_once(&mut ops, true, false, false),
+            Err(ConnectError::Cancelled)
+        );
+        assert_eq!(ops.calls, expected_calls);
+        assert!(!ops.calls.contains(&"reconnect"));
+    }
+
+    let mut cancelled_during_reconnect = FakePostPairAclRetryOps {
+        wait_disconnected_result: true,
+        cancel_after_reconnect: true,
+        ..FakePostPairAclRetryOps::default()
+    };
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut cancelled_during_reconnect, true, false, false),
+        Err(ConnectError::Cancelled)
+    );
+    assert_eq!(
+        cancelled_during_reconnect.calls,
+        ["disconnect", "wait_disconnected", "reconnect"]
+    );
+}
+
+#[test]
+fn post_pair_acl_retry_does_not_reconnect_until_disconnect_is_observed() {
+    let mut ops = FakePostPairAclRetryOps {
+        wait_disconnected_result: false,
+        hid_ready: true,
+        ..FakePostPairAclRetryOps::default()
+    };
+
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut ops, true, false, false),
+        Err(ConnectError::HidNotEstablished)
+    );
+    assert_eq!(ops.calls, ["disconnect", "wait_disconnected"]);
+}
+
+#[test]
+fn post_pair_acl_retry_is_bounded_to_one_attempt_when_hid_stays_missing() {
+    let mut ops = FakePostPairAclRetryOps {
+        wait_disconnected_result: true,
+        hid_ready: false,
+        ..FakePostPairAclRetryOps::default()
+    };
+
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut ops, true, false, false),
+        Err(ConnectError::HidNotEstablished)
+    );
+    assert_eq!(
+        ops.calls,
+        [
+            "disconnect",
+            "wait_disconnected",
+            "reconnect",
+            "wait_for_hid"
+        ]
+    );
+    assert_eq!(
+        ops.calls
+            .iter()
+            .filter(|call| **call == "reconnect")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn post_pair_acl_retry_propagates_auth_failure_without_waiting_for_hid() {
+    let auth_failed = ConnectError::AuthFailed {
+        context: "接続できません",
+        raw_reason: "Pin or Key Missing".to_string(),
+    };
+    let mut ops = FakePostPairAclRetryOps {
+        wait_disconnected_result: true,
+        hid_ready: true,
+        reconnect_error: Some(auth_failed.clone()),
+        ..FakePostPairAclRetryOps::default()
+    };
+
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut ops, true, false, false),
+        Err(auth_failed)
+    );
+    assert_eq!(ops.calls, ["disconnect", "wait_disconnected", "reconnect"]);
+    assert!(!ops.calls.contains(&"wait_for_hid"));
 }

@@ -25,6 +25,19 @@ pub(super) fn has_keyboard_for_device(
         return true;
     }
 
+    let reversed_target = reverse_mac(target_address);
+    let reversed_target_is_other_device = connected_devices
+        .iter()
+        .any(|(mac, _)| parse_mac(mac).is_some_and(|address| address == reversed_target));
+    if reversed_target != target_address
+        && !reversed_target_is_other_device
+        && nodes
+            .iter()
+            .any(|node| node_mac_identity(node) == Ok(Some(reversed_target)))
+    {
+        return true;
+    }
+
     let target_name = target_name.trim();
     if target_name.is_empty()
         || connected_devices
@@ -41,6 +54,11 @@ pub(super) fn has_keyboard_for_device(
         return false;
     };
     matching_nodes.next().is_none() && node_mac_identity(node) == Ok(None)
+}
+
+fn reverse_mac(mut address: [u8; 6]) -> [u8; 6] {
+    address.reverse();
+    address
 }
 
 fn parse_mac(value: &str) -> Option<[u8; 6]> {

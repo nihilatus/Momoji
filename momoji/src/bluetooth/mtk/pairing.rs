@@ -119,6 +119,34 @@ impl MtkBluedroidBackend {
         }
     }
 
+    pub(super) fn wait_device_disconnected(&self, dev_path: &str, total: Duration) -> bool {
+        // [DEFAULT] Poll at 250 ms so cancellation and ACL teardown are observed promptly.
+        let step = Duration::from_millis(250);
+        let deadline = Instant::now() + total;
+        loop {
+            if self.is_cancelled() || Instant::now() >= deadline {
+                return false;
+            }
+            match self.dbus_call_bounded(
+                dev_path,
+                "org.freedesktop.DBus.Properties.Get",
+                &["string:org.bluez.Device1", "string:Connected"],
+                1_000,
+                Some(deadline),
+            ) {
+                Ok(out) if out.contains("boolean false") => return true,
+                Err(DbusError::UnknownObject(_)) => return true,
+                Err(DbusError::Cancelled) => return false,
+                _ => {}
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            thread::sleep(step.min(remaining));
+        }
+    }
+
     pub(super) fn snapshot_paired_macs(&self) -> HashSet<String> {
         dbus_call(
             "/",

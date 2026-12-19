@@ -1,4 +1,4 @@
-use super::dbus_cli::{dbus_call, DbusError, ADAPTER_PATH};
+use super::dbus_cli::{dbus_call, dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use super::diag::{bt_debug_enabled, log_bt_kernel_tail, log_device_props, log_input_devices};
 use super::parser::{
     find_reconnect_candidate, parse_connect_info, parse_managed_objects, short_err,
@@ -90,6 +90,153 @@ fn build_connect_outcome(
     }
 }
 
+trait PostPairAclRetryOps {
+    fn is_cancelled(&mut self) -> bool;
+    fn disconnect(&mut self);
+    fn wait_disconnected(&mut self) -> bool;
+    fn reconnect(&mut self) -> Result<(), ConnectError>;
+    fn wait_for_hid(&mut self) -> bool;
+}
+
+fn should_attempt_post_pair_acl_retry(
+    just_paired: bool,
+    kbd_ready: bool,
+    has_uhid_keyboard: bool,
+) -> bool {
+    just_paired && !kbd_ready && !has_uhid_keyboard
+}
+
+fn run_post_pair_acl_retry_once<O: PostPairAclRetryOps>(
+    ops: &mut O,
+    just_paired: bool,
+    kbd_ready: bool,
+    has_uhid_keyboard: bool,
+) -> Result<bool, ConnectError> {
+    if !should_attempt_post_pair_acl_retry(just_paired, kbd_ready, has_uhid_keyboard) {
+        return Ok(kbd_ready);
+    }
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+
+    ops.disconnect();
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+    if !ops.wait_disconnected() {
+        return if ops.is_cancelled() {
+            Err(ConnectError::Cancelled)
+        } else {
+            Err(ConnectError::HidNotEstablished)
+        };
+    }
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+
+    ops.reconnect()?;
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+    let kbd_ready = ops.wait_for_hid();
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+    if kbd_ready {
+        Ok(true)
+    } else {
+        Err(ConnectError::HidNotEstablished)
+    }
+}
+
+struct MtkPostPairAclRetry<'a> {
+    backend: &'a mut MtkBluedroidBackend,
+    target_mac: &'a str,
+    target_path: &'a str,
+    connect_timeout_ms: u32,
+}
+
+impl PostPairAclRetryOps for MtkPostPairAclRetry<'_> {
+    fn is_cancelled(&mut self) -> bool {
+        self.backend.is_cancelled()
+    }
+
+    fn disconnect(&mut self) {
+        eprintln!(
+            "[bt-mtk] Post-pair link for {} had no HID keyboard; recycling ACL and retrying Connect once",
+            self.target_mac
+        );
+        let connected = if self.backend.is_cancelled() {
+            false
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            match self.backend.dbus_call_bounded(
+                self.target_path,
+                "org.freedesktop.DBus.Properties.Get",
+                &["string:org.bluez.Device1", "string:Connected"],
+                1_000,
+                Some(deadline),
+            ) {
+                Ok(out) => out.contains("boolean true"),
+                Err(DbusError::UnknownObject(_)) | Err(DbusError::Cancelled) => false,
+                Err(e) => {
+                    eprintln!(
+                        "[bt-mtk] Post-pair Connected check for {} failed: {}; leaving ACL unchanged",
+                        self.target_mac, e
+                    );
+                    false
+                }
+            }
+        };
+        if connected {
+            let disconnect = dbus_call_cancellable(
+                self.target_path,
+                "org.bluez.Device1.Disconnect",
+                &[],
+                2_000,
+                self.backend.cancel.as_deref(),
+            );
+            if let Err(e) = disconnect {
+                eprintln!(
+                    "[bt-mtk] Post-pair Disconnect({}) before retry failed: {}",
+                    self.target_mac, e
+                );
+            }
+        }
+    }
+
+    fn wait_disconnected(&mut self) -> bool {
+        // [DEFAULT] Three seconds allows the transient post-pair ACL to drop without
+        // stalling cancellation; the wait itself polls every 250 ms.
+        let disconnected = self
+            .backend
+            .wait_device_disconnected(self.target_path, Duration::from_secs(3));
+        if !disconnected && !self.backend.is_cancelled() {
+            eprintln!(
+                "[bt-mtk] WARNING: Post-pair link for {} stayed Connected after Disconnect; skipping Connect retry",
+                self.target_mac
+            );
+        }
+        disconnected
+    }
+
+    fn reconnect(&mut self) -> Result<(), ConnectError> {
+        self.backend.establish_dbus_connection(
+            self.target_mac,
+            self.target_path,
+            self.connect_timeout_ms,
+        )?;
+        let _ = log_device_props("post-connect-retry", self.target_path);
+        log_input_devices("post-connect-retry");
+        Ok(())
+    }
+
+    fn wait_for_hid(&mut self) -> bool {
+        self.backend
+            .wait_for_live_hid_keyboard_for(self.target_mac, Duration::from_secs(4))
+    }
+}
+
 impl MtkBluedroidBackend {
     pub(super) fn connect_device_inner(
         &mut self,
@@ -155,10 +302,12 @@ impl MtkBluedroidBackend {
 
         let mut target_mac = mac.to_string();
         let mut target_path = dev_path;
+        let mut just_paired = false;
 
         if !already_connected_via_ble {
             let pre_pair_paired = self.snapshot_paired_macs();
             let pair_outcome = self.ensure_paired(&target_mac, &target_path, &pre_pair_paired)?;
+            just_paired = pair_outcome.just_paired;
             let resolved_mac = pair_outcome.resolved_mac.or_else(|| {
                 (pair_outcome.just_paired && !self.get_device_bool(&target_path, "Connected"))
                     .then(|| self.resolve_post_pair_mac(&target_mac, &pre_pair_paired))
@@ -209,7 +358,33 @@ impl MtkBluedroidBackend {
             eprintln!("[bt-mtk] post-connect HID UUID present={}", has_hid);
         }
         log_input_devices("post-connect");
-        let kbd_ready = self.wait_for_live_hid_keyboard_for(&target_mac, Duration::from_secs(4));
+        let mut kbd_ready =
+            self.wait_for_live_hid_keyboard_for(&target_mac, Duration::from_secs(4));
+        let has_unverified_uhid_keyboard = !kbd_ready && has_uhid_keyboard();
+        let retry_result = {
+            let mut retry = MtkPostPairAclRetry {
+                backend: self,
+                target_mac: &target_mac,
+                target_path: &target_path,
+                connect_timeout_ms,
+            };
+            run_post_pair_acl_retry_once(
+                &mut retry,
+                just_paired,
+                kbd_ready,
+                has_unverified_uhid_keyboard,
+            )
+        };
+        match retry_result {
+            Ok(ready) => kbd_ready = ready,
+            Err(ConnectError::HidNotEstablished) => {}
+            Err(ConnectError::Cancelled) => {
+                self.clear_pairing_prompt();
+                self.status_text = "接続を中止しました".to_string();
+                return Err(ConnectError::Cancelled);
+            }
+            Err(err) => return Err(err),
+        }
         if !kbd_ready || bt_debug_enabled() {
             log_bt_kernel_tail();
         }
@@ -234,23 +409,30 @@ impl MtkBluedroidBackend {
                 return Err(ConnectError::Cancelled);
             }
             if !has_uhid_keyboard() {
-                let disconnect = super::dbus_cli::dbus_call_timeout(
-                    &target_path,
-                    "org.bluez.Device1.Disconnect",
-                    &[],
-                    Some(2_000),
-                );
-                if let Err(e) = disconnect {
-                    eprintln!(
-                        "[bt-mtk] Disconnect({}) after missing HID failed: {}",
-                        target_mac, e
+                if !self.is_cancelled() {
+                    let disconnect = dbus_call_cancellable(
+                        &target_path,
+                        "org.bluez.Device1.Disconnect",
+                        &[],
+                        2_000,
+                        self.cancel.as_deref(),
                     );
+                    if let Err(e) = disconnect {
+                        eprintln!(
+                            "[bt-mtk] Disconnect({}) after missing HID failed: {}",
+                            target_mac, e
+                        );
+                    }
                 }
             } else {
                 eprintln!(
                     "[bt-mtk] Keeping {} connected because another keyboard input is active and device ownership is unverified",
                     target_mac
                 );
+            }
+            if self.is_cancelled() {
+                self.status_text = "接続を中止しました".to_string();
+                return Err(ConnectError::Cancelled);
             }
             self.status_text = format!(
                 "BT接続済・対象HID未確認: {}（接続先を確認してください）",
