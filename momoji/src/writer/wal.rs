@@ -4,9 +4,11 @@
 //! per 30-second background save, a framed list of sequential byte
 //! replacements plus the resulting `(byte_len, DocHash)` fingerprint.
 //! The main `.txt`/`.md` file is never modified in place: it is only
-//! rewritten by the existing atomic compaction protocol, after which
-//! the WAL is deleted. On startup [`crate::writer::drafts`] reconciles
-//! any surviving WAL against the main file / `.bak` fingerprints.
+//! rewritten by the existing atomic compaction protocol. Compaction
+//! invalidates all prior WAL frames, after which the slab is either
+//! reset in place for the next epoch or deleted. On startup
+//! [`crate::writer::drafts`] reconciles any surviving WAL against the
+//! main file / `.bak` fingerprints.
 //!
 //! Binary layout (all little-endian):
 //! - Header (52 bytes): magic `MMJWAL01`, version, flags, epoch,

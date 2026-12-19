@@ -16,9 +16,9 @@
 | `input` | 背景執行緒讀 evdev：`spawn_input_watchers`、`InputEvent` 協定、觸控校正、sysfs 裝置探測、Linux keycode → `KeyCode`（`linux_keycode_to_ime`）、電源鍵 | 不配對藍牙（`bluetooth` 單向依賴本模組）、不詮釋快捷鍵語意、不支援 USB OTG（明確非目標） | [input/AGENTS.md](../momoji/src/input/AGENTS.md)、[硬體 SSOT §3](hardware/kobo-clara-bw.md#3-input--evdev--virtual-input-nodes) |
 | `render` | 邏輯畫布 `GrayCanvas`、互逆座標變換（`project_to_native`／`native_touch_to_logical`）、`plan_dirty_rects` 髒矩形規劃、`SwashFontEngine` 字型載入與描畫 | 不做文件排版（`writer` 經 `TextMeasurer` trait 量測，不依賴本模組）、不發 ioctl、不定義 widget 版面 | — |
 | `bluetooth` | `BluetoothService` 背景 worker 與 `BtCommand`／`BtEvent` 協定、MTK Bluedroid 後端（雙軌 D-Bus，細節見子模組 `AGENTS.md`）、重連狀態機、鍵盤配對判別 | 不畫配對對話框（`ui` 消費 `BtDeviceRow`／`PairingPrompt`）、不碰 app 狀態、不用標準 BlueZ 假設 | [bluetooth/AGENTS.md](../momoji/src/bluetooth/AGENTS.md)、[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus) |
-| `writer` | 文件模型與持久化核心：`WriterDocumentBuffer`（編輯／復原）、段落樹、排版與游標移動（`layout`＋`PaneLayoutCache`）、`cjk_rules` 字簇與禁則、`DraftRepository` 與 WAL／復舊候選、背景存檔 worker | 不描像素、不發顯示更新、不排程何時存檔（`app` 負責） | — |
+| `writer` | 文件模型與持久化核心：`WriterDocumentBuffer`（編輯／復原）、段落樹、排版與游標移動（`layout`＋`PaneLayoutCache`）、`cjk_rules` 字簇與禁則、`DraftRepository` 與 WAL／復舊候選、背景存檔 worker | 不描像素、不發顯示更新、不排程何時存檔（`app` 負責） | [writer/AGENTS.md](../momoji/src/writer/AGENTS.md) |
 | `ui` | 純檢視層：`writer_view`、`overlay_menu` 各分頁、大綱／分割／差分、配對與復舊對話框、休眠畫面 | 不持有狀態（狀態在 `app`）、不得依賴 `app`／`display`／`hardware`／`input`、不存檔 | — |
-| `app` | 唯一編排層：`WriterApp` 狀態機、鍵盤分派（`handle_key_stroke`）、觸控處理、workspace 模式、計時器（`tick_timers`）、存檔沖刷、復舊流程、`render_and_flush` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget | — |
+| `app` | 唯一編排層：`WriterApp` 狀態機、鍵盤分派（`handle_key_stroke`）、觸控處理、workspace 模式、計時器（`tick_timers`）、存檔沖刷、復舊流程、`render_and_flush` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
 
 非模組入口（不在 `dep_rule()` 管轄內）：
 

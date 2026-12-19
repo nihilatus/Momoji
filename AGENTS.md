@@ -16,6 +16,8 @@
 | `momoji/src/input/` | [input/AGENTS.md](momoji/src/input/AGENTS.md) + SSOT §3, §5 |
 | `momoji/src/bluetooth/` | [bluetooth/AGENTS.md](momoji/src/bluetooth/AGENTS.md) + SSOT §2 |
 | `momoji/src/ime/`, `xtask` dictionary builder | [ime/AGENTS.md](momoji/src/ime/AGENTS.md) |
+| `momoji/src/writer/` | [writer/AGENTS.md](momoji/src/writer/AGENTS.md) |
+| `momoji/src/app/` | [app/AGENTS.md](momoji/src/app/AGENTS.md) |
 | `momoji/src/hardware.rs` (frontlight, battery, suspend) | [SSOT §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
 | storage paths, launcher scripts, NickelMenu | SSOT §1, §6 |
 | environment variables | [docs/environment.md](docs/environment.md) |
