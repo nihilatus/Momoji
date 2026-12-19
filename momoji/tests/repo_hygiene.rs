@@ -33,6 +33,7 @@
 //! 9. `lib.rs` keeps the Linux-only `compile_error!` guard.
 //! 10. CI push / pull-request path filters cover root guidance, README, docs,
 //!     and the LLM context packer.
+//! 11. Root `AGENTS.md` stays within its byte budget (`ROOT_AGENTS_MD_MAX_BYTES`).
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
@@ -81,7 +82,10 @@ fn read_text_file(path: &Path) -> String {
 fn assert_no_violations(check: &str, violations: &[String]) {
     assert!(
         violations.is_empty(),
-        "{check} violations found:\n{}",
+        "{check} violations found:\n{}\n\
+         Fix the change, not this guard: editing this test or its allowlist to pass \
+         is forbidden; if the rule blocks legitimate work, propose a rule change \
+         (root AGENTS.md §5).",
         violations.join("\n")
     );
 }
@@ -1643,6 +1647,29 @@ fn non_test_src_has_no_blanket_allow() {
         }
     }
     assert_no_violations("blanket allow", &violations);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Root AGENTS.md size budget
+// ---------------------------------------------------------------------------
+
+/// Root `AGENTS.md` is loaded into every AI session, so it is capped to keep
+/// cross-module red lines from being diluted by module-specific detail.
+/// Raising this value is a maintainer decision (root `AGENTS.md` §6).
+const ROOT_AGENTS_MD_MAX_BYTES: usize = 8192;
+
+#[test]
+fn root_agents_md_within_size_budget() {
+    let path = workspace_root().join("AGENTS.md");
+    let len = read_text_file(&path).len();
+    assert!(
+        len <= ROOT_AGENTS_MD_MAX_BYTES,
+        "{} is {len} bytes, over the {ROOT_AGENTS_MD_MAX_BYTES}-byte budget. \
+         Do not raise the budget to make this pass: move module-specific or \
+         test-enforced detail to its single home (module AGENTS.md, a doc comment \
+         at the point of use, or a test assertion message) per root AGENTS.md §6.",
+        path.display()
+    );
 }
 
 // ---------------------------------------------------------------------------
