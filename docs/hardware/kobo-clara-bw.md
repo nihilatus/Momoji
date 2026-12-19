@@ -1,6 +1,7 @@
 # Kobo Clara BW Hardware & OS Ground-Truth Spec
 
-> **Status:** Verified on physical device (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix)  
+> **Status:** Verified **specifically** on Kobo Clara BW `N365`, FW `4.46.23852` (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix; 2026-12-19, Classic Bluetooth BR/EDR HID keyboard connected and typing).
+
 > **Rule for AI Agents:** Treat this file as read-only empirical ground truth. Do not override these paths, D-Bus behaviors, or kernel limitations with generic Linux/BlueZ assumptions.
 
 ---
