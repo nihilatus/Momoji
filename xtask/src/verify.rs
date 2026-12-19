@@ -19,6 +19,23 @@
 //! marks general workspace tests, real assets, packer tests, and the simulator
 //! as not run/checked so a fast pass cannot be mistaken for full verification.
 //!
+//! This header is the SSOT for verification tiers; root `AGENTS.md` §2 and
+//! `docs/developer-map.md` §5 link here instead of restating it.
+//!
+//! Policy (maintainer-decided):
+//! - Use `--fast` for the inner loop / pre-commit and `--host` before handoff;
+//!   GitHub CI runs `--ci`. Do not download font/dictionary assets, compile the
+//!   Mozc dictionary, or cross-compile ARMv7 locally unless explicitly
+//!   requested or required to prepare assets for `--host` / `--ci`.
+//! - Report only the coverage that actually ran. Apart from the
+//!   `arch_deps` / `repo_hygiene` guard tests, `--fast` does not run the
+//!   general workspace suite, packer tests, or simulator.
+//! - Direct `cargo test --workspace` requires real assets by default
+//!   (`MOMOJI_REQUIRE_REAL_ASSETS` unset or true). Only an explicit false
+//!   value opts into partial tests, which must be reported as partial; any
+//!   invalid value fails instead of skipping (see `docs/environment.md` and
+//!   `sys_util::real_assets_required_for_tests`).
+//!
 //! All hosts are Linux: local WSL2, cloud AI Linux, and GitHub Actions
 //! Ubuntu (Bash). All cargo invocations go through
 //! `std::process::Command` using the `CARGO` environment variable
