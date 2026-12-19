@@ -1,0 +1,663 @@
+use super::*;
+
+fn reference_valid_cursor_stops(content: &str) -> Vec<usize> {
+    let mut stops = Vec::with_capacity(content.chars().count() + 1);
+    let mut pos = 0usize;
+    stops.push(0);
+    while pos < content.len() {
+        let next = next_cluster_end(content, pos);
+        stops.push(next);
+        pos = next;
+    }
+    stops
+}
+
+// Reference whole-text placements are expanded test-side from
+// the shared paragraph core (the same core `place_vertical` /
+// `place_horizontal` adapt), so this checks the per-byte stop
+// expansion rather than re-deriving the kinsoku algorithm.
+fn reference_place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
+    let layout =
+        place_vertical_paragraph_with_policy(content, rows_per_col, &DEFAULT_TYPESET_POLICY);
+    let total_cols = layout.visual_units as usize;
+    let ParagraphPlaced::Vertical { placed, stops, .. } = layout.data else {
+        unreachable!("vertical paragraph core produces vertical placement")
+    };
+    let len = content.len();
+    let mut stop_cols = vec![0usize; len + 1];
+    let mut stop_rows = vec![0usize; len + 1];
+    for (idx, stop) in stops.iter().enumerate() {
+        let start = stop.rel_byte as usize;
+        let end = stops
+            .get(idx + 1)
+            .map_or(len + 1, |next| next.rel_byte as usize);
+        for k in start..end {
+            stop_cols[k] = stop.local_col as usize;
+            stop_rows[k] = stop.row as usize;
+        }
+    }
+    VerticalPlacement {
+        placed: placed
+            .into_iter()
+            .map(|item| PlacedVerticalChar {
+                col: item.local_col as usize,
+                row: item.row as usize,
+                start_byte: item.rel_start_byte as usize,
+                end_byte: item.rel_end_byte as usize,
+            })
+            .collect(),
+        stop_cols,
+        stop_rows,
+        total_cols,
+    }
+}
+
+fn reference_place_horizontal<F>(
+    content: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+) -> HorizontalPlacement
+where
+    F: FnMut(&str) -> f32,
+{
+    let layout = place_horizontal_paragraph_with_policy(
+        content,
+        max_width,
+        font_size_px,
+        measure_cluster,
+        &DEFAULT_TYPESET_POLICY,
+    );
+    let total_lines = layout.visual_units as usize;
+    let ParagraphPlaced::Horizontal { placed, stops, .. } = layout.data else {
+        unreachable!("horizontal paragraph core produces horizontal placement")
+    };
+    let len = content.len();
+    let mut stop_lines = vec![0usize; len + 1];
+    let mut stop_x = vec![0.0f32; len + 1];
+    for (idx, stop) in stops.iter().enumerate() {
+        let start = stop.rel_byte as usize;
+        let end = stops
+            .get(idx + 1)
+            .map_or(len + 1, |next| next.rel_byte as usize);
+        for k in start..end {
+            stop_lines[k] = stop.local_line as usize;
+            stop_x[k] = stop.x;
+        }
+    }
+    HorizontalPlacement {
+        placed: placed
+            .into_iter()
+            .map(|item| PlacedHorizontalChar {
+                line: item.local_line as usize,
+                x: item.x,
+                w: item.w,
+                start_byte: item.rel_start_byte as usize,
+                end_byte: item.rel_end_byte as usize,
+            })
+            .collect(),
+        stop_lines,
+        stop_x,
+        total_lines,
+    }
+}
+
+#[test]
+fn phantom_layout_view_borrows_without_gap_and_owns_with_gap() {
+    let content = "あか\u{3099}う";
+    let view_none = PhantomLayoutView::build(content, "あか".len(), None);
+    assert!(matches!(view_none.layout_content, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(
+        view_none.layout_content.as_ptr(),
+        content.as_ptr()
+    ));
+    assert!(!view_none.has_gap());
+    assert_eq!(view_none.layout_cursor_byte, "あ".len());
+
+    let empty_gap = PhantomDeletionGap {
+        anchor_byte: "あ".len(),
+        hidden_text: String::new(),
+        cursor_at_gap_end: true,
+    };
+    let view_empty_gap = PhantomLayoutView::build(content, "あ".len(), Some(&empty_gap));
+    assert!(matches!(view_empty_gap.layout_content, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(
+        view_empty_gap.layout_content.as_ptr(),
+        content.as_ptr()
+    ));
+    assert!(!view_empty_gap.has_gap());
+
+    let gap_start = PhantomDeletionGap {
+        anchor_byte: "あ".len(),
+        hidden_text: "い".to_string(),
+        cursor_at_gap_end: false,
+    };
+    let view_start = PhantomLayoutView::build("あう", "あ".len(), Some(&gap_start));
+    assert!(matches!(view_start.layout_content, Cow::Owned(_)));
+    assert_eq!(view_start.layout_content.as_ref(), "あいう");
+    assert_eq!(view_start.layout_cursor_byte, "あ".len());
+    assert!(view_start.is_hidden("あ".len()));
+
+    let gap_end = PhantomDeletionGap {
+        anchor_byte: "あ".len(),
+        hidden_text: "い".to_string(),
+        cursor_at_gap_end: true,
+    };
+    let view_end = PhantomLayoutView::build("あう", "あ".len(), Some(&gap_end));
+    assert!(matches!(view_end.layout_content, Cow::Owned(_)));
+    assert_eq!(view_end.layout_content.as_ref(), "あいう");
+    assert_eq!(view_end.layout_cursor_byte, "あい".len());
+}
+
+#[test]
+fn single_pass_layout_and_cursor_stops_match_reference_on_complex_and_long_text() {
+    let base_sample = concat!(
+        "「吾輩は猫て\u{3099}ある。」(don't panic!) ",
+        "v1.2:3,4 well-known path/to/file supercalifragilisticexpialidocious\t",
+        "葛\u{E0100}飾 あ\u{FE00} 👍\u{1F3FD} 👨\u{200D}👩\u{200D}👧\u{200D}👦 🇯🇵🇹🇼 ",
+        "ca\u{0066}e\u{0301} \"hello,\"\r\n甲\r乙\n",
+        "あいう。えおかっ、！？\n",
+    );
+    let long_sample = base_sample.repeat(30);
+    assert!(grapheme_boundaries(&long_sample).len() > 2000);
+
+    let measure = |cluster: &str| {
+        if cluster.is_ascii() {
+            11.0
+        } else {
+            22.0
+        }
+    };
+
+    for sample in ["", "   ", "\r\n\r\n", base_sample, &long_sample] {
+        assert_eq!(
+            valid_cursor_stops(sample),
+            reference_valid_cursor_stops(sample)
+        );
+        for rows in [1, 3, 5, 20] {
+            assert_eq!(
+                place_vertical(sample, rows),
+                reference_place_vertical(sample, rows)
+            );
+        }
+        for max_w in [60.0, 140.0, 320.0] {
+            assert_eq!(
+                place_horizontal(sample, max_w, 22.0, measure),
+                reference_place_horizontal(sample, max_w, 22.0, measure)
+            );
+        }
+    }
+}
+
+#[test]
+fn cursor_movement_snaps_and_navigates_complex_graphemes_across_lines() {
+    let content = "か\u{3099}葛\u{E0100}🇯🇵\r\n👨\u{200D}👩\u{200D}👧\u{200D}👦あ";
+    let stops = valid_cursor_stops(content);
+    let mut cur = 0;
+    let mut walked = vec![0];
+    while cur < content.len() {
+        cur = move_cursor_vertical_rl(content, cur, 4, CursorMoveDirection::Down);
+        walked.push(cur);
+    }
+    assert_eq!(walked, stops);
+
+    let mut walked_back = vec![cur];
+    while cur > 0 {
+        cur = move_cursor_vertical_rl(content, cur, 4, CursorMoveDirection::Up);
+        walked_back.push(cur);
+    }
+    walked_back.reverse();
+    assert_eq!(walked_back, stops);
+
+    // Mid-cluster byte offsets snap backward before stepping
+    assert_eq!(
+        move_cursor_horizontal(
+            content,
+            "か".len(),
+            400.0,
+            22.0,
+            CursorMoveDirection::Right,
+            |_| 22.0
+        ),
+        "か\u{3099}".len()
+    );
+    assert_eq!(
+        move_cursor_horizontal(
+            content,
+            "か\u{3099}葛".len(),
+            400.0,
+            22.0,
+            CursorMoveDirection::Left,
+            |_| 22.0
+        ),
+        0
+    );
+
+    let line2_start = "か\u{3099}葛\u{E0100}🇯🇵\r\n".len();
+    assert_eq!(
+        move_cursor_vertical_rl(content, 0, 20, CursorMoveDirection::Left),
+        line2_start
+    );
+    assert_eq!(
+        move_cursor_vertical_rl(content, line2_start, 20, CursorMoveDirection::Right),
+        0
+    );
+    assert_eq!(
+        move_cursor_horizontal(content, 0, 400.0, 22.0, CursorMoveDirection::Down, |_| 22.0),
+        line2_start
+    );
+    assert_eq!(
+        move_cursor_horizontal(
+            content,
+            line2_start,
+            400.0,
+            22.0,
+            CursorMoveDirection::Up,
+            |_| 22.0
+        ),
+        0
+    );
+}
+
+#[test]
+fn vertical_push_out_keeps_quote_off_line_start() {
+    // 。 may hang alone, but the following 」 would be stranded
+    // at the next column head: う is pushed out with both marks.
+    let content = "あいう。」え";
+    let p = place_vertical(content, 3);
+    let cells: Vec<(usize, usize, &str)> = p
+        .placed
+        .iter()
+        .map(|c| (c.col, c.row, c.as_str(content)))
+        .collect();
+    assert_eq!(
+        cells,
+        vec![
+            (0, 0, "あ"),
+            (0, 1, "い"),
+            (1, 0, "う"),
+            (1, 1, "。"),
+            (1, 2, "」"),
+            (2, 0, "え"),
+        ]
+    );
+    // A lone 。 at the boundary still hangs (ぶら下げ).
+    let hang = place_vertical("あいう。え", 3);
+    let period = hang
+        .placed
+        .iter()
+        .find(|c| c.as_str("あいう。え") == "。")
+        .unwrap();
+    assert_eq!((period.col, period.row), (0, 3));
+}
+
+#[test]
+fn horizontal_push_out_and_chain_never_overflow() {
+    let measure = |_: &str| 20.0f32;
+    let content = "あいう。」え";
+    let p = place_horizontal(content, 60.0, 20.0, measure);
+    let cells: Vec<(usize, i32, &str)> = p
+        .placed
+        .iter()
+        .map(|c| (c.line, c.x as i32, c.as_str(content)))
+        .collect();
+    assert_eq!(
+        cells,
+        vec![
+            (0, 0, "あ"),
+            (0, 20, "い"),
+            (1, 0, "う"),
+            (1, 20, "。"),
+            (1, 40, "」"),
+            (2, 0, "え"),
+        ]
+    );
+    // A longer prohibited run may be forced onto a fresh line,
+    // but nothing is ever placed past the right bound (except a
+    // single permitted hanging mark, none of which fits here).
+    let chained = "あいう。」！？え";
+    let p = place_horizontal(chained, 60.0, 20.0, measure);
+    for c in &p.placed {
+        assert!(
+            c.x + c.w <= 60.0 + 0.001,
+            "overflow: {:?} at x={} w={}",
+            c.as_str(chained),
+            c.x,
+            c.w
+        );
+    }
+    let close = p.placed.iter().find(|c| c.as_str(chained) == "」").unwrap();
+    assert_eq!((close.line, close.x as i32), (1, 40));
+}
+
+#[test]
+fn line_end_and_inseparable_pairs_move_to_next_unit() {
+    // Vertical: 「 would take the last row -> next column.
+    let v = place_vertical("あい「うえ", 3);
+    let bracket = v
+        .placed
+        .iter()
+        .find(|c| c.as_str("あい「うえ") == "「")
+        .unwrap();
+    assert_eq!((bracket.col, bracket.row), (1, 0));
+    // Horizontal: 「 at the right edge with text after it -> next line.
+    let h = place_horizontal("あい「う", 60.0, 20.0, |_| 20.0);
+    let bracket = h
+        .placed
+        .iter()
+        .find(|c| c.as_str("あい「う") == "「")
+        .unwrap();
+    assert_eq!((bracket.line, bracket.x as i32), (1, 0));
+
+    // …… and ―― stay together on one column/line.
+    for content in ["あい……う", "あい――う"] {
+        let pair_char = &content["あい".len().."あい".len() + 3];
+        let v = place_vertical(content, 3);
+        let pair: Vec<(usize, usize)> = v
+            .placed
+            .iter()
+            .filter(|c| c.as_str(content) == pair_char)
+            .map(|c| (c.col, c.row))
+            .collect();
+        assert_eq!(pair, vec![(1, 0), (1, 1)], "vertical {content}");
+        let h = place_horizontal(content, 60.0, 20.0, |_| 20.0);
+        let pair: Vec<(usize, i32)> = h
+            .placed
+            .iter()
+            .filter(|c| c.as_str(content) == pair_char)
+            .map(|c| (c.line, c.x as i32))
+            .collect();
+        assert_eq!(pair, vec![(1, 0), (1, 20)], "horizontal {content}");
+    }
+}
+
+#[test]
+fn extreme_prohibited_inputs_terminate_with_consistent_stops() {
+    let cases = [
+        "。".repeat(20),
+        "「".repeat(20),
+        "…".repeat(9),
+        "」。！？".repeat(5),
+        "っゃ".repeat(10),
+    ];
+    for content in &cases {
+        let v = place_vertical(content, 3);
+        assert_eq!(v.stop_cols.len(), content.len() + 1);
+        assert_eq!(v.stop_rows.len(), content.len() + 1);
+        let mut covered = 0usize;
+        for c in &v.placed {
+            assert_eq!(c.start_byte, covered, "vertical {content:?}");
+            assert!(c.end_byte > c.start_byte);
+            assert_eq!(v.stop_cols[c.start_byte], c.col);
+            assert_eq!(v.stop_rows[c.start_byte], c.row);
+            assert!(c.col < v.total_cols);
+            covered = c.end_byte;
+        }
+        assert_eq!(covered, content.len(), "vertical {content:?}");
+        assert_eq!(
+            measure_vertical_paragraph_units(content, 3) as usize,
+            v.total_cols,
+            "measure/place mismatch vertical {content:?}"
+        );
+
+        let h = place_horizontal(content, 60.0, 20.0, |_| 20.0);
+        assert_eq!(h.stop_lines.len(), content.len() + 1);
+        assert_eq!(h.stop_x.len(), content.len() + 1);
+        let mut covered = 0usize;
+        for c in &h.placed {
+            assert_eq!(c.start_byte, covered, "horizontal {content:?}");
+            assert!(c.end_byte > c.start_byte);
+            assert_eq!(h.stop_lines[c.start_byte], c.line);
+            assert_eq!(h.stop_x[c.start_byte].to_bits(), c.x.to_bits());
+            assert!(c.line < h.total_lines);
+            covered = c.end_byte;
+        }
+        assert_eq!(covered, content.len(), "horizontal {content:?}");
+        assert_eq!(
+            measure_horizontal_paragraph_units(content, 60.0, 20.0, |_| 20.0) as usize,
+            h.total_lines,
+            "measure/place mismatch horizontal {content:?}"
+        );
+    }
+}
+
+#[test]
+fn policy_switches_disable_kinsoku_and_hanging() {
+    let no_kinsoku = TypesetPolicy {
+        line_start_kinsoku: false,
+        ..DEFAULT_TYPESET_POLICY
+    };
+    let p = place_vertical_with_policy("あいう。」え", 3, &no_kinsoku);
+    let close = p
+        .placed
+        .iter()
+        .find(|c| c.as_str("あいう。」え") == "」")
+        .unwrap();
+    assert_eq!((close.col, close.row), (1, 1));
+    assert_eq!(p.total_cols, 2);
+
+    let no_hang_no_push = TypesetPolicy {
+        max_hanging_chars: 0,
+        push_out_kinsoku: false,
+        ..DEFAULT_TYPESET_POLICY
+    };
+    let p = place_vertical_with_policy("あいう。え", 3, &no_hang_no_push);
+    let period = p
+        .placed
+        .iter()
+        .find(|c| c.as_str("あいう。え") == "。")
+        .unwrap();
+    assert_eq!((period.col, period.row), (1, 0));
+}
+
+#[test]
+fn pane_layout_cache_matches_place_on_kinsoku_text() {
+    use crate::config::WriterFontFamily;
+    use crate::writer::{LayoutKey, PaneLayoutCache, WriterDocumentBuffer};
+
+    let text = "あいう。」えおかき。";
+    let buf = WriterDocumentBuffer::new(text);
+    let mut cache = PaneLayoutCache::new();
+    cache.set_layout_key(LayoutKey::vertical(3));
+    cache.sync_with_buffer(&buf);
+    let layout = cache
+        .ensure_paragraph_layout_buf(
+            &buf,
+            0,
+            &mut |_: &str, _: WriterFontFamily, _: f32, _: i8| 0.0,
+        )
+        .clone();
+    let whole = place_vertical(text, 3);
+    let ParagraphPlaced::Vertical { placed, .. } = &layout.data else {
+        unreachable!()
+    };
+    let cached: Vec<(usize, usize, usize, usize)> = placed
+        .iter()
+        .map(|i| {
+            (
+                i.local_col as usize,
+                i.row as usize,
+                i.rel_start_byte as usize,
+                i.rel_end_byte as usize,
+            )
+        })
+        .collect();
+    let expected: Vec<(usize, usize, usize, usize)> = whole
+        .placed
+        .iter()
+        .map(|c| (c.col, c.row, c.start_byte, c.end_byte))
+        .collect();
+    assert_eq!(cached, expected);
+    assert_eq!(layout.visual_units as usize, whole.total_cols);
+
+    let mut cache = PaneLayoutCache::new();
+    cache.set_layout_key(LayoutKey::horizontal(
+        60.0,
+        WriterFontFamily::Mincho,
+        20.0,
+        0,
+    ));
+    cache.sync_with_buffer(&buf);
+    let layout = cache
+        .ensure_paragraph_layout_buf(
+            &buf,
+            0,
+            &mut |_: &str, _: WriterFontFamily, _: f32, _: i8| 20.0,
+        )
+        .clone();
+    let whole = place_horizontal(text, 60.0, 20.0, |_| 20.0);
+    let ParagraphPlaced::Horizontal { placed, .. } = &layout.data else {
+        unreachable!()
+    };
+    let cached: Vec<(usize, i32, usize, usize)> = placed
+        .iter()
+        .map(|i| {
+            (
+                i.local_line as usize,
+                i.x as i32,
+                i.rel_start_byte as usize,
+                i.rel_end_byte as usize,
+            )
+        })
+        .collect();
+    let expected: Vec<(usize, i32, usize, usize)> = whole
+        .placed
+        .iter()
+        .map(|c| (c.line, c.x as i32, c.start_byte, c.end_byte))
+        .collect();
+    assert_eq!(cached, expected);
+    assert_eq!(layout.visual_units as usize, whole.total_lines);
+}
+
+#[test]
+fn line_end_bracket_before_newline_makes_no_empty_unit() {
+    use crate::config::WriterFontFamily;
+    use crate::writer::{LayoutKey, PaneLayoutCache, WriterDocumentBuffer};
+
+    let content = "あい「\nう";
+    let v = place_vertical(content, 3);
+    let cells: Vec<(usize, usize, &str)> = v
+        .placed
+        .iter()
+        .map(|c| (c.col, c.row, c.as_str(content)))
+        .collect();
+    assert_eq!(
+        cells,
+        vec![(0, 0, "あ"), (0, 1, "い"), (0, 2, "「"), (1, 0, "う")]
+    );
+    assert_eq!(v.total_cols, 2, "no empty column before the newline");
+
+    let h = place_horizontal(content, 60.0, 20.0, |_| 20.0);
+    let cells: Vec<(usize, i32, &str)> = h
+        .placed
+        .iter()
+        .map(|c| (c.line, c.x as i32, c.as_str(content)))
+        .collect();
+    assert_eq!(
+        cells,
+        vec![(0, 0, "あ"), (0, 20, "い"), (0, 40, "「"), (1, 0, "う")]
+    );
+    assert_eq!(h.total_lines, 2, "no empty line before the newline");
+
+    // The paragraph cache (which splits at the newline) agrees.
+    let buf = WriterDocumentBuffer::new(content);
+    let mut cache = PaneLayoutCache::new();
+    cache.sync_and_prepare(
+        &buf,
+        LayoutKey::vertical(3),
+        &mut |_: &str, _: WriterFontFamily, _: f32, _: i8| 0.0,
+    );
+    assert_eq!(cache.total_paras(), 2);
+    assert_eq!(cache.total_units(), v.total_cols);
+
+    let mut cache = PaneLayoutCache::new();
+    cache.sync_and_prepare(
+        &buf,
+        LayoutKey::horizontal(60.0, WriterFontFamily::Mincho, 20.0, 0),
+        &mut |_: &str, _: WriterFontFamily, _: f32, _: i8| 20.0,
+    );
+    assert_eq!(cache.total_paras(), 2);
+    assert_eq!(cache.total_units(), h.total_lines);
+}
+
+#[test]
+fn western_word_is_never_split_by_japanese_push_out() {
+    // Vertical: "abc" fills the column; 。 hangs and 」 is
+    // force-broken instead of pushing "c" out of the word.
+    let content = "abc。」";
+    let v = place_vertical(content, 3);
+    let col_row = |needle: &str| {
+        let c = v
+            .placed
+            .iter()
+            .find(|c| c.as_str(content) == needle)
+            .unwrap();
+        (c.col, c.row)
+    };
+    assert_eq!(col_row("a"), (0, 0));
+    assert_eq!(col_row("b"), (0, 1));
+    assert_eq!(col_row("c"), (0, 2));
+    assert_eq!(col_row("。"), (0, 3));
+    assert_eq!(col_row("」"), (1, 0));
+
+    // Horizontal: same, the word stays intact on line 0.
+    let h = place_horizontal(content, 60.0, 20.0, |_| 20.0);
+    let line_of = |needle: &str| {
+        h.placed
+            .iter()
+            .find(|c| c.as_str(content) == needle)
+            .unwrap()
+            .line
+    };
+    assert_eq!((line_of("a"), line_of("b"), line_of("c")), (0, 0, 0));
+
+    // A word after a space also stays together in both directions.
+    let spaced = "ab cd」";
+    let v = place_vertical(spaced, 3);
+    let col_of = |needle: &str| {
+        v.placed
+            .iter()
+            .find(|c| c.as_str(spaced) == needle)
+            .unwrap()
+            .col
+    };
+    assert_eq!((col_of("c"), col_of("d")), (1, 1));
+    let h = place_horizontal(spaced, 60.0, 20.0, |_| 20.0);
+    let line_of = |needle: &str| {
+        h.placed
+            .iter()
+            .find(|c| c.as_str(spaced) == needle)
+            .unwrap()
+            .line
+    };
+    assert_eq!((line_of("c"), line_of("d")), (1, 1));
+}
+
+#[test]
+fn vertical_hanging_eof_cursor_sits_below_period() {
+    let content = "あいう。";
+    let p = place_vertical(content, 3);
+    let period = p.placed.iter().find(|c| c.as_str(content) == "。").unwrap();
+    assert_eq!((period.col, period.row), (0, 3));
+    assert_eq!(p.total_cols, 1, "hanging must not open a new column");
+    assert_eq!(p.stop_cols[content.len()], 0);
+    assert_eq!(p.stop_rows[content.len()], 4);
+
+    // A space after the hanging mark starts the next column.
+    let spaced = "あいう。 え";
+    let p = place_vertical(spaced, 3);
+    let space = p.placed.iter().find(|c| c.as_str(spaced) == " ").unwrap();
+    assert_eq!((space.col, space.row), (1, 0));
+    let next = p.placed.iter().find(|c| c.as_str(spaced) == "え").unwrap();
+    assert_eq!((next.col, next.row), (1, 1));
+
+    // The newline stop after a hanging mark is equally below it.
+    let broken = "あいう。\nえ";
+    let p = place_vertical(broken, 3);
+    let newline_at = "あいう。".len();
+    assert_eq!(p.stop_cols[newline_at], 0);
+    assert_eq!(p.stop_rows[newline_at], 4);
+    let next = p.placed.iter().find(|c| c.as_str(broken) == "え").unwrap();
+    assert_eq!((next.col, next.row), (1, 0));
+    assert_eq!(p.total_cols, 2);
+}

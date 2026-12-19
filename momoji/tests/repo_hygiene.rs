@@ -1377,6 +1377,18 @@ fn collect_src_rs_files(src_root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// External unit-test modules keep their parent's privacy and module path,
+/// but have no inline `#[cfg(test)] mod ... {}` body for `mask_test_code`
+/// to remove. Recognize both `tests.rs` and `tests/` layouts explicitly so
+/// non-production source rules treat them like the former inline modules.
+fn is_dedicated_test_file(file: &Path, src_root: &Path) -> bool {
+    file.strip_prefix(src_root).is_ok_and(|relative| {
+        relative
+            .components()
+            .any(|part| part.as_os_str() == "tests")
+    }) || file.file_name().is_some_and(|name| name == "tests.rs")
+}
+
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let read_dir = fs::read_dir(dir)
         .unwrap_or_else(|err| panic!("failed to read directory {}: {err}", dir.display()));
@@ -1425,6 +1437,9 @@ fn src_strings_do_not_reference_var_log_or_var_lib() {
     let src_root = src_root_path();
     let mut violations = Vec::new();
     for file in collect_src_rs_files(&src_root) {
+        if is_dedicated_test_file(&file, &src_root) {
+            continue;
+        }
         let content = read_text_file(&file);
         for (line_no, needle) in var_path_violations(&content) {
             violations.push(format!(
@@ -1504,12 +1519,7 @@ fn env_names_use_registry_and_are_documented() {
         root.join("xtask").join("src"),
     ] {
         for file in collect_src_rs_files(&src_root) {
-            let dedicated_test = file.strip_prefix(&src_root).is_ok_and(|relative| {
-                relative
-                    .components()
-                    .any(|part| part.as_os_str() == "tests")
-            }) || file.file_name().is_some_and(|name| name == "tests.rs");
-            if dedicated_test {
+            if is_dedicated_test_file(&file, &src_root) {
                 continue;
             }
             let content = read_text_file(&file);
@@ -1635,6 +1645,9 @@ fn non_test_src_has_no_blanket_allow() {
     let src_root = src_root_path();
     let mut violations = Vec::new();
     for file in collect_src_rs_files(&src_root) {
+        if is_dedicated_test_file(&file, &src_root) {
+            continue;
+        }
         let content = read_text_file(&file);
         for line_no in blanket_allow_violations(&content) {
             violations.push(format!(
@@ -1683,10 +1696,10 @@ mod parser_tests {
     use super::{
         blanket_allow_violations, case_collision_violations, direct_dependency_violations,
         env_literal_violations, extract_markdown_relative_links, filename_violation_reasons,
-        find_word_occurrences, heading_slugs, is_reserved_device_name, parse_toml_section_entries,
-        relative_markdown_target, relative_path_components, relative_path_name_violations,
-        strip_html_comments, text_hygiene_violations, toolchain_violations, var_path_violations,
-        zbus_violations, HashSet,
+        find_word_occurrences, heading_slugs, is_dedicated_test_file, is_reserved_device_name,
+        parse_toml_section_entries, relative_markdown_target, relative_path_components,
+        relative_path_name_violations, strip_html_comments, text_hygiene_violations,
+        toolchain_violations, var_path_violations, zbus_violations, HashSet,
     };
 
     #[test]
@@ -2063,6 +2076,28 @@ clap = "4"
         assert_eq!(occ.len(), 2);
         assert_eq!(occ[0].line, 1);
         assert_eq!(occ[1].line, 1);
+    }
+
+    #[test]
+    fn dedicated_test_files_cover_external_unit_test_layouts() {
+        let src_root = Path::new("src");
+        for relative in [
+            "ui/tests.rs",
+            "bluetooth/service/tests.rs",
+            "app/tests/mod.rs",
+            "main/tests.rs",
+        ] {
+            assert!(
+                is_dedicated_test_file(&src_root.join(relative), src_root),
+                "{relative} must be recognized as a dedicated unit-test file"
+            );
+        }
+        for relative in ["ui/mod.rs", "bluetooth/service.rs", "main.rs"] {
+            assert!(
+                !is_dedicated_test_file(&src_root.join(relative), src_root),
+                "{relative} contains production code"
+            );
+        }
     }
 
     #[test]

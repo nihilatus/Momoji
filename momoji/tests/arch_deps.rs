@@ -93,7 +93,8 @@ fn is_forbidden_edge(source: &str, target: &str) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 enum SourceModule {
-    /// `src/lib.rs` / `src/main.rs`: exempt from dependency checks.
+    /// `src/lib.rs`, `src/main.rs`, and the binary root's external unit tests:
+    /// exempt from dependency checks.
     RootEntry,
     /// A top-level module registered in `TOP_LEVEL_MODULES`.
     Registered(String),
@@ -120,6 +121,13 @@ fn source_module_for(file: &Path, src_root: &Path) -> SourceModule {
         return SourceModule::Unregistered(String::new());
     }
     if components.len() == 1 && (components[0] == "lib.rs" || components[0] == "main.rs") {
+        return SourceModule::RootEntry;
+    }
+    // `main.rs` uses an explicit path for its external unit-test module.
+    // Keep the exemption as narrow as the crate-root file itself: other
+    // files under a future `src/main/` directory must still be registered.
+    if matches!(components.as_slice(), [directory, file] if directory == "main" && file == "tests.rs")
+    {
         return SourceModule::RootEntry;
     }
     let candidate = if components.len() >= 2 {
@@ -616,6 +624,11 @@ mod parser_tests {
 
         assert_eq!(classify(&["lib.rs"]), SourceModule::RootEntry);
         assert_eq!(classify(&["main.rs"]), SourceModule::RootEntry);
+        assert_eq!(classify(&["main", "tests.rs"]), SourceModule::RootEntry);
+        assert_eq!(
+            classify(&["main", "other.rs"]),
+            SourceModule::Unregistered("main".to_string())
+        );
         assert_eq!(
             classify(&["bluetooth", "mtk", "parser.rs"]),
             SourceModule::Registered("bluetooth".to_string())
