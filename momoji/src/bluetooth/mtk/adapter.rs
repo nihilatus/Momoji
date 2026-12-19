@@ -1,34 +1,165 @@
-use super::dbus_cli::{dbus_call, is_mtk_bus_running_bounded, ADAPTER_PATH, MTK_DBUS_DEST};
-use super::diag::{bt_debug_enabled, log_introspection};
+use super::dbus_cli::{
+    dbus_call, is_mtk_bus_running_bounded, DbusError, ADAPTER_PATH, MTK_DBUS_DEST,
+};
+use super::diag::{bt_debug_enabled, log_introspection, log_wmt_kernel_tail};
 use super::parser::parse_managed_objects;
 use super::radio::{
-    ensure_wmt_loaded, is_wmt_ready, stop_mtk_processes, MTK_PROCESSES, MTK_STATE_DIR,
+    ensure_wmt_loaded, is_wmt_ready, stop_mtk_processes, wmt_launcher_state, WmtLauncherState,
+    MTK_PROCESSES, MTK_STATE_DIR,
 };
 use super::{remaining_budget_ms, MtkBluedroidBackend, MTK_POWER_SETTLE};
 use crate::bluetooth::agent::PairingAgent;
 use crate::bluetooth::{BtDeviceRow, BtStatusSnapshot, WakeHealthReport};
-use std::fs;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-struct WifiOffGuard;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PowerOnError {
+    Cancelled,
+    Dbus(DbusError),
+    DaemonsUnresponsive,
+    PoweredFalse,
+}
 
-impl Drop for WifiOffGuard {
-    fn drop(&mut self) {
-        let _ = fs::write("/dev/wmtWifi", "0\n");
+impl PowerOnError {
+    fn to_user_message(&self) -> String {
+        match self {
+            PowerOnError::Cancelled => DbusError::Cancelled.to_user_message(),
+            PowerOnError::Dbus(e) => e.to_user_message(),
+            PowerOnError::DaemonsUnresponsive => {
+                "Bluetooth デーモンが応答しません（再起動してください）".to_string()
+            }
+            PowerOnError::PoweredFalse => "Bluetooth を起動できません（Powered=false）".to_string(),
+        }
+    }
+}
+
+trait PowerOnRecoveryOps {
+    fn is_cancelled(&mut self) -> bool;
+    fn ask_mtk_power_on(&mut self) -> Result<(), DbusError>;
+    fn powered_within(&mut self, limit: Duration) -> bool;
+    fn stop_mtk_processes(&mut self) -> bool;
+    fn log_wmt_diagnostics(&mut self);
+}
+
+fn log_wmt_diagnostics(context: &str) {
+    let state = wmt_launcher_state(Path::new("/proc"));
+    eprintln!("[bt-mtk] {} wmt_launcher state: {:?}", context, state);
+    if let WmtLauncherState::Duplicate(pids) = &state {
+        eprintln!(
+            "[bt-mtk] WARNING: duplicate wmt_launcher processes during {}: {:?}",
+            context, pids
+        );
+    }
+    log_wmt_kernel_tail();
+}
+
+fn run_power_on_with_recovery<O: PowerOnRecoveryOps>(ops: &mut O) -> Result<(), PowerOnError> {
+    match ops.ask_mtk_power_on() {
+        Ok(()) => {
+            if ops.is_cancelled() {
+                return Err(PowerOnError::Cancelled);
+            }
+            if ops.powered_within(MTK_POWER_SETTLE) {
+                return Ok(());
+            }
+            if ops.is_cancelled() {
+                return Err(PowerOnError::Cancelled);
+            }
+            eprintln!(
+                "[bt-mtk] Adapter did not become Powered=true within {}s (stale/spinning btservice?); restarting mtkbtd/btservice",
+                MTK_POWER_SETTLE.as_secs()
+            );
+        }
+        Err(DbusError::Cancelled) => return Err(PowerOnError::Cancelled),
+        Err(e) => {
+            if ops.is_cancelled() {
+                return Err(PowerOnError::Cancelled);
+            }
+            eprintln!(
+                "[bt-mtk] Bluetooth power-on attempt failed: {}; restarting mtkbtd/btservice",
+                e
+            );
+        }
+    }
+
+    if ops.is_cancelled() {
+        return Err(PowerOnError::Cancelled);
+    }
+    ops.log_wmt_diagnostics();
+    let stopped = ops.stop_mtk_processes();
+    if ops.is_cancelled() {
+        return Err(PowerOnError::Cancelled);
+    }
+    if !stopped {
+        ops.log_wmt_diagnostics();
+        return Err(PowerOnError::DaemonsUnresponsive);
+    }
+
+    if let Err(e) = ops.ask_mtk_power_on() {
+        if matches!(e, DbusError::Cancelled) || ops.is_cancelled() {
+            return Err(PowerOnError::Cancelled);
+        }
+        eprintln!("[bt-mtk] Bluetooth power-on retry failed: {}", e);
+        ops.log_wmt_diagnostics();
+        return Err(PowerOnError::Dbus(e));
+    }
+    if ops.is_cancelled() {
+        return Err(PowerOnError::Cancelled);
+    }
+    if !ops.powered_within(MTK_POWER_SETTLE) {
+        if ops.is_cancelled() {
+            return Err(PowerOnError::Cancelled);
+        }
+        ops.log_wmt_diagnostics();
+        return Err(PowerOnError::PoweredFalse);
+    }
+    Ok(())
+}
+
+struct MtkPowerOnRecovery<'a> {
+    backend: &'a mut MtkBluedroidBackend,
+}
+
+impl PowerOnRecoveryOps for MtkPowerOnRecovery<'_> {
+    fn is_cancelled(&mut self) -> bool {
+        self.backend.is_cancelled()
+    }
+
+    fn ask_mtk_power_on(&mut self) -> Result<(), DbusError> {
+        self.backend.ask_mtk_power_on()
+    }
+
+    fn powered_within(&mut self, limit: Duration) -> bool {
+        self.backend.powered_within(limit)
+    }
+
+    fn stop_mtk_processes(&mut self) -> bool {
+        let stopped = stop_mtk_processes(Path::new("/proc"), &MTK_PROCESSES, None);
+        self.backend.agent_registered = false;
+        stopped
+    }
+
+    fn log_wmt_diagnostics(&mut self) {
+        log_wmt_diagnostics("power-on recovery");
     }
 }
 
 impl MtkBluedroidBackend {
-    fn ask_mtk_power_on(&self) -> Result<(), String> {
-        let _ = self.dbus_call_bounded(
+    fn ask_mtk_power_on(&self) -> Result<(), DbusError> {
+        if let Err(e) = self.dbus_call_bounded(
             "/",
             "com.kobo.bluetooth.BluedroidManager1.On",
             &[],
             3_000,
             None,
-        );
+        ) {
+            if matches!(e, DbusError::Cancelled) {
+                return Err(DbusError::Cancelled);
+            }
+            eprintln!("[bt-mtk] BluedroidManager1.On -> {}", e);
+        }
         self.dbus_call_bounded(
             ADAPTER_PATH,
             "org.freedesktop.DBus.Properties.Set",
@@ -40,8 +171,7 @@ impl MtkBluedroidBackend {
             3_000,
             None,
         )
-        .map_err(|e| e.to_user_message())?;
-        Ok(())
+        .map(|_| ())
     }
 
     fn powered_within(&self, limit: Duration) -> bool {
@@ -260,6 +390,7 @@ impl MtkBluedroidBackend {
         deadline: Option<Instant>,
     ) -> Result<(), String> {
         self.scanning = false;
+        let mut daemon_stop_required = false;
         if self.is_mtk_bus_running_until(deadline) {
             let _ = self.dbus_call_bounded(
                 ADAPTER_PATH,
@@ -287,7 +418,7 @@ impl MtkBluedroidBackend {
                 }
             }
             if !self.is_cancelled() {
-                let _ = self.dbus_call_bounded(
+                if let Err(e) = self.dbus_call_bounded(
                     ADAPTER_PATH,
                     "org.freedesktop.DBus.Properties.Set",
                     &[
@@ -297,16 +428,38 @@ impl MtkBluedroidBackend {
                     ],
                     1_500,
                     deadline,
-                );
+                ) {
+                    if !matches!(e, DbusError::Cancelled) {
+                        daemon_stop_required = true;
+                        eprintln!("[bt-mtk] Adapter1.Set(Powered=false) failed: {}", e);
+                    }
+                }
             }
             if !self.is_cancelled() {
-                let _ = self.dbus_call_bounded(
+                if let Err(e) = self.dbus_call_bounded(
                     "/",
                     "com.kobo.bluetooth.BluedroidManager1.Off",
                     &[],
                     1_500,
                     deadline,
-                );
+                ) {
+                    if !matches!(e, DbusError::Cancelled) {
+                        daemon_stop_required = true;
+                        eprintln!("[bt-mtk] BluedroidManager1.Off failed: {}", e);
+                    }
+                }
+            }
+        }
+        if daemon_stop_required && !self.is_cancelled() {
+            let enough_budget = match deadline {
+                None => true,
+                Some(end) => {
+                    end.saturating_duration_since(Instant::now()) >= Duration::from_millis(500)
+                }
+            };
+            if enough_budget {
+                log_wmt_diagnostics("power-off failure");
+                let _ = stop_mtk_processes(Path::new("/proc"), &MTK_PROCESSES, deadline);
             }
         }
         self.agent_registered = false;
@@ -328,34 +481,9 @@ impl MtkBluedroidBackend {
                 return Err("キャンセルされました".to_string());
             }
             if !already_powered {
-                ensure_wmt_loaded(&mut self.status_text)?;
-                let _wifi_off_guard = WifiOffGuard;
-                self.ask_mtk_power_on()?;
-                if !self.powered_within(MTK_POWER_SETTLE) {
-                    if self.is_cancelled() {
-                        return Err("キャンセルされました".to_string());
-                    }
-                    // Measured on Clara BW (Cobalt): if mtkbtd died while btservice stayed
-                    // running, BluedroidManager1.On + Powered=true both answer OK while the
-                    // radio remains off. Stopping both and retrying lets D-Bus activation
-                    // bring up a clean daemon.
-                    eprintln!(
-                        "[bt-mtk] Adapter did not become Powered=true within {}s (stale btservice?); restarting mtkbtd/btservice",
-                        MTK_POWER_SETTLE.as_secs()
-                    );
-                    stop_mtk_processes(Path::new("/proc"), &MTK_PROCESSES);
-                    self.agent_registered = false;
-                    if self.is_cancelled() {
-                        return Err("キャンセルされました".to_string());
-                    }
-                    self.ask_mtk_power_on()?;
-                    if !self.powered_within(MTK_POWER_SETTLE) {
-                        if self.is_cancelled() {
-                            return Err("キャンセルされました".to_string());
-                        }
-                        return Err("Bluetooth を起動できません（Powered=false）".to_string());
-                    }
-                }
+                let _wifi_off_guard = ensure_wmt_loaded(&mut self.status_text)?;
+                let mut recovery = MtkPowerOnRecovery { backend: self };
+                run_power_on_with_recovery(&mut recovery).map_err(|e| e.to_user_message())?;
             }
             self.was_activated = true;
             self.set_adapter_bool("Pairable", true);

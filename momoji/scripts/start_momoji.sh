@@ -58,13 +58,41 @@ if ! check_assets; then
     exit 1
 fi
 
+count_live_procs() {
+    COUNT_NAME="$1"
+    LIVE_COUNT=0
+    for COMM_PATH in /proc/[0-9]*/comm; do
+        [ -r "$COMM_PATH" ] || continue
+        PROC_NAME=
+        IFS= read -r PROC_NAME < "$COMM_PATH" 2>/dev/null || continue
+        [ "$PROC_NAME" = "$COUNT_NAME" ] || continue
+
+        PROC_DIR=${COMM_PATH%/comm}
+        PROC_STAT=
+        if [ -r "$PROC_DIR/stat" ]; then
+            IFS= read -r PROC_STAT < "$PROC_DIR/stat" 2>/dev/null || PROC_STAT=
+        fi
+        PROC_STATE=${PROC_STAT##*) }
+        case "$PROC_STATE" in
+            Z*|X*|x*) continue ;;
+        esac
+        LIVE_COUNT=$((LIVE_COUNT + 1))
+    done
+    printf '%s\n' "$LIVE_COUNT"
+}
+
 disable_wifi() {
     killall udhcpc 2>/dev/null
     killall wpa_supplicant 2>/dev/null
     /sbin/ifconfig wlan0 down 2>/dev/null
     /sbin/ifconfig eth0 down 2>/dev/null
     if [ -w /dev/wmtWifi ]; then
-        echo 0 > /dev/wmtWifi 2>/dev/null
+        WMT_COUNT=$(count_live_procs wmt_launcher)
+        if [ "$WMT_COUNT" -gt 1 ]; then
+            echo "[start] WARNING: duplicate wmt_launcher ($WMT_COUNT); skipping /dev/wmtWifi write 0" >>"$LOG_FILE"
+        else
+            echo 0 > /dev/wmtWifi 2>/dev/null
+        fi
     fi
 }
 

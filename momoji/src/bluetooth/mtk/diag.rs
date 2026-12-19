@@ -172,6 +172,26 @@ pub(super) fn log_bt_kernel_tail() {
     }
 }
 
+pub(super) fn log_wmt_kernel_tail() {
+    if let Ok(out) = Command::new("dmesg").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let hits: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                let lower = line.to_ascii_lowercase();
+                ["wmt", "stpbt", "stpwmt", "mtk_axi", "connsys", "btif"]
+                    .iter()
+                    .any(|needle| lower.contains(needle))
+            })
+            .rev()
+            .take(8)
+            .collect();
+        for line in hits.into_iter().rev() {
+            eprintln!("[bt-wmt-dmesg] {}", line.trim());
+        }
+    }
+}
+
 pub(super) fn log_input_devices(tag: &str) {
     eprintln!(
         "[bt-mtk] {} inputs: [{}]",
