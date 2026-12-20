@@ -55,45 +55,51 @@
 | `/org/bluez/hci0` | `org.bluez.Adapter1` | Methods: `StartDiscovery()`, `StopDiscovery()`, `SetDiscoveryFilter(a{sv})`, `GetDiscoveryFilters()`, `RemoveDevice(o)`; Props: `Address`, `Name`, `Alias` (rw), `Powered` (rw), `Discoverable` (rw), `Pairable` (rw), `Discovering` |
 | `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX` | `org.bluez.Device1` | Methods: `Connect()`, `Disconnect()`, `ConnectProfile(s)` *(unsupported)*, `DisconnectProfile(s)`, `Pair()`, `CancelPairing()`; Props: `Address`, `Name`, `Alias` (rw), `Class`, `Appearance`, `Paired`, `Trusted` (rw), `Blocked` (rw), `Connected`, `UUIDs`, `ServicesResolved`, `RSSI`, `Adapter` |
 
-### Verified Connected Keyboard Snapshot (Empirical Reference)
-Measured via `GetManagedObjects()` while BLE HID keyboard (`WriterDeck KB`) was connected and actively typing into Kobo:
+### Verified Connected Keyboard Snapshots (Empirical Reference)
+Measured via `GetManagedObjects()` while each keyboard was paired and connected. BLE typing was verified on 2026-12-13; Classic typing was verified separately on 2026-12-19. The Classic D-Bus/config snapshots are preserved in [this log](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md).
 
-```text
-Object path:      /org/bluez/hci0/dev_5A_4A_5D_5D_A6_D8
-Name:             "WriterDeck KB"
-Alias:            ""                 <-- EMPTY even when Name is set
-Class:            1280 (0x0500)      <-- Major Class 0x05 (Peripheral)
-Appearance:       0                  <-- NOT populated
-Paired:           true
-Trusted:          true               <-- Set automatically by native pairing
-Connected:        true
-ServicesResolved: false              <-- STAYS FALSE even when HID typing works
-UUIDs:            []                 <-- STAYS EMPTY even when HID typing works
-Icon:             ""
-RSSI:             -50
-```
+| Property | BLE HID (HOGP) — `WriterDeck KB` | Classic BR/EDR HID — `MOBO K2TF83J` |
+| :--- | :--- | :--- |
+| Object path | `/org/bluez/hci0/dev_5A_XX_XX_XX_XX_D8` | `/org/bluez/hci0/dev_D1_XX_XX_XX_XX_72` |
+| `bt_config.conf` `DevType` / `Name` | BLE (`WriterDeck KB`) | `DevType = 1` (BR/EDR), `Name = MOBO K2TF83J` |
+| D-Bus `Name` | `"WriterDeck KB"` | `""` *(EMPTY on D-Bus despite `bt_config.conf` having it)* |
+| D-Bus `Alias` | `""` | `""` |
+| `Class` | `1280` (`0x0500`, Peripheral / Uncategorized) | `9536` (`0x2540`, Limited Disc. + Peripheral + Keyboard) |
+| `Appearance` | `0` | `0` |
+| `Icon` | `""` | `"input-keyboard"` |
+| `Paired` / `Trusted` / `Connected` | `true` / `true` / `true` | `true` / `true` / `true` |
+| `ServicesResolved` | `false` *(observed while typing)* | `true` *(observed after SDP completed)* |
+| `UUIDs` | `[]` *(observed while typing)* | `["00001124-0000-1000-8000-00805f9b34fb", "DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"]` |
+| `RSSI` | `-50` | `-15` / `-1` |
+
+*(Note: Classic on-device `bt_config.conf` showed `LinkKeyType = 4` (maintainer-confirmed; omitted from the archived log during redaction) and `PinLength = 0`; D-Bus showed `LegacyPairing = false`. These values are consistent with unauthenticated P-192 SSP, including Just Works, but the archived transcript does not capture the association-model exchange. `Service = 00001124-... 00000000-...`; the corresponding null service entry appears on D-Bus as `"DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"`.)*
+
+RSSI values are raw, unreliable hints: do not assume that they are negative or calibrated. Nearby devices in the archived log include a raw `RSSI = 17`; the maintainer separately verified BLE devices with `Class = 0x1F00` before this log was archived.
 
 ### Critical D-Bus Pitfalls (Mandatory Mitigations)
 1. **Adapter mislabeled in `GetManagedObjects` & GATT child paths:**  
    `GetManagedObjects()` returns `/org/bluez/hci0` with interface key `"org.bluez.Device1"` (even though introspecting `/org/bluez/hci0` directly exposes `org.bluez.Adapter1`), and remote devices may also carry nested GATT object paths (e.g., `.../service0001`).  
    **Fix:** Always filter remote devices strictly by object path prefix `/org/bluez/hci0/dev_` **with no subsequent `/`**. Never treat `/org/bluez/hci0` or GATT subpaths as connectable devices.
-2. **`UUIDs` is empty (`[]`) & `ConnectProfile` is unsupported:**  
-   MTK Bluedroid does NOT populate `00001812` (HOGP/BLE HID) or `00001124` (Classic HID) into `Device1.UUIDs`, and `Device1.ConnectProfile(uuid)` is unsupported.  
-   **Fix:** Never filter keyboards by `UUIDs` or call `ConnectProfile(uuid)`. Identify candidates using `Paired == true` (and optionally `Class` Major Peripheral bit `(class & 0x1F00) == 0x0500`, without hard-rejecting `Class == 0` for BLE-only devices) and connect via `Device1.Connect()`.
-3. **`ServicesResolved` stays `false` during working HID sessions:**  
-   **Fix:** Never block reconnection state machines or `evdev` scanning on `ServicesResolved == true`. Treat `Connected == true` plus the presence of a live `uhid`/`evdev` keyboard node (`/dev/input/event3+`) as the true operational readiness signal.
-4. **`Alias` is empty (`""`), `Pair()` can clear `Name`, and BLE RPA address switching:**  
-   Unlike standard BlueZ (where `Alias` falls back to `Name`), MTK Bluedroid leaves `Alias` empty. Immediately after `Pair()`, Bluedroid may also clear `Name` to `""` and resolve a BLE Resolvable Private Address (RPA) to a different Identity Address (new MAC).  
-   **Fix:** Resolve display labels in order: non-empty `Alias` -> non-empty `Name` -> cached known `Name` -> `Address`, and reconcile post-pair MAC changes against newly paired devices.
+2. **`UUIDs` is transport- and state-dependent & `ConnectProfile` is unsupported:**
+   - **BLE HID (HOGP):** On `WriterDeck KB`, `Device1.UUIDs` remained `[]` without `00001812` even while typing.
+   - **Classic BR/EDR HID:** On `MOBO K2TF83J`, SDP completion populated `00001124-0000-1000-8000-00805f9b34fb`; the corresponding null `00000000-...` service entry appeared as the bogus sentinel `"DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"`. `UUIDs` may still be `[]` transiently before SDP completes.
+   - `Device1.ConnectProfile(uuid)` is unsupported.
+   **Fix:** Never *require* `UUIDs` to contain `00001812`/`00001124` (use `00001124` / `Icon == "input-keyboard"` only as optional hints, and ignore `DEADBEEF-...`). Identify candidates via `Paired == true` and connect via `Device1.Connect()`. Use `(class & 0x1F00) == 0x0500` only as a positive hint, never as a hard reject: `Class == 0` and maintainer-verified BLE `Class == 0x1F00` also occur.
+3. **`ServicesResolved` is transport- and state-dependent:**
+   On `WriterDeck KB` BLE HOGP it remained `false` while typing; on `MOBO K2TF83J` Classic HID it became `true` after SDP, while Classic first pairing can leave it `false` transiently.
+   **Fix:** Never block unified reconnection state machines or `evdev` scanning on `ServicesResolved == true`. Treat `Connected == true` plus a live corresponding `uhid`/`evdev` keyboard node (`/dev/input/event3+`) as the universal operational readiness signal.
+4. **Remote `Device1.Alias` can be empty, Classic `Device1.Name` can stay empty despite persisted config, and BLE RPA address switching:**
+   The observed remote `Device1.Alias` values were empty; this does not apply to local `Adapter1.Alias`, which can contain Kobo's own non-empty adapter name. In both captured paired/connected snapshots of `MOBO K2TF83J`, `mtkbtd` exposed `Device1.Name = ""` even though `/data/misc/bluedroid/bt_config.conf` persisted `Name = MOBO K2TF83J`. The transcript does not establish whether `Pair()` clears `Name` or whether it is never backfilled, nor Nickel's exact UI data path; it strongly explains Nickel's observed raw-MAC fallback. BLE devices may also switch from an RPA to an Identity Address post-pair.
+   **Fix:** Resolve display labels in order: non-empty D-Bus `Alias` -> non-empty D-Bus `Name` -> app cached known `Name` -> **read-only fallback lookup of `Name` under the exact case-insensitive MAC-matching `[lowercase_mac]` section in `/data/misc/bluedroid/bt_config.conf`** -> `Address`. Tolerate missing or malformed config and treat the fallback name as potentially stale; never log or expose `LinkKey` / `LE_LOCAL_KEY_*` values. Reconcile post-pair MAC changes against newly paired devices without guessing RPA/identity mappings from unrelated config sections.
 5. **`Trusted = true` required before `Pair()` / `Connect()`:**  
    MTK Bluedroid requires `Device1.Trusted` to be set to `true` **before** invoking `Device1.Pair()` or `Device1.Connect()`.
 6. **Pairing Agent ownership, path & capability hard limits:**  
    `com.kobo.bluetooth.Agent` is owned by `nickel` during normal operation.
    - Never call it synchronously from a NickelMenu `cmd_output` script (blocks `nickel` main thread -> D-Bus deadlock).
    - When `nickel` is terminated, the foreground app must claim `com.kobo.bluetooth.Agent`, export object path **`/com/kobo/bluetooth/Agent`** (capital `A`) implementing both `org.bluez.Agent1` and `com.kobo.bluetooth.BroadcastAgent1`, and register via `/org/bluez` (`org.bluez.AgentManager1` and `com.kobo.bluetooth.BroadcastAgentManager1`).
-   - **`RegisterAgent` capability hard limit:** MTK Bluedroid **only accepts `"DisplayYesNo"`** (passing `"KeyboardDisplay"` fails registration).
+   - **`RegisterAgent` capability hard limit:** MTK Bluedroid **only accepts `"DisplayYesNo"`**. All other standard BlueZ capabilities (`DisplayOnly`, `KeyboardOnly`, `NoInputNoOutput`, `KeyboardDisplay`) fail with `org.bluez.Error.InvalidArguments: capability not supported` (verified on-device via `dbus-send` ([evidence](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md))); `UnregisterAgent` returns success even when the object path was never registered.
    - **Broadcast Agent handshake:** During pairing, `BroadcastAgentManager1` emits `RequestConfirmation(o, u)`, `DisplayPinCode(o, s)`, `DisplayPasskey(o, u, q)`, or `Cancel()` and waits for the corresponding `com.kobo.bluetooth.BroadcastAgent1` reply signal — `RequestConfirmed(o device, b accepted)` or `DisplayedPinCode(o device, b accepted)` — to wake Bluedroid and complete pairing.
-7. **[HARDWARE] Classic BT HID `uhid` `uniq` can be a reversed BD_ADDR:** Measured on Kobo Clara BW with Classic BT HID keyboard `MOBO K2TF83J` (`Class=9536 = 0x2540`): D-Bus reported `Address="D1:01:0C:35:05:72"`, while its kernel `uhid` sysfs node reported `uniq="72:05:35:0C:01:D1"` (6-byte reversal / Little-Endian BD_ADDR) and no `phys` value.
+7. **[HARDWARE] Classic BT HID `uhid` `uniq` can be a reversed BD_ADDR:** Measured on Kobo Clara BW with Classic BT HID keyboard `MOBO K2TF83J` (`Class=9536 = 0x2540`): D-Bus reported `Address="D1:XX:XX:XX:XX:72"`, while its kernel `uhid` sysfs node reported `uniq="72:XX:XX:XX:XX:D1"` (6-byte reversal / Little-Endian BD_ADDR) and no `phys` value.
    **Fix:** `keyboard_match.rs` must accept either forward or reversed BD_ADDR identity. Reversed matching stays fail-closed when another connected device owns that reversed value as its forward MAC; conflicting per-node identity fields remain invalid.
 8. **[HARDWARE] Classic BT HID first pairing can leave a transient ACL without HID:** Measured on Kobo Clara BW with `MOBO K2TF83J` (`Class=0x2540`): after `Device1.Pair()` returned OK, Bluedroid briefly kept or immediately entered `Connected=true` while `ServicesResolved=false` and `UUIDs=[]` for background SDP. An immediate `Device1.Connect()` returned `AlreadyConnected` but created no HID `/dev/uhid` node.
    **Fix:** Preserve the initial live-HID wait so background SDP can finish. If no corresponding keyboard appears, no other live `uhid` keyboard is present, and the operation was not cancelled, issue `Device1.Disconnect()`, wait for `Connected=false`, then retry `Device1.Connect()` at most once. Never substitute a wait for `ServicesResolved == true`.

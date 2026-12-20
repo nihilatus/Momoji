@@ -10,6 +10,7 @@ __pycache__/
 # OS / Misc
 .DS_Store
 Thumbs.db
+*:Zone.Identifier
 *.zip
 downloads/
 dist/

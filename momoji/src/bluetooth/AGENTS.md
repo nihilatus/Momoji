@@ -16,7 +16,7 @@
 - **Never rely on unreliable properties or unsupported methods**:
   - Never filter HID keyboards by `Device1.UUIDs` (often `[]` on hardware), never wait for `ServicesResolved == true`, never rely on `Appearance` or `Alias`, and never call unsupported `ConnectProfile`.
   - **You MUST set `Device1.Trusted = true` before calling `Pair()` or `Connect()`.**
-  - Handle `Name` being cleared after `Pair()` and BLE RPA switching to an Identity Address (new MAC). Display-name resolution order is fixed: non-empty `Alias` -> non-empty `Name` -> cached known `Name` (`known_names`) -> `Address`.
+  - Handle empty remote `Device1.Name` on the observed paired Classic keyboard (and `Name` being cleared after `Pair()` generally) and BLE RPA switching to an Identity Address (new MAC). Display-name resolution order is fixed: non-empty remote `Device1.Alias` -> non-empty `Device1.Name` -> cached known `Name` (`known_names`) -> **read-only exact MAC-matching `Name` fallback from `/data/misc/bluedroid/bt_config.conf`** -> `Address`. Tolerate missing, malformed, or stale config data; never log or expose `LinkKey` / `LE_LOCAL_KEY_*` values. (Local `Adapter1.Alias` is Kobo's own adapter name, not a remote-device label.)
 - **Single true readiness condition**: `Connected == true` **plus** a live corresponding `uhid`/`evdev` keyboard node (this module has a one-way dependency on `input/`; never introduce a reverse dependency).
 - **Reversed `uhid` identity**: Classic BT HID sysfs `uniq` may be a reversed BD_ADDR; keep forward/reversed matching collision-safe and fail-closed as specified in [SSOT §2](../../../docs/hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus).
 - **No dependency on `ui/`**: This module must not depend on `ui/` (`ui/` one-way consumes domain types from `bluetooth/` such as `BtDeviceRow` and `PairingPrompt`).
@@ -24,6 +24,6 @@
 ## 3. Pairing Agent & Thread Boundaries
 
 - **Takeover & export path**: While Nickel is terminated, Momoji owns `com.kobo.bluetooth.Agent` at object path **`/com/kobo/bluetooth/Agent`** (capital `A` required), exporting both `org.bluez.Agent1` and `com.kobo.bluetooth.BroadcastAgent1` (after receiving signals such as`RequestConfirmation` / `DisplayPinCode` signals from `BroadcastAgentManager1`, emit the corresponding replies based on UI confirmation/rendering to resume Bluedroid).
-- **Hard capability restriction**: `RegisterAgent` **only accepts `"DisplayYesNo"` on hardware** (using `"KeyboardDisplay"` fails registration).
+- **Hard capability restriction**: `RegisterAgent` **only accepts `"DisplayYesNo"` on hardware**; `DisplayOnly`, `KeyboardOnly`, `NoInputNoOutput`, and `KeyboardDisplay` fail with `org.bluez.Error.InvalidArguments: capability not supported`. `UnregisterAgent` still returns success for a never-registered object path.
 - **No Nickel deadlocks**: Never invoke the Nickel-owned Agent from synchronous NickelMenu `cmd_output` scripts.
 - **Non-blocking main thread**: Isolate all slow D-Bus calls and bounded reconnection state machines in background workers (`service.rs` / `reconnect.rs`), communicating with the main thread over `mpsc`.
