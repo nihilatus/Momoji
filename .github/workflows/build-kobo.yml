@@ -39,6 +39,9 @@ jobs:
   test-host:
     name: Unit & Real-Asset Tests (Host)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
       - name: Check Rust formatting
@@ -71,6 +74,18 @@ jobs:
           cargo run --release -p xtask -- prepare-assets
       - name: Verify workspace (real assets, CI gate)
         run: cargo xtask verify --ci
+      - name: Delete previous simulator output artifact (keep only the latest)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+            | jq -r --arg name "sim-output" '.artifacts[] | select(.name == $name) | .id' \
+            | while read -r artifact_id; do
+                echo "Deleting previous sim-output artifact ${artifact_id}"
+                gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/${artifact_id}"
+              done
       - name: Upload simulator output (on failure)
         if: failure()
         uses: actions/upload-artifact@v7
@@ -83,6 +98,9 @@ jobs:
     name: Build Standalone Release (ARMv7 Static + Fonts + Mozc Dict)
     needs: test-host
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
 
@@ -161,6 +179,19 @@ jobs:
           chmod +x dist/.adds/momoji/momoji dist/.adds/momoji/start_momoji.sh dist/.adds/momoji/debug_momoji.sh
           ls -lh dist/.adds/momoji/ dist/.adds/momoji/assets/fonts/ dist/.adds/momoji/assets/ime/
 
+      - name: Delete previous Momoji artifacts (keep only the latest)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for artifact_name in momoji-release momoji-update; do
+            gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+              | jq -r --arg name "${artifact_name}" '.artifacts[] | select(.name == $name) | .id' \
+              | while read -r artifact_id; do
+                  echo "Deleting previous ${artifact_name} artifact ${artifact_id}"
+                  gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/${artifact_id}"
+                done
+          done
       - name: Upload Momoji Standalone Release Artifact
         uses: actions/upload-artifact@v7
         with:
