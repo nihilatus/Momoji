@@ -2,7 +2,7 @@
 
 > 本文件是維護者執行實機驗收的程序，不是硬體規格，也不是一次性的測試紀錄。
 > 硬體與 OS 事實以 [Kobo Clara BW Hardware & OS Ground-Truth Spec](kobo-clara-bw.md) 為唯一權威；一般操作以 [使用指南](../user-guide.md) 為準。
-> 適用機型為 Kobo Clara BW、韌體 4.46。其他機型或韌體的結果不得直接視為本矩陣通過。
+> 適用機型為 Kobo Clara BW N365、韌體 4.46。其他機型或韌體的結果不得直接視為本矩陣通過。
 
 ## 1. 通過規則
 

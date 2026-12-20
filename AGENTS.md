@@ -1,6 +1,6 @@
 # AGENTS.md — Momoji AI Development Guardrails
 
-> Momoji is a pure-Rust Japanese writer deck running natively on **Kobo Clara BW** (fw 4.46, Linux 4.9.77, 32-bit ARMv7, ~304 MiB RAM, no swap). Hardware/OS facts live only in [`docs/hardware/kobo-clara-bw.md`](docs/hardware/kobo-clara-bw.md) (SSOT); never override them with desktop Linux or standard BlueZ assumptions. Module map and call paths: [`docs/developer-map.md`](docs/developer-map.md) (index, not an SSOT).
+> Momoji is a pure-Rust Japanese writer deck running natively on **Kobo Clara BW N365** (fw 4.46, Linux 4.9.77, 32-bit ARMv7, ~304 MiB RAM, no swap). Hardware/OS facts live only in [`docs/hardware/kobo-clara-bw.md`](docs/hardware/kobo-clara-bw.md) (SSOT); never override them with desktop Linux or standard BlueZ assumptions. Module map and call paths: [`docs/developer-map.md`](docs/developer-map.md) (index, not an SSOT).
 
 ## 0. Tags
 

@@ -38,7 +38,7 @@ Momoji 是直接在 Kobo 本機執行的單機日文寫作程式：接管前景�
 
 ## 硬體與限制
 
-- **實測機型：Kobo Clara BW**（韌體 4.46；MT8110 ARMv7、6 吋 300 PPI Carta 1300、1072×1448、約 304 MiB 無 swap）。其他機型未實測。
+- **實測機型：Kobo Clara BW N365**（韌體 4.46；MT8110 ARMv7、6 吋 300 PPI Carta 1300、1072×1448、約 304 MiB 無 swap）。其他機型未實測。
 - 顯示與藍牙皆為 MTK 平台專用（`hwtcon` framebuffer、`com.kobo.mtk.bluedroid` D-Bus，非標準 BlueZ），換機型需重做後端。
 - 僅支援實體藍牙鍵盤（US ANSI／JIS／Mac JIS）；硬體不支援 USB OTG 有線鍵盤。
 - 前置需安裝 [NickelMenu](https://pgaskin.net/NickelMenu/)；原稿存於隱藏目錄 `.adds/momoji/`，不會被原生書庫掃描。
