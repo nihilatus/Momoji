@@ -44,7 +44,6 @@ none on /sys/kernel/debug type debugfs (rw,relatime)
 [root@kobo ~]# ls -la /etc/init.d/ssh /mnt/onboard/.kobo/ssh-enabled
 -rwxr-xr-x    1 root     root          1268 Apr 12  2025 /etc/init.d/ssh
 -rwxr-xr-x    1 root     root           105 Dec  9 07:17 /mnt/onboard/.kobo/ssh-enabled
-```
 
 [root@kobo ~]# cat /proc/cpuinfo
 processor       : 0
@@ -127,3 +126,4 @@ fi
 [root@kobo ~]# sed 's/^\(....\)[^,]*/\1-REDACTED/' /mnt/onboard/.kobo/version; echo
 N365-REDACTED,4.9.77,4.46.23852,4.9.77,4.9.77,00000000-0000-0000-0000-000000000391
 [root@kobo ~]#
+```

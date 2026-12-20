@@ -1,6 +1,6 @@
 # Kobo Clara BW Hardware & OS Ground-Truth Spec
 
-> **Status:** Verified **specifically** on Kobo Clara BW `N365`, FW `4.46.23852` (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix; 2026-12-19, Classic Bluetooth BR/EDR HID keyboard connected and typing).
+> **Status:** Verified **specifically** on Kobo Clara BW `N365`, FW `4.46.23852` (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix; 2026-12-19, Classic Bluetooth BR/EDR HID keyboard connected and typing; 2026-12-20 and 2026-12-21 read-only SSH re-verification covering platform/CPU/mounts, full D-Bus introspection, `org.bluez.AgentManager1` capability probe, WMT/BT daemons, PMIC and USB OTG `extcon` ([evidence](logs/2026-12-20_ssh-native-system_platform.md)) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md))).
 
 > **Rule for AI Agents:** Treat this file as read-only empirical ground truth. Do not override these paths, D-Bus behaviors, or kernel limitations with generic Linux/BlueZ assumptions.
 
@@ -8,22 +8,22 @@
 
 ## 1. Platform, OS & Filesystem
 
-- **Kernel / Firmware:** `Linux 4.9.77 #1 SMP PREEMPT armv7l` (Kobo Firmware `4.46`)
-- **SoC / CPU:** **STRICTLY 1 CORE (No true parallelism)** — MediaTek MT8110 (DT compatible `mediatek,mt8110`, `mediatek,mt8512`; board/driver family `mt8113t`), ARMv7 (`v7l`, Cortex-A53 `0x41`/`0xd03` r0p4 32-bit, NEON, VFPv4, hardware `aes`/`sha1`/`sha2`/`crc32`). `SMP` in `uname -a` is a build flag only ([evidence](logs/2026-12-20_ssh-native-system_platform.md)).
+- **Kernel / Firmware:** `Linux 4.9.77 #1 SMP PREEMPT armv7l` (Kobo Firmware `4.46.23852`) ([evidence](logs/2026-12-20_ssh-native-system_platform.md))
+- **SoC / CPU:** **STRICTLY 1 CORE (No true parallelism)** — MediaTek MT8110 (DT compatible `mediatek,mt8110`, `mediatek,mt8512`; board/driver family `mt8113t` ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md), as `/drivers/mt8113t-ntx/mt66xx/wmt_drv.ko`), ARMv7 (`v7l`, Cortex-A53 `0x41`/`0xd03` r0p4 32-bit, NEON, VFPv4, hardware `aes`/`sha1`/`sha2`/`crc32`). `SMP` in `uname -a` is a build flag only ([evidence](logs/2026-12-20_ssh-native-system_platform.md)).
 
 
-- **Memory:** `MemTotal` ~438 MiB (`448,932 kB`), `MemAvailable` ~304 MiB idle, **no swap**
+- **Memory:** `MemTotal` ~438 MiB (`448,932 kB`), `MemAvailable` ~304–307 MiB idle (314,136 kB in 2026-12-20 SSH snapshot), **no swap**
 - **Mounts & Constraints:**
   - `/` (`/dev/root`): `ext4`, ~976 MB (`rw,noatime,nodiratime`)
-  - `/mnt/onboard` (`/dev/mmcblk0p12`): `vfat` (FAT32), ~12.5 GB — **no POSIX execute permissions** (launch shell scripts via `/bin/sh <path>`, strictly Unix `LF` line endings); **does not support directory `fsync()`** (`sync_all()` on a directory fd returns `EINVAL` / `EOPNOTSUPP`, i.e., Rust `ErrorKind::InvalidInput` / `Unsupported`)
+  - `/mnt/onboard` (`/dev/mmcblk0p12`): `vfat` (FAT32), ~12.5 GB — **no per-file POSIX permission bits**; the vfat driver synthesizes modes from the mount options (`fmask=0022,dmask=0022` — files/directories appear `0755`; no `noexec`), so do not rely on per-file `+x`/shebang: launch shell scripts explicitly via `/bin/sh <path>`, with strictly Unix `LF` line endings; **does not support directory `fsync()`** (`sync_all()` on a directory fd returns `EINVAL` / `EOPNOTSUPP`, i.e., Rust `ErrorKind::InvalidInput` / `Unsupported`)
   - `/tmp`: `tmpfs`, ~219 MB (safe for temporary files / runtime logs / staging before copy+`sync`)
   - `/var/lib`: `tmpfs`, **16 KB** — DO NOT write state here
   - `/var/log`: `tmpfs`, **16 KB** — DO NOT write logs here
   - `/var/run`: `tmpfs`, 128 KB
   - `/sys/kernel/debug`: `debugfs` mounted
-  - `/dev`: `tmpfs` mounted **over** `devtmpfs` — kernel `devtmpfs` auto-nodes are shadowed by the `tmpfs` overlay (root cause of missing/stale `/dev/input/eventN` nodes across hotplug/suspend; see §3)([evidence](logs/2026-12-20_ssh-native-system_platform.md)).
+  - `/dev`: `tmpfs` mounted **over** `devtmpfs` — kernel `devtmpfs` auto-nodes are shadowed by the `tmpfs` overlay, so visible `/dev` nodes depend on the userspace `/sbin/udevd -d` (`/proc/sys/kernel/hotplug` is empty, i.e. netlink uevent mode) rather than kernel `devtmpfs`; in practice nodes can still be missing or stale after hotplug/suspend-resume (root cause of missing/stale `/dev/input/eventN` nodes across hotplug/suspend; see §3) ([evidence](logs/2026-12-20_ssh-native-system_platform.md)) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
 
-- **Native SSH:** `/usr/sbin/sshd` is started at boot by `/etc/init.d/ssh` if `/mnt/onboard/.kobo/ssh-enabled` exists (independent of `nickel`).
+- **Native SSH:** `/usr/sbin/sshd` is started at boot by `/etc/init.d/ssh` if `/mnt/onboard/.kobo/ssh-enabled` exists (independent of `nickel`) ([evidence](logs/2026-12-20_ssh-native-system_platform.md)).
 
 ---
 
@@ -36,10 +36,11 @@
 - **Headless Daemons (survive killing `nickel`):**
   - `/bin/dbus-daemon --system`
   - `/usr/bin/wmt_launcher -p /lib/firmware`
+  - kernel threads `[mtk_wmtd]` / `[mtk_wmtd_worker]` (run alongside the daemons listed here)
   - `/usr/local/Kobo/mtkbtd-launcher.sh` -> runs `LD_LIBRARY_PATH=/usr/local/Kobo /usr/local/Kobo/mtkbtd -skipFontLoad -platform kobo:noscreen --debug`
-  - `/usr/bin/btservice`
-- **Config & state directories:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`, `main.conf`); persistent Bluedroid state lives in `/data/misc/bluedroid` (created on first Bluetooth enable in native Kobo settings).
-- **Cold-boot WMT initialization:** If neither Wi-Fi nor Bluetooth has been enabled since boot, `/dev/stpbt` does not exist. Bringing up WMT follows Nickel's `MTK.cpp` sequence: `insmod` `/drivers/*/mt66xx/wmt_drv.ko`, run `/usr/bin/wmt_loader` and `/usr/bin/wmt_launcher -p /lib/firmware`, perform the `/proc/driver/wmt_dbg` handshake and briefly write `1` to `/dev/wmtWifi` to wake connsys, then write `0` back to `/dev/wmtWifi` so Wi-Fi stays off.
+  - `/usr/bin/btservice` ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md))
+- **Config & state directories:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`, `main.conf`); persistent Bluedroid state lives in `/data/misc/bluedroid` (observed contents: `bt_config.conf` and `bt_config.bak`; created on first Bluetooth enable in native Kobo settings) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
+- **Cold-boot WMT initialization:** If neither Wi-Fi nor Bluetooth has been enabled since boot, `/dev/stpbt` does not exist. Bringing up WMT follows Nickel's `MTK.cpp` sequence: `insmod` `/drivers/mt8113t-ntx/mt66xx/wmt_drv.ko`, run `/usr/bin/wmt_loader` and `/usr/bin/wmt_launcher -p /lib/firmware`, perform the `/proc/driver/wmt_dbg` handshake and briefly write `1` to `/dev/wmtWifi` to wake connsys, then write `0` back to `/dev/wmtWifi` so Wi-Fi stays off ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
 - **Stale daemon quirk (`mtkbtd` / `btservice`):** If `mtkbtd` crashes while `btservice` remains running, `BluedroidManager1.On()` and `Adapter1.Powered = true` can both return success while `Adapter1.Powered` stays `false`. Stopping both `mtkbtd` and `btservice` lets D-Bus activation launch a clean instance.
 
 ### System D-Bus API
@@ -48,12 +49,13 @@
 
 | Object Path | Interface | Methods / Signals / Key Properties |
 | :--- | :--- | :--- |
-| `/` | `com.kobo.bluetooth.BluedroidManager1` | Methods: `On()`, `Off()`; Prop: `LimitedInquiry` (`b`, rw) |
-| `/` | `org.freedesktop.DBus.ObjectManager` | Method: `GetManagedObjects()`; Signals: `InterfacesAdded`, `InterfacesRemoved` |
-| `/org/bluez` | `org.bluez.AgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`, `RequestDefaultAgent(o)` |
-| `/org/bluez` | `com.kobo.bluetooth.BroadcastAgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`; Signals: `DisplayPinCode(o, s)`, `DisplayPasskey(o, u, q)`, `RequestConfirmation(o, u)`, `Cancel()` |
-| `/org/bluez/hci0` | `org.bluez.Adapter1` | Methods: `StartDiscovery()`, `StopDiscovery()`, `SetDiscoveryFilter(a{sv})`, `GetDiscoveryFilters()`, `RemoveDevice(o)`; Props: `Address`, `Name`, `Alias` (rw), `Powered` (rw), `Discoverable` (rw), `Pairable` (rw), `Discovering` |
-| `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX` | `org.bluez.Device1` | Methods: `Connect()`, `Disconnect()`, `ConnectProfile(s)` *(unsupported)*, `DisconnectProfile(s)`, `Pair()`, `CancelPairing()`; Props: `Address`, `Name`, `Alias` (rw), `Class`, `Appearance`, `Paired`, `Trusted` (rw), `Blocked` (rw), `Connected`, `UUIDs`, `ServicesResolved`, `RSSI`, `Adapter` |
+| `/` | `com.kobo.bluetooth.BluedroidManager1` | Methods: `On()`, `Off()`; Prop: `LimitedInquiry` (`b`, rw) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) |
+| `/` | `org.freedesktop.DBus.ObjectManager` | Method: `GetManagedObjects()`; Signals: `InterfacesAdded`, `InterfacesRemoved` ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) |
+| `/org/bluez` | `org.bluez.AgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`, `RequestDefaultAgent(o)` *(no `ProfileManager1` declared on `/org/bluez`)* ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) |
+| `/org/bluez` | `com.kobo.bluetooth.BroadcastAgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`; Signals: `DisplayPinCode(o, s)`, `RequestConfirmation(o, u)` *(no `DisplayPasskey` or `Cancel` signal declared)* ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) |
+| `/org/bluez/hci0` | `org.bluez.Adapter1` | Methods: `StartDiscovery()`, `StopDiscovery()`, `SetDiscoveryFilter(a{sv})`, `GetDiscoveryFilters()`, `RemoveDevice(o)`; Props: `Address`, `AddressType`, `Name`, `Alias` (rw), `Class`, `Powered` (rw), `Discoverable` (rw), `DiscoverableTimeout` (rw), `Pairable` (rw), `PairableTimeout` (rw), `Discovering`, `UUIDs`, `Modalias` ([evidence](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md)) |
+| `/org/bluez/hci0` | `org.bluez.Media1` | Methods: `RegisterEndpoint(o, a{sv})`, `UnregisterEndpoint(o)`, `RegisterPlayer(o, a{sv})`, `UnregisterPlayer(o)`, `RegisterApplication(o, a{sv})`, `UnregisterApplication(o)` *(only non-standard interfaces on `/org/bluez/hci0` are `Adapter1`/`Media1`; no `GattManager1`/`LEAdvertisingManager1` declared)* ([evidence](logs/2026-12-20_ssh-bluetooth-dbus-introspection.md)) |
+| `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX` | `org.bluez.Device1` | Methods: `Connect()`, `Disconnect()`, `ConnectProfile(s)` *(declared in introspection, unsupported at runtime)*, `DisconnectProfile(s)`, `Pair()`, `CancelPairing()`; Props: `Address`, `Name`, `Alias` (rw), `Class`, `Appearance`, `Icon`, `Paired`, `Trusted` (rw), `Blocked` (rw), `LegacyPairing`, `RSSI`, `Connected`, `UUIDs`, `Modalias`, `Adapter`, `ServicesResolved` (connected Classic HID keyboard node `dev_D1_XX_XX_XX_XX_72` exposes only `org.bluez.Device1` plus standard D-Bus interfaces; no `MediaControl1` declared — not generalized to A2DP audio devices) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) |
 
 ### Verified Connected Keyboard Snapshots (Empirical Reference)
 Measured via `GetManagedObjects()` while each keyboard was paired and connected. BLE typing was verified on 2026-12-13; Classic typing was verified separately on 2026-12-19. The Classic D-Bus/config snapshots are preserved in [this log](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md).
@@ -74,17 +76,17 @@ Measured via `GetManagedObjects()` while each keyboard was paired and connected.
 
 *(Note: Classic on-device `bt_config.conf` showed `LinkKeyType = 4` (maintainer-confirmed; omitted from the archived log during redaction) and `PinLength = 0`; D-Bus showed `LegacyPairing = false`. These values are consistent with unauthenticated P-192 SSP, including Just Works, but the archived transcript does not capture the association-model exchange. `Service = 00001124-... 00000000-...`; the corresponding null service entry appears on D-Bus as `"DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"`.)*
 
-RSSI values are raw, unreliable hints: do not assume that they are negative or calibrated. Nearby devices in the archived log include a raw `RSSI = 17`; the maintainer separately verified BLE devices with `Class = 0x1F00` before this log was archived.
+RSSI values are raw, unreliable hints: do not assume that they are negative or calibrated. Nearby unpaired devices in the archived log include a raw `RSSI = 17` and `Class = 7936` (`0x1F00`) (their transport is not recorded in that log); the maintainer separately verified BLE devices with `Class = 0x1F00` before this log was archived ([evidence](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md)).
 
 ### Critical D-Bus Pitfalls (Mandatory Mitigations)
 1. **Adapter mislabeled in `GetManagedObjects` & GATT child paths:**  
    `GetManagedObjects()` returns `/org/bluez/hci0` with interface key `"org.bluez.Device1"` (even though introspecting `/org/bluez/hci0` directly exposes `org.bluez.Adapter1`), and remote devices may also carry nested GATT object paths (e.g., `.../service0001`).  
    **Fix:** Always filter remote devices strictly by object path prefix `/org/bluez/hci0/dev_` **with no subsequent `/`**. Never treat `/org/bluez/hci0` or GATT subpaths as connectable devices.
-2. **`UUIDs` is transport- and state-dependent & `ConnectProfile` is unsupported:**
+2. **`UUIDs` is transport- and state-dependent & `ConnectProfile` declared in introspection but unsupported at runtime:**
    - **BLE HID (HOGP):** On `WriterDeck KB`, `Device1.UUIDs` remained `[]` without `00001812` even while typing.
    - **Classic BR/EDR HID:** On `MOBO K2TF83J`, SDP completion populated `00001124-0000-1000-8000-00805f9b34fb`; the corresponding null `00000000-...` service entry appeared as the bogus sentinel `"DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"`. `UUIDs` may still be `[]` transiently before SDP completes.
-   - `Device1.ConnectProfile(uuid)` is unsupported.
-   **Fix:** Never *require* `UUIDs` to contain `00001812`/`00001124` (use `00001124` / `Icon == "input-keyboard"` only as optional hints, and ignore `DEADBEEF-...`). Identify candidates via `Paired == true` and connect via `Device1.Connect()`. Use `(class & 0x1F00) == 0x0500` only as a positive hint, never as a hard reject: `Class == 0` and maintainer-verified BLE `Class == 0x1F00` also occur.
+   - `Device1.ConnectProfile(uuid)` is declared in introspection but unsupported at runtime.
+   **Fix:** Never *require* `UUIDs` to contain `00001812`/`00001124` (use `00001124` / `Icon == "input-keyboard"` only as optional hints, and ignore `DEADBEEF-...`). Identify candidates via `Paired == true` and connect via `Device1.Connect()`. Use `(class & 0x1F00) == 0x0500` only as a positive hint, never as a hard reject: `Class == 0` and `Class == 0x1F00` also occur (observed on nearby devices in the archived log and on maintainer-verified BLE devices).
 3. **`ServicesResolved` is transport- and state-dependent:**
    On `WriterDeck KB` BLE HOGP it remained `false` while typing; on `MOBO K2TF83J` Classic HID it became `true` after SDP, while Classic first pairing can leave it `false` transiently.
    **Fix:** Never block unified reconnection state machines or `evdev` scanning on `ServicesResolved == true`. Treat `Connected == true` plus a live corresponding `uhid`/`evdev` keyboard node (`/dev/input/event3+`) as the universal operational readiness signal.
@@ -97,8 +99,8 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
    `com.kobo.bluetooth.Agent` is owned by `nickel` during normal operation.
    - Never call it synchronously from a NickelMenu `cmd_output` script (blocks `nickel` main thread -> D-Bus deadlock).
    - When `nickel` is terminated, the foreground app must claim `com.kobo.bluetooth.Agent`, export object path **`/com/kobo/bluetooth/Agent`** (capital `A`) implementing both `org.bluez.Agent1` and `com.kobo.bluetooth.BroadcastAgent1`, and register via `/org/bluez` (`org.bluez.AgentManager1` and `com.kobo.bluetooth.BroadcastAgentManager1`).
-   - **`RegisterAgent` capability hard limit:** MTK Bluedroid **only accepts `"DisplayYesNo"`**. All other standard BlueZ capabilities (`DisplayOnly`, `KeyboardOnly`, `NoInputNoOutput`, `KeyboardDisplay`) fail with `org.bluez.Error.InvalidArguments: capability not supported` (verified on-device via `dbus-send` ([evidence](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md))); `UnregisterAgent` returns success even when the object path was never registered.
-   - **Broadcast Agent handshake:** During pairing, `BroadcastAgentManager1` emits `RequestConfirmation(o, u)`, `DisplayPinCode(o, s)`, `DisplayPasskey(o, u, q)`, or `Cancel()` and waits for the corresponding `com.kobo.bluetooth.BroadcastAgent1` reply signal — `RequestConfirmed(o device, b accepted)` or `DisplayedPinCode(o device, b accepted)` — to wake Bluedroid and complete pairing.
+   - **`RegisterAgent` capability hard limit:** MTK Bluedroid **only accepts `"DisplayYesNo"`** via `org.bluez.AgentManager1.RegisterAgent` (the five-capability `dbus-send` probe covered `org.bluez.AgentManager1.RegisterAgent`/`UnregisterAgent` only; `BroadcastAgentManager1.RegisterAgent` was not probed with the five capabilities). All other standard BlueZ capabilities (`DisplayOnly`, `KeyboardOnly`, `NoInputNoOutput`, `KeyboardDisplay`) fail with `org.bluez.Error.InvalidArguments: capability not supported` (verified on-device via `dbus-send` ([evidence](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md))); `org.bluez.AgentManager1.UnregisterAgent` returns success even when the object path was never registered.
+   - **Broadcast Agent handshake:** During pairing, `BroadcastAgentManager1` declares and emits only `RequestConfirmation(o, u)` and `DisplayPinCode(o, s)` (no `DisplayPasskey` or `Cancel` signal) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)), and waits for the corresponding `com.kobo.bluetooth.BroadcastAgent1` reply signal — `RequestConfirmed(o device, b accepted)` or `DisplayedPinCode(o device, b accepted)` — to wake Bluedroid and complete pairing.
 7. **[HARDWARE] Classic BT HID `uhid` `uniq` can be a reversed BD_ADDR:** Measured on Kobo Clara BW with Classic BT HID keyboard `MOBO K2TF83J` (`Class=9536 = 0x2540`): D-Bus reported `Address="D1:XX:XX:XX:XX:72"`, while its kernel `uhid` sysfs node reported `uniq="72:XX:XX:XX:XX:D1"` (6-byte reversal / Little-Endian BD_ADDR) and no `phys` value.
    **Fix:** `keyboard_match.rs` must accept either forward or reversed BD_ADDR identity. Reversed matching stays fail-closed when another connected device owns that reversed value as its forward MAC; conflicting per-node identity fields remain invalid.
 8. **[HARDWARE] Classic BT HID first pairing can leave a transient ACL without HID:** Measured on Kobo Clara BW with `MOBO K2TF83J` (`Class=0x2540`): after `Device1.Pair()` returned OK, Bluedroid briefly kept or immediately entered `Connected=true` while `ServicesResolved=false` and `UUIDs=[]` for background SDP. An immediate `Device1.Connect()` returned `AlreadyConnected` but created no HID `/dev/uhid` node.
@@ -120,7 +122,7 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
     - `hid-generic 0005:1D6B:0101.0001: input,hidraw0: BLUETOOTH HID v1.11 Keyboard [WriterDeck KB]`
   - Appears at `/dev/input/event3+` (and dynamically spawns `/dev/hidraw0`).
   - Detect dynamically by `EV_KEY` keyboard capabilities (not hardcoded event numbers or `by-id`), and handle node teardown/recreation across disconnects and sleep/wake cycles.
-  - **Missing or stale `/dev/input/eventN` nodes:** After hotplug or sleep/wake, `/dev/input/eventN` may be missing from `/dev/input/` or retain a stale char-device `st_rdev` (major:minor) that no longer matches `/sys/class/input/eventN/dev`. Verify `st_rdev` against sysfs and recreate the node via `mknod` when missing or mismatched. Root cause: the active `/dev` is the top `tmpfs` layer shadowing `devtmpfs`, so the kernel never creates/refreshes nodes at the visible paths (see §1).
+  - **Missing or stale `/dev/input/eventN` nodes:** After hotplug or sleep/wake, `/dev/input/eventN` may be missing from `/dev/input/` or retain a stale char-device `st_rdev` (major:minor) that no longer matches `/sys/class/input/eventN/dev`. Verify `st_rdev` against sysfs and recreate the node via `mknod` when missing or mismatched. Root cause: the active `/dev` is a `tmpfs` mounted over `devtmpfs`, so kernel `devtmpfs` does not create/refresh nodes at the visible paths; although userspace runs `/sbin/udevd -d` (`/proc/sys/kernel/hotplug` is empty), nodes can still be missing or have a mismatched `st_rdev` after hotplug or suspend-resume, so comparing against `/sys/class/input/eventN/dev` and recreating via `mknod` when needed remains mandatory (see §1) ([evidence](logs/2026-12-20_ssh-native-system_platform.md)) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
 - **Virtual input devices:** `/dev/uhid` and `/dev/uinput` are present (`0660 root:root`). `/dev/hidraw*` only appears while a HID device is attached.
 
 ---
@@ -174,8 +176,8 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
     3. Writing `led=0` switches the light off but does not clear channel registers. Therefore, for a changed nonzero master level, write `led` first and immediately restore the intended `leda` then `ledb`; when changing warmth without changing brightness, write only the channels to avoid a white flash. At 0% brightness, warmth changes update software state only and must not write nonzero channel values.
   - **Post-Suspend I2C PM Resume Delay:** After waking from `/sys/power/state`, the MTK I2C LED driver needs ~150 ms to finish PM resume. Writing frontlight registers too early can read back mismatched values; wait ~150 ms before restoring and verify/retry once on readback mismatch.
 - **Battery & AC Supply:**
-  - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`)
-  - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`)
+  - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md))
+  - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) — both `bd71827_bat` and `bd71827_ac` sit under the `bd71827` PMIC at `i2c-1/1-004b`.
 - **Suspend:**
   - `/sys/power/state` supports: `freeze`, `mem`
   - `/sys/power/mem_sleep` does **not** exist on this kernel.
@@ -185,8 +187,8 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
 ## 5. USB OTG / Wired Keyboard — Explicitly Unsupported (Non-Goal)
 
 - **Observed kernel/DT state:** Although `CONFIG_USB_HID=y`, `CONFIG_USB_XHCI_HCD=y`, `CONFIG_USB_XHCI_MTK=y`, `CONFIG_USB_MTU3_DUAL_ROLE=y`, and DT `usb@11211000` (`dr_mode = "otg"`) exist:
-  - `/proc/device-tree/extcon_iddig` (`linux,extcon-usb-gpio`) defines **no `id-gpio` or `vbus-gpio`**, so `extcon0` stays permanently `USB_HOST=0`.
-  - No USB Type-C role controller exists (`/sys/class/typec` absent, `max20342` absent).
+  - `/proc/device-tree/extcon_iddig` (`linux,extcon-usb-gpio`) defines **no `id-gpio` or `vbus-gpio`**, so `extcon0` stays permanently `USB_HOST=0` (observed `extcon0` state: `USB=0`, `USB_HOST=0`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
+  - No USB Type-C role controller exists (`/sys/class/typec` absent ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)), `max20342` absent).
   - `CONFIG_USB_MTU3_DEBUG` is disabled; no debugfs/sysfs software role-switch knob exists.
 - **Engineering decision:** Do not spend effort on USB OTG host mode or wired USB keyboards on stock kernel/DTB. All keyboard support targets Bluetooth HID (`com.kobo.mtk.bluedroid` + `uhid` + `evdev`).
 
