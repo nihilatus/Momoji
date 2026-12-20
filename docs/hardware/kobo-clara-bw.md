@@ -9,7 +9,9 @@
 ## 1. Platform, OS & Filesystem
 
 - **Kernel / Firmware:** `Linux 4.9.77 #1 SMP PREEMPT armv7l` (Kobo Firmware `4.46`)
-- **SoC / CPU:** MediaTek MT8110 (`mt8113t` board family), ARMv7 (`v7l`, Cortex-A53 32-bit, NEON, VFPv4)
+- **SoC / CPU:** **STRICTLY 1 CORE (No true parallelism)** — MediaTek MT8110 (DT compatible `mediatek,mt8110`, `mediatek,mt8512`; board/driver family `mt8113t`), ARMv7 (`v7l`, Cortex-A53 `0x41`/`0xd03` r0p4 32-bit, NEON, VFPv4, hardware `aes`/`sha1`/`sha2`/`crc32`). `SMP` in `uname -a` is a build flag only ([evidence](logs/2026-12-20_ssh-native-system_platform.md)).
+
+
 - **Memory:** `MemTotal` ~438 MiB (`448,932 kB`), `MemAvailable` ~304 MiB idle, **no swap**
 - **Mounts & Constraints:**
   - `/` (`/dev/root`): `ext4`, ~976 MB (`rw,noatime,nodiratime`)
@@ -19,6 +21,8 @@
   - `/var/log`: `tmpfs`, **16 KB** — DO NOT write logs here
   - `/var/run`: `tmpfs`, 128 KB
   - `/sys/kernel/debug`: `debugfs` mounted
+  - `/dev`: `tmpfs` mounted **over** `devtmpfs` — kernel `devtmpfs` auto-nodes are shadowed by the `tmpfs` overlay (root cause of missing/stale `/dev/input/eventN` nodes across hotplug/suspend; see §3)([evidence](logs/2026-12-20_ssh-native-system_platform.md)).
+
 - **Native SSH:** `/usr/sbin/sshd` is started at boot by `/etc/init.d/ssh` if `/mnt/onboard/.kobo/ssh-enabled` exists (independent of `nickel`).
 
 ---
@@ -110,7 +114,7 @@ RSSI:             -50
     - `hid-generic 0005:1D6B:0101.0001: input,hidraw0: BLUETOOTH HID v1.11 Keyboard [WriterDeck KB]`
   - Appears at `/dev/input/event3+` (and dynamically spawns `/dev/hidraw0`).
   - Detect dynamically by `EV_KEY` keyboard capabilities (not hardcoded event numbers or `by-id`), and handle node teardown/recreation across disconnects and sleep/wake cycles.
-  - **Missing or stale `/dev/input/eventN` nodes:** After hotplug or sleep/wake, `/dev/input/eventN` may be missing from `/dev/input/` or retain a stale char-device `st_rdev` (major:minor) that no longer matches `/sys/class/input/eventN/dev`. Verify `st_rdev` against sysfs and recreate the node via `mknod` when missing or mismatched.
+  - **Missing or stale `/dev/input/eventN` nodes:** After hotplug or sleep/wake, `/dev/input/eventN` may be missing from `/dev/input/` or retain a stale char-device `st_rdev` (major:minor) that no longer matches `/sys/class/input/eventN/dev`. Verify `st_rdev` against sysfs and recreate the node via `mknod` when missing or mismatched. Root cause: the active `/dev` is the top `tmpfs` layer shadowing `devtmpfs`, so the kernel never creates/refreshes nodes at the visible paths (see §1).
 - **Virtual input devices:** `/dev/uhid` and `/dev/uinput` are present (`0660 root:root`). `/dev/hidraw*` only appears while a HID device is attached.
 
 ---

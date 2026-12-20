@@ -82,6 +82,7 @@ momoji binary SHA-256：
 | Debug 黑盒子 | `.adds/momoji/crash_repro.log`；每 15 秒心跳與 `sync` 會影響效能觀察，不作為乾淨效能基線。 |
 | WAL probe | 依 `ENV-05` 的隔離路徑保存；不可只看 process exit code。 |
 | 畫面證據 | 照片或截圖需能辨識方向、對話框與錯誤文案；不得以 simulator 圖代替實機結果。 |
+| 封存快照 | repo 內 `docs/hardware/logs/` 保存原始快照與索引；事實仍以[硬體 SSOT](kobo-clara-bw.md) 為準。 |
 
 公開回報前先遮罩 MAC、裝置識別資訊、私人鍵盤名稱與真實原稿內容。優先提交 `accept-` fixture 的複本，而非使用者文件。
 
