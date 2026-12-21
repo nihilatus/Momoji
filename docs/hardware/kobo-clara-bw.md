@@ -40,6 +40,10 @@
 - **`pstore` unavailable:** `# CONFIG_PSTORE is not set` — `/sys/fs/pstore`
   does not exist and no `ramoops` is configured; post-reboot kernel crash
   forensics via `pstore` is not available.
+- **BusyBox / live log tools (`v1.31.1.kobo`):** `dmesg` supports only `-c`,
+  `-n`, `-s`, `-r` (no `-w`); `/dev/kmsg` exists (`crw-rw---- root:root 1, 11`)
+  for blocking live reads without clearing the ring buffer, and `tail`
+  supports `-f`, `-F`, and `-s`.
 - **Kernel vs libc timezone mismatch:** `kernel_tz_minuteswest=0` while
   `/etc/localtime` symlinks to `/etc/zoneinfo/...` (`probe-hw` reports
   `kernel_tz_mismatch`). FAT32/kernel timestamps use UTC while libc localtime
@@ -58,7 +62,8 @@
 [WMT/PMIC review](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md),
 [pstore config](logs/2026-12-21_root-shell_pstore-config.md),
 [probe-hw](logs/2026-12-21_probe-hw_display-frontlight-battery-input.md),
-[Wi-Fi AP check](logs/2026-12-21_root-shell_wifi-ap-mode-check.md).*
+[Wi-Fi AP check](logs/2026-12-21_root-shell_wifi-ap-mode-check.md),
+[BusyBox dmesg/kmsg/tail](logs/2026-12-21_root-shell_busybox-dmesg-kmsg-tail.md).*
 
 ---
 
@@ -304,6 +309,14 @@ this list records the device behavior each rule depends on.
   with **`EBUSY`** (`active wakeup source: hwtcon_wakelock`) or **`EPERM`**
   (`hwtcon_fb_suspend xon off timer pending`) and succeed on the ~15 s
   soft-sleep retry. Do not write `1` outside an actual suspend cycle.
+- **Wakeup sources & no Bluetooth wake:** enabled `power/wakeup` nodes are
+  `gpio-keys` (`gpio-426` Hall sensor, `in hi IRQ`), `bd71828-pwrkey`,
+  `bd70528-rtc`, `11211000.usb`, `bd71827_ac`, `bd71827_bat` (and parent
+  `bd71827-power`), plus `cyttsp5_i2c_adapter` (`2-0024`, gated by
+  `gSleep_Mode_Suspend:1` when `state-extended=1`). **No MTK WMT / Bluetooth
+  wakeup source exists** (`consys 3v3_en` / `1v8_en` at
+  `gpio-452`/`gpio-453` are output rails only), so waking from deep `mem`
+  suspend via a Bluetooth keyboard is unsupported.
 - **Benign wake-time kernel noise:** every normal resume logs 3×
   `sy7636 0-0062` I2C reg4 write retries, ~2 s of
   `thermal thermal_zone0: failed to read out thermal zone (-1)` until
@@ -316,7 +329,8 @@ this list records the device behavior each rule depends on.
 [kernel config](logs/2026-12-21_ssh-kernelconfig-power-input-review.md),
 [WMT/PMIC review](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md),
 [state-extended check](logs/2026-12-21_root-shell_power-state-extended.md),
-[crash-repro sleep cycles](logs/2026-12-21_debug-momoji_crash-repro-sleep-cycle.md).*
+[crash-repro sleep cycles](logs/2026-12-21_debug-momoji_crash-repro-sleep-cycle.md),
+[wakeup sources & GPIO](logs/2026-12-22_root-shell_wakeup-sources-and-gpio.md).*
 
 ---
 

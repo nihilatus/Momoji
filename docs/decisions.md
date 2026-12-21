@@ -1,0 +1,38 @@
+# Momoji 產品與架構決策紀錄（草案）
+
+> **狀態：草案（待維護者確認與微調）**
+>
+> **目的：** 集中記錄 Momoji 的明確不做事項（Non-Goals）、已確立的架構與產品收斂方向，以及待實機觀察後再決定的項目，避免後續開發或 AI 協作反覆重開已定案議題。
+>
+> **權威性說明：** 硬體／OS 事實的單一真相來源仍為 [docs/hardware/kobo-clara-bw.md](hardware/kobo-clara-bw.md)；開發守則見 [AGENTS.md](../AGENTS.md)；模組索引見 [docs/developer-map.md](developer-map.md)。本文件只記錄「做與不做的收斂決策」，不重抄硬體規格。
+
+---
+
+## 一、明確不做（Non-Goals）
+
+| 項目 | 結論 | 原因與證據 |
+| :--- | :--- | :--- |
+| **USB OTG / 有線 USB HID 鍵盤** | 不做 | `/proc/device-tree/extcon_iddig` 無 `id-gpio`/`vbus-gpio`，無 Type-C role controller，`extcon0` 永久為 `USB_HOST=0`；無法在原廠核心／DTB 切換為主機模式（[硬體 SSOT §5](hardware/kobo-clara-bw.md#5-usb-otg--wired-keyboard--explicitly-unsupported-non-goal)）。 |
+| **藍牙鍵盤喚醒深度休眠（Bluetooth Wake）** | 不做 | 核心沒有任何 MTK WMT／藍牙喚醒源（`consys 3v3_en`/`1v8_en` 僅為電源輸出腳）；可從 `mem` 休眠喚醒的途徑僅電源鍵、Hall 皮套、USB/AC、RTC、低電量（[硬體 SSOT §4](hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend)、[wakeup sources & GPIO](hardware/logs/2026-12-22_root-shell_wakeup-sources-and-gpio.md)）。 |
+| **Wi-Fi AP 模式／無線傳檔／雲端同步** | 不做 | 原廠無 `mac80211`/`hostapd`/`iptables`/`udhcpd`，且 `wpa_supplicant` 未含 `CONFIG_AP`（[硬體 SSOT §1](hardware/kobo-clara-bw.md#1-platform-os--filesystem)）；產品定位為「免手機、免 Wi-Fi、零分心」單機終端。傳檔維持原廠 USB Mass Storage。 |
+| **USB RNDIS 正式使用者功能（含 CDC-ECM/NCM）** | 不做 | 核心僅內建 RNDIS 與 Mass Storage 且共用唯一 UDC `11211000.usb`（無 ECM/NCM/模組）；`tools/rndis/usb_rndis.sh` 僅供開發／除錯使用，不納入 release bundle（[硬體 SSOT §5](hardware/kobo-clara-bw.md#5-usb-otg--wired-keyboard--explicitly-unsupported-non-goal)）。 |
+| **暫停並原地復活 Nickel（`SIGSTOP` 熱切回書庫）** | 不做 | 進入時直接終止 `nickel` 與 userspace 看門狗（`sickel`/`fickel`/`hindenburg`）；退出一律由 launcher 執行重開機或低電量關機（`rc=42`）（[AGENTS.md](../AGENTS.md)）。 |
+| **多機型抽象／標準 BlueZ 後端／非 Linux 平台相容層** | 不做 | 目前唯一實測機型為 Kobo Clara BW N365（MT8110 單核、`hwtcon`、`com.kobo.mtk.bluedroid`）；不在主幹維護未實測機型或跨平台 shim。 |
+| **缺資產降級啟動（空辭典／缺字型 fallback）** | 不做 | 三份字型與兩份 Mozc 二進位辭典都是必要資產；`--check-assets` preflight 未通過時必須留在 Nickel，避免空辭典或整頁方塊字（[developer-map.md](developer-map.md)）。 |
+| **犧牲穩定性或轉換正確性的微秒級低延遲微優化** | 不做 | 單核 MT8110 搭配 E-Ink 刷新主導延遲；優化優先序固定為：**防死當重開／防掉稿 ＞ 可除錯性 ＞ 待機省電 ＞ 體感微調**。 |
+
+---
+
+## 二、已確立的核心方向與技術邊界
+
+1. **純 Rust 靜態連結與極簡 runtime 依賴**：runtime 僅允許 `libc`、`swash`、`unicode-segmentation`、`zbus`（無 `tokio`、`serde`、`clap`、`anyhow`、C 函式庫），並由 `repo_hygiene` 與 `arch_deps` 自動把關（[AGENTS.md](../AGENTS.md)）。
+2. **資料安全與 FAT32 防禦優先**：原稿、設定、學習辭典集中於 `/mnt/onboard/.adds/momoji/`，走原子寫入＋`.bak`＋WAL；休眠前沖刷原稿失敗必須中止休眠並留在前景警告；暫存與活 log 僅放 `/tmp`，禁寫 `/var/log`、`/var/lib`（各 16 KB）。
+3. **單核友善與非阻塞主迴圈**：慢速 I/O（D-Bus、`evdev`、背景存檔）隔離在背景執行緒；主迴圈合併批次輸入為單次刷新，長文件排版採預算制增量收斂。
+4. **實機證據優先於桌面假設**：硬體與 OS 行為以 [docs/hardware/kobo-clara-bw.md](hardware/kobo-clara-bw.md) 與 [docs/hardware/logs/](hardware/logs/README.md) 歸檔證據為準；驗證閘門採 `cargo xtask verify --host` 搭配實機驗收矩陣 [kobo-clara-bw-acceptance-matrix.md](hardware/kobo-clara-bw-acceptance-matrix.md)。
+
+---
+
+## 三、尚未收斂／待實機觀察後決定（Open Items）
+
+1. **磁吸皮套（Hall sensor `gpio-426` / `event0`）休眠／喚醒整合**：已確認硬體具備喚醒能力且 `event0` 會回報訊號（非標準 `SW_LID`），待決定是否實作蓋上自動休眠／掀開喚醒，或維持僅電源鍵控制休眠。
+2. **`btservice` 背景自旋監控與自動重啟**：目前只在主動開／關藍牙失敗時自動重啟 `mtkbtd`/`btservice`；待透過 RNDIS SSH 抓到不明硬重啟的現場證據後，再評估是否需要背景 CPU 監看與自動復原機制。
