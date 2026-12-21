@@ -2,7 +2,7 @@
 
 > 把封閉式 **Kobo Clara BW** 化身為**免手機、免 Wi-Fi、零分心的**純 Rust 日文電子紙 Writer Deck（Pomera 風格）。
 
-> **目前版本：v0.9.0** — Classic Bluetooth HID reliability and production hardening
+> **目前版本：v0.10.0** — 確立 RNDIS 模式並奠定繼續深入開發的基礎
 
 > 截圖皆為本機模擬器以真實字型與辭典渲染（非實拍）。點縮圖在原處展開，點「原圖」看原始 PNG。
 
