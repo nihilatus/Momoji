@@ -1,6 +1,6 @@
 # Kobo Clara BW Hardware & OS Ground-Truth Spec
 
-> **Status:** Verified **specifically** on Kobo Clara BW `N365`, FW `4.46.23852` (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix; 2026-12-19, Classic Bluetooth BR/EDR HID keyboard connected and typing; 2026-12-20 and 2026-12-21 read-only SSH re-verification covering platform/CPU/mounts, full D-Bus introspection, `org.bluez.AgentManager1` capability probe, WMT/BT daemons, PMIC and USB OTG `extcon` ([evidence](logs/2026-12-20_ssh-native-system_platform.md)) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md))).
+> **Status:** Verified **specifically** on Kobo Clara BW `N365`, FW `4.46.23852` (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix; 2026-12-19, Classic Bluetooth BR/EDR HID keyboard connected and typing; 2026-12-20 and 2026-12-21 read-only SSH re-verification covering platform/CPU/mounts, full D-Bus introspection, `org.bluez.AgentManager1` capability probe, WMT/BT daemons, PMIC and USB OTG `extcon` ([evidence](logs/2026-12-20_ssh-native-system_platform.md)) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)); 2026-12-21 Session A read-only SSH re-verification (kernel config, power supply, suspend, backlight, input sysfs) and complete `--probe-hw` capture ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)) ([evidence](logs/2026-12-21_probe-hw_display-frontlight-battery-input.md)); 2026-12-21 Session B Classic HID connected snapshot (D-Bus + input/hidraw sysfs + dmesg) ([evidence](logs/2026-12-21_ssh-classic-hid-keyboard_connected-snapshot.md))).
 
 > **Rule for AI Agents:** Treat this file as read-only empirical ground truth. Do not override these paths, D-Bus behaviors, or kernel limitations with generic Linux/BlueZ assumptions.
 
@@ -30,9 +30,9 @@
 ## 2. Bluetooth Architecture (MTK Bluedroid over System D-Bus)
 
 ### Kernel & Daemon Stack
-- **Kernel Config:** `# CONFIG_BT is not set` (no Linux BlueZ kernel stack / no `hci` kernel sockets).
+- **Kernel Config:** `# CONFIG_BT is not set` (no Linux BlueZ kernel stack / no `hci` kernel sockets) ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)).
 - **Modules:** Out-of-tree MTK combo drivers (`wmt_drv`, `wmt_cdev_bt`, `wmt_chrdev_wifi`, `wlan_drv_gen4m`). Wi-Fi (`w:2`) and BT (`b:2`) toggle independently inside WMT.
-- **Virtual HID:** `CONFIG_UHID=y` (`/dev/uhid`), `CONFIG_HID_GENERIC=y`.
+- **Virtual HID:** `CONFIG_UHID=y` (`/dev/uhid`), `CONFIG_HID_GENERIC=y` ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)).
 - **Headless Daemons (survive killing `nickel`):**
   - `/bin/dbus-daemon --system`
   - `/usr/bin/wmt_launcher -p /lib/firmware`
@@ -76,7 +76,7 @@ Measured via `GetManagedObjects()` while each keyboard was paired and connected.
 
 *(Note: Classic on-device `bt_config.conf` showed `LinkKeyType = 4` (maintainer-confirmed; omitted from the archived log during redaction) and `PinLength = 0`; D-Bus showed `LegacyPairing = false`. These values are consistent with unauthenticated P-192 SSP, including Just Works, but the archived transcript does not capture the association-model exchange. `Service = 00001124-... 00000000-...`; the corresponding null service entry appears on D-Bus as `"DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"`.)*
 
-RSSI values are raw, unreliable hints: do not assume that they are negative or calibrated. Nearby unpaired devices in the archived log include a raw `RSSI = 17` and `Class = 7936` (`0x1F00`) (their transport is not recorded in that log); the maintainer separately verified BLE devices with `Class = 0x1F00` before this log was archived ([evidence](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md)).
+RSSI values are raw, unreliable hints: do not assume that they are negative or calibrated. Nearby unpaired devices in the archived log include a raw `RSSI = 17` and `Class = 7936` (`0x1F00`) (their transport is not recorded in that log); the maintainer separately verified BLE devices with `Class = 0x1F00` before this log was archived ([evidence](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md)). A later connected Classic snapshot on 2026-12-21 likewise reported raw `RSSI = 0` ([evidence](logs/2026-12-21_ssh-classic-hid-keyboard_connected-snapshot.md)).
 
 ### Critical D-Bus Pitfalls (Mandatory Mitigations)
 1. **Adapter mislabeled in `GetManagedObjects` & GATT child paths:**  
@@ -101,7 +101,7 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
    - When `nickel` is terminated, the foreground app must claim `com.kobo.bluetooth.Agent`, export object path **`/com/kobo/bluetooth/Agent`** (capital `A`) implementing both `org.bluez.Agent1` and `com.kobo.bluetooth.BroadcastAgent1`, and register via `/org/bluez` (`org.bluez.AgentManager1` and `com.kobo.bluetooth.BroadcastAgentManager1`).
    - **`RegisterAgent` capability hard limit:** MTK Bluedroid **only accepts `"DisplayYesNo"`** via `org.bluez.AgentManager1.RegisterAgent` (the five-capability `dbus-send` probe covered `org.bluez.AgentManager1.RegisterAgent`/`UnregisterAgent` only; `BroadcastAgentManager1.RegisterAgent` was not probed with the five capabilities). All other standard BlueZ capabilities (`DisplayOnly`, `KeyboardOnly`, `NoInputNoOutput`, `KeyboardDisplay`) fail with `org.bluez.Error.InvalidArguments: capability not supported` (verified on-device via `dbus-send` ([evidence](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md))); `org.bluez.AgentManager1.UnregisterAgent` returns success even when the object path was never registered.
    - **Broadcast Agent handshake:** During pairing, `BroadcastAgentManager1` declares and emits only `RequestConfirmation(o, u)` and `DisplayPinCode(o, s)` (no `DisplayPasskey` or `Cancel` signal) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)), and waits for the corresponding `com.kobo.bluetooth.BroadcastAgent1` reply signal — `RequestConfirmed(o device, b accepted)` or `DisplayedPinCode(o device, b accepted)` — to wake Bluedroid and complete pairing.
-7. **[HARDWARE] Classic BT HID `uhid` `uniq` can be a reversed BD_ADDR:** Measured on Kobo Clara BW with Classic BT HID keyboard `MOBO K2TF83J` (`Class=9536 = 0x2540`): D-Bus reported `Address="D1:XX:XX:XX:XX:72"`, while its kernel `uhid` sysfs node reported `uniq="72:XX:XX:XX:XX:D1"` (6-byte reversal / Little-Endian BD_ADDR) and no `phys` value.
+7. **[HARDWARE] Classic BT HID `uhid` `uniq` can be a reversed BD_ADDR:** Measured on Kobo Clara BW with Classic BT HID keyboard `MOBO K2TF83J` (`Class=9536 = 0x2540`): D-Bus reported `Address="D1:XX:XX:XX:XX:72"`, while its kernel `uhid` sysfs node reported `uniq="72:XX:XX:XX:XX:D1"` (6-byte reversal / Little-Endian BD_ADDR) and no `phys` value. ([evidence](logs/2026-12-21_ssh-classic-hid-keyboard_connected-snapshot.md))
    **Fix:** `keyboard_match.rs` must accept either forward or reversed BD_ADDR identity. Reversed matching stays fail-closed when another connected device owns that reversed value as its forward MAC; conflicting per-node identity fields remain invalid.
 8. **[HARDWARE] Classic BT HID first pairing can leave a transient ACL without HID:** Measured on Kobo Clara BW with `MOBO K2TF83J` (`Class=0x2540`): after `Device1.Pair()` returned OK, Bluedroid briefly kept or immediately entered `Connected=true` while `ServicesResolved=false` and `UUIDs=[]` for background SDP. An immediate `Device1.Connect()` returned `AlreadyConnected` but created no HID `/dev/uhid` node.
    **Fix:** Preserve the initial live-HID wait so background SDP can finish. If no corresponding keyboard appears, no other live `uhid` keyboard is present, and the operation was not cancelled, issue `Device1.Disconnect()`, wait for `Connected=false`, then retry `Device1.Connect()` at most once. Never substitute a wait for `ServicesResolved == true`.
@@ -111,25 +111,25 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
 ## 3. Input / `evdev` & Virtual Input Nodes
 
 - **Available directories:** `/dev/input/event*` and `/dev/input/by-path/`.  
-  **`/dev/input/by-id` does NOT exist.**
+  **`/dev/input/by-id` does NOT exist.** ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md))
 - **Fixed built-in input devices:**
   - `/dev/input/event0` (`gpio-keys`, `platform-ntx_event0-event`): Sleep cover / Hall sensor
   - `/dev/input/event1` (`cyttsp5_mt`, `platform-2-0024-event`): Capacitive touchscreen
-  - `/dev/input/event2` (`bd71828-pwrkey`, `platform-bd71828-pwrkey.6.auto-event`): Power button
+  - `/dev/input/event2` (`bd71828-pwrkey`, `platform-bd71828-pwrkey.6.auto-event`): Power button ([evidence](logs/2026-12-21_probe-hw_display-frontlight-battery-input.md)) ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md))
 - **External Bluetooth HID keyboards (verified via `dmesg`):**
   - Created dynamically by Bluedroid via `/dev/uhid` and bound to `hid-generic` (`BUS_BLUETOOTH` = `0x0005`):
     - `input: WriterDeck KB as /devices/virtual/misc/uhid/0005:1D6B:0101.0001/input/input3`
     - `hid-generic 0005:1D6B:0101.0001: input,hidraw0: BLUETOOTH HID v1.11 Keyboard [WriterDeck KB]`
-  - Appears at `/dev/input/event3+` (and dynamically spawns `/dev/hidraw0`).
+  - Appears at `/dev/input/event3+` (and dynamically spawns `/dev/hidraw0`). ([evidence](logs/2026-12-21_ssh-classic-hid-keyboard_connected-snapshot.md))
   - Detect dynamically by `EV_KEY` keyboard capabilities (not hardcoded event numbers or `by-id`), and handle node teardown/recreation across disconnects and sleep/wake cycles.
   - **Missing or stale `/dev/input/eventN` nodes:** After hotplug or sleep/wake, `/dev/input/eventN` may be missing from `/dev/input/` or retain a stale char-device `st_rdev` (major:minor) that no longer matches `/sys/class/input/eventN/dev`. Verify `st_rdev` against sysfs and recreate the node via `mknod` when missing or mismatched. Root cause: the active `/dev` is a `tmpfs` mounted over `devtmpfs`, so kernel `devtmpfs` does not create/refresh nodes at the visible paths; although userspace runs `/sbin/udevd -d` (`/proc/sys/kernel/hotplug` is empty), nodes can still be missing or have a mismatched `st_rdev` after hotplug or suspend-resume, so comparing against `/sys/class/input/eventN/dev` and recreating via `mknod` when needed remains mandatory (see §1) ([evidence](logs/2026-12-20_ssh-native-system_platform.md)) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
-- **Virtual input devices:** `/dev/uhid` and `/dev/uinput` are present (`0660 root:root`). `/dev/hidraw*` only appears while a HID device is attached.
+- **Virtual input devices:** `/dev/uhid` and `/dev/uinput` are present (`0660 root:root`). `/dev/hidraw*` only appears while a HID device is attached. ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md))
 
 ---
 
 ## 4. Display, Frontlight, Power & Suspend
 
-- **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON).
+- **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON) ([evidence](logs/2026-12-21_probe-hw_display-frontlight-battery-input.md)).
   Physical-device probe (Kobo Clara BW, ARMv7 32-bit):
   - `finfo`: `id="hwtcon"`, `smem_len=6243328`, `type=0`, `visual=2`, `line_length=4288`.
   - `vinfo`: `xres=1072`, `yres=1448`, virtual resolution `1072x1448`, offsets `(0,0)`,
@@ -152,7 +152,7 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
   - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — verified master frontlight level (matches native UI `0..100%` slider) and master off gate (`0` turns off frontlight).
   - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — **cool/white LED channel** (active alone at native warmth `0`; observed native max `251` at 100% brightness).
   - `/sys/class/backlight/lm3630a_ledb/brightness` (`0..255`) — **warm/amber LED channel** (active alone at native warmth `10`; observed native max `254` at 100% brightness).
-  - Ignore `/sys/class/backlight/mxc_msp430.0/brightness` and `leds/lcd-backlight`; they stay at `0` on this board.
+  - Ignore `/sys/class/backlight/mxc_msp430.0/brightness` and `leds/lcd-backlight`; they stay at `0` on this board ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)).
   - **Verified Warmth Architecture (no single `color` sysfs node):** Warmth is controlled by dual-channel mixing of `lm3630a_leda` (cool white) and `lm3630a_ledb` (warm amber), not a standalone `color` attribute.
   - **Mandatory Current Safety Guardrail (NEVER drive both channels to `255`):** LM3630A uses an **exponential current curve** ($k \approx 36.0$ steps per $e$-fold, ~25 steps per halving). Native `nickel` keeps total LED current near the 100% single-channel budget; at 100% brightness and 50/50 warmth (step 5/10), native writes `leda = 226`, `ledb = 228`. The firmware caps `leda` at `251` and `ledb` at `254`; the computed combined relative current must stay `<= 1.08`.
   - **Brightness baselines:** Pure-white (`A0`) / pure-warm (`B0`) anchors are `(48,54)` at 1%, `(130,131)` at 10%, `(178,180)` at 30%, `(202,205)` at 50%, `(221,224)` at 70%, and `(251,254)` at 100%. For values between anchors, interpolate each channel baseline linearly against `ln(brightness_pct)`; e.g. 11% gives `A0 ≈ 134.16`, rounded to the empirically verified master-write result `134`.
@@ -176,20 +176,20 @@ RSSI values are raw, unreliable hints: do not assume that they are negative or c
     3. Writing `led=0` switches the light off but does not clear channel registers. Therefore, for a changed nonzero master level, write `led` first and immediately restore the intended `leda` then `ledb`; when changing warmth without changing brightness, write only the channels to avoid a white flash. At 0% brightness, warmth changes update software state only and must not write nonzero channel values.
   - **Post-Suspend I2C PM Resume Delay:** After waking from `/sys/power/state`, the MTK I2C LED driver needs ~150 ms to finish PM resume. Writing frontlight registers too early can read back mismatched values; wait ~150 ms before restoring and verify/retry once on readback mismatch.
 - **Battery & AC Supply:**
-  - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md))
-  - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) — both `bd71827_bat` and `bd71827_ac` sit under the `bd71827` PMIC at `i2c-1/1-004b`.
+  - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)). Observed 2026-12-21: discharging `status=Discharging`, `capacity=91`, `voltage_now=4061900` µV, `current_now=-73094` µA; charging `status=Charging`, `voltage_now=4116000` µV, `current_now=383136` µA — the `current_now` sign flips with charge direction.
+  - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`; no `present`/`status`/`capacity`/`current_now` nodes) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)) ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)) — both `bd71827_bat` and `bd71827_ac` sit under the `bd71827` PMIC at `i2c-1/1-004b`. Observed 2026-12-21: unplugged `online=0`, `voltage_now=10000` µV; plugged `online=2`, `voltage_now=4795000` µV.
 - **Suspend:**
-  - `/sys/power/state` supports: `freeze`, `mem`
-  - `/sys/power/mem_sleep` does **not** exist on this kernel.
+  - `/sys/power/state` supports: `freeze`, `mem` ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md))
+  - `/sys/power/mem_sleep` does **not** exist on this kernel. ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md))
 
 ---
 
 ## 5. USB OTG / Wired Keyboard — Explicitly Unsupported (Non-Goal)
 
-- **Observed kernel/DT state:** Although `CONFIG_USB_HID=y`, `CONFIG_USB_XHCI_HCD=y`, `CONFIG_USB_XHCI_MTK=y`, `CONFIG_USB_MTU3_DUAL_ROLE=y`, and DT `usb@11211000` (`dr_mode = "otg"`) exist:
+- **Observed kernel/DT state:** Although `CONFIG_USB_HID=y`, `CONFIG_USB_XHCI_HCD=y`, `CONFIG_USB_XHCI_MTK=y`, `CONFIG_USB_MTU3_DUAL_ROLE=y`, and DT `usb@11211000` (`dr_mode = "otg"`, `compatible = "mediatek,mtu3"`) exist ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md)):
   - `/proc/device-tree/extcon_iddig` (`linux,extcon-usb-gpio`) defines **no `id-gpio` or `vbus-gpio`**, so `extcon0` stays permanently `USB_HOST=0` (observed `extcon0` state: `USB=0`, `USB_HOST=0`) ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)).
   - No USB Type-C role controller exists (`/sys/class/typec` absent ([evidence](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md)), `max20342` absent).
-  - `CONFIG_USB_MTU3_DEBUG` is disabled; no debugfs/sysfs software role-switch knob exists.
+  - `CONFIG_USB_MTU3_DEBUG` is disabled; no debugfs/sysfs software role-switch knob exists. ([evidence](logs/2026-12-21_ssh-kernelconfig-power-input-review.md))
 - **Engineering decision:** Do not spend effort on USB OTG host mode or wired USB keyboards on stock kernel/DTB. All keyboard support targets Bluetooth HID (`com.kobo.mtk.bluedroid` + `uhid` + `evdev`).
 
 ---
