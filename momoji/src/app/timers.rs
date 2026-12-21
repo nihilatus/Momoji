@@ -18,6 +18,31 @@ impl WriterApp {
         self.last_tick_perf.take()
     }
 
+    /// Returns `true` when the main loop should wake frequently (80 ms) to
+    /// advance active timers, background saves, notices, display retries,
+    /// Bluetooth UI state, or incremental layout refinement.
+    pub fn needs_fast_timer_tick(&self) -> bool {
+        if self.save_worker_is_busy()
+            || self.active_pane().phantom_deadline.is_some()
+            || self.display.has_pending_retry()
+            || self.status_notice.is_some()
+            || (self.menu.open && self.menu.active_tab == MenuTab::Bluetooth)
+            || self.has_active_pairing_prompt()
+        {
+            return true;
+        }
+        if self.workspace.is_split() {
+            self.workspace.panes[super::PaneId::Primary.index()]
+                .layout_cache
+                .has_unmeasured()
+                || self.workspace.panes[super::PaneId::Secondary.index()]
+                    .layout_cache
+                    .has_unmeasured()
+        } else {
+            self.active_pane().layout_cache.has_unmeasured()
+        }
+    }
+
     pub fn tick_timers(&mut self) -> RefreshMode {
         let perf = perf_debug_enabled();
         let t_total = perf.then(Instant::now);

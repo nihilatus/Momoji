@@ -800,130 +800,139 @@ impl ViterbiKkcEngine {
                 }
             }
 
-            let mut reached: Vec<(usize, usize)> = Vec::with_capacity(starts_here.len());
-            for next_idx in starts_here {
-                let (next_end, next_kind, next_cue, next_run_chars, tok_lid, tok_rid, word_cost) = {
+            // Snapshot each starting node's immutable attributes before relaxing
+            // incoming edges, because `nodes[idx].oov_run_chars` is overwritten
+            // with the accumulated run length on improvement. Iterating
+            // `prev_idx` in the outer loop keeps `momoji_conn.bin` lookups
+            // row-major (`prev_rid * pos_count + next_lid`) while preserving
+            // ascending `prev_idx` tie-breaking with strict `<`.
+            struct StartMeta {
+                idx: usize,
+                kind: KataOovKind,
+                is_strong_cue: bool,
+                run_chars: u16,
+                lid: usize,
+                rid: usize,
+                word_cost: i64,
+            }
+            let start_metas: Vec<StartMeta> = starts_here
+                .iter()
+                .map(|&next_idx| {
                     let n = &nodes[next_idx];
+                    StartMeta {
+                        idx: next_idx,
+                        kind: n.kata_oov_kind,
+                        is_strong_cue: n.is_strong_cue,
+                        run_chars: n.oov_run_chars,
+                        lid: n.token.lid,
+                        rid: n.token.rid,
+                        word_cost: n.word_cost,
+                    }
+                })
+                .collect();
+
+            for &prev_idx in &ends_at[i] {
+                let (prev_rid, prev_cost, prev_kind, prev_run_chars) = {
+                    let prev_node = &nodes[prev_idx];
                     (
-                        n.end_byte,
-                        n.kata_oov_kind,
-                        n.is_strong_cue,
-                        n.oov_run_chars,
-                        n.token.lid,
-                        n.token.rid,
-                        n.word_cost,
+                        prev_node.token.rid,
+                        prev_node.best_total_cost,
+                        prev_node.kata_oov_kind,
+                        prev_node.oov_run_chars,
                     )
                 };
-
-                let mut best_cost = INF_COST;
-                let mut best_prev = None;
-                let mut best_run = next_run_chars;
-
-                for &prev_idx in &ends_at[i] {
-                    let prev_node = &nodes[prev_idx];
-                    let prev_kind = prev_node.kata_oov_kind;
-                    let (total, run_len) = match next_kind {
+                let prev_exit_pen = if prev_kind != KataOovKind::None && prev_run_chars < 2 {
+                    KATA_OOV_SINGLE_CHAR_EXIT_PENALTY
+                } else {
+                    0
+                };
+                for meta in &start_metas {
+                    let (total, run_len) = match meta.kind {
                         KataOovKind::None => {
-                            let conn = if prev_idx == 0 && tok_lid == 0 && tok_rid == 0 {
+                            let conn = if prev_idx == 0 && meta.lid == 0 && meta.rid == 0 {
                                 0i64
                             } else {
-                                self.dictionary
-                                    .transition_cost(prev_node.token.rid, tok_lid)
-                                    as i64
+                                self.dictionary.transition_cost(prev_rid, meta.lid) as i64
                             };
-                            let exit_pen =
-                                if prev_kind != KataOovKind::None && prev_node.oov_run_chars < 2 {
-                                    KATA_OOV_SINGLE_CHAR_EXIT_PENALTY
-                                } else {
-                                    0
-                                };
                             (
-                                prev_node
-                                    .best_total_cost
+                                prev_cost
                                     .saturating_add(conn)
-                                    .saturating_add(exit_pen)
-                                    .saturating_add(word_cost),
+                                    .saturating_add(prev_exit_pen)
+                                    .saturating_add(meta.word_cost),
                                 0,
                             )
                         }
                         KataOovKind::Plain => match prev_kind {
                             KataOovKind::Plain => (
-                                prev_node
-                                    .best_total_cost
-                                    .saturating_add(KATA_OOV_PLAIN_CHAR_COST),
-                                prev_node.oov_run_chars.saturating_add(next_run_chars),
+                                prev_cost.saturating_add(KATA_OOV_PLAIN_CHAR_COST),
+                                prev_run_chars.saturating_add(meta.run_chars),
                             ),
                             KataOovKind::Strong => continue,
                             KataOovKind::None => {
                                 let conn = self
                                     .dictionary
-                                    .transition_cost(prev_node.token.rid, MOZC_POS_GENERAL_NOUN)
+                                    .transition_cost(prev_rid, MOZC_POS_GENERAL_NOUN)
                                     as i64;
                                 (
-                                    prev_node
-                                        .best_total_cost
+                                    prev_cost
                                         .saturating_add(conn)
                                         .saturating_add(KATA_OOV_OPEN_COST)
                                         .saturating_add(KATA_OOV_PLAIN_CHAR_COST),
-                                    next_run_chars,
+                                    meta.run_chars,
                                 )
                             }
                         },
                         KataOovKind::Strong => {
-                            let step_cost = KATA_OOV_STRONG_CHAR_COST * (next_run_chars as i64);
+                            let step_cost = KATA_OOV_STRONG_CHAR_COST * (meta.run_chars as i64);
                             match prev_kind {
                                 KataOovKind::Strong => (
-                                    prev_node.best_total_cost.saturating_add(step_cost),
-                                    prev_node.oov_run_chars.saturating_add(next_run_chars),
+                                    prev_cost.saturating_add(step_cost),
+                                    prev_run_chars.saturating_add(meta.run_chars),
                                 ),
                                 KataOovKind::Plain => {
-                                    if !next_cue {
+                                    if !meta.is_strong_cue {
                                         continue;
                                     }
                                     (
-                                        prev_node
-                                            .best_total_cost
+                                        prev_cost
                                             .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
                                             .saturating_add(step_cost),
-                                        prev_node.oov_run_chars.saturating_add(next_run_chars),
+                                        prev_run_chars.saturating_add(meta.run_chars),
                                     )
                                 }
                                 KataOovKind::None => {
-                                    if !next_cue {
+                                    if !meta.is_strong_cue {
                                         continue;
                                     }
                                     let conn = self
                                         .dictionary
-                                        .transition_cost(prev_node.token.rid, MOZC_POS_GENERAL_NOUN)
+                                        .transition_cost(prev_rid, MOZC_POS_GENERAL_NOUN)
                                         as i64;
                                     (
-                                        prev_node
-                                            .best_total_cost
+                                        prev_cost
                                             .saturating_add(conn)
                                             .saturating_add(KATA_OOV_OPEN_COST)
                                             .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
                                             .saturating_add(step_cost),
-                                        next_run_chars,
+                                        meta.run_chars,
                                     )
                                 }
                             }
                         }
                     };
-                    if total < best_cost {
-                        best_cost = total;
-                        best_prev = Some(prev_idx);
-                        best_run = run_len;
+                    let next_node = &mut nodes[meta.idx];
+                    if total < next_node.best_total_cost {
+                        next_node.best_total_cost = total;
+                        next_node.prev_idx = Some(prev_idx);
+                        next_node.oov_run_chars = run_len;
                     }
                 }
-                if best_prev.is_some() {
-                    nodes[next_idx].best_total_cost = best_cost;
-                    nodes[next_idx].prev_idx = best_prev;
-                    nodes[next_idx].oov_run_chars = best_run;
-                    reached.push((next_end, next_idx));
-                }
             }
-            for (next_end, next_idx) in reached {
-                ends_at[next_end].push(next_idx);
+            for next_idx in starts_here {
+                let next_node = &nodes[next_idx];
+                if next_node.prev_idx.is_some() {
+                    ends_at[next_node.end_byte].push(next_idx);
+                }
             }
         }
 
@@ -1147,40 +1156,37 @@ impl ViterbiKkcEngine {
                 starts_here.push(idx);
             }
 
-            let mut reached: Vec<(usize, usize)> = Vec::with_capacity(starts_here.len());
-            for next_idx in starts_here {
-                let (next_end, tok_lid, tok_rid, word_cost) = {
-                    let n = &nodes[next_idx];
-                    (n.end_byte, n.token.lid, n.token.rid, n.word_cost)
-                };
-                let mut best_cost = INF_COST;
-                let mut best_prev = None;
-                for &prev_idx in &ends_at[i] {
+            // Outer loop over `prev_idx` keeps `momoji_conn.bin` lookups
+            // row-major (`prev_rid * pos_count + next_lid`) while preserving
+            // ascending `prev_idx` tie-breaking with strict `<`.
+            for &prev_idx in &ends_at[i] {
+                let (prev_rid, prev_cost) = {
                     let prev_node = &nodes[prev_idx];
+                    (prev_node.token.rid, prev_node.best_total_cost)
+                };
+                for &next_idx in &starts_here {
+                    let next_node = &mut nodes[next_idx];
+                    let tok_lid = next_node.token.lid;
+                    let tok_rid = next_node.token.rid;
                     let conn = if prev_idx == 0 && tok_lid == 0 && tok_rid == 0 {
                         0i64
                     } else {
-                        self.dictionary
-                            .transition_cost(prev_node.token.rid, tok_lid)
-                            as i64
+                        self.dictionary.transition_cost(prev_rid, tok_lid) as i64
                     };
-                    let total = prev_node
-                        .best_total_cost
+                    let total = prev_cost
                         .saturating_add(conn)
-                        .saturating_add(word_cost);
-                    if total < best_cost {
-                        best_cost = total;
-                        best_prev = Some(prev_idx);
+                        .saturating_add(next_node.word_cost);
+                    if total < next_node.best_total_cost {
+                        next_node.best_total_cost = total;
+                        next_node.prev_idx = Some(prev_idx);
                     }
                 }
-                if best_prev.is_some() {
-                    nodes[next_idx].best_total_cost = best_cost;
-                    nodes[next_idx].prev_idx = best_prev;
-                    reached.push((next_end, next_idx));
-                }
             }
-            for (next_end, next_idx) in reached {
-                ends_at[next_end].push(next_idx);
+            for next_idx in starts_here {
+                let next_node = &nodes[next_idx];
+                if next_node.prev_idx.is_some() {
+                    ends_at[next_node.end_byte].push(next_idx);
+                }
             }
         }
 

@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const MAIN_LOOP_ACTIVE_TIMEOUT: Duration = Duration::from_millis(80);
+const MAIN_LOOP_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
 const SOFT_SLEEP_RETRY_SECS: &[u64] = &[15, 30, 60];
 const SOFT_SLEEP_BATTERY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const WAKE_COOLDOWN: Duration = Duration::from_millis(1200);
@@ -1084,8 +1086,14 @@ fn main() {
         let mut key_dur = Duration::ZERO;
         let mut touch_dur = Duration::ZERO;
 
-        // Wait up to 80ms for the first event, then coalesce all queued events before one E-Ink flush
-        match input_rx.recv_timeout(Duration::from_millis(80)) {
+        // Wait up to 80ms when active work/timers are pending (500ms when idle),
+        // then coalesce all queued events before one E-Ink flush.
+        let recv_timeout = if app.needs_fast_timer_tick() {
+            MAIN_LOOP_ACTIVE_TIMEOUT
+        } else {
+            MAIN_LOOP_IDLE_TIMEOUT
+        };
+        match input_rx.recv_timeout(recv_timeout) {
             Ok(first_ev) => {
                 if let Some(mon) = idle_monitor.as_mut() {
                     mon.record_loop_tick(false);

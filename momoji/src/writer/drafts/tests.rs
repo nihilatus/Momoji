@@ -716,3 +716,33 @@ fn deferred_temp_recovery_rename_failure_preserves_existing_tmp() {
     );
     assert!(!dir.join("doc.txt.tmp.save").exists());
 }
+
+#[test]
+fn bak_recovery_scan_reuses_valid_index_cache_and_catches_corruption() {
+    let sandbox = TestSandbox::new("drafts_bak_index_cache");
+    let dir = sandbox.root();
+    let main_path = dir.join("doc.txt");
+    fs::write(&main_path, "正常な原稿内容です").unwrap();
+    fs::write(dir.join("doc.txt.bak"), "古いバックアップ").unwrap();
+
+    // First open builds and flushes `.index.tsv` with the valid main file.
+    let first = DraftRepository::open(dir);
+    assert!(first.scan_recovery_candidates().is_empty());
+    assert!(dir.join(INDEX_FILE_NAME).is_file());
+
+    // Reopen: valid index entry matches metadata, so recovery skips UTF-8 rescan.
+    let reopened = DraftRepository::open(dir);
+    assert!(reopened.main_file_matches_valid_index("doc.txt", &main_path));
+    assert!(reopened.scan_recovery_candidates().is_empty());
+
+    // Corrupt main with invalid UTF-8 and a different byte length to avoid
+    // same-jiffy mtime collision: reopen must drop it from the index and
+    // report the backup as a recovery candidate.
+    fs::write(&main_path, [0xFF, 0xFE, 0x41]).unwrap();
+    let corrupted = DraftRepository::open(dir);
+    assert!(!corrupted.main_file_matches_valid_index("doc.txt", &main_path));
+    let candidates = corrupted.scan_recovery_candidates();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].draft_id, "doc.txt");
+    assert_eq!(candidates[0].kind, RecoveryKind::BackupForMissingMain);
+}

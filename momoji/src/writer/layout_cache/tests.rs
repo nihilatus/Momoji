@@ -589,3 +589,26 @@ fn bounded_lru_retains_one_oversized_paragraph() {
     cache.ensure_paragraph_layout_buf(&buf, 0, &mut fonts);
     assert_eq!(cache.cached_paragraph_count(), 1);
 }
+
+#[test]
+fn sync_and_prepare_defers_large_byte_short_paragraph_document() {
+    let para = "あ".repeat(7_000); // 21,000 bytes each -> 42,001 bytes total (> 32 KiB)
+    let text = format!("{para}\n{para}");
+    assert!(text.len() > SHORT_DOCUMENT_MAX_BYTES);
+    let buf = WriterDocumentBuffer::new(text);
+    let mut cache = PaneLayoutCache::new();
+    let mut fonts = TestTextMeasurer;
+    let key = LayoutKey::horizontal(480.0, WriterFontFamily::Mincho, 22.0, 0);
+
+    cache.sync_and_prepare(&buf, key, &mut fonts);
+    assert_eq!(cache.total_paras(), 2);
+    assert!(
+        cache.has_unmeasured(),
+        "short-paragraph document exceeding SHORT_DOCUMENT_MAX_BYTES must not block synchronously"
+    );
+
+    while cache.has_unmeasured() {
+        cache.refine_batch_buf(&buf, &mut fonts, 2, Duration::from_secs(60));
+    }
+    assert!(!cache.has_unmeasured());
+}

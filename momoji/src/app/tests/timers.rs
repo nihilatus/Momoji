@@ -819,3 +819,50 @@ fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
     assert_eq!(final_refresh, Some(RefreshMode::QualityGc16));
     stop_test_app(app, root);
 }
+
+#[test]
+fn needs_fast_timer_tick_reflects_active_timers_and_idle_state() {
+    let (mut app, root) = test_app("needs_fast_timer_tick");
+    let display = NullDisplay;
+    app.doc_buffer_mut().set_text("短い原稿", None, true);
+    app.render_and_flush(&display, RefreshMode::ForceFull);
+    assert!(!app.needs_fast_timer_tick());
+
+    // Transient status notice keeps the loop on the fast timer.
+    app.set_notice("保存しました");
+    assert!(app.needs_fast_timer_tick());
+    app.advance_virtual_time(Duration::from_secs(10));
+    let _ = app.tick_timers();
+    assert!(!app.needs_fast_timer_tick());
+
+    // Bluetooth menu tab needs fast polling; other tabs / closed menu do not.
+    app.menu.open = true;
+    app.menu.active_tab = MenuTab::Bluetooth;
+    assert!(app.needs_fast_timer_tick());
+    app.menu.active_tab = MenuTab::Draft;
+    assert!(!app.needs_fast_timer_tick());
+    app.menu.open = false;
+    assert!(!app.needs_fast_timer_tick());
+
+    // Pending display retry keeps the loop fast until cleared.
+    let now = app.now();
+    app.display.force_display_retry_due(now);
+    assert!(app.needs_fast_timer_tick());
+    let _ = app.tick_timers();
+    assert!(!app.needs_fast_timer_tick());
+
+    // Unmeasured layout keeps the loop fast until refinement converges.
+    let text = (0..520)
+        .map(|idx| format!("{idx}:あいうえお\n"))
+        .collect::<String>();
+    app.doc_buffer_mut().set_text(text, None, true);
+    app.render_and_flush(&display, RefreshMode::ForceFull);
+    assert!(app.layout_cache_mut().has_unmeasured());
+    assert!(app.needs_fast_timer_tick());
+    while app.layout_cache_mut().has_unmeasured() {
+        let _ = app.tick_timers();
+    }
+    assert!(!app.needs_fast_timer_tick());
+
+    stop_test_app(app, root);
+}

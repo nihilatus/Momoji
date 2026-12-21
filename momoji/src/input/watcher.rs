@@ -332,8 +332,11 @@ fn spawn_builtin_watchers(
     }
 }
 
-const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(400);
-const HOTPLUG_FALLBACK_SCAN_INTERVAL: Duration = Duration::from_secs(10);
+// Keep strictly < 800ms: `run_sleep_cycle` in `main.rs` sleeps 300ms + 500ms
+// after wake to let one bounded hotplug pass run before draining stale events.
+const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(600);
+const HOTPLUG_FALLBACK_SCAN_INTERVAL: Duration = Duration::from_secs(60);
+const KEYBOARD_POLL_TIMEOUT_MS: i32 = 1000;
 
 #[derive(Debug, Clone)]
 struct HotplugScanPolicy {
@@ -548,7 +551,7 @@ fn spawn_keyboard_reader_thread(
         let mut detach_reason = String::from("shutdown");
 
         while run_k.load(Ordering::Relaxed) && !cancel_flag.load(Ordering::Relaxed) {
-            match poll_evdev_readable(&file, 350) {
+            match poll_evdev_readable(&file, KEYBOARD_POLL_TIMEOUT_MS) {
                 EvdevPollResult::Ready => match read_next_evdev_event(&mut file) {
                     Ok(ev) => {
                         let stroke = ksm.feed(ev);

@@ -15,6 +15,10 @@ const BLOCK_MIN: usize = 64;
 const MAX_CACHED_PARAS: usize = 512;
 const MAX_CACHED_ITEMS: usize = 65_536;
 const SHORT_DOCUMENT_PARAS: usize = 64;
+/// Byte cap for synchronous short-document layout preparation so a file with
+/// few but huge paragraphs (e.g. hundreds of KiB in horizontal mode) cannot
+/// stall the single-core main thread inside `sync_and_prepare`.
+const SHORT_DOCUMENT_MAX_BYTES: usize = 32 * 1024;
 
 /// Measurer for vertical layouts, which never measure glyphs: the vertical
 /// path passes `None` (typed via this placeholder) instead of a real
@@ -962,7 +966,8 @@ impl PaneLayoutCache {
         }
     }
 
-    /// Synchronizes and exactly measures short documents in the current frame.
+    /// Synchronizes and exactly measures short documents (within both paragraph
+    /// and byte bounds) in the current frame; larger ones refine incrementally.
     pub fn sync_and_prepare<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
@@ -971,7 +976,8 @@ impl PaneLayoutCache {
     ) {
         self.set_layout_key(key);
         self.sync_with_buffer(buf);
-        if self.total_paras() <= SHORT_DOCUMENT_PARAS {
+        if self.total_paras() <= SHORT_DOCUMENT_PARAS && buf.byte_len() <= SHORT_DOCUMENT_MAX_BYTES
+        {
             let max_paras = self.total_paras();
             self.refine_batch_buf(buf, measurer, max_paras, Duration::from_secs(60));
         }

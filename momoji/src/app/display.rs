@@ -149,6 +149,10 @@ impl DisplayState {
         self.last_rendered_pairing_prompt_id = None;
     }
 
+    pub(super) fn has_pending_retry(&self) -> bool {
+        self.display_retry_at.is_some()
+    }
+
     /// Returns the pending retry mode once its backoff deadline has
     /// passed (clearing the deadline), or `None` when no retry is due.
     pub(super) fn poll_due_retry(&mut self, now: Instant) -> Option<RefreshMode> {

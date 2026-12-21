@@ -331,6 +331,20 @@ impl DraftRepository {
         Ok(Some((active_epoch, new_write_offset, slab_capacity_used)))
     }
 
+    pub(super) fn main_file_matches_valid_index(&self, id: &str, main_path: &Path) -> bool {
+        let Some(cached) = self.index_entries.get(id) else {
+            return false;
+        };
+        let Ok(metadata) = fs::metadata(main_path) else {
+            return false;
+        };
+        if !metadata.is_file() {
+            return false;
+        }
+        let (file_size, mtime_secs, mtime_nanos) = super::index::file_index_metadata(&metadata);
+        cached.matches_metadata(file_size, mtime_secs, mtime_nanos)
+    }
+
     /// 起動時に復旧確認が必要な候補を走査する:
     /// - 正式ファイルが正常で差分 .tmp も無い場合: 候補なし
     /// - 正式ファイルが存在しない（または読込不能／異常に空）かつ .bak が存在する場合: `BackupForMissingMain`
@@ -414,6 +428,12 @@ impl DraftRepository {
         // 空の正式ファイルは、ユーザーが意図的に原稿を空にした有効な保存状態として扱う。
         for id in bak_ids {
             let main_path = self.drafts_dir.join(&id);
+            // Reuse the freshly reconciled `.index.tsv` metadata cache: invalid
+            // UTF-8 files fail `measure_file_summary` in `refresh_index()` and
+            // are never inserted into `self.index_entries`.
+            if self.main_file_matches_valid_index(&id, &main_path) {
+                continue;
+            }
             // Check the main file first: only when it is missing or
             // corrupt is the .bak opened at all (in the normal healthy
             // main case the .bak is never read).
