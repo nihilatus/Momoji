@@ -140,9 +140,11 @@ this list records the device behavior each rule depends on.
    plus a live corresponding `uhid`/`evdev` node.
 4. **Empty remote names & BLE RPA switching:** observed remote
    `Device1.Alias` values are empty (local `Adapter1.Alias` is unaffected),
-   and Classic `Device1.Name` stays `""` despite `bt_config.conf` persisting
-   the name — whether `Pair()` clears it or it is never backfilled is not
-   established; this strongly explains Nickel's raw-MAC fallback. BLE
+   and Classic `Device1.Name` is state-dependent: empty in the archived
+   connected snapshot, but backfilled from `bt_config.conf` in disconnected
+   post-boot snapshots — what clears it (`Pair()` vs connect) is not
+   established. Nickel's stored-device list shows the persisted name while
+   its available-device list shows the raw MAC. BLE
    devices may switch RPA → Identity Address after pairing. Display-label
    resolution (incl. the read-only `bt_config.conf` fallback under the exact
    case-insensitive `[lowercase_mac]` section; never log key material) is
@@ -151,7 +153,20 @@ this list records the device behavior each rule depends on.
    (maintainer-confirmed on device; redacted from the archived log), with
    D-Bus `LegacyPairing = false`; the association model was not captured
    and must not be generalized.
-5. **`Trusted = true` is required before `Pair()` / `Connect()`.**
+5. **`Trusted` is not a `Connect()` gate for bonded devices:** a
+   Momoji-paired Classic keyboard manual-connected from Nickel and typed
+   with `Device1.Trusted = false` (read `false` before UI disconnect and
+   after reconnect), auto-connected on boot with `Trusted = false`, and kept
+   typing when `Trusted` was toggled mid-session. `Trusted` persistence
+   differs by pairing creator (Nickel-paired bond reads `true` after reboot;
+   Momoji-paired bond reads `false`; no Trusted field exists in the bond
+   section), but does not gate Connect. Whether setting it before initial
+   `Pair()` matters was not isolated — Momoji keeps the pre-Pair Set
+   (harmless). An earlier one-off report that a Momoji-paired keyboard failed
+   a Nickel connect attempt did not reproduce (bond storage identical to a
+   Nickel-paired bond: Classic-only fields, `LinkKeyType = 4`,
+   `PinLength = 0`); treat it as non-reproducible unless captured with the
+   D-Bus error.
 6. **Pairing Agent ownership & capability limits:** `com.kobo.bluetooth.Agent`
    is owned by `nickel` normally — never call it synchronously from a
    NickelMenu `cmd_output` script (D-Bus deadlock). When `nickel` is
@@ -185,7 +200,8 @@ this list records the device behavior each rule depends on.
 [Classic snapshot](logs/2026-12-21_ssh-classic-hid-keyboard_connected-snapshot.md),
 [kernel config](logs/2026-12-21_ssh-kernelconfig-power-input-review.md),
 [daemon lifecycle across power toggle](logs/2026-12-21_root-shell_btservice-daemon-lifecycle-across-power-toggle.md),
-[launcher process tree & activation](logs/2026-12-21_root-shell_mtkbtd-launcher-process-tree-and-dbus-activation.md).*
+[launcher process tree & activation](logs/2026-12-21_root-shell_mtkbtd-launcher-process-tree-and-dbus-activation.md),
+[bond storage A/B & Trusted reconnect](logs/2026-12-21_root-shell_bt-bond-storage-ab-and-trusted-reconnect-test.md).*
 
 ---
 
