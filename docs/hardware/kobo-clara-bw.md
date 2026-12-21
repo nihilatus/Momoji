@@ -23,7 +23,7 @@
 - **SoC / CPU:** **STRICTLY 1 CORE (no true parallelism)** — MediaTek MT8110,
   32-bit ARMv7 (Cortex-A53, NEON/VFPv4). `SMP` in `uname -a` is a build flag
   only.
-- **Memory:** 438 MiB total (~307 MiB available with Nickel/sshd), **no swap**.
+- **Memory:** 438 MiB total (~307–322 MiB available with Nickel/sshd; ~353–364 MiB available after stopping Nickel with Momoji running), **no swap**.
 - **Mounts & constraints:**
   - `/mnt/onboard` (`/dev/mmcblk0p12`): `vfat` (FAT32), ~12.5 GB — no per-file
     POSIX permission bits; the driver synthesizes modes from mount options
@@ -63,7 +63,8 @@
 [pstore config](logs/2026-12-21_root-shell_pstore-config.md),
 [probe-hw](logs/2026-12-21_probe-hw_display-frontlight-battery-input.md),
 [Wi-Fi AP check](logs/2026-12-21_root-shell_wifi-ap-mode-check.md),
-[BusyBox dmesg/kmsg/tail](logs/2026-12-21_root-shell_busybox-dmesg-kmsg-tail.md).*
+[BusyBox dmesg/kmsg/tail](logs/2026-12-21_root-shell_busybox-dmesg-kmsg-tail.md),
+[crash-repro sleep cycles](logs/2026-12-21_debug-momoji_crash-repro-sleep-cycle.md).*
 
 ---
 
