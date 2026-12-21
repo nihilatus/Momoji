@@ -1,24 +1,23 @@
-# 2026-12-21 Root Shell Wi-Fi AP Mode／NL80211 唯讀查核
+# 2026-12-21 Root Shell Wi-Fi AP Mode / NL80211 Read-Only Check
 
-> 情境：維護者於實機 root shell（原生系統 Nickel 開啟中）分六批（含 6b）唯讀執行指令，目的為確認此機 Wi-Fi 的 AP mode 可行性：介面模式宣告、NL80211／cfg80211 核心、驅動模組與冷啟動鏈、AP 所需使用者空間工具，以及 Nickel 的 `wpa_supplicant` 設定。全部為唯讀查詢，未寫入 `/dev/wmtWifi` 等節點、未 insmod、未讀取 WPA 設定檔內容（僅路徑與程序參數）。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（本資料夾其餘紀錄的預設機型／韌體）；`sysfs`／`dmesg` 內的時間戳與節點時間顯示擷取時段為 Dec 21 18:56–19:21、開機後約 724–781 秒。
-> 範圍：第一批 `phy0`／`wlan0` 與 `iw` 查詢（無輸出）、cfg80211 sysfs／kallsyms、網路工具存在性、`/proc/config.gz` Wi-Fi 欄位、Nickel `wpa_supplicant` 參數與路徑；第二批 `wpa_cli` modes／driver flags、kallsyms AP 符號、模組參數目錄、MTK proc 節點、`wlan_drv_gen4m.ko` 路徑；第三批 dmesg 切片與驅動 `.ko` strings；第四批 BusyBox applet、`/etc` 等處的 `wmtWifi` 引用、`/proc/net/wlan/cfg` 全文 dump；第五批 rcS 的模組選擇片段與 libnickel strings；第六批模組載入狀態、country、phy sysfs、`wpa_cli` 能力查詢與二進位字串；6b 以正確參數名重測 `get_capability`。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：各批 transcript 依維護者貼上照錄，終端寬度折行保留原樣（包括無尾隨換行的 prompt 相連行）。paste-ahead 殘段已移除並在此註明：第一批 `[PHY: phy0]` 後誤入的 `find` 殘段一行、第二批 `head` 參數目錄行後誤入的 `find` 殘段一行、第四批 `brctl` 後誤入的 `cat /proc/net/wlan/cfg` 殘段一行、第六批貼文開頭整段重複的第五批（不重存）與其 §1 `lsmod` 輸出前誤入的後續段落指令回顯區塊。指令回顯中的 `???????` 係終端／貼上編碼殘留，輸出行的中文完整照錄。第三批 dmesg 的 ARP 行 MAC 已遮罩為 `f6:XX:XX:XX:XX:44`、區網 IP 尾段遮罩為 `192.168.0.XX`（其餘批次無 MAC／SSID／PSK；kernel 位址與模組位址照第二批既有慣例保留）。
-> 限制：本檔全部為唯讀探測，未實際啟動 AP 或 P2P Group。驅動層 AP 能力有宣告與符號證據；使用者空間是否支援 AP 僅有組態字串的強推論（見下），未以實啟動定論。介面組合（同時 STA+AP 的限制）、逐頻道法規旗標、韌體檔實際路徑、`DbdcMode` 與頻寬欄位的枚舉意義均未定。
+> Context: Six read-only root-shell batches (plus 6b) with Nickel running; no writes, no `insmod`, no reading of WPA config contents. Checks AP-mode feasibility (driver modes, cfg80211, userspace tools, stock `wpa_supplicant`).
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (Dec 21 18:56–19:21, uptime ~724–781 s).
+> Scope: Batch 1 `phy0`/`wlan0`/`iw`, cfg80211, tool presence, kernel Wi-Fi config, Nickel `wpa_supplicant` args; Batch 2 `wpa_cli` modes/flags, kallsyms AP ops, module params, MTK proc, `.ko` path; Batch 3 `dmesg` slice & `.ko` strings; Batch 4 BusyBox applets, `wmtWifi` refs, `/proc/net/wlan/cfg`; Batch 5 `rcS` module selection & `libnickel` strings; Batch 6 `lsmod`, country, `wpa_cli` caps & strings; Batch 6b `get_capability` parameter re-test.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Verbatim outputs with terminal wraps kept. Paste-ahead fragments removed from Batch 1 (`[PHY: phy0]` `find`), Batch 2 (`head` `find`), Batch 4 (`brctl` `cat /proc/net/wlan/cfg`), and Batch 6 (duplicate Batch 5 + `lsmod` echo block). Batch 3 ARP MAC redacted as `f6:XX:XX:XX:XX:44` and LAN IP as `192.168.0.XX`; no SSID/PSK.
+> Limits: Read-only only; AP/P2P mode was never started at runtime. `CONFIG_AP` absence is inferred from binary strings + hostap 2.9 source pattern. Concurrent STA+AP, per-channel regulatory flags, and `DbdcMode` enums were not determined.
 
-## 結果摘要
+## Summary
 
-- **驅動宣告支援 AP 與 IBSS，但從未實啟動**：第一批 `iw` 查詢因裝置無 `iw` 且 stderr 被抑制而無輸出；第二批改以 `wpa_cli get_capability modes` 取得同一 nl80211 能力的答案為 `IBSS AP`（6b 再次確認），`driver_flags` 含 `AP`、`AP_TEARDOWN_SUPPORT`、`AP_CSA`、`RADAR`、`SAE`、`P2P_CAPABLE`、`P2P_CONCURRENT`、`IBSS` 等。第二批 kallsyms 中 `wlan_drv_gen4m` 已載入模組含完整 AP ops `mtk_cfg_start_ap`／`mtk_cfg_change_beacon`／`mtk_cfg_stop_ap` 與 P2P 對應三件組（`kal_napi_poll` 與 `*_capabilities` 為 grep 假陽性）。第四批 cfg dump 的現行設定 `D:ApHT=1`、`D:ApVHT=1` 均啟用，`D:ApChannel=0x0` 表示當下無 AP 在跑。
-- **cfg80211 核心存在、mac80211 不存在**：`/proc/config.gz` 為 `CONFIG_CFG80211=y`、`CONFIG_NL80211_TESTMODE=y`，`CONFIG_MAC80211`、`CONFIG_HOSTAP` 與 `CONFIG_CFG80211_WEXT` 未設定；`/sys/module/mac80211` 不存在。Wi-Fi 走 out-of-tree FullMAC 模組 `wlan_drv_gen4m.ko`，與 SSOT §2 記載一致。
-- **頻道清單（6b）**：`get_capability channels`／`freq` 回報 Mode[G] 與 [B] 為 2.4GHz 頻道 1–11、Mode[A] 為 36／40／44／48 與 149／153／157／161／165，清單內無 DFS 頻道（52–64、100–144）。country 檔案內容為 `TW`（第六批）。此清單為驅動能力回報，逐頻道 AP 發射合法性仍未實測。
-- **AP 使用者空間缺口（本檔最重要的更正）**：所搜尋路徑下無 `hostapd`、無 DHCP server（獨立 `udhcpd`／`dnsmasq` 皆無，BusyBox 亦未編入 `udhcpd`／`dnsd` applet、無 `iptables`），但 DHCP client 存在（`/sbin/dhcpcd`、`/sbin/udhcpc`），BusyBox 亦有 `brctl` 與 `ip`／`ifconfig` applets——AP 若以 bridge 接上游區網，可由上游路由器供給位址。stock `/bin/wpa_supplicant`（`v2.9-hostap_2_9-11-g77a773710+`）的字串含 `AP mode support not included in the build`：在 hostap 2.9 原始碼型態下，此字串只在 `CONFIG_AP` 未啟用時編入，故有高度信心此二進位不含 AP 模式；6b 的 `get_capability p2p`、`tdls` 對照驅動旗標皆 FAIL，亦指向使用者空間組態裁減。此點為字串＋原始碼型態推論，未以實際餵 `mode=2` 測試定論。
-- **`get_capability` 參數名已在本機驗證**：第六批的 `ap`、`auth_algs`、`encr` 三個查詢皆 FAIL；6b 以 `auth_alg`（單數）等參數重測，可用者為 `auth_alg`、`pairwise`、`group`、`group_mgmt`、`key_mgmt`、`proto`、`eap`、`modes`、`channels`、`freq`，`p2p`、`tdls`、`erp`、`fips`、`drivers` 仍 FAIL（無法僅憑 FAIL 區分參數不存在於此版本或組態關閉）。
-- **冷啟動由 Nickel 主導**：第五批 rcS 僅依 `$WIFI` 表為 MT8113T 選定 `WIFI_MODULE=wlan_drv_gen4m` 並 export 環境變數；`libnickel.so` 字串含 `wmt_loader`、`wmt_launcher -p /lib/firmware`、`/dev/wmtWifi` 與 `/proc/driver/wmt_dbg`（序列與 SSOT §2／`radio.rs` 的實測握手一致）。第六批模組圖：`wmt_drv`（被其餘三模組使用）→ `wmt_chrdev_wifi` 與 `wmt_cdev_bt` → `wlan_drv_gen4m`；`wmt_launcher` 常駐、kernel threads 在場、`wmt_loader` 不在程序表。完整冷啟動 guard 序列以 SSOT §2／`radio.rs` 為準，本檔不另行定義。
-- **Nickel WPA**：`wpa_supplicant -D nl80211 -s -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf -C /var/run/wpa_supplicant -B` 以 nl80211 做 STA 連線（各批 PID 不同：1043／1461／1675，參數不變，重啟或重開機原因未定）。設定檔內容未讀取。
-- **第三批 dmesg／strings 的定位**：dmesg 切片（開機後 724–781 秒）只有 STA 流量下的 HIF 中斷刷屏、BSS 統計與兩次 ARP TX，無 AP 事件；`.ko` strings 前 40 行在 `head` 上限截斷，多為 STA ops（含 AP station 管理 ops），缺 `start_ap` 字串不推翻第二批已載入模組的 kallsyms 證據。
+- **Driver declares AP/IBSS (untested at runtime):** `iw` is absent (Batch 1 empty output). `wpa_cli get_capability modes` reports `IBSS AP` (6b re-confirmed); `driver_flags` includes `AP`, `AP_TEARDOWN_SUPPORT`, `AP_CSA`, `RADAR`, `SAE`, `P2P_CAPABLE`, `P2P_CONCURRENT`. `wlan_drv_gen4m` kallsyms exports `mtk_cfg_start_ap`, `mtk_cfg_change_beacon`, `mtk_cfg_stop_ap`. `cfg` dump shows `D:ApHT=1`, `D:ApVHT=1`, `D:ApChannel=0x0`.
+- **FullMAC `cfg80211` only:** `CONFIG_CFG80211=y`, `CONFIG_NL80211_TESTMODE=y`; **`CONFIG_MAC80211`, `CONFIG_HOSTAP`, `CONFIG_CFG80211_WEXT` are NOT set**. Uses out-of-tree `/drivers/mt8113t-ntx/mt66xx/wlan_drv_gen4m.ko` (platform `mt8113t-ntx`).
+- **Channels (6b) & country:** 2.4 GHz 1–11; 5 GHz 36–48 & 149–165 (no DFS 52–64/100–144); country `TW`.
+- **Userspace gaps (key finding):** No `hostapd`, no DHCP server (`udhcpd`/`dnsmasq` absent; BusyBox lacks `udhcpd`/`dnsd`), no `iptables` (DHCP clients `dhcpcd`/`udhcpc` and BusyBox `brctl`/`ip`/`ifconfig` exist). Stock `/bin/wpa_supplicant` (`v2.9-hostap_2_9-11-g77a773710+`) contains `"AP mode support not included in the build"`, strongly indicating `CONFIG_AP` is compiled out; `get_capability p2p`/`tdls` also return FAIL.
+- **`get_capability` keys (6b):** Supported: `auth_alg`, `pairwise`, `group`, `group_mgmt`, `key_mgmt`, `proto`, `eap`, `modes`, `channels`, `freq`. Failed: `p2p`, `tdls`, `erp`, `fips`, `drivers`.
+- **Module graph & cold start:** `rcS` picks `WIFI_MODULE=wlan_drv_gen4m` for `MT8113T`. `wmt_drv` feeds `wmt_chrdev_wifi`/`wmt_cdev_bt` -> `wlan_drv_gen4m`. `libnickel.so` references `wmt_loader`, `wmt_launcher -p /lib/firmware`, `/dev/wmtWifi`, and `/proc/driver/wmt_dbg`.
+- **Nickel STA invocation:** `wpa_supplicant -D nl80211 -s -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf -C /var/run/wpa_supplicant -B` (config file contents not read).
 
-## 原始 transcript
+## Raw transcript (Batch 1)
 
 ```text
 [root@kobo ~]# echo "=== 1. ??????? (AP Mode Check) ==="
@@ -128,7 +127,7 @@ CONFIG_WLAN_VENDOR_ZYDAS=y
 [root@kobo ~]#
 ```
 
-## 補充 transcript（第二批：`wpa_cli` capability／driver flags／kallsyms AP 符號／MTK proc）
+## Batch 2: `wpa_cli` capabilities / driver flags / kallsyms AP ops / MTK proc
 
 ```text
 [root@kobo ~]# wpa_cli interface
@@ -225,7 +224,7 @@ Inter-|   Receive                                                |  Transmit
 /etc/init.d/upgrade-wifi.sh
 ```
 
-## 補充 transcript（第三批：dmesg／驅動 `.ko` strings）
+## Batch 3: `dmesg` / driver `.ko` strings
 
 ```text
 [root@kobo ~]# dmesg | grep -iE "wlan|gen4m|cfg80211|mtk|ap0|p2p" | tail -n 50
@@ -328,7 +327,7 @@ mtk_cfg80211_suspend
 [root@kobo ~]#
 ```
 
-## 補充 transcript（第四批：BusyBox 工具／`wmtWifi` 引用／MTK cfg dump）
+## Batch 4: BusyBox applets / `wmtWifi` refs / MTK cfg dump
 
 ```text
 === 1. 檢查 BusyBox 是否內建 udhcpd (DHCP Server) 與網路工具 ===
@@ -546,7 +545,7 @@ D:DeQuePercentVHT40NSS1|0xa
 [root@kobo ~]#
 ```
 
-## 補充 transcript（第五批：rcS 上下文／libnickel `wmtWifi` strings）
+## Batch 5: `rcS` context / `libnickel` `wmtWifi` strings
 
 ```text
 [root@kobo ~]# echo "=== 1. ?? rcS ??? mt66xx / gen4m ???? ==="
@@ -607,7 +606,7 @@ wmt_chrdev_wifi
 [root@kobo ~]#
 ```
 
-## 補充 transcript（第六批：模組載入狀態／country／`wpa_cli` 能力查詢）
+## Batch 6: loaded modules / country / `wpa_cli` capabilities
 
 ```text
 [root@kobo ~]# echo "=== 1. ??????? WMT ?? ==="
@@ -692,7 +691,7 @@ crw-rw----    1 root     root      155,   0 Dec 21 18:57 /dev/wmtWifi
 [root@kobo ~]#
 ```
 
-## 補充 transcript（6b：`get_capability` 參數名驗證）
+## Batch 6b: `get_capability` parameter verification
 
 ```text
 [root@kobo ~]# echo "=== 6b. get_capability ????? (??) ==="

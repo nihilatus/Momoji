@@ -1,32 +1,32 @@
-# 2026-12-21 Root Shell 藍牙 Daemon 生命週期與 CPU Tick 對照（原生系統 Power Toggle）
+# 2026-12-21 Root Shell BT Daemon Lifecycle & CPU Ticks Across Power Toggle
 
-> 情境：原生系統（Nickel）開啟中，維護者經 SSH 於 root shell 唯讀擷取；同一 boot 內依序操作藍牙關閉靜置（A1）→ 打開藍牙（A2）→ 配對頁面掃描且鍵盤未開機（A3）→ Classic BR/EDR 鍵盤配對連線（A4，前兩次嘗試失敗、第三次成功）→ 關閉藍牙（A5）→ 關閉靜置逾一分鐘（A6）。每階段同步讀取 `ps`、`Adapter1.Powered`／`Discovering`（`Properties.Get`）、`mtkbtd`／`btservice` 的 `Threads`、`/proc/<pid>/stat` 的 `utime+stime`（欄位 14+15）tick 並以 3 秒窗複測，以及 `/dev/input/` 與 `/dev/hidraw*` 節點。另一個 SSH 視窗以 1 秒間隔輪詢 `/dev/input/event*` 與 `/dev/hidraw*` 數量，記錄配對期間節點出現時刻（P 段）。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（本資料夾其餘紀錄的預設機型／韌體；S0 時 `uptime` 為 3:12，`/dev/stpbt` 已存在）。
-> 範圍：同一 boot 內藍牙 on／off 切換是否結束或新增 `wmt_launcher`／`mtkbtd-launcher.sh`／`mtkbtd`／`btservice` 程序、其 thread 數與 CPU tick 在各穩態與轉換窗的變化，以及 Classic HID 的 `event3`／`hidraw0` 節點出現時刻。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：兩段 transcript 依維護者貼上原文照錄；主段移除兩處 paste-ahead 混入的殘段（S0 的 `date` 輸出前混入的後續指令片段、A3 的 `ps` 輸出前混入的 `w* 2>&1`），並移除結尾的 SSH 連線位址與本機提示字樣（輸出照錄）；終端寬度折行照原文保留，未接回。未讀取 `GetManagedObjects` 或 `bt_config.conf`，無 MAC、鍵盤名稱或金鑰材料，無需遮罩。P 段輪詢時間戳有數個秒數缺漏（16:21:29、16:22:02、16:22:37），照原文保留。
-> 限制：原生系統重新開機後 Wi-Fi 與藍牙都會自動開啟、無法保持全關，故本紀錄未採「冷開機且藍牙從未啟用」基線，只能證明同一 boot 內藍牙 Off 不結束既存 daemons。裝置未提供 `getconf`，已封存的 kernel config 也未列 `CONFIG_HZ`，tick 原值照錄、不換算成 CPU 秒，所有判讀以 3 秒窗 delta 表述。本次連線走 Classic BR/EDR；鍵盤可能雙模，其 BLE 模式未驗證，不得推論裝置僅支援 Classic。前一輪主觀觀察的鍵盤燈號延遲（約五秒）本次未同步計時，本檔僅錨定節點出現時刻 16:22:42。`load average` 全程約 5.0 且與藍牙開關無關，`btservice` 在各穩態窗為 S 狀態且 tick 平坦，其來源未在本輪追查。
+> Context: Stock system (Nickel) running, read-only SSH capture within one boot: BT off idle (A1) -> BT on (A2) -> scanning with keyboard off (A3) -> Classic BR/EDR keyboard connected (A4; 2 failed attempts then 3rd succeeded) -> BT off (A5) -> off idle >1 min (A6). Another SSH session polled `/dev/input/event*` and `/dev/hidraw*` every 1 s (Section P).
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (`uptime` 3:12 at S0; `/dev/stpbt` already existed).
+> Scope: Process PID stability across BT on/off (`wmt_launcher`, `mtkbtd-launcher.sh`, `mtkbtd`, `btservice`), `Threads`, `/proc/<pid>/stat` `utime+stime` ticks (3 s windows), and `event3`/`hidraw0` appearance time.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Verbatim transcripts; two paste-ahead echo fragments removed (before S0 `date` and A3 `ps`) and trailing SSH prompt/address stripped. No MACs, keyboard names, or keys. Missing polling seconds (16:21:29, 16:22:02, 16:22:37) preserved as-is.
+> Limits: Stock reboot auto-enables Wi-Fi and BT, so no cold-boot BT-never-enabled baseline was captured. `getconf` is absent and `CONFIG_HZ` was not in archived config, so tick counts are unconverted (compare via 3 s deltas). Classic BR/EDR only; BLE mode not tested. High `load average` (~5.0) was unrelated to BT toggles and not investigated.
 
-## 結果摘要
+## Summary
 
-- 程序生命週期：`wmt_launcher`（998）、`mtkbtd-launcher`（1500）、`mtkbtd`（1501）、`btservice`（1503）PID 在 A1–A6 全程不變，六個階段的 `ps` 輸出一致；配對成功後沒有新增任何相關 PID。
-- Adapter 狀態讀回：A1／A5／A6 為 `Powered=false`、`Discovering=false`；A2 一打開藍牙即為 `Powered=true`、`Discovering=true`（Nickel 開藍牙即自動掃描，本紀錄沒有「Powered=true 但未掃描」的穩態）；A3、A4 維持 `true`／`true`，A4 連線後 `Discovering` 仍為 `true`。
-- Thread 數：`mtkbtd` 全程 3；`btservice` 隨 adapter 狀態伸縮，關閉 11 → 開啟掃描 18 → 連線 19 → 關閉回 11。
-- 節點：A1–A3 只有 `event0`–`event2` 且無 `hidraw*`；A4 出現 `event3` 與 `/dev/hidraw0`；A5 關閉藍牙後兩者消失。P 段 1 秒輪詢顯示兩節點在 16:22:42 的同一次取樣同時出現，且 16:21:24 起至 16:22:41 的前兩次失敗嘗試期間從未暫時出現。
+- **PID stability:** `wmt_launcher` (998), `mtkbtd-launcher` (1500), `mtkbtd` (1501), and `btservice` (1503) kept identical PIDs across A1–A6; pairing spawned no new process.
+- **Adapter state:** A1/A5/A6 `Powered=false`, `Discovering=false`. A2–A4 `Powered=true`, `Discovering=true` immediately on enable (no Powered-only steady state captured; `Discovering` stayed `true` while connected).
+- **Threads:** `mtkbtd` stayed at 3; `btservice` scaled 11 (off) -> 18 (on/scanning) -> 19 (connected) -> 11 (off).
+- **Input nodes:** `event3` and `/dev/hidraw0` appeared together at 16:22:42 (never transiently during the two earlier failed attempts) and vanished at A5.
 
-| 階段 | 時刻 | Powered／Discovering | mtkbtd Threads | btservice Threads | mtkbtd tick（3 秒窗） | btservice tick（3 秒窗） | input 節點 |
+| Stage | Time | Powered/Discovering | `mtkbtd` Threads | `btservice` Threads | `mtkbtd` tick (3 s) | `btservice` tick (3 s) | Input nodes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| A1 關閉靜置 | 16:19:22 | false／false | 3 | 11 | 141→141 | 205→205 | event0–event2 |
-| A2 開啟藍牙 | 16:20:07 | true／true | 3 | 18 | 147→147 | 234→234 | event0–event2 |
-| A3 掃描、鍵盤未開 | 16:20:57 | true／true | 3 | 18 | 183→183 | 254→254 | event0–event2 |
-| A4 Classic 連線 | 16:23:18 | true／true | 3 | 19 | 209→210 | 303→304 | +event3、hidraw0 |
-| A5 關閉藍牙 | 16:24:00 | false／false | 3 | 11 | 213→213 | 312→312 | event0–event2 |
-| A6 關閉靜置逾一分鐘 | 16:25:31 | false／false | 3 | 11 | 215→215 | 312→312 | event0–event2 |
+| A1 off idle | 16:19:22 | false/false | 3 | 11 | 141→141 | 205→205 | event0–event2 |
+| A2 BT on | 16:20:07 | true/true | 3 | 18 | 147→147 | 234→234 | event0–event2 |
+| A3 scanning (KB off) | 16:20:57 | true/true | 3 | 18 | 183→183 | 254→254 | event0–event2 |
+| A4 Classic connected | 16:23:18 | true/true | 3 | 19 | 209→210 | 303→304 | +event3, hidraw0 |
+| A5 BT off | 16:24:00 | false/false | 3 | 11 | 213→213 | 312→312 | event0–event2 |
+| A6 off idle >1m | 16:25:31 | false/false | 3 | 11 | 215→215 | 312→312 | event0–event2 |
 
-- 窗間 tick 增量（轉換大多落在窗間）：A1→A2 `mtkbtd` +6、`btservice` +29；A2→A3 +36／+20；A3→A4 +26／+49（此窗含前兩次配對失敗，不能拆到單次嘗試）；A4→A5 +3／+8；A5→A6 +2／0。各穩態 3 秒窗內 `btservice` 為 0 tick，僅 A4 連線閒置窗 +1。
-- Z 段欄位驗證：兩程序 `comm` 均無空白，`$14`／`$15` 確為 `utime`／`stime`，且皆為 `state=S`。
+- **Inter-stage tick deltas (transitions occur between windows):** A1→A2 `mtkbtd` +6 / `btservice` +29; A2→A3 +36 / +20; A3→A4 +26 / +49 (includes two failed attempts); A4→A5 +3 / +8; A5→A6 +2 / 0. Within steady 3 s windows `btservice` delta is 0 (connected idle +1).
+- **Field check (Z):** Both `comm` names contain no spaces; fields `$14`/`$15` are `utime`/`stime`, both in `state=S`.
 
-## 原始 transcript（主段）
+## Raw transcript (main)
 
 ```text
 [root@kobo ~]# echo '=== S0 setup ==='; date '+%Y-%m-%d %H:%M:%S'; uptime; getconf CLK_TCK
@@ -224,7 +224,7 @@ pid=1501 comm=(mtkbtd) state=S utime=172 stime=44
 pid=1503 comm=(btservice) state=S utime=129 stime=183
 ```
 
-## 原始 transcript（P 輪詢段）
+## Raw transcript (Section P: 1 s input polling)
 
 ```text
 [root@kobo ~]# echo '=== P poll input nodes ==='

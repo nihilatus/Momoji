@@ -1,12 +1,12 @@
-# 2026-12-21 SSH 藍芽／WMT／PMIC／USB OTG 與 D-Bus 完整介面覆核
+# 2026-12-21 SSH Bluetooth / WMT / PMIC / USB OTG / D-Bus Full Interface Review
 
-> 情境：原生系統（Nickel）開啟中，透過 SSH 連線進入裝置執行唯讀覆核；僅讀取程序、檔案、sysfs／DT 與 D-Bus introspection，未更動裝置或服務狀態。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；指令輸出未印出韌體版號）。
-> 範圍：`/dev` hotplug（`udevd`）與 BT／WMT 背景程序、`/etc/bluetooth` 與 `/data/misc/bluedroid` 設定檔、WMT 驅動與工具路徑、PMIC `power_supply` 與 Type-C 節點、USB OTG `extcon` 狀態，以及 `com.kobo.mtk.bluedroid` 根路徑 `/`、`/org/bluez` 與 Classic 鍵盤 `Device1` 完整 D-Bus introspection。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：原始 transcript 因終端寬度折行之指令封存時接回單行；移除第一段 `ps` 輸出前混入的終端貼上緩衝區殘留字元；Classic 鍵盤裝置路徑已遮罩為 `dev_D1_XX_XX_XX_XX_72`（保留首尾 byte 以便與 SSOT §2 對照）；`reply_serial` 與 bus dest 編號照原文保留。無金鑰或其他私人內容。
+> Context: Stock system (Nickel) running; read-only SSH review of processes, config files, sysfs/DT, and D-Bus introspection.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (firmware not printed in output).
+> Scope: `udevd` & BT/WMT daemons, `/etc/bluetooth` & `/data/misc/bluedroid`, WMT driver/tool paths, PMIC `power_supply` & Type-C, USB OTG `extcon`, and full introspection of `/`, `/org/bluez`, and Classic keyboard `Device1`.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Wrapped commands rejoined; stray paste-buffer chars before first `ps` removed; Classic keyboard path redacted to `dev_D1_XX_XX_XX_XX_72`. No keys or private data.
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# echo "=== 1. /dev hotplug & BT/WMT process ==="
@@ -272,12 +272,9 @@ method return sender=:1.2 -> dest=:1.26 reply_serial=2
 [root@kobo ~]#
 ```
 
-## 結果摘要
+## Summary
 
-* **Hotplug 與 BT／WMT 程序**：背景運行 `/sbin/udevd -d`（`/proc/sys/kernel/hotplug` 為空），以及 `wmt_launcher`、`[mtk_wmtd]`、`[mtk_wmtd_worker]`、`mtkbtd-launcher.sh`、`mtkbtd`、`btservice`。
-* **設定與驅動路徑**：`/etc/bluetooth/` 含 `bt_did.conf`、`bt_stack.conf`、`main.conf`；`/data/misc/bluedroid/` 含 `bt_config.conf` 與 `bt_config.bak`；WMT 驅動位於 `/drivers/mt8113t-ntx/mt66xx/wmt_drv.ko`，相關工具與節點（`wmt_loader`、`wmt_launcher`、`mtkbtd-launcher.sh`、`/proc/driver/wmt_dbg`、`/dev/wmtWifi`）均存在。
-* **PMIC 與 USB OTG**：`/sys/class/power_supply/` 下為 `bd71827_ac` 與 `bd71827_bat`；`/sys/class/typec` 不存在；`/proc/device-tree/extcon_iddig` 僅含 `compatible`、`name`、`phandle`（無 `id-gpio`／`vbus-gpio`）；`extcon0/state` 為 `USB=0`、`USB_HOST=0`。
-* **D-Bus Introspection**：
-  * `/` 宣告 `com.kobo.bluetooth.BluedroidManager1`（`On`、`Off`、`LimitedInquiry`）與 `org.freedesktop.DBus.ObjectManager`。
-  * `/org/bluez` 的 `com.kobo.bluetooth.BroadcastAgentManager1` 僅宣告 `RegisterAgent`、`UnregisterAgent` 與兩個訊號（`DisplayPinCode(o, s)`、`RequestConfirmation(o, u)`），不含 `DisplayPasskey` 或 `Cancel`。
-  * `dev_D1_XX_XX_XX_XX_72` 宣告完整 `org.bluez.Device1` 方法與屬性（含 `Icon`、`LegacyPairing`、`Modalias`）。
+* **Hotplug & BT/WMT daemons:** `/sbin/udevd -d` (`/proc/sys/kernel/hotplug` empty), `wmt_launcher`, `[mtk_wmtd]`, `[mtk_wmtd_worker]`, `mtkbtd-launcher.sh`, `mtkbtd`, `btservice`.
+* **Config & driver paths:** `/etc/bluetooth/` (`bt_did.conf`, `bt_stack.conf`, `main.conf`); `/data/misc/bluedroid/` (`bt_config.conf`, `bt_config.bak`); `/drivers/mt8113t-ntx/mt66xx/wmt_drv.ko`, `wmt_loader`, `wmt_launcher`, `/proc/driver/wmt_dbg`, `/dev/wmtWifi`.
+* **PMIC & USB OTG:** `/sys/class/power_supply/` has `bd71827_ac` and `bd71827_bat`; `/sys/class/typec` absent; `/proc/device-tree/extcon_iddig` has `compatible`, `name`, `phandle`, `linux,phandle` (no `id-gpio`/`vbus-gpio`); `extcon0/state` is `USB=0`, `USB_HOST=0`.
+* **D-Bus introspection:** `/` exposes `BluedroidManager1` and `ObjectManager`; `/org/bluez` `BroadcastAgentManager1` exposes `RegisterAgent`/`UnregisterAgent` plus `DisplayPinCode(o,s)` and `RequestConfirmation(o,u)` only (no `DisplayPasskey`/`Cancel`); `dev_D1_XX_XX_XX_XX_72` exposes `org.bluez.Device1`.

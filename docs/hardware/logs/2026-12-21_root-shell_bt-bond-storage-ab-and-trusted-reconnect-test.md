@@ -1,20 +1,20 @@
-# 2026-12-21 Root Shell BT Bond 儲存 A/B 對照與 `Trusted` 重新連線測試
+# 2026-12-21 Root Shell BT Bond Storage A/B & `Trusted` Reconnect Test
 
-> 情境：原生系統（Nickel）開啟中，維護者經 SSH 於 root shell 唯讀擷取；起因是維護者回報「在 Momoji 配對成功的鍵盤、在原生系統嘗試連線會失敗」（試驗次數少、失敗當下未採到錯誤）。為區分傳輸／金鑰類型差異與 `Trusted` 門檻，做同機 A/B：A 段為 Nickel 配對的 bond（17:10 採樣），B 段為維護者述明「這次是 Momoji 配對的」bond（17:18 採樣，`up 0 min`）；其後以 Momoji bond 在 Nickel 執行 `Trusted` 讀值與手動 Set／UI 中斷＋重連時序（C 段）。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（本資料夾其餘紀錄的預設機型／韌體）。鍵盤為雙模 Classic BR/EDR HID，本身無傳輸切換鈕（傳輸由 host 掃描決定）。A、B 兩段採樣時鍵盤皆關機（D-Bus `Connected=false`、`RSSI` 為存量值）；C 段時序中鍵盤開機連線、可打字。
-> 範圍：兩份 bond 在 `/data/misc/bluedroid/bt_config.conf` 的 section 欄位集合與白名單非密值（`LinkKeyType`、`PinLength`；金鑰本體不讀取、不保存）、兩次 `GetManagedObjects` 快照，以及 `Device1.Trusted` 在自動連線、手動重連與連線中切換時的讀值變化。UI 附圖僅以文字描述記入摘要（本資料夾為純文字 Markdown）：可用裝置列表顯示裸 MAC，儲存裝置列表顯示鍵盤名稱與已連線狀態。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：A 段 transcript 照錄原文（僅遮罩，見下）；B 段依維護者貼上照錄；C 段僅收有貼回輸出的指令，UI 動作以 `###` 標記行記入，第二步 `Set Trusted=true` 的指令輸出未貼回，僅依維護者述明記入時序，不重建 transcript。藍牙位址已遮罩（鍵盤保留首尾 byte、其餘全遮），本機 adapter 名稱與位址全遮；終端寬度折行照原文保留。鍵盤名稱照既有封存慣例保留。
-> 限制：移除 Nickel 側舊 bond 的操作步驟未於 transcript 記載，B 段 bond 歸屬依維護者述明；金鑰與 `HidDescriptor` 等值未採，儲存相等性僅及於欄位集合、白名單值與 D-Bus 屬性；配對當下的 association model 兩段皆未捕捉；原始連不上那次無錯誤文字、次數少，分類以本次覆核為準。
+> Context: Stock system (Nickel) running, over SSH. Sections A and B are read-only inspections comparing a Nickel-paired bond (A, 17:10) and a maintainer-reported Momoji-paired bond (B, 17:18, `up 0 min`) to investigate an earlier one-off failure connecting a Momoji-paired keyboard from Nickel. Section C **mutates state** (`Properties.Set` on `Device1.Trusted`, plus UI disconnect/reconnect) on the Momoji bond.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852. Dual-mode Classic BR/EDR HID keyboard (no transport switch on device). Keyboard was powered off during A & B (`Connected=false`, cached `RSSI`), and powered on/typing during C.
+> Scope: `bt_config.conf` bond section key sets and non-secret values (`LinkKeyType`, `PinLength`; key material never read/saved), two `GetManagedObjects` snapshots, and `Device1.Trusted` behavior across auto-connect, manual reconnect, and live toggle. UI notes (plain-text archive): available-device list shows raw MAC; stored-device list shows keyboard name and connected state.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: A & B transcripts verbatim (redacted); C includes commands with pasted output plus `###` markers for UI actions (the `Set Trusted=true` command output was not pasted back and is noted in sequence only). BT addresses redacted (keyboard keeps first/last bytes); local adapter name/address redacted; keyboard name preserved.
+> Limits: Removal of Nickel's old bond between A and B is not in the transcript (B's provenance is maintainer-reported). Key material and `HidDescriptor` values were not compared. Association model during pairing was not captured.
 
-## 結果摘要
+## Summary
 
-- **Bond 儲存無傳輸差異**：A、B 兩份 bond 的 section 欄位集合完全相同（22 欄），皆為 Classic-only（`LinkKeyType`、`PinLength`、`LinkKey`、`Hid*` 系列），無任何 LE 欄位（無 `Ltk`／IRK 類欄位）；`LinkKeyType=4`、`PinLength=0` 兩邊相同。唯一結構差異是 `Service` 欄位在檔案中的出現順序（A 段在末尾、B 段在 `LmpSubVer` 之後），屬序列化順序，不判為語意差異。
-- **D-Bus 差異只有 `Trusted`**：兩段斷線快照的鍵盤屬性其餘相同（`Name` 有值、`Paired=true`、`LegacyPairing=false`、`UUIDs=[00001124, DEADBEEF…]`、`ServicesResolved=true`）；`Trusted` 在 A 段（Nickel 配）為 `true`、B 段（Momoji 配）為 `false`，且 bond section 內無 Trusted 欄位，持久化位置不在此 section 內（未定位）。`Name` 在兩段斷線快照皆有值，與先前連線中快照的 `Name=""` 對比，空值為狀態相依（確切清除時機未釘死）。
-- **`Trusted` 非 Connect 門檻（C 段時序）**：開機自動連線且可打字時讀回 `false`；連線中 Set `true` 不影響既有連線；Set `false` 後 UI 中斷連線、手動點連線成功且可打字，連線後讀回仍為 `false`。即已配對 Classic HID 的 host-initiated 手動 `Connect`（Nickel 路徑）與自動連線皆不以 `Trusted=true` 為前提；在連線已建立時切換 `Trusted` 也不會中斷 HID。
-- **原始互通失敗未複現**：Momoji bond 在 Nickel 手動連線成功，與 bond 儲存相等的事實合併判讀，原始「Momoji 配對後 Nickel 連不上」定性為不可複製／暫態例外（無當次錯誤證據），不據此改程式碼；`Pair()` 之前設定 `Trusted=true` 是否為初始配對接受的必要條件，本次未隔離維持現行做法（無害）。
+- **Identical bond schema:** Both A and B have the exact same 22 Classic-only keys (`LinkKeyType=4`, `PinLength=0`, `LinkKey`, `Hid*`; no LE `Ltk`/IRK fields). Only `Service` key ordering differed (serialization order).
+- **D-Bus differences:** `Trusted` was `true` in A (Nickel-paired) and `false` in B (Momoji-paired), and no `Trusted` field exists inside the bond section. `RSSI` (`0` vs `-127`) and `hci0` `Discoverable`/`Discovering` (`false` vs `true`) also differed between A and B. `Name` was non-empty in both disconnected snapshots (vs `""` in connected snapshots; clearing trigger not established).
+- **`Trusted` is not a `Connect()` gate (Section C):** Boot auto-connect worked and typed with `Trusted=false`. Toggling `Trusted` `true` -> `false` mid-session did not drop HID. After UI disconnect, manual connect succeeded and typed with `Trusted` still `false`.
+- **Original failure did not reproduce:** Combined with identical bond storage, the earlier one-off Nickel connect failure (no D-Bus error captured) is treated as non-reproducible. Whether pre-`Pair()` `Trusted=true` matters for initial pairing was not isolated.
 
-## 原始 transcript（A 段：Nickel 配對 bond，17:10)
+## Raw transcript (Section A: Nickel-paired bond, 17:10)
 
 ```text
 [root@kobo ~]# echo '=== S0 state ==='; date '+%Y-%m-%d %H:%M:%S'; uptime
@@ -216,7 +216,7 @@ method return sender=:1.2 -> dest=:1.3 reply_serial=2
    ]
 ```
 
-## 原始 transcript（B 段：Momoji 配對 bond，17:18)
+## Raw transcript (Section B: Momoji-paired bond, 17:18)
 
 ```text
 [root@kobo ~]# echo '=== S0 state ==='; date '+%Y-%m-%d %H:%M:%S'; uptime
@@ -494,7 +494,7 @@ method return sender=:1.1 -> dest=:1.3 reply_serial=2
 [root@kobo ~]#
 ```
 
-## 原始 transcript（C 段：`Trusted` 時序，UI 動作以標記行記入）
+## Raw transcript (Section C: `Trusted` timeline; UI actions marked with `###`)
 
 ```text
 ### UI 開機後鍵盤已自動連線、可打字（維護者述明）

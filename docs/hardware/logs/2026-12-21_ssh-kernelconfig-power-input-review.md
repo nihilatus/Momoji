@@ -1,12 +1,12 @@
-# 2026-12-21 SSH kernel config／電源／輸入唯讀覆核（Session A）
+# 2026-12-21 SSH Kernel Config / Power / Input Read-Only Review (Session A)
 
-> 情境：原生系統（Nickel）開啟中，經 SSH 連線唯讀擷取（僅讀取 `/proc/config.gz`、device-tree 與 sysfs 屬性，未更動裝置或服務狀態）；電池區分為未插電（round 1，`Discharging`）與插電充電中（round 2，`Charging`）兩輪。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（A0 段落的 `uname -a` 與 `.kobo/version` 輸出，見下）。
-> 範圍：kernel config（BT／USB／UHID）、USB DT `dr_mode`、suspend 狀態、PMIC `power_supply` 雙狀態數值、backlight 全節點、input sysfs（`event0`–`event2`、`by-path`、`uhid`／`uinput`）。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：移除開頭 A0 段落與 A4／A6 輸出中因 paste-ahead 混入的指令回顯殘段（A2 的 `find ... dr_mode` loop 回顯亦在此列；各指令於其正式 prompt 處照原樣執行，輸出本身照錄）；`dr_mode`／`compatible` 兩行係維護者同日稍後補貼，併入 transcript 末尾；終端寬度折行照原文保留，未接回；無 MAC 或金鑰，無需遮罩。
+> Context: Stock system (Nickel) running; read-only SSH capture of `/proc/config.gz`, device-tree, and sysfs. Battery measured in two rounds: unplugged (`Discharging`) and plugged (`Charging`).
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (`uname -a` and `.kobo/version` in A0).
+> Scope: Kernel config (BT/USB/UHID), USB DT `dr_mode`/`compatible`, suspend states, PMIC `power_supply`, backlight nodes, input sysfs (`event0`–`event2`, `by-path`, `uhid`/`uinput`).
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Paste-ahead command echo fragments removed in A0/A2/A4/A6 (outputs verbatim); `dr_mode`/`compatible` appended from maintainer paste same day. No MACs or keys.
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# echo '=== A0 context ==='
@@ -276,11 +276,11 @@ mediatek,mtu3
 [root@kobo ~]#
 ```
 
-## 結果摘要
+## Summary
 
-* **Kernel config（A1）**：`# CONFIG_BT is not set`；`CONFIG_UHID=y`、`CONFIG_HID_GENERIC=y`；USB 側 `CONFIG_USB_HID=y`、`CONFIG_USB_XHCI_HCD=y`、`CONFIG_USB_XHCI_MTK=y`、`CONFIG_USB_MTU3=y`、`CONFIG_USB_MTU3_DUAL_ROLE=y`，而 `CONFIG_USB_MTU3_HOST`／`CONFIG_USB_MTU3_GADGET`／`CONFIG_USB_MTU3_DEBUG` 均未設定。
-* **USB DT（A2＋末尾補貼）**：`/proc/device-tree/usb@11211000` 含 `dr_mode` 屬性，值為 `otg`；其 `compatible` 為 `mediatek,mtu3`。`/sys/bus/i2c/devices/` 含 `0-0062`、`1-0036`、`1-004b`、`1-004c`、`2-0024`。
-* **Suspend（A3）**：`/sys/power/state` 為 `freeze mem`；`/sys/power/mem_sleep` 不存在。
-* **電池／AC（A4）**：`bd71827_bat` 未插電時 `status=Discharging`、`capacity=91`、`voltage_now=4061900`、`current_now=-73094`、`online=1`；插電後 `status=Charging`、`voltage_now=4116000`、`current_now=383136`（電流符號隨充放電反號）。`bd71827_ac` 未插電 `online=0`、`voltage_now=10000`，插電後 `online=2`、`voltage_now=4795000`；AC 節點僅有 `type`／`online`／`voltage_now` 等屬性，無 `present`／`status`／`capacity`／`current_now` 檔（`ls` 清單與 `cat` 的開啟失敗照原樣保留）。
-* **Backlight（A5）**：`/sys/class/backlight/` 為 `lm3630a_led`（`49`／`max 100`）、`lm3630a_leda`（`182`／`max 255`）、`lm3630a_ledb`（`173`／`max 255`）、`mxc_msp430.0`（`0`／`max 100`）；`/sys/class/leds/lcd-backlight` 為 `0`。
-* **Input（A6）**：`/dev/input/` 僅 `event0`（`13:64`）、`event1`（`13:65`）、`event2`（`13:66`）與 `by-path/`（`platform-ntx_event0-event`、`platform-2-0024-event`、`platform-bd71828-pwrkey.6.auto-event` 三條 symlink）；`/dev/input/by-id` 不存在。`event0` 為 `gpio-keys`（`phys=gpio-keys/input0`，`KEY=8 0`）、`event1` 為 `cyttsp5_mt`（`phys=2-0024/input0`）、`event2` 為 `bd71828-pwrkey`，三者 `uniq` 皆為空。`/dev/uhid`（`10:239`）與 `/dev/uinput`（`10:223`）權限為 `0660 root:root`；未接 HID 時 `/dev/hidraw*` 不存在。
+* **Kernel config (A1):** `# CONFIG_BT is not set`; `CONFIG_UHID=y`, `CONFIG_HID_GENERIC=y`; USB: `CONFIG_USB_HID=y`, `CONFIG_USB_XHCI_HCD=y`, `CONFIG_USB_XHCI_MTK=y`, `CONFIG_USB_MTU3=y`, `CONFIG_USB_MTU3_DUAL_ROLE=y` (`HOST`/`GADGET`/`DEBUG` unset).
+* **USB DT (A2):** `/proc/device-tree/usb@11211000` has `dr_mode=otg`, `compatible=mediatek,mtu3`. I2C devices: `0-0062`, `1-0036`, `1-004b`, `1-004c`, `2-0024`.
+* **Suspend (A3):** `/sys/power/state` is `freeze mem`; `/sys/power/mem_sleep` does not exist.
+* **Battery / AC (A4):** `bd71827_bat`: discharging (`capacity=91`, `voltage_now=4061900` µV, `current_now=-73094` µA, `online=1`); charging (`voltage_now=4116000`, `current_now=383136`). `bd71827_ac`: unplugged `online=0`/`voltage_now=10000`, plugged `online=2`/`voltage_now=4795000`; exposes `type`/`online`/`voltage_now`/`uevent` (no `present`/`status`/`capacity`/`current_now`).
+* **Backlight (A5):** `lm3630a_led` (`49`/100), `lm3630a_leda` (`182`/255), `lm3630a_ledb` (`173`/255), `mxc_msp430.0` (`0`/100); `leds/lcd-backlight` (`0`).
+* **Input (A6):** Only `event0`–`event2` and `by-path/` (no `by-id`). `event0` (`gpio-keys`, `KEY=8 0`, **`capabilities/sw=0`** — no `EV_SW`/`SW_LID`), `event1` (`cyttsp5_mt`, advertises `KEY_POWER` `0x74`), `event2` (`bd71828-pwrkey`). `/dev/uhid` and `/dev/uinput` are `0660 root:root`; no `/dev/hidraw*` when no HID attached.

@@ -1,12 +1,12 @@
-# 2026-12-21 `/sys/power/state-extended` 唯讀查核
+# 2026-12-21 `/sys/power/state-extended` Read-Only Check
 
-> 情境：維護者於實機 root shell 執行三項唯讀指令，未寫入該節點、未進行休眠操作。查核目的為確認 NTX vendor full-suspend flag 節點在 Clara BW 上的存在性與 kernel handler；背景為程式碼歷史追溯（`suspend_to_ram` 的寫入序列自 `kobo-JP-writer-deck` 的 `0cfe2fe` 起存在）。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；指令輸出未印出韌體版號）。
-> 範圍：`/sys/power/state-extended` 的存在性、權限、目前讀回值，以及 `/proc/kallsyms` 中的 `state_extended_store`／`state_extended_show` symbol。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：指令與輸出依維護者貼上原文照錄，未改寫。無 MAC、金鑰或私人內容，無需遮罩。休眠／喚醒後的 `dmesg` 差異查核未執行（Momoji 啟動時無 Wi-Fi，無法及時擷取），留待日後補入。
+> Context: Three read-only root-shell commands on device; no writes or suspend performed. Confirms presence of the NTX vendor suspend-flag sysfs node and kernel handlers.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (firmware not printed in output).
+> Scope: `/sys/power/state-extended` existence, mode, current value, and `/proc/kallsyms` entries for `state_extended_store`/`state_extended_show`.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Verbatim output; no MACs, keys, or private data. Follow-up note: the sleep/wake `dmesg` check that was pending when this snapshot was taken was subsequently captured in [crash-repro sleep-cycle](2026-12-21_debug-momoji_crash-repro-sleep-cycle.md).
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# ls -l /sys/power/state-extended
@@ -18,9 +18,8 @@ c01889c4 t state_extended_store
 c0188c70 t state_extended_show
 ```
 
-## 結果摘要
+## Summary
 
-- 節點存在，權限 `-rw-r--r-- root:root`。
-- `cat` 讀回 `0`（喚醒狀態下 flag 已清除）。
-- `/proc/kallsyms` 同時列出 `state_extended_store` 與 `state_extended_show`，證實 kernel 內有對應 handler。
-- 未驗證：flag 在 MT8110 上確切 gate 哪些子系統；休眠／喚醒循環的 `dmesg` 佐證尚未擷取。
+- `/sys/power/state-extended` exists with mode `-rw-r--r-- root:root` and reads `0` while awake.
+- `/proc/kallsyms` lists both `state_extended_store` and `state_extended_show`.
+- Subsequent capture: [crash-repro sleep-cycle](2026-12-21_debug-momoji_crash-repro-sleep-cycle.md) confirms `cyttsp5` consumes the flag (`gSleep_Mode_Suspend:1` on resume). Other MT8110 consumers remain unverified.

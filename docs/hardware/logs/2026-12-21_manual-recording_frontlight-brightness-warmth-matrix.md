@@ -1,11 +1,11 @@
-# 2026-12-21 原生亮度／色溫前光矩陣手寫紀錄
+# 2026-12-21 Manual Recording: Native Frontlight Brightness/Warmth Matrix
 
-> 情境：維護者早期的手寫亮度紀錄表（試算表匯出 TSV），於 2026-12-21 封存整理進本資料夾。原始檔未記載測量日期。
-> 裝置／韌體：原始檔僅標題載明 Kobo Clara BW，未記載型號後綴與韌體版號；本資料夾其餘紀錄的預設機型／韌體見 [本資料夾 README](README.md)。
-> 範圍：LM3630A 前光 — 原生 UI 亮度 × 色溫階對應的 `led`／`leda`／`ledb` 原始值矩陣。
-> 事實權威為 [硬體 SSOT §4](../kobo-clara-bw.md#4-display-frontlight-power--suspend)；本檔保存可追溯的原始紀錄與其整理版，不重複定義事實、不取代 SSOT 的混合公式。
+> Context: Maintainer's spreadsheet TSV export of native frontlight register values, archived 2026-12-21. Original measurement date not recorded.
+> Device/FW: Original header states `Kobo Clara BW` (no suffix/firmware); default test device/FW documented in [README](README.md).
+> Scope: LM3630A `led`/`leda`/`ledb` values across brightness `0/1/10/30/50/70/100%` × warmth step `0/1/3/5/7/10` (42 rows).
+> Authority: [Hardware SSOT §4](../kobo-clara-bw.md#4-display-frontlight-power--suspend); this file preserves the raw recording and normalized view without redefining the formula.
 
-## 機器可讀摘要
+## Machine-readable summary
 
 ```yaml
 record_type: native_frontlight_brightness_warmth_matrix
@@ -19,20 +19,20 @@ brightness_pct_values: [0, 1, 10, 30, 50, 70, 100]
 warmth_step_sampled: [0, 1, 3, 5, 7, 10]   # 未採樣 2, 4, 6, 8, 9
 ```
 
-## 欄位定義
+## Column definitions
 
-| 欄位（整理後） | 原始欄位 | 意義 | 範圍／單位 | 對應 sysfs 節點 |
+| Normalized | Original | Meaning | Range/Unit | Sysfs node |
 | :--- | :--- | :--- | :--- | :--- |
-| `brightness_pct` | 亮度(%) | 原生 UI 主亮度設定 | `0..100`（%） | —（UI 設定值，與 `led` 欄一致） |
-| `warmth_step` | 自然光(靠左白設為0 靠右黃設為10) | 原生 UI 色溫階：`0` 最白（靠左圖案）、`10` 最黃（靠右圖案）；本紀錄採樣 `0, 1, 3, 5, 7, 10` | `0..10` | —（UI 設定值，由雙通道混光實現） |
-| `led` | led | LM3630A 主亮度／總開關 | `0..100` | `/sys/class/backlight/lm3630a_led/brightness` |
-| `leda` | leda | 冷白 LED 通道原始值 | `0..255`（本紀錄觀測上限 `251`） | `/sys/class/backlight/lm3630a_leda/brightness` |
-| `ledb` | ledb | 暖黃 LED 通道原始值 | `0..255`（本紀錄觀測上限 `254`） | `/sys/class/backlight/lm3630a_ledb/brightness` |
-| `note` | 第 6 欄備註（原始表多數列為空） | 紀錄者註記；空值 = 未記載 | 自由文字 | — |
+| `brightness_pct` | `亮度(%)` | Native UI master brightness | `0..100` (%) | — (matches `led`) |
+| `warmth_step` | `自然光(靠左白設為0 靠右黃設為10)` | Native UI warmth step (`0` coolest, `10` warmest; sampled `0, 1, 3, 5, 7, 10`) | `0..10` | — (dual-channel mix) |
+| `led` | `led` | LM3630A master brightness / gate | `0..100` | `/sys/class/backlight/lm3630a_led/brightness` |
+| `leda` | `leda` | Cool-white channel raw value | `0..255` (max observed `251`) | `/sys/class/backlight/lm3630a_leda/brightness` |
+| `ledb` | `ledb` | Warm-amber channel raw value | `0..255` (max observed `254`) | `/sys/class/backlight/lm3630a_ledb/brightness` |
+| `note` | col 6 | Original recorder note (mostly empty) | free text | — |
 
-## 整理後資料（canonical TSV）
+## Normalized data (canonical TSV)
 
-依 `brightness_pct`、`warmth_step` 遞增重排，數值與備註原文未改動；原始順序見 [附錄](#附錄原始-tsv原序原值)。
+Sorted by `brightness_pct`, `warmth_step` ascending; values and raw notes unchanged. Original row order is preserved in the [appendix](#appendix-raw-tsv-original-order-and-values).
 
 ```tsv
 brightness_pct	warmth_step	led	leda	ledb	note
@@ -80,9 +80,9 @@ brightness_pct	warmth_step	led	leda	ledb	note
 100	10	100	0	254	
 ```
 
-## 樞紐矩陣（衍生檢視，僅非零亮度）
+## Pivot matrix (non-zero brightness only)
 
-每格為 `leda / ledb`，由上方 canonical TSV 樞紐化而來，數值未改動；0% 列不列入（見「異常與保留事項」第 1 點）。
+Each cell is `leda / ledb` from the canonical TSV above; 0% rows are excluded (see note 1 below).
 
 | `brightness_pct` \ `warmth_step` | `0` | `1` | `3` | `5` | `7` | `10` |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -93,26 +93,26 @@ brightness_pct	warmth_step	led	leda	ledb	note
 | 70 | 221 / 0 | 218 / 146 | 209 / 180 | 196 / 198 | 177 / 211 | 0 / 224 |
 | 100 | 251 / 0 | 247 / 173 | 238 / 210 | 226 / 228 | 208 / 241 | 0 / 254 |
 
-## 測量方式與原始註記
+## Method and original notes
 
-- 原始檔首列備註（原文照錄）：`沒顯示數字 不直接拉bar細調 靠點左右圖案調整可點10次` — 原生 UI 不顯示數值、不能直接拖拉 bar 細調，色溫只能靠點左右圖案逐階調整（`0..10`）。
-- 0% 首列備註（原文照錄）：`led 0 等於關背光 leda ledb 似乎殘留稍早的設定`（見 canonical TSV 的 `0 / 0` 列，已完整保留於 `note` 欄）。
-- 除上述兩處外，原始檔其餘列的備註欄皆為空。
+- Header note (verbatim): `沒顯示數字 不直接拉bar細調 靠點左右圖案調整可點10次` — native UI shows no numbers; warmth is stepped `0..10` via left/right icons rather than fine bar dragging.
+- First 0% row note (verbatim): `led 0 等於關背光 leda ledb 似乎殘留稍早的設定` — retained in canonical TSV row `0 / 0`.
+- All other note cells were empty.
 
-## 異常與保留事項
+## Anomalies and caveats
 
-1. **0% 通道殘留（原始順序）**：原始順序中，0% 的第一列（`warmth_step=0`）為 `led=0, leda=0, ledb=254`，備註稱通道殘留稍早設定；其 `ledb=254` 與前一筆量測（100%／色溫階 10）的 `ledb` 相同，與 SSOT §4 記載的「`lm3630a_led = 0` 不清除通道暫存器」一致。其後的 0% 五列皆為 `led=0, leda=0, ledb=0`。原始檔未記載通道何時被清除為何不應由本檔推定 — 兩種狀態均照原值保留，讀取本矩陣時不得以 0% 列推導混光。
-2. **端點恆零**：非零亮度下，`warmth_step=0` 時 `ledb` 恆為 `0`；`warmth_step=10` 時 `leda` 恆為 `0`。
-3. **極小值照錄**：1% 亮度下色溫階 `1`、`3` 的 `ledb=1` 為極小值，照原值保留，不以公式「修正」為 0 或其他值。
-4. **未採樣組合**：本紀錄未含色溫階 `2, 4, 6, 8, 9` 與其他亮度，不得引申為該些組合的原生值；未採樣組合應以 SSOT §4 的混合公式推導。
+1. **0% channel retention (original order):** The first 0% row (`warmth_step=0`) recorded `led=0, leda=0, ledb=254`, matching the preceding `100% / warmth_step=10` measurement and confirming `led=0` does not clear channel registers (see SSOT §4). The next five 0% rows recorded `0, 0, 0`; when/why they cleared is unknown. Do not derive mixing curves from 0% rows.
+2. **Endpoint zeroes:** At non-zero brightness, `ledb=0` at `warmth_step=0` and `leda=0` at `warmth_step=10`.
+3. **Small values preserved:** `ledb=1` at `1%` / steps `1` and `3` are kept verbatim.
+4. **Unsampled combinations:** Steps `2, 4, 6, 8, 9` and other brightness values were not sampled; use the SSOT §4 formula for them.
 
-## 對照核驗（封存時執行）
+## Cross-check (at archive time)
 
-- 36 筆非零亮度列與 [硬體 SSOT §4 的原生參考矩陣](../kobo-clara-bw.md#4-display-frontlight-power--suspend)及測試夾具 [native_matrix.tsv](../../../tests/fixtures/hardware/lm3630a/native_matrix.tsv) 逐筆一致，無差異。
-- 夾具中額外的 `11% / warmth_step=0` 列（`leda=134, ledb=0`）不在本原始檔，係 SSOT 記載的另一筆實測錨點，不屬本紀錄。
-- 6 筆 0% 列不在上述夾具中，僅存在於本紀錄。
+- All 36 non-zero rows match [native_matrix.tsv](../../../tests/fixtures/hardware/lm3630a/native_matrix.tsv) verbatim (the full matrix is no longer inline in SSOT §4).
+- The extra `11% / warmth_step=0` row (`leda=134, ledb=0`) in `native_matrix.tsv` is a separate anchor not present in this recording (37 rows total in fixture).
+- The 6 zero-percent rows exist only in this file, not in `native_matrix.tsv`.
 
-## 附錄：原始 TSV（原序、原值）
+## Appendix: Raw TSV (original order and values)
 
 ```tsv
 	沒顯示數字 不直接拉bar細調 靠點左右圖案調整可點10次 				

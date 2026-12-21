@@ -1,12 +1,12 @@
-# 2026-12-21 USB Gadget／RNDIS 唯讀查核
+# 2026-12-21 USB Gadget / RNDIS Probe
 
-> 情境：維護者於實機 root shell 執行唯讀指令，未更動裝置或服務狀態。查核目的為確認 USB gadget（device mode）側的 configfs、UDC 與 RNDIS／ether 相關 kernel 組態及模組是否存在，以及目前是否已配置任何 gadget 網路介面。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；指令輸出未印出韌體版號，擷取日期原始檔未記載，以封存日 2026-12-21 為檔名日期）。
-> 範圍：第一批 `/sys/kernel/config/usb_gadget` 的內容（`ls -la` 與 `find -maxdepth 4`）、`/lib/modules/$(uname -r)` 下 ether／rndis／composite 模組是否存在、`/sys/class/udc`、`/proc/config.gz` 的 `USB_CONFIGFS`／`USB_ETH`／`USB_G_ETHER`／`RNDIS` 設定，以及 `ip link show` 的介面清單；第二批 `lsmod`、`/etc/udev/` 與 `/usr/local/Kobo/udev/` 的 `usb`／`gadget`／`storage`／`udc` 引用（grep 行號），以及 `netstat`／`ss` 的 TCP 監聽連接埠；第三批 `/sys/kernel/config/usb_gadget` 的 `g1` 殘留狀態、`/sys/class/android_usb`、`dmesg` 尾段，以及 `/usr/local/Kobo/udev/usb` 第 85–135 行（`mtk_usb()` 完整內容）；第四批自 Windows PowerShell 對 `192.168.7.X` 的 `ping` 與 `ssh root@` 登入驗證。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：四批指令與輸出依維護者貼上原文照錄，未改寫，僅遮罩：第一批 `ip link show` 的三個 ether MAC 位址遮罩為 `XX:XX:XX:XX:XX:XX`、第四批兩處 IP 尾段遮罩為 `192.168.7.XX` 與 `192.168.0.XX`，SSH host key 指紋遮罩為 `XX`；其餘無密碼或金鑰內容，模組載入位址照原文保留。第三批節點時間戳為 Dec 21 20:44–20:46、`dmesg` 為開機後約 139–160 秒，與第一批擷取時點不同，不直接等同同一快照。與 [wifi-ap-mode-check](2026-12-21_root-shell_wifi-ap-mode-check.md) 重疊者僅 `# CONFIG_USB_NET_RNDIS_WLAN is not set` 一行（該檔為 Wi-Fi grep 順帶出現），第二批 `lsmod` 四模組與該檔第六批相同。
+> Context: Batches 1–3 are read-only on-device root-shell checks of configfs, UDC, kernel config, modules, and stock udev USB scripts (`g1` appears by Batch 3). Batch 4 is a Windows PowerShell `ping`/`ssh` test against a pre-configured `192.168.7.x` link (RNDIS is dev/debug-only; no USB HID keyboard planned).
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (archive date used; firmware/capture date not printed in output).
+> Scope: Batch 1 configfs/modules/UDC/kernel config/`ip link`; Batch 2 `lsmod`/udev `usb` grep/TCP listeners; Batch 3 `g1`, `android_usb`, `dmesg` tail, `/usr/local/Kobo/udev/usb` lines 85–135 (`mtk_usb()`); Batch 4 Windows `ping`/`ssh` check.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Verbatim outputs; 3 ether MACs, IP last octets (`192.168.7.XX`, `192.168.0.XX`), and SSH host-key fingerprint redacted. Batch 3 timestamps (Dec 21 20:44–20:46, uptime ~139–160 s) differ from Batch 1. Only `# CONFIG_USB_NET_RNDIS_WLAN is not set` overlaps [wifi-ap-mode-check](2026-12-21_root-shell_wifi-ap-mode-check.md); Batch 2 `lsmod` matches its Batch 6.
 
-## 原始 transcript
+## Raw transcript (Batch 1)
 
 ```text
 [root@kobo ~]# ls -la /sys/kernel/config/usb_gadget 2>/dev/null || echo "no configfs usb_gadget"
@@ -62,7 +62,7 @@ CONFIG_USB_CONFIGFS_F_HID=y
 [root@kobo ~]#
 ```
 
-## 補充 transcript（第二批：`lsmod`／udev usb 腳本 grep／監聽連接埠）
+## Batch 2: `lsmod`, udev USB grep, listening TCP ports
 
 ```text
 [root@kobo ~]# lsmod
@@ -112,7 +112,7 @@ tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN      
 tcp        0      0 :::22                   :::*                    LISTEN      349/sshd [listener]
 ```
 
-## 補充 transcript（第三批：`g1` 殘留狀態／`android_usb`／dmesg 尾段／`mtk_usb()` 全文）
+## Batch 3: `g1` directory, `android_usb`, `dmesg` tail, `mtk_usb()`
 
 ```text
 [root@kobo ~]# ls -la /sys/kernel/config/usb_gadget
@@ -204,7 +204,7 @@ esac
 [root@kobo ~]#
 ```
 
-## 補充 transcript（第四批：Windows 端 `ping`／`ssh` 驗證）
+## Batch 4: Windows PowerShell `ping` / `ssh` verification
 
 ```text
 PS C:\Users\catan> ping 192.168.7.XX
@@ -231,19 +231,11 @@ root@192.168.7.XX's password:
 Connection to 192.168.7.XX closed.
 ```
 
-## 結果摘要
+## Summary
 
-- **第一批 configfs gadget 目錄存在但未配置任何 gadget**：`/sys/kernel/config/usb_gadget` 的 `ls -la` 僅有 `.` 與 `..`（`total 0`），`find -maxdepth 4` 僅回傳目錄本身，無子 gadget、function 或 configuration（第三批同路徑已出現 `g1`，見下）。
-- **無 ether／rndis／composite 模組檔**：`/lib/modules/$(uname -r)` 下以 `*ether*`、`*rndis*`、`*composite*` 搜尋無任何輸出。
-- **UDC 已註冊**：`/sys/class/udc` 僅含 `11211000.usb` 一個項目，與裝置樹 `usb@11211000` 對應。
-- **Kernel config 顯示 configfs 與 RNDIS function 為內建（`=y`）**：`CONFIG_USB_CONFIGFS=y`、`CONFIG_USB_F_RNDIS=y`、`CONFIG_USB_CONFIGFS_RNDIS=y`，另有 `SERIAL`、`ACM`、`MASS_STORAGE`、`F_FS`、`F_MTP`、`F_PTP`、`F_ACC`、`F_AUDIO_SRC`、`F_MIDI`、`F_HID` 等 configfs function 為 `=y`；`ECM`、`NCM`、`EEM`、`OBEX` 為未設定。`USB_ETH`、`USB_G_ETHER` 模式無回傳行。host 側的 `CONFIG_USB_NET_RNDIS_HOST`、`CONFIG_USB_NET_RNDIS_WLAN` 均未設定。
-- **`ip link show` 無 gadget 網路介面**：僅 `lo`、`ifb0`、`ifb1`、`tunl0`、`sit0`、`wlan0`，無 `usb0` 或其他 ether gadget 介面，與未配置 gadget 的 configfs 狀態一致。
-- **第二批 `lsmod` 無 gadget 相關模組已載入**：僅 `wlan_drv_gen4m`、`wmt_drv`、`wmt_chrdev_wifi`、`wmt_cdev_bt` 四個 MTK combo 模組（位址與 [wifi-ap-mode-check](2026-12-21_root-shell_wifi-ap-mode-check.md) 第六批相同），無 `g_mass_storage`、`g_file_storage`、`libcomposite`、`usb_f_*` 或 rndis 模組在列。
-- **Stock udev USB 腳本走 mass-storage gadget，非 RNDIS**：grep 命中全在 `/usr/local/Kobo/udev/`（`/etc/udev/` 無命中），主檔 `usb` 含 `legacy_usb()`（`insmod` `g_mass_storage.ko` 或 fallback 的 `configfs.ko`＋`libcomposite.ko`＋`usb_f_mass_storage.ko`＋`arcotg_udc.ko`、`g_file_storage.ko`，卸載走對應 `rmmod`）與 `mtk_usb()`（`mt811*` 平台經 configfs 建立 gadget `g1`：`idVendor`／`idProduct`、`serialnumber`、`manufacturer=Kobo`、`product=eReader-$VERSION`、`configuration=KOBOeReader`、function 僅 `mass_storage.0` 的 `lun.0/file` 指向 `$PARTITION`，最後將 `11211000.usb` 寫入 `UDC` 綁定，移除時寫空解綁）。命中行中無 rndis function 的建立字串。
-- **TCP 監聽僅 sshd**：`netstat`／`ss` 僅顯示 `349/sshd` 在 `0.0.0.0:22` 與 `:::22` 監聽，無其他 TCP 服務。
-- **第三批 `g1` 已存在（與第一批空目錄不同）**：Dec 21 20:45 的 `ls -la /sys/kernel/config/usb_gadget` 顯示子目錄 `g1`（`total 0` 但目錄項計數為 3）。本批僅列到頂層，未讀取 `g1/UDC`、`g1/functions/` 或 `g1/configs/` 內容，g1 是殘留未綁定還是作用中，單憑本批不足以定論；成因（經歷插拔或 `mtk_usb` 建立後未清）亦未由本批證據判定。
-- **`android_usb` 類別存在**：`/sys/class/android_usb/android0` 存在，指向 `../../devices/virtual/android_usb/android0`（Dec 21 20:46）。
-- **第三批 dmesg 尾段（開機後約 139–160 秒）無 USB 訊息**：`tail -n 25` 僅見 wlan HIF 中斷、`connlog` 與 `bd71827-power` 電池週期行（`soc=75`），無 gadget／UDC／mass-storage 增刪或列舉行；此尾段切片不涵蓋開機早期，USB 事件是否出現在更早時間戳未由本批回答。
-- **`mtk_usb()` 全文補齊觸發與還原流程（sed 第 85–135 行）**：`PARTITION` 在函式內固定為 `/dev/mmcblk0p12`。`$ACTION == add` 時先 `sync` 並 `umount -l /mnt/onboard`，再寫入 vendor／product／serial／manufacturer／product 字串、`configs/c.1`（`configuration=KOBOeReader`，function 僅 `mass_storage.0` 且 `lun.0/file` 指向 `$PARTITION`）並綁定 `11211000.usb`。`$ACTION == remove` 時先寫空 `UDC` 解綁，再對 `$PARTITION` 連試四次 `dosfsck -a -w`（皆失敗標記 `FS_CORRUPT=1` 並 `reboot`），成功後以 vfat 掛回 `/mnt/onboard` 並背景清理 `fsck*`／`FSCK*` 殘檔。分派仍為 `mt811*` 走 `mtk_usb`、其餘走 `legacy_usb`。
-- **第四批 Windows 端 ping／SSH 驗證通過**：`ping 192.168.7.XX` 封包 3 傳 3 收、0% 遺失，`TTL=64`、來回時間 0–1 ms（`Control-C` 中止，未跑滿預設次數）。隨後 `ssh root@192.168.7.XX` 的 host key 指紋與 `known_hosts` 中另一位址 `192.168.0.XX` 的既有項目相同（OpenSSH 提示 known by the following other names），接受連線後以密碼登入成功，進入 `[root@kobo ~]#` shell，`exit` 後連線正常關閉。維護者述明本批結案（確認可以），本檔摘要僅就 transcript 證據範圍記載。
-- **限制**：第一至三批為唯讀探測、第四批為 Windows 端連線驗證，未在本檔內實際建立 gadget（RNDIS function 組態）、綁定 UDC 或對主機列舉的 Kobo 端紀錄；第四批證明 `192.168.7.XX` 網路路徑可達且 sshd 可登入，但 Kobo 端對應介面名稱與鏈路類型（USB gadget 網路或其他路徑）未在本批擷取，不能僅憑本批定論介面身分。第二批的觸發疑問已由第三批全文部分回答（`add`／`remove` 分支、還原掛載流程），但 `$VENDOR_ID`、`$PRODUCT_ID`、`$SN`、`$VERSION`、`$MOUNTARGS` 的來源在第 85 行以前未擷取，實機插拔的實際列舉與第三批 `g1` 的綁定狀態未測試。
+- **No loadable gadget modules:** `/lib/modules/$(uname -r)` has no `*ether*`, `*rndis*`, or `*composite*` `.ko` files; `lsmod` shows only the 4 MTK combo modules.
+- **Built-in configfs gadgets (`=y`):** `CONFIG_USB_CONFIGFS=y`, `CONFIG_USB_F_RNDIS=y`, `CONFIG_USB_CONFIGFS_RNDIS=y`, `CONFIG_USB_CONFIGFS_MASS_STORAGE=y` (plus `SERIAL`/`ACM`/`F_FS`/`F_MTP`/`F_PTP`/`F_ACC`/`F_AUDIO_SRC`/`F_MIDI`/`F_HID`). **`ECM`, `NCM`, `EEM`, `OBEX` are NOT set.** Host `CONFIG_USB_NET_RNDIS_HOST`/`WLAN` are not set.
+- **Single UDC shared with stock mass storage:** `/sys/class/udc` contains only `11211000.usb`. `/usr/local/Kobo/udev/usb` `mtk_usb()` (lines 85–135) manages `g1` (`mass_storage.0` -> `/dev/mmcblk0p12`): on `add`, `sync` + `umount -l /mnt/onboard` + bind `11211000.usb`; on `remove`, unbind + up to 4× `dosfsck -a -w` (reboot on fail) + remount vfat.
+- **State evolution:** Batch 1 had empty `/sys/kernel/config/usb_gadget` and no `usb0` in `ip link` (TCP listener: `sshd` on port 22 only). Batch 3 showed `g1` present (contents/UDC binding not read) and `/sys/class/android_usb/android0` present; `dmesg` tail had no USB events.
+- **Batch 4 reachability:** Windows `ping 192.168.7.XX` got 3/3 replies (0–1 ms, TTL 64), and `ssh root@192.168.7.XX` matched the existing Kobo host key and logged in.
+- **Limits:** Batch 4 did not capture the Kobo-side network interface name or UDC binding, so the transcript alone proves reachability/SSH to Kobo on `192.168.7.XX` (maintainer confirmed it was RNDIS). Variables `$VENDOR_ID`/`$PRODUCT_ID`/`$SN`/`$VERSION`/`$MOUNTARGS` before line 85 were not captured.

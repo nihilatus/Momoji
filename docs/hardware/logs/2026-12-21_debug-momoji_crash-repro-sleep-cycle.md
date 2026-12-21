@@ -1,12 +1,12 @@
-# 2026-12-21 Debug 黑盒子休眠週期擷取（兩段 run）
+# 2026-12-21 Debug Black-Box Sleep-Cycle Capture (Two Runs)
 
-> 情境：維護者經 NickelMenu `Momoji Debug` 啟動（`debug_momoji.sh` 黑盒子），完整執行兩次「啟動—按電源休眠—喚醒—退出」循環（12:50 與 12:58 兩段，兩段之間有 reboot；debug script 將每次擷取 append 到同一個 `crash_repro.log`）。第一段在重試成功後幾乎立即喚醒；第二段按電源後等待較久、等前光熄滅才喚醒。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；原始輸出未直接印出韌體版號）。
-> 範圍：Momoji 自印的啟動、休眠嘗試失敗、soft-sleep 重試與喚醒序列，及 debug script 附帶的 `DMESG FILTERED`／`DMESG TAIL 60` kernel 段落：hwtcon xon timer 造成的 suspend 失敗、`PM: resume of devices complete`／`PM: suspend exit`、cyttsp5 的 `gSleep_Mode_Suspend:1`、sy7636 的 wake 後 I2C 重試。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：原文照錄，未改寫；僅以 Markdown 純文字區塊包覆，行尾維持 LF。無 MAC、金鑰、鍵盤名稱或原稿文字（已掃描確認），行程名稱、觸控座標與 kernel 路徑字串照原文保留。`dmesg` 段落為 script 篩選輸出，不是完整 dmesg；kernel 時間戳為 monotonic（休眠期間停住），休眠實際時長以 boottime 心跳與牆鐘 `suspend exit` 為準。
+> Context: Launched via NickelMenu `Momoji Debug` (`debug_momoji.sh`). Two full start -> power-key sleep -> wake -> exit cycles (12:50 and 12:58, separated by a reboot; script appends to `crash_repro.log`). Run 1 woke immediately after retry succeeded; Run 2 waited until frontlight turned off before waking.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (default test device; firmware not printed in output).
+> Scope: Momoji suspend/soft-sleep retry/wake sequence plus filtered `dmesg` (`DMESG FILTERED` / `DMESG TAIL 60`): `hwtcon_wakelock` (`EBUSY`) and `hwtcon_fb_suspend xon off timer pending` (`EPERM`), `PM: resume of devices complete` / `PM: suspend exit`, `cyttsp5` `gSleep_Mode_Suspend:1`, `sy7636` I2C reg4 wake retries, transient `thermal_zone0 (-1)`, and `lm3630a` FL PWR/EN toggles.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Verbatim output, LF line endings. No MACs, keys, keyboard names, or draft text (scanned); process names, touch coordinates, and kernel paths kept verbatim. `dmesg` sections are script-filtered (not full ring buffer), and kernel monotonic timestamps freeze during suspend.
 
-## 原始輸出
+## Raw output
 
 ```text
 ========================================

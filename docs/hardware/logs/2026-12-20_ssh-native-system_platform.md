@@ -1,11 +1,11 @@
-# 2026-12-20 原生系統 SSH 平台快照
+# 2026-12-20 Native System SSH Platform Snapshot
 
-> 情境：原生系統（Nickel）開啟中，透過 SSH 連線進入裝置擷取。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（指令輸出未直接印出韌體版號，封存時由維護者確認）。
-> 範圍：kernel／CPU 拓撲／記憶體／掛載／SSH 啟動條件。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
+> Context: Stock system (Nickel) running; captured over SSH.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (`.kobo/version` is printed at the end of the transcript; device serial redacted as `N365-REDACTED`).
+> Scope: Kernel, CPU topology, memory, mounts, and SSH startup context.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# uname -a

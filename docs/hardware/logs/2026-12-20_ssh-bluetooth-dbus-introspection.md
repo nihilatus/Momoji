@@ -1,12 +1,12 @@
-# 2026-12-20 SSH 藍芽 D-Bus 介面 introspect
+# 2026-12-20 SSH Bluetooth D-Bus Introspection
 
-> 情境：經 SSH 於實機執行 `dbus-send` 讀取 D-Bus introspection 與 `GetManagedObjects`；僅讀取，未配對、未更動裝置或服務狀態。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；指令輸出未印出韌體版號）。
-> 範圍：`/org/bluez/hci0` 的 `Adapter1`／`Media1` 介面清單與 `Media1` 完整宣告、`/org/bluez` 的介面清單、`GetManagedObjects` 物件路徑清單、Classic 鍵盤裝置路徑的介面清單與 `MediaControl1` 查詢。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：原始 transcript 因終端寬度折行，封存時接回單行；藍牙位址已遮罩（Classic 鍵盤 `dev_D1_XX_XX_XX_XX_72` 保留首尾 byte 以便與 SSOT §2 對照，其餘裝置位址全遮罩）。無金鑰或其他私人內容。
+> Context: Read-only `dbus-send` introspection and `GetManagedObjects` queries over SSH; no pairing or state changes.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (default test device; firmware not printed in output).
+> Scope: `/org/bluez/hci0` interfaces (`Adapter1`, `Media1`) and full `Media1` declaration, `/org/bluez` interfaces, `GetManagedObjects` paths, Classic keyboard `Device1` interfaces, and `MediaControl1` check.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Wrapped lines rejoined; BT addresses redacted (`dev_D1_XX_XX_XX_XX_72` keeps first/last bytes). No keys or private data.
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 org.freedesktop.DBus.Introspectable.Introspect | grep 'interface name='
@@ -65,10 +65,10 @@
 [root@kobo ~]#
 ```
 
-## 結果摘要
+## Summary
 
-- `/org/bluez/hci0` 對外宣告 `org.bluez.Adapter1` 與 `org.bluez.Media1`（外加標準 D-Bus 介面）。
-- `Media1` 宣告 `RegisterEndpoint`／`UnregisterEndpoint`、`RegisterPlayer`／`UnregisterPlayer`、`RegisterApplication`／`UnregisterApplication`，參數帶 `org.qtproject.QtDBus.QtTypeName.In1` annotation。
-- `/org/bluez` 宣告 Kobo 自有的 `com.kobo.bluetooth.BroadcastAgentManager1` 與標準 `org.bluez.AgentManager1`。
-- `GetManagedObjects` 的 `object path` 列出 `/org/bluez/hci0` 與三個 `/org/bluez/hci0/dev_*` 裝置路徑（此快照未見 GATT 子路徑）。
-- Classic 鍵盤裝置路徑 `dev_D1_XX_XX_XX_XX_72` 只宣告 `org.bluez.Device1`（外加標準 D-Bus 介面）；查詢 `MediaControl1` 區段無輸出，該裝置路徑未宣告 `MediaControl1`。
+- `/org/bluez/hci0` exposes `org.bluez.Adapter1` and `org.bluez.Media1` (plus standard D-Bus interfaces).
+- `Media1` declares `RegisterEndpoint`/`UnregisterEndpoint`, `RegisterPlayer`/`UnregisterPlayer`, and `RegisterApplication`/`UnregisterApplication` (with `org.qtproject.QtDBus.QtTypeName.In1` annotations).
+- `/org/bluez` exposes Kobo's `com.kobo.bluetooth.BroadcastAgentManager1` and standard `org.bluez.AgentManager1`.
+- `GetManagedObjects` returned `/org/bluez/hci0` and three `/org/bluez/hci0/dev_*` paths (no GATT subpaths in this snapshot).
+- Classic keyboard path `dev_D1_XX_XX_XX_XX_72` exposes only `org.bluez.Device1` (plus standard D-Bus interfaces); `MediaControl1` is absent.

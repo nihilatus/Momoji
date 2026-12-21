@@ -1,12 +1,12 @@
-# 2026-12-20 SSH 藍芽 Agent capability 探測
+# 2026-12-20 SSH Bluetooth Agent Capability Probe
 
-> 情境：維護者經 SSH 於實機執行 `dbus-send` 探測，未進行裝置配對；每個 candidate 註冊後隨即以 `UnregisterAgent` 還原，未呼叫 `RequestDefaultAgent`，未更動 Nickel 的 Agent。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；指令輸出未印出韌體版號）。
-> 範圍：`org.bluez.AgentManager1.RegisterAgent` 對五種 capability 字串（`DisplayOnly`、`DisplayYesNo`、`KeyboardOnly`、`NoInputNoOutput`、`KeyboardDisplay`）的接受／拒絕結果。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：原始 transcript 因終端寬度折行，封存時接回單行；`reply_serial` 與 bus dest 編號照原文保留。無 MAC、裝置識別資訊或私人內容，無需遮罩。
+> Context: `dbus-send` probe over SSH on device; no pairing performed. Each candidate was immediately unregistered via `UnregisterAgent` without calling `RequestDefaultAgent` or altering Nickel's agent.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (default test device; firmware not printed in output).
+> Scope: `org.bluez.AgentManager1.RegisterAgent` acceptance/rejection for `DisplayOnly`, `DisplayYesNo`, `KeyboardOnly`, `NoInputNoOutput`, and `KeyboardDisplay`.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: Wrapped lines rejoined; `reply_serial` and bus dest preserved. No MACs, identifiers, or secrets; no redaction needed.
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# for cap in DisplayOnly DisplayYesNo KeyboardOnly NoInputNoOutput KeyboardDisplay; do p=/com/momoji/probe_$cap; echo "=== $cap ==="; dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez org.bluez.AgentManager1.RegisterAgent objpath:$p string:$cap; dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez org.bluez.AgentManager1.UnregisterAgent objpath:$p; done
@@ -27,8 +27,8 @@ Error org.bluez.Error.InvalidArguments: capability not supported
 method return sender=:1.2 -> dest=:1.15 reply_serial=2
 ```
 
-## 結果摘要
+## Summary
 
-- 五種 capability 中，僅 `DisplayYesNo` 的 `RegisterAgent` 回傳 `method return`。
-- `DisplayOnly`、`KeyboardOnly`、`NoInputNoOutput`、`KeyboardDisplay` 皆回傳 `org.bluez.Error.InvalidArguments: capability not supported`。
-- 五次 `UnregisterAgent` 皆回傳 `method return`。
+- Only `DisplayYesNo` returned `method return` from `AgentManager1.RegisterAgent`.
+- `DisplayOnly`, `KeyboardOnly`, `NoInputNoOutput`, and `KeyboardDisplay` all failed with `org.bluez.Error.InvalidArguments: capability not supported`.
+- All five `UnregisterAgent` calls returned `method return`.

@@ -1,14 +1,11 @@
-# 2026-12-20 藍芽鍵盤測試 MOBO keyboard 2
+# 2026-12-20 Bluetooth Keyboard Test (Classic HID, MOBO)
 
-> 情境：原生系統（Nickel）開啟中，透過 SSH 連線進入裝置擷取。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（指令輸出未直接印出韌體版號，封存時由維護者確認）。
-> 範圍：藍芽。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 操作：在原生系統。連 SSH 進去取以下資料。
-> 第一次開藍芽掃，只有看到16進位數字；點第一次轉了一陣子還是沒有配對成功，點第二次才很快配對成功。
-> 之後忘記裝置(鍵盤)，再掃一次。
-> 這次有正確顯示鍵盤名字；但解除(忘記裝置)的時候，選單的名字又變成 16 進位。
-> 整理說明：本檔為清理版 transcript（指令與輸出順序不變）。藍牙位址已遮罩（paired Classic 鍵盤保留首尾 byte，以便與 SSOT §2 的正序／反序 `uniq` 敘述對照）；本機 adapter 名稱已遮罩；`LE_LOCAL_KEY_*` 與任何 LinkKey 材料均不保存原值；`HidDescriptor` 原始長 hex 因非本輪推論所需而省略。`LinkKeyType` 已依去識別原則移除，其實測值由維護者確認並記於 SSOT §2，此處不保存任何金鑰值。
+> Context: Stock system (Nickel) running; captured over SSH.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852 (firmware version not printed in output; confirmed at archive time).
+> Scope: Bluetooth kernel config, `GetManagedObjects` snapshots, `Adapter1` / `Device1` introspection, `bt_config.conf` non-secret fields, and HID sysfs/input state.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Operator notes: First scan showed hex MAC only; first pairing attempt timed out, second succeeded quickly. After forgetting and re-scanning, the keyboard name appeared; after forgetting again, the menu reverted to hex MAC.
+> Cleaning: Command/output order preserved. BT addresses redacted (paired Classic keyboard keeps first/last bytes for forward/reversed `uniq` comparison); local adapter name redacted; `LE_LOCAL_KEY_*` and `LinkKey` values omitted; long `HidDescriptor` hex omitted. `LinkKeyType` was excluded at capture time by `grep -v -i 'LinkKey'` (not post-capture redaction); `LinkKeyType = 4` is directly captured in [bt-bond-storage-ab](2026-12-21_root-shell_bt-bond-storage-ab-and-trusted-reconnect-test.md).
 
 # ==========================================
 # Kobo Bluetooth / HID Debug Log (Cleaned)

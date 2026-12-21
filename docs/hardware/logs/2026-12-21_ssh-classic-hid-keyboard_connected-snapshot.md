@@ -1,12 +1,12 @@
-# 2026-12-21 SSH Classic BT HID 鍵盤連線快照（Session B）
+# 2026-12-21 SSH Classic BT HID Keyboard Connected Snapshot (Session B)
 
-> 情境：原生系統（Nickel）開啟中、Classic BR/EDR HID 鍵盤（MOBO K2TF83J）已配對並連線且可打字時，經 SSH 唯讀擷取同一時刻的 D-Bus 與 input／hidraw sysfs 快照及 dmesg。
-> 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（本資料夾其餘紀錄的預設機型／韌體）。
-> 範圍：`GetManagedObjects` 完整快照（adapter＋鍵盤 `Device1` 屬性）、`/dev/input` 與 hidraw sysfs（`event3` 的 `name`／`phys`／`uniq`／`uevent`／capabilities）、dmesg 的 uhid／hid-generic 註冊行。
-> 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：藍牙位址已遮罩（鍵盤保留首尾 byte 成 `D1:XX:XX:XX:XX:72`、反序 `uniq` 成 `72:XX:XX:XX:XX:D1`，本機 adapter 的名稱與位址全遮）；移除 B1 開頭因 paste-ahead 混入的 `OBO'` 回顯殘段（輸出照錄）；B4 的 dmesg 輸出係原始擷取檔於該段止於指令行未含輸出，嗣後由維護者補貼，併入 B4 段落；終端寬度折行照原文保留，未接回；未讀取 `bt_config.conf`，無金鑰材料。
+> Context: Stock system (Nickel) running; Classic BR/EDR HID keyboard (`MOBO K2TF83J`) paired, connected, and typing. Read-only SSH snapshot of D-Bus, input/hidraw sysfs, and `dmesg`.
+> Device/FW: Kobo Clara BW N365, FW 4.46.23852.
+> Scope: Full `GetManagedObjects`, `/dev/input/event3` & `/dev/hidraw0` sysfs (`name`/`phys`/`uniq`/`uevent`/capabilities), and `dmesg` `uhid`/`hid-generic` attach lines.
+> Authority: [Hardware SSOT](../kobo-clara-bw.md); this file keeps raw evidence only.
+> Cleaning: BT addresses redacted (keyboard `D1:XX:XX:XX:XX:72`, reversed `uniq` `72:XX:XX:XX:XX:D1`; local adapter redacted). Removed stray `OBO'` echo fragment in B1; B4 `dmesg` output appended later from maintainer paste. `bt_config.conf` not read; no keys.
 
-## 原始 transcript
+## Raw transcript
 
 ```text
 [root@kobo ~]# echo '=== B1 GetManagedObjects (full snapshot) ==='
@@ -305,9 +305,9 @@ MODALIAS=hid:b0005g0001v0000056Ep00001050
 [root@kobo ~]#
 ```
 
-## 結果摘要
+## Summary
 
-* **D-Bus（B1）**：`/org/bluez/hci0` 在 `GetManagedObjects` 中同樣以 `org.bluez.Device1` 介面鍵回傳（adapter，`Class=0`、`Powered=true`，名稱與位址已遮罩）；鍵盤節點 `dev_D1_XX_XX_XX_XX_72` 的 `Device1` 屬性：`Address="D1:XX:XX:XX:XX:72"`、`Class=9536`、`Name=""`、`Alias=""`、`Icon="input-keyboard"`、`Paired`／`Trusted`／`Connected` 皆為 `true`、`LegacyPairing=false`、`ServicesResolved=true`、`UUIDs=["00001124-0000-1000-8000-00805f9b34fb", "DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF"]`、`RSSI` 為 `int16 0`。
-* **Input（B2）**：鍵盤登錄為 `/dev/input/event3`（`13:67`），sysfs 路徑含 `virtual/misc/uhid/0005:056E:1050.0005/input/input7`；`name=MOBO K2TF83J`、`phys=` 為空、`uniq=72:XX:XX:XX:XX:D1`（與 D-Bus 正序位址逐 byte 相反），uevent 的 `UNIQ` 與 `PHYS=""` 與之相符；capabilities 的 `key` bitmap 與 `led=1f` 照原文保留備查。
-* **Hidraw（B3）**：`/dev/hidraw0`（`242:0`）對應同一 uhid 裝置；其 device 目錄無 `name`／`uniq` 檔（`cat` 錯誤照留），uevent 印出 `DRIVER=hid-generic`、`HID_NAME=MOBO K2TF83J`、`HID_PHYS=` 為空、`HID_UNIQ=72:XX:XX:XX:XX:D1` 反序。
-* **Dmesg（B4）**：ring buffer 內有三次 attach 的 `input:`／`hid-generic` 註冊行（實例 `.0003`／`input5`、`.0004`／`input6`、`.0005`／`input7`，實例編號隨每次 attach 遞增），末次 `.0005`／`input7` 與 B2／B3 快照的 sysfs 路徑一致；BOOTPROF probe 行照原值保留。
+* **D-Bus (B1):** `/org/bluez/hci0` is keyed as `org.bluez.Device1`. Keyboard `dev_D1_XX_XX_XX_XX_72`: `Class=9536`, `Name=""`, `Alias=""`, `Icon="input-keyboard"`, `Paired`/`Trusted`/`Connected=true`, `LegacyPairing=false`, `ServicesResolved=true`, `UUIDs=["00001124-...", "DEADBEEF-..."]`, `RSSI=0`.
+* **Input (B2):** `/dev/input/event3` (`13:67`), sysfs `virtual/misc/uhid/0005:056E:1050.0005/input/input7`; `name=MOBO K2TF83J`, `phys=""`, `uniq=72:XX:XX:XX:XX:D1` (byte-reversed vs D-Bus `Address`).
+* **Hidraw (B3):** `/dev/hidraw0` (`242:0`) has **no `name`/`uniq` sysfs files**; `uevent` contains `DRIVER=hid-generic`, `HID_NAME=MOBO K2TF83J`, `HID_PHYS=""`, `HID_UNIQ=72:XX:XX:XX:XX:D1`.
+* **Dmesg (B4):** Three attach lines (`.0003`/`input5`, `.0004`/`input6`, `.0005`/`input7`); latest matches B2/B3.
