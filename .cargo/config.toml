@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+
+# Production builds target the sole verified device (Cortex-A53, hardware SSOT section 1):
+# enables NEON/VFPv4 codegen and A53 scheduling. Not portable to generic ARMv7.
+[target.armv7-unknown-linux-musleabihf]
+rustflags = ["-C", "target-cpu=cortex-a53"]

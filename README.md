@@ -46,7 +46,7 @@ Momoji 是直接在 Kobo 本機執行的單機日文寫作程式：接管前景�
 ## 給開發者
 
 - **開發與驗證環境：Linux（本機用 WSL2）；以下指令皆為 Bash。**
-- 100% 純 Rust 靜態連結（runtime 僅 `libc`、`swash`、`unicode-segmentation`、`zbus`），目標 `armv7-unknown-linux-musleabihf`。
+- 100% 純 Rust 靜態連結（runtime 僅 `libc`、`swash`、`unicode-segmentation`、`zbus`），目標 `armv7-unknown-linux-musleabihf`；正式建置經 `.cargo/config.toml` 固定 `-C target-cpu=cortex-a53`（N365 唯一實測機型，含 NEON/VFPv4），產物不可在 generic ARMv7 裝置執行。
 - 改顯示／輸入／藍牙／前光／存檔前，先讀硬體 SSOT [docs/hardware/kobo-clara-bw.md](docs/hardware/kobo-clara-bw.md) 與各模組 `AGENTS.md`。
 - 模組地圖：[docs/developer-map.md](docs/developer-map.md)
 - 工具鏈由 `rust-toolchain.toml` 鎖定（使用 rustup 時會自動切換並安裝所需 components/targets）；ARMv7 交叉建置需 `arm-linux-musleabihf-gcc` 作為 linker（如 CI 的 cross 容器會自動偵測）。
