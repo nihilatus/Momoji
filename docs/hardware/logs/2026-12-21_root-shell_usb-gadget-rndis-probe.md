@@ -2,9 +2,9 @@
 
 > 情境：維護者於實機 root shell 執行唯讀指令，未更動裝置或服務狀態。查核目的為確認 USB gadget（device mode）側的 configfs、UDC 與 RNDIS／ether 相關 kernel 組態及模組是否存在，以及目前是否已配置任何 gadget 網路介面。
 > 裝置／韌體：Kobo Clara BW N365, FW 4.46.23852（同本資料夾慣例；指令輸出未印出韌體版號，擷取日期原始檔未記載，以封存日 2026-12-21 為檔名日期）。
-> 範圍：第一批 `/sys/kernel/config/usb_gadget` 的內容（`ls -la` 與 `find -maxdepth 4`）、`/lib/modules/$(uname -r)` 下 ether／rndis／composite 模組是否存在、`/sys/class/udc`、`/proc/config.gz` 的 `USB_CONFIGFS`／`USB_ETH`／`USB_G_ETHER`／`RNDIS` 設定，以及 `ip link show` 的介面清單；第二批 `lsmod`、`/etc/udev/` 與 `/usr/local/Kobo/udev/` 的 `usb`／`gadget`／`storage`／`udc` 引用（grep 行號），以及 `netstat`／`ss` 的 TCP 監聽連接埠；第三批 `/sys/kernel/config/usb_gadget` 的 `g1` 殘留狀態、`/sys/class/android_usb`、`dmesg` 尾段，以及 `/usr/local/Kobo/udev/usb` 第 85–135 行（`mtk_usb()` 完整內容）。
+> 範圍：第一批 `/sys/kernel/config/usb_gadget` 的內容（`ls -la` 與 `find -maxdepth 4`）、`/lib/modules/$(uname -r)` 下 ether／rndis／composite 模組是否存在、`/sys/class/udc`、`/proc/config.gz` 的 `USB_CONFIGFS`／`USB_ETH`／`USB_G_ETHER`／`RNDIS` 設定，以及 `ip link show` 的介面清單；第二批 `lsmod`、`/etc/udev/` 與 `/usr/local/Kobo/udev/` 的 `usb`／`gadget`／`storage`／`udc` 引用（grep 行號），以及 `netstat`／`ss` 的 TCP 監聽連接埠；第三批 `/sys/kernel/config/usb_gadget` 的 `g1` 殘留狀態、`/sys/class/android_usb`、`dmesg` 尾段，以及 `/usr/local/Kobo/udev/usb` 第 85–135 行（`mtk_usb()` 完整內容）；第四批自 Windows PowerShell 對 `192.168.7.X` 的 `ping` 與 `ssh root@` 登入驗證。
 > 事實權威為[硬體 SSOT](../kobo-clara-bw.md)；本檔只保存原始證據，不重複定義事實。
-> 整理：三批指令與輸出依維護者貼上原文照錄，未改寫，僅將第一批 `ip link show` 的三個 ether MAC 位址遮罩為 `XX:XX:XX:XX:XX:XX`；其餘無金鑰或私人內容，模組載入位址照原文保留。第三批節點時間戳為 Dec 21 20:44–20:46、`dmesg` 為開機後約 139–160 秒，與第一批擷取時點不同，不直接等同同一快照。與 [wifi-ap-mode-check](2026-12-21_root-shell_wifi-ap-mode-check.md) 重疊者僅 `# CONFIG_USB_NET_RNDIS_WLAN is not set` 一行（該檔為 Wi-Fi grep 順帶出現），第二批 `lsmod` 四模組與該檔第六批相同。
+> 整理：四批指令與輸出依維護者貼上原文照錄，未改寫，僅遮罩：第一批 `ip link show` 的三個 ether MAC 位址遮罩為 `XX:XX:XX:XX:XX:XX`、第四批兩處 IP 尾段遮罩為 `192.168.7.XX` 與 `192.168.0.XX`，SSH host key 指紋遮罩為 `XX`；其餘無密碼或金鑰內容，模組載入位址照原文保留。第三批節點時間戳為 Dec 21 20:44–20:46、`dmesg` 為開機後約 139–160 秒，與第一批擷取時點不同，不直接等同同一快照。與 [wifi-ap-mode-check](2026-12-21_root-shell_wifi-ap-mode-check.md) 重疊者僅 `# CONFIG_USB_NET_RNDIS_WLAN is not set` 一行（該檔為 Wi-Fi grep 順帶出現），第二批 `lsmod` 四模組與該檔第六批相同。
 
 ## 原始 transcript
 
@@ -204,6 +204,33 @@ esac
 [root@kobo ~]#
 ```
 
+## 補充 transcript（第四批：Windows 端 `ping`／`ssh` 驗證）
+
+```text
+PS C:\Users\catan> ping 192.168.7.XX
+
+Pinging 192.168.7.XX with 32 bytes of data:
+Reply from 192.168.7.XX: bytes=32 time=1ms TTL=64
+Reply from 192.168.7.XX: bytes=32 time<1ms TTL=64
+Reply from 192.168.7.XX: bytes=32 time<1ms TTL=64
+
+192.168.7.XX 的 Ping 統計資料:
+    封包: 已傳送 = 3，已收到 = 3, 已遺失 = 0 (0% 遺失)，
+大約的來回時間 (毫秒):
+    最小值 = 0ms，最大值 = 1ms，平均 = 0ms
+Control-C
+PS C:\Users\catan> ssh root@192.168.7.XX
+The authenticity of host '192.168.7.XX (192.168.7.XX)' can't be established.
+ED25519 key fingerprint is SHA256:XX.
+This host key is known by the following other names/addresses:
+    C:\Users\catan/.ssh/known_hosts:4: 192.168.0.XX
+Are you sure you want to continue connecting (yes/no/[fingerprint])? yes
+Warning: Permanently added '192.168.7.XX' (ED25519) to the list of known hosts.
+root@192.168.7.XX's password:
+[root@kobo ~]# exit
+Connection to 192.168.7.XX closed.
+```
+
 ## 結果摘要
 
 - **第一批 configfs gadget 目錄存在但未配置任何 gadget**：`/sys/kernel/config/usb_gadget` 的 `ls -la` 僅有 `.` 與 `..`（`total 0`），`find -maxdepth 4` 僅回傳目錄本身，無子 gadget、function 或 configuration（第三批同路徑已出現 `g1`，見下）。
@@ -218,4 +245,5 @@ esac
 - **`android_usb` 類別存在**：`/sys/class/android_usb/android0` 存在，指向 `../../devices/virtual/android_usb/android0`（Dec 21 20:46）。
 - **第三批 dmesg 尾段（開機後約 139–160 秒）無 USB 訊息**：`tail -n 25` 僅見 wlan HIF 中斷、`connlog` 與 `bd71827-power` 電池週期行（`soc=75`），無 gadget／UDC／mass-storage 增刪或列舉行；此尾段切片不涵蓋開機早期，USB 事件是否出現在更早時間戳未由本批回答。
 - **`mtk_usb()` 全文補齊觸發與還原流程（sed 第 85–135 行）**：`PARTITION` 在函式內固定為 `/dev/mmcblk0p12`。`$ACTION == add` 時先 `sync` 並 `umount -l /mnt/onboard`，再寫入 vendor／product／serial／manufacturer／product 字串、`configs/c.1`（`configuration=KOBOeReader`，function 僅 `mass_storage.0` 且 `lun.0/file` 指向 `$PARTITION`）並綁定 `11211000.usb`。`$ACTION == remove` 時先寫空 `UDC` 解綁，再對 `$PARTITION` 連試四次 `dosfsck -a -w`（皆失敗標記 `FS_CORRUPT=1` 並 `reboot`），成功後以 vfat 掛回 `/mnt/onboard` 並背景清理 `fsck*`／`FSCK*` 殘檔。分派仍為 `mt811*` 走 `mtk_usb`、其餘走 `legacy_usb`。
-- **限制**：本檔為唯讀探測，未實際建立 gadget、綁定 UDC 或對主機列舉驗證；能否以 configfs 實際啟動 RNDIS gadget 未由本檔定論。第二批的觸發疑問已由第三批全文部分回答（`add`／`remove` 分支、還原掛載流程），但 `$VENDOR_ID`、`$PRODUCT_ID`、`$SN`、`$VERSION`、`$MOUNTARGS` 的來源在第 85 行以前未擷取，實機插拔的實際列舉與第三批 `g1` 的綁定狀態未測試。
+- **第四批 Windows 端 ping／SSH 驗證通過**：`ping 192.168.7.XX` 封包 3 傳 3 收、0% 遺失，`TTL=64`、來回時間 0–1 ms（`Control-C` 中止，未跑滿預設次數）。隨後 `ssh root@192.168.7.XX` 的 host key 指紋與 `known_hosts` 中另一位址 `192.168.0.XX` 的既有項目相同（OpenSSH 提示 known by the following other names），接受連線後以密碼登入成功，進入 `[root@kobo ~]#` shell，`exit` 後連線正常關閉。維護者述明本批結案（確認可以），本檔摘要僅就 transcript 證據範圍記載。
+- **限制**：第一至三批為唯讀探測、第四批為 Windows 端連線驗證，未在本檔內實際建立 gadget（RNDIS function 組態）、綁定 UDC 或對主機列舉的 Kobo 端紀錄；第四批證明 `192.168.7.XX` 網路路徑可達且 sshd 可登入，但 Kobo 端對應介面名稱與鏈路類型（USB gadget 網路或其他路徑）未在本批擷取，不能僅憑本批定論介面身分。第二批的觸發疑問已由第三批全文部分回答（`add`／`remove` 分支、還原掛載流程），但 `$VENDOR_ID`、`$PRODUCT_ID`、`$SN`、`$VERSION`、`$MOUNTARGS` 的來源在第 85 行以前未擷取，實機插拔的實際列舉與第三批 `g1` 的綁定狀態未測試。
