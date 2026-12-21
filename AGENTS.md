@@ -41,7 +41,7 @@ L1+ changes update `docs/developer-map.md` in the same change (see its maintenan
 - [POLICY] Grapheme clusters: cursor movement, selection, Backspace/Delete, and character/grid counting go through `unicode-segmentation` (`writer/cjk_rules.rs`); never `.chars()` or raw byte offsets.
 - [POLICY] Layout, rendering, and hit-testing happen in logical coordinates; convert only via `GrayCanvas::project_to_native` / `native_touch_to_logical`, which stay strict inverses.
 - [DEFAULT] The main thread never blocks: slow I/O (D-Bus, `evdev`) runs on background threads over `mpsc`; the main loop coalesces queued events into one `render_and_flush` (developer-map §2.1, §2.3).
-- [HARDWARE] Storage: transient data and live logs in `/tmp`; persistent data under `/mnt/onboard/.adds/momoji/` (FAT32 quirks: SSOT §1), written only through the `sys_util.rs` atomic-write helpers.
+- [HARDWARE] Storage: transient data and live logs in `/tmp`; persistent data under `/mnt/onboard/.adds/momoji/` (FAT32 quirks: SSOT §1), written through `sys_util` atomic helpers or designated sole write paths (writer AGENTS §1).
 - [POLICY] If flushing drafts fails before suspend, abort suspend and stay in the foreground to warn the user.
 - [POLICY] Config: runtime `AppConfig::load_file` may fall back only with a path-and-line diagnostic; simulator/test fixtures use `load_file_strict`. Unknown values become explicit variants, never an arbitrary valid one.
 - [POLICY] Diagnostics go through `eprintln!("[module-tag] ...")`; config and TSV parsers stay hand-written.
@@ -63,6 +63,7 @@ As binding as §2–§4; listed briefly only because `cargo xtask verify --fast`
 | No upward `crate::` dependencies from lower modules to `app`, `ui`, `bluetooth` | `arch_deps.rs` `dep_rule()` (sole edge list) |
 | No blanket `#![allow(...)]`, `allow(warnings)`, `allow(clippy::all)` | `non_test_src_has_no_blanket_allow` |
 | Never write to `/var/log` or `/var/lib` (16 KB tmpfs) | `src_strings_do_not_reference_var_log_or_var_lib` |
+| Direct persistent writes in `momoji/src/` (`fs::write`/`File::create`/`OpenOptions`/`rename`/`sync_all`) only in allowlisted `sys_util`, WAL, sole-draft-write, recovery-adoption, and device-node paths | `runtime_src_direct_writes_stay_in_allowlisted_paths` |
 | Env names go through `ENV_*`, `ENV_VAR_REGISTRY`, and `docs/environment.md` | `env_names_use_registry_and_are_documented` |
 | NickelMenu/launcher chains run asset preflight before takeover | `kobo_launch_chains_gate_takeover_on_required_assets` |
 | Every `unsafe` block has `// SAFETY:`; `println!` only in `--probe-hw` | Clippy `undocumented_unsafe_blocks`, `print_stdout` (deny) |

@@ -879,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn hardware_lm3630a_fixtures_match_ssot_matrix_and_retained_samples() {
+    fn hardware_lm3630a_fixtures_load_native_matrix_and_retained_samples() {
         let matrix = lm3630a_native_matrix();
         assert_eq!(matrix.len(), 37);
         assert!(matrix.contains(&Lm3630aMatrixEntry {

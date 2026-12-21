@@ -71,7 +71,7 @@ app 各 handler 回傳 RefreshMode → main.rs: RefreshMode::merge 合併為單�
 編輯標髒 → momoji/src/app/timers.rs: tick_timers → momoji/src/app/persistence.rs: tick_autosave
   → 背景路徑：tick_autosave 以 effective_dirty_since() 聚合各來源判斷到期，把到期部分組成單一 job 送 momoji/src/writer/save_worker.rs，worker 執行 draft part 時呼叫 momoji/src/writer/drafts/mod.rs: write_snapshot_to_disk
   → 同步路徑：momoji/src/app/persistence.rs: flush_all_dirty（強制沖刷，如休眠／退出前）先 drain 在途背景工作，再同步逐稿 flush_single_document → DraftRepository::save_snapshot → write_snapshot_to_disk；設定經 save_config → AppConfig::save_file、IME 學習經 flush_learning_now（momoji/src/ime/user_dict.rs）
-  → momoji/src/sys_util.rs: write_atomic_* ／ sync_dir（FAT32 原子寫入 SSOT）
+  → momoji/src/sys_util.rs: write_atomic_* ／ sync_dir（FAT32 原子寫入／目錄同步）
 ```
 
 ### 2.5 睡眠／喚醒
@@ -124,7 +124,7 @@ NickelMenu: Momoji / Momoji Debug
 | 藍牙配對、重連、搜尋列表 | `momoji/src/bluetooth/service.rs`、`momoji/src/bluetooth/reconnect.rs`、`momoji/src/bluetooth/mtk/` | 勿把控制命令改回不可中斷的 zbus 呼叫 |
 | evdev 讀取、熱插拔、觸控校正 | `momoji/src/input/watcher.rs`、`momoji/src/input/discovery.rs`、`momoji/src/input/sysfs.rs`、`momoji/src/input/touch.rs` | 事件統一經 `InputEvent` |
 | 前光參數、電池遙測、suspend 底層 | `momoji/src/hardware.rs` | 安全上限與順序以硬體 SSOT §4 為準，本文件不重抄 |
-| 存檔、復舊、WAL、原子寫入 | `momoji/src/app/persistence.rs`、`momoji/src/writer/drafts/mod.rs`、`momoji/src/writer/wal.rs`、`momoji/src/sys_util.rs` | 寫入一律走 `sys_util` helper；暫存檔與持久路徑規則見根 AGENTS.md §3 |
+| 存檔、復舊、WAL、原子寫入 | `momoji/src/app/persistence.rs`、`momoji/src/writer/drafts/mod.rs`、`momoji/src/writer/wal.rs`、`momoji/src/sys_util.rs` | 持久寫入走 `sys_util` 原子 helper 或指定唯一路徑（草稿唯一寫入路徑／WAL，見 writer AGENTS §1），由 repo_hygiene 直接寫入門禁限制；暫存檔與持久路徑規則見根 AGENTS.md §3 |
 | 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `ime::ImePrefs`，值存於 `AppConfig.ime` |
 | 主迴圈節奏、事件合併、退出碼 | `momoji/src/main.rs`、`momoji/src/app/timers.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers` |
 | 新增／修改測試 | 單元測試與模組同置於 `tests.rs` 或 `tests/`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
@@ -139,7 +139,7 @@ NickelMenu: Momoji / Momoji Debug
 | SSOT | [momoji/tests/arch_deps.rs 的 `dep_rule()`](../momoji/tests/arch_deps.rs) | 依賴邊界唯一清單；新增頂層模組須在此註冊 |
 | SSOT | [AGENTS.md](../AGENTS.md) 與各子模組 `AGENTS.md` | 產品與品質規則 |
 | SSOT | [`xtask/src/verify.rs`](../xtask/src/verify.rs) 開頭 header | 驗證分層（`--fast`／`--host`／`--ci`）、資產下載政策、涵蓋範圍回報規則 |
-| SSOT | `momoji/src/sys_util.rs` | 原子寫入、目錄同步、`ENV_*`／`ENV_VAR_REGISTRY` 與 env 布林解析的唯一實作 |
+| SSOT | `momoji/src/sys_util.rs` | 原子寫入 helper、`sync_dir`（目錄同步容錯的唯一實作）、`ENV_*`／`ENV_VAR_REGISTRY` 與 env 布林解析的唯一實作 |
 | SSOT | `momoji/src/writer/cjk_rules.rs` | 字簇邊界、禁則、排版量測常數的唯一定義處 |
 | SSOT | `momoji/src/config.rs` 的 `AppConfig` | 設定值的擁有者；`ime::ImePrefs` 是型別定義，值存於 `AppConfig.ime` |
 | SSOT | `momoji/src/ime/mozc_dict.rs`＋`momoji/src/ime/user_dict.rs`＋`xtask/src/main.rs` 建置端 | Mozc 二進位格式（KDMD/KDCN）與 POS 跨模組契約，規則見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
@@ -163,6 +163,7 @@ NickelMenu: Momoji / Momoji Debug
 | `cargo xtask verify --host`／`--ci` | `--fast` 加上強制 real-assets workspace tests、packer tests、simulator | 缺資產失敗 |
 
 - 最終測試／交付（含雲端 AI）：先 `prepare-assets`（允許下載）再 `cargo xtask verify --host`；只過 `--fast` 不算完成。`--ci` 僅供 GitHub Actions。權威規則見 [`xtask/src/verify.rs`](../xtask/src/verify.rs) header。
+- 硬體相關變更另依[實機驗收矩陣](hardware/kobo-clara-bw-acceptance-matrix.md)的對應案例驗收；`verify --host` 通過不能取代實機驗收。
 - GitHub CI（[`.github/workflows/build-kobo.yml`](../.github/workflows/build-kobo.yml)）：`test-host` 先以 `cargo fmt --all -- --check` 快速失敗，建置或還原資產快取（`target/momoji-assets`、`target/asset-cache`）後執行單一門禁 `cargo xtask verify --ci`（與本機 `--host` 同為真資產門禁）；`build-kobo-armv7` 共用同一快取建置 ARMv7 release bundle。
 - ARMv7 正式建置固定 `-C target-cpu=cortex-a53`（[`.cargo/config.toml`](../.cargo/config.toml)；唯一實測機型 N365 = MT8110 Cortex-A53，見 [hardware SSOT](hardware/kobo-clara-bw.md) §1）：啟用 NEON/VFPv4 codegen 與 A53 排程調校，binary 不可在 generic ARMv7 裝置執行；x86_64 host/sim 不受影響。
 - Real-asset 測試預設要求完整資產：未設定 `MOMOJI_REQUIRE_REAL_ASSETS` 或設為 `1`/`true`/`yes`/`on` 時，缺任一資產（Mozc 辭典或 Noto 字型）立即 `panic!`；只有明確設為 `0`/`false`/`no`/`off` 才允許 partial tests 跳過缺資產項目，其他無效值一律報錯而不得視為 false（權威定義見 `xtask/src/verify.rs` header 與 [environment.md](environment.md)）。`cargo xtask verify --host`/`--ci` 一律替 workspace 測試設定 `MOMOJI_REQUIRE_REAL_ASSETS=1`，且模擬器不帶 `--allow-empty-assets`，缺資產時直接失敗（執行前先備資產，見下方 `prepare-assets`）；`--fast` 不觸及資產。

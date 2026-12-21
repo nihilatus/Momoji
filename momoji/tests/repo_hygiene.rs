@@ -34,6 +34,15 @@
 //! 10. CI push / pull-request path filters cover root guidance, README, docs,
 //!     and the LLM context packer.
 //! 11. Root `AGENTS.md` stays within its byte budget (`ROOT_AGENTS_MD_MAX_BYTES`).
+//! 12. Non-test runtime code in `momoji/src/` performs direct file writes
+//!     (`fs::write`, `File::create`/`File::options`, `OpenOptions::new`,
+//!     `fs::rename`, `.sync_all()`/`.sync_data()`) only in the allowlisted
+//!     designated paths: the `sys_util` atomic-write helpers, the WAL
+//!     append/slab contract, the sole draft write path and recovery
+//!     adoption in `writer/drafts/`, `/tmp` log trimming in `main.rs`, and
+//!     device-node writers (sysfs, `/proc`, `/dev/fb0`, `/dev/wmtWifi`).
+//!     Persistent data otherwise goes through `sys_util` atomic helpers
+//!     (FAT32 has no directory `fsync`; see SSOT §1/§6).
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
@@ -1663,6 +1672,180 @@ fn non_test_src_has_no_blanket_allow() {
 }
 
 // ---------------------------------------------------------------------------
+// 12. Direct runtime file writes stay in designated paths
+// ---------------------------------------------------------------------------
+
+/// Lexical needles for direct file creation/write/sync operations in the
+/// non-test view of a source file. This is a lexical guard (like the
+/// blanket-allow scan): it cannot follow aliases, so it fences the normal
+/// spelling of the APIs, not deliberate obfuscation.
+const DIRECT_WRITE_NEEDLES: [&str; 7] = [
+    "fs::write(",
+    "File::create(",
+    "File::options(",
+    "OpenOptions::new(",
+    "fs::rename(",
+    ".sync_all(",
+    ".sync_data(",
+];
+
+/// Designated direct-write sites, keyed by path relative to `momoji/src/`
+/// with the exact needles each file may use. Reasons:
+/// - `sys_util.rs`: the atomic-write helpers themselves (`File::create`
+///   staging + file `sync_all` + `rename` + tolerant `sync_dir`).
+/// - `writer/wal.rs`: the append-only WAL / slab contract (in-place frame
+///   writes with file sync, quarantine `rename`) plus the `--probe-wal`
+///   diagnostic writes. Never route WAL frames through whole-file atomic
+///   rewrites.
+/// - `writer/drafts/mod.rs`: `write_snapshot_to_disk`, the sole draft
+///   write path (staging create + `sync_all` + `rename` + `sync_dir`).
+/// - `writer/drafts/recovery.rs`: recovery adoption (`sync_all` of the
+///   existing candidate file + `rename` onto the target + `sync_dir`).
+/// - `main.rs`: `trim_tmp_log_if_needed` truncates the transient
+///   `/tmp/momoji.log` in place (never persistent user data).
+/// - `hardware.rs`: sysfs device writes only (frontlight registers,
+///   `/sys/power/state`); `bluetooth/mtk/radio.rs`: `/dev/wmtWifi` and
+///   `/proc/driver/wmt_dbg`; `display/fbdev/linux.rs`: `/dev/fb0`.
+///
+/// A new designated site requires a maintainer-approved allowlist entry
+/// with its reason (root AGENTS.md §5) — never widen an entry silently.
+const DIRECT_WRITE_ALLOWLIST: [(&str, &[&str]); 8] = [
+    (
+        "sys_util.rs",
+        &["File::create(", "fs::rename(", ".sync_all("],
+    ),
+    (
+        "writer/wal.rs",
+        &[
+            "File::create(",
+            "OpenOptions::new(",
+            "fs::rename(",
+            ".sync_all(",
+            ".sync_data(",
+        ],
+    ),
+    (
+        "writer/drafts/mod.rs",
+        &["File::create(", "fs::rename(", ".sync_all("],
+    ),
+    (
+        "writer/drafts/recovery.rs",
+        &["OpenOptions::new(", "fs::rename(", ".sync_all("],
+    ),
+    ("main.rs", &["fs::write("]),
+    ("hardware.rs", &["fs::write("]),
+    ("bluetooth/mtk/radio.rs", &["fs::write("]),
+    ("display/fbdev/linux.rs", &["OpenOptions::new("]),
+];
+
+/// `(line, needle)` occurrences of direct-write APIs in the non-test view
+/// of `source` (comments, string literals, and `#[cfg(test)]` modules are
+/// masked out). Matches must start at an identifier boundary, so
+/// `std::fs::write(` counts but `myfs::write(` does not.
+fn direct_write_violations(source: &str) -> Vec<(usize, String)> {
+    let (_, stripped, _) = mask_test_code(source);
+    let mut violations = Vec::new();
+    for needle in DIRECT_WRITE_NEEDLES {
+        for (index, _) in stripped.match_indices(needle) {
+            if needle
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+                && stripped[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let line_no = stripped[..index].matches('\n').count() + 1;
+            violations.push((line_no, needle.to_string()));
+        }
+    }
+    violations.sort();
+    violations
+}
+
+#[test]
+fn runtime_src_direct_writes_stay_in_allowlisted_paths() {
+    let src_root = src_root_path();
+    let allowlist: HashMap<&str, &[&str]> = DIRECT_WRITE_ALLOWLIST.iter().copied().collect();
+    let mut violations = Vec::new();
+    let mut seen_patterns: HashSet<(String, String)> = HashSet::new();
+
+    for file in collect_src_rs_files(&src_root) {
+        if is_dedicated_test_file(&file, &src_root) {
+            continue;
+        }
+        let relative = file
+            .strip_prefix(&src_root)
+            .unwrap_or_else(|_| panic!("{} is outside {}", file.display(), src_root.display()));
+        let relative_key = relative
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let content = read_text_file(&file);
+        let occurrences = direct_write_violations(&content);
+        match allowlist.get(relative_key.as_str()) {
+            Some(allowed) => {
+                for (line_no, needle) in occurrences {
+                    if allowed.contains(&needle.as_str()) {
+                        seen_patterns.insert((relative_key.clone(), needle.clone()));
+                    } else {
+                        violations.push(format!(
+                            "{}:{line_no}: direct write `{needle}` is outside the designated \
+                             subset for this allowlisted file; persistent writes go through \
+                             `sys_util` atomic helpers (see DIRECT_WRITE_ALLOWLIST)",
+                            file.display()
+                        ));
+                    }
+                }
+            }
+            None => {
+                for (line_no, needle) in occurrences {
+                    violations.push(format!(
+                        "{}:{line_no}: direct write `{needle}` outside `sys_util` atomic \
+                         helpers and the designated WAL / sole-draft-write / recovery / \
+                         device-node paths; use `write_atomic_with`/`write_atomic_bytes` \
+                         + `sync_dir`, or propose an allowlist change with a reason \
+                         (root AGENTS.md §5)",
+                        file.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    // Stale allowlist entries fail too: each listed path must exist and
+    // each listed needle must still occur there, so the list cannot drift
+    // into a blanket exemption for future code.
+    for (relative_key, allowed) in &allowlist {
+        let path = src_root.join(relative_key);
+        if !path.is_file() {
+            violations.push(format!(
+                "direct-write allowlist entry `{relative_key}` has no file at {}",
+                path.display()
+            ));
+            continue;
+        }
+        for needle in *allowed {
+            if !seen_patterns.contains(&((*relative_key).to_string(), (*needle).to_string())) {
+                violations.push(format!(
+                    "direct-write allowlist entry `{relative_key}` lists `{needle}` \
+                     but it no longer occurs there (stale entry; remove it)"
+                ));
+            }
+        }
+    }
+
+    assert_no_violations("direct runtime writes", &violations);
+}
+
+// ---------------------------------------------------------------------------
 // 11. Root AGENTS.md size budget
 // ---------------------------------------------------------------------------
 
@@ -1695,11 +1878,12 @@ mod parser_tests {
 
     use super::{
         blanket_allow_violations, case_collision_violations, direct_dependency_violations,
-        env_literal_violations, extract_markdown_relative_links, filename_violation_reasons,
-        find_word_occurrences, heading_slugs, is_dedicated_test_file, is_reserved_device_name,
-        parse_toml_section_entries, relative_markdown_target, relative_path_components,
-        relative_path_name_violations, strip_html_comments, text_hygiene_violations,
-        toolchain_violations, var_path_violations, zbus_violations, HashSet,
+        direct_write_violations, env_literal_violations, extract_markdown_relative_links,
+        filename_violation_reasons, find_word_occurrences, heading_slugs, is_dedicated_test_file,
+        is_reserved_device_name, parse_toml_section_entries, relative_markdown_target,
+        relative_path_components, relative_path_name_violations, strip_html_comments,
+        text_hygiene_violations, toolchain_violations, var_path_violations, zbus_violations,
+        HashSet,
     };
 
     #[test]
@@ -2222,5 +2406,42 @@ clap = "4"
         assert!(blanket_allow_violations(innocuous).is_empty());
         let in_tests = "#[cfg(test)]\nmod tests {\n    #![allow(warnings)]\n    fn t() {}\n}\n";
         assert!(blanket_allow_violations(in_tests).is_empty());
+    }
+
+    #[test]
+    fn direct_write_scan_flags_unguarded_apis() {
+        let bad = "fn f() -> std::io::Result<()> {\n    std::fs::write(\"a\", b\"x\")?;\n    let _ = File::create(\"b\")?;\n    let _ = File::options();\n    let _ = OpenOptions::new().write(true).open(\"c\")?;\n    fs::rename(\"d\", \"e\")?;\n    file.sync_all()?;\n    file.sync_data()?;\n    Ok(())\n}\n";
+        let violations = direct_write_violations(bad);
+        let needles: Vec<&str> = violations.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(
+            needles,
+            vec![
+                "fs::write(",
+                "File::create(",
+                "File::options(",
+                "OpenOptions::new(",
+                "fs::rename(",
+                ".sync_all(",
+                ".sync_data(",
+            ]
+        );
+        assert_eq!(violations[0].0, 2);
+    }
+
+    #[test]
+    fn direct_write_scan_permits_atomic_helpers_and_masked_code() {
+        // The sys_util helper spellings and read-only opens are not
+        // direct-write needles.
+        let clean = "fn f() -> std::io::Result<()> {\n    write_atomic_with(p, |f| f.write_all(b\"x\"))?;\n    let _ = File::open(\"x\")?;\n    let _ = std::fs::read(\"x\")?;\n    sync_dir(p)?;\n    sync_file_data(&file)?;\n    Ok(())\n}\n";
+        assert!(direct_write_violations(clean).is_empty());
+        // Identifier boundaries: `myfs::write(` is a different path head.
+        assert!(direct_write_violations("fn f() { myfs::write(\"x\", b\"y\"); }\n").is_empty());
+        // Comments, string literals, and test modules are masked out.
+        let innocuous =
+            "// fs::write(\"x\", b\"y\") and file.sync_all()?;\nlet s = \"File::create(\";\n";
+        assert!(direct_write_violations(innocuous).is_empty());
+        let in_tests =
+            "#[cfg(test)]\nmod tests {\n    fn t() { let _ = std::fs::write(\"x\", b\"y\"); }\n}\n";
+        assert!(direct_write_violations(in_tests).is_empty());
     }
 }
