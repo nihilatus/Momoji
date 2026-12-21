@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "momoji"
-version = "0.10.0"
+version = "0.11.7"
 dependencies = [
  "libc",
  "momoji-test-support",
