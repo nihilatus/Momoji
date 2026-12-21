@@ -327,6 +327,9 @@ and DT `usb@11211000` (`dr_mode = "otg"`):
   keyboards on the stock kernel/DTB. All keyboard support is Bluetooth HID
   (`com.kobo.mtk.bluedroid` + `uhid` + `evdev`).
 
+USB RNDIS gadget mode (the opposite, device direction) is measured working
+via Windows ping/SSH ([evidence](logs/2026-12-21_root-shell_usb-gadget-rndis-probe.md)) and is enabled on-device by the dev-only [`tools/rndis/usb_rndis.sh`](../../tools/rndis/usb_rndis.sh), which is not shipped in the release bundle.
+
 *Evidence: [kernel config](logs/2026-12-21_ssh-kernelconfig-power-input-review.md),
 [WMT/PMIC review](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md).*
 

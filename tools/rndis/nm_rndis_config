@@ -1,0 +1,2 @@
+menu_item :main :USB SSH 開啟 :cmd_output :5000:/bin/sh /mnt/onboard/.adds/scripts/usb_rndis.sh on
+menu_item :main :USB SSH 關閉 :cmd_output :5000:/bin/sh /mnt/onboard/.adds/scripts/usb_rndis.sh off

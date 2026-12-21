@@ -130,6 +130,7 @@ NickelMenu: Momoji / Momoji Debug
 | 新增／修改測試 | 單元測試與模組同置於 `tests.rs` 或 `tests/`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
 | 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`、base-dir policy）、`momoji/src/sys_util.rs` 的 env registry／解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；`--probe-wal` 在寫入前強制隔離 absolute home；env 名稱一律用 `ENV_*` constant 並登記，完整介面見 [environment.md](environment.md)，由 `repo_hygiene` 強制同步 |
 | 打包、launcher 腳本、CI、驗證門禁、模擬器 | `.github/workflows/build-kobo.yml`、`momoji/scripts/`、`xtask/src/verify.rs`、`xtask/src/sim/` | 驗證門禁權威定義見 `xtask/src/verify.rs` 開頭 header |
+| Kobo USB RNDIS 開發模式切換（裝置端，dev-only） | `tools/rndis/usb_rndis.sh`、`tools/rndis/nm_rndis_config` | 不進 release bundle；部署到裝置的路徑見腳本內 NickelMenu 設定，硬體事實見硬體 SSOT §5 |
 
 ## 4. SSOT 索引 vs 呼叫者／介面
 
