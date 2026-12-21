@@ -11,16 +11,27 @@ const BASE_LEARNING_BOOST: i32 = 2600;
 const PER_HIT_BOOST: i32 = 350;
 const MAX_HIT_BONUS_STEPS: i32 = 8;
 const USER_DICT_DEFAULT_COST: i32 = 2400;
-const MOZC_POS_GENERAL_NOUN: usize = 1851;
+pub(crate) const MOZC_POS_GENERAL_NOUN: usize = 1851;
+pub(crate) const LEARNED_OOV_BASE_COST: i32 = 4200;
+const MOZC_POS_SAHEN_NOUN: usize = 1841;
+const MOZC_POS_PROPER_NOUN: usize = 1920;
 const MOZC_POS_PERSON_NAME: usize = 1921;
+const MOZC_POS_PLACE_NAME: usize = 1924;
+const MOZC_POS_ORGANIZATION: usize = 1929;
+const MOZC_POS_NA_ADJECTIVE: usize = 1931;
+const MOZC_POS_ADVERB: usize = 12;
+const MOZC_POS_INTERJECTION: usize = 2591;
+const MOZC_POS_PERSON_SUFFIX: usize = 1999;
 
 pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
 # Momoji ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
 # 形式: 読み<TAB>単語<TAB>品詞(省略可)<TAB>コメント(省略可)
+# 対応品詞: 名詞(既定), 人名, サ変名詞, 固有名詞, 地名, 組織, 形容動詞, 副詞, 感動詞, 接尾人名
 # コメント欄は底欄の選字バー上に用法短註として表示されます。
 # 例:
 # あおい\t葵\t人名\t主人公・姉
 # まどうしょ\t魔導書\t名詞\t禁書目録の原典
+# でんか\t殿下\t接尾人名\t敬称
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -365,6 +376,18 @@ impl UserDictionaryStore {
             .is_some_and(|entries| entries.iter().any(|e| e.surface == surface))
     }
 
+    pub(crate) fn learning_last_seq(&self, yomi: &str, surface: &str) -> u64 {
+        if self.learned.is_empty() {
+            return 0;
+        }
+        let norm_yomi = normalize_reading_cow(yomi);
+        self.learned
+            .get(norm_yomi.as_ref())
+            .and_then(|entries| entries.iter().find(|e| e.surface == surface))
+            .map(|e| e.last_seq)
+            .unwrap_or(0)
+    }
+
     pub fn lookup_user_exact(&self, yomi: &str) -> Vec<DictToken> {
         self.user_words_by_yomi
             .get(yomi)
@@ -396,6 +419,53 @@ impl UserDictionaryStore {
             if let Some(entries) = self.user_words_by_yomi.get(sub) {
                 for e in entries {
                     out.push(to_dict_token(e));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn lookup_learned_exact(&self, yomi: &str) -> Vec<DictToken> {
+        if self.learned.is_empty() || yomi.is_empty() {
+            return Vec::new();
+        }
+        let norm_yomi = normalize_reading_cow(yomi);
+        self.learned
+            .get(norm_yomi.as_ref())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|e| learned_entry_to_dict_token(norm_yomi.as_ref(), &e.surface))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn lookup_learned_prefixes(
+        &self,
+        text: &str,
+        start_byte: usize,
+        max_chars: usize,
+    ) -> Vec<DictToken> {
+        if self.learned.is_empty() || start_byte >= text.len() || !text.is_char_boundary(start_byte)
+        {
+            return Vec::new();
+        }
+        let tail = &text[start_byte..];
+        let mut out = Vec::new();
+        let mut count = 0usize;
+        for (rel_idx, ch) in tail.char_indices() {
+            count += 1;
+            if count > max_chars {
+                break;
+            }
+            let sub = &tail[..rel_idx + ch.len_utf8()];
+            let norm = normalize_reading_cow(sub);
+            if let Some(entries) = self.learned.get(norm.as_ref()) {
+                for e in entries {
+                    if is_injectable_learned_oov_surface(&e.surface) {
+                        out.push(learned_entry_to_dict_token(sub, &e.surface));
+                    }
                 }
             }
         }
@@ -536,10 +606,45 @@ impl Drop for UserDictionaryStore {
     }
 }
 
+fn is_injectable_learned_oov_surface(surface: &str) -> bool {
+    let Some(last) = surface.chars().next_back() else {
+        return false;
+    };
+    if ('\u{3041}'..='\u{3096}').contains(&last) {
+        return false;
+    }
+    surface.chars().any(|ch| {
+        !matches!(
+            ch,
+            '。' | '、' | '！' | '？' | '…' | '―' | '「' | '」' | '（' | '）'
+        )
+    })
+}
+
+fn learned_entry_to_dict_token(yomi: &str, surface: &str) -> DictToken {
+    DictToken {
+        yomi: yomi.to_string(),
+        surface: surface.to_string(),
+        lid: MOZC_POS_GENERAL_NOUN,
+        rid: MOZC_POS_GENERAL_NOUN,
+        cost: LEARNED_OOV_BASE_COST,
+        role: PosRole::Content,
+        comment: None,
+    }
+}
+
 fn to_dict_token(entry: &UserWordEntry) -> DictToken {
-    let pos_id = match entry.pos_label.as_str() {
-        "人名" => MOZC_POS_PERSON_NAME,
-        _ => MOZC_POS_GENERAL_NOUN,
+    let (pos_id, role) = match entry.pos_label.as_str() {
+        "人名" => (MOZC_POS_PERSON_NAME, PosRole::Content),
+        "サ変名詞" => (MOZC_POS_SAHEN_NOUN, PosRole::Content),
+        "固有名詞" => (MOZC_POS_PROPER_NOUN, PosRole::Content),
+        "地名" => (MOZC_POS_PLACE_NAME, PosRole::Content),
+        "組織" => (MOZC_POS_ORGANIZATION, PosRole::Content),
+        "形容動詞" => (MOZC_POS_NA_ADJECTIVE, PosRole::Content),
+        "副詞" => (MOZC_POS_ADVERB, PosRole::Content),
+        "感動詞" => (MOZC_POS_INTERJECTION, PosRole::Content),
+        "接尾人名" => (MOZC_POS_PERSON_SUFFIX, PosRole::Functional),
+        _ => (MOZC_POS_GENERAL_NOUN, PosRole::Content),
     };
     DictToken {
         yomi: entry.yomi.clone(),
@@ -547,7 +652,7 @@ fn to_dict_token(entry: &UserWordEntry) -> DictToken {
         lid: pos_id,
         rid: pos_id,
         cost: USER_DICT_DEFAULT_COST,
-        role: PosRole::Content,
+        role,
         comment: entry.comment.clone(),
     }
 }

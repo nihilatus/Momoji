@@ -2,10 +2,12 @@ use crate::ime::key_layout::{
     resolve_printable_char, HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
     VerticalImeArrowMode,
 };
+use crate::ime::mozc_dict::PosRole;
 use crate::ime::romaji;
+use crate::ime::user_dict::MOZC_POS_GENERAL_NOUN;
 use crate::ime::viterbi::{
     hiragana_to_half_katakana, hiragana_to_katakana, to_full_width_ascii, BunsetsuClause,
-    KkcCandidate, ViterbiKkcEngine,
+    CandidateMeta, KkcCandidate, LearnedMorpheme, ViterbiKkcEngine,
 };
 use std::ops::RangeInclusive;
 
@@ -642,6 +644,19 @@ impl JapaneseImeController {
             let surf = c.current_surface();
             out.push_str(surf);
             self.kkc_engine.user_store.record_selection(&c.yomi, surf);
+            if let Some(meta) = c.current_meta() {
+                for m in &meta.morphemes {
+                    if m.role == PosRole::Content
+                        && !m.yomi.is_empty()
+                        && !m.surface.is_empty()
+                        && m.yomi != c.yomi
+                    {
+                        self.kkc_engine
+                            .user_store
+                            .record_selection(&m.yomi, &m.surface);
+                    }
+                }
+            }
         }
         self.reset_buffers();
         out
@@ -671,6 +686,7 @@ impl JapaneseImeController {
         };
 
         let mut cands = Vec::new();
+        let mut metas = Vec::new();
         for surf in [
             target,
             flushed.clone(),
@@ -678,6 +694,14 @@ impl JapaneseImeController {
             hiragana_to_half_katakana(&flushed),
         ] {
             if !cands.iter().any(|c: &KkcCandidate| c.surface == surf) {
+                metas.push(CandidateMeta {
+                    morphemes: vec![LearnedMorpheme {
+                        yomi: flushed.clone(),
+                        surface: surf.clone(),
+                        role: PosRole::Content,
+                    }],
+                    last_rid: Some(MOZC_POS_GENERAL_NOUN),
+                });
                 cands.push(KkcCandidate {
                     surface: surf,
                     yomi: flushed.clone(),
@@ -690,6 +714,9 @@ impl JapaneseImeController {
             yomi: flushed,
             candidates: cands,
             selected_index: 0,
+            prev_rid: 0,
+            last_rid: MOZC_POS_GENERAL_NOUN,
+            candidate_meta: metas,
         }];
         self.focused_clause_index = 0;
         self.phase = ImePhase::InlineConvert;
@@ -703,19 +730,69 @@ impl JapaneseImeController {
         let current_surface = clause.current_surface().to_string();
         let kata = hiragana_to_katakana(&yomi);
         let half_kata = hiragana_to_half_katakana(&yomi);
+        let tail_split = split_trailing_functional_morphemes(clause);
+        let clause_last_rid = clause.effective_last_rid();
 
-        let target = match cmd {
-            TranslitCmd::Hiragana => yomi.clone(),
-            TranslitCmd::FullKatakana => kata,
-            TranslitCmd::HalfKatakana => half_kata,
+        let (target, target_meta) = match cmd {
+            TranslitCmd::Hiragana => (
+                yomi.clone(),
+                single_content_meta(&yomi, &yomi, clause_last_rid),
+            ),
+            TranslitCmd::FullKatakana | TranslitCmd::HalfKatakana => {
+                let is_half = matches!(cmd, TranslitCmd::HalfKatakana);
+                let full_form = if is_half { half_kata } else { kata };
+                if let Some((stem_yomi, tail_morphemes)) = tail_split {
+                    let stem_kata = if is_half {
+                        hiragana_to_half_katakana(&stem_yomi)
+                    } else {
+                        hiragana_to_katakana(&stem_yomi)
+                    };
+                    let mut stem_plus_tail = stem_kata.clone();
+                    for m in &tail_morphemes {
+                        // Always use the Hiragana reading for the preserved particle/auxiliary
+                        // so a Mozc ヲ particle candidate cannot lock F7 into katakana ヲ.
+                        stem_plus_tail.push_str(&m.yomi);
+                    }
+                    if current_surface != stem_plus_tail {
+                        let mut morphemes = Vec::with_capacity(1 + tail_morphemes.len());
+                        morphemes.push(LearnedMorpheme {
+                            yomi: stem_yomi,
+                            surface: stem_kata,
+                            role: PosRole::Content,
+                        });
+                        for m in tail_morphemes {
+                            morphemes.push(LearnedMorpheme {
+                                surface: m.yomi.clone(),
+                                yomi: m.yomi,
+                                role: m.role,
+                            });
+                        }
+                        (
+                            stem_plus_tail,
+                            CandidateMeta {
+                                morphemes,
+                                last_rid: Some(clause_last_rid),
+                            },
+                        )
+                    } else {
+                        let meta = single_content_meta(&yomi, &full_form, MOZC_POS_GENERAL_NOUN);
+                        (full_form, meta)
+                    }
+                } else {
+                    let meta = single_content_meta(&yomi, &full_form, MOZC_POS_GENERAL_NOUN);
+                    (full_form, meta)
+                }
+            }
             TranslitCmd::KanaCycle => {
-                if current_surface == yomi {
+                let form = if current_surface == yomi {
                     kata
                 } else if current_surface == kata {
                     half_kata
                 } else {
                     yomi.clone()
-                }
+                };
+                let meta = single_content_meta(&yomi, &form, clause_last_rid);
+                (form, meta)
             }
             TranslitCmd::LatinCycle => {
                 let base = if self.clauses.len() == 1 && !self.raw_romaji_buf.is_empty() {
@@ -723,7 +800,9 @@ impl JapaneseImeController {
                 } else {
                     yomi.clone()
                 };
-                self.cycle_latin_form(&base)
+                let form = self.cycle_latin_form(&base);
+                let meta = single_content_meta(&yomi, &form, MOZC_POS_GENERAL_NOUN);
+                (form, meta)
             }
         };
 
@@ -733,6 +812,11 @@ impl JapaneseImeController {
                 .iter()
                 .position(|c| c.surface == target)
             {
+                if target_meta.morphemes.len() >= 2 {
+                    if let Some(existing_meta) = clause_mut.candidate_meta.get_mut(pos) {
+                        *existing_meta = target_meta;
+                    }
+                }
                 clause_mut.selected_index = pos;
             } else {
                 clause_mut.candidates.insert(
@@ -744,6 +828,7 @@ impl JapaneseImeController {
                         is_learned: false,
                     },
                 );
+                clause_mut.candidate_meta.insert(0, target_meta);
                 clause_mut.selected_index = 0;
             }
         }
@@ -773,6 +858,47 @@ impl JapaneseImeController {
         self.focused_clause_index = 0;
         self.phase = ImePhase::Idle;
     }
+}
+
+fn single_content_meta(yomi: &str, surface: &str, last_rid: usize) -> CandidateMeta {
+    CandidateMeta {
+        morphemes: vec![LearnedMorpheme {
+            yomi: yomi.to_string(),
+            surface: surface.to_string(),
+            role: PosRole::Content,
+        }],
+        last_rid: Some(last_rid),
+    }
+}
+
+fn split_trailing_functional_morphemes(
+    clause: &BunsetsuClause,
+) -> Option<(String, Vec<LearnedMorpheme>)> {
+    let meta = clause
+        .current_meta()
+        .filter(|m| m.morphemes.len() >= 2)
+        .or_else(|| {
+            clause
+                .candidate_meta
+                .iter()
+                .find(|m| m.morphemes.len() >= 2)
+        })?;
+    let mut split = meta.morphemes.len();
+    while split > 0 && meta.morphemes[split - 1].role == PosRole::Functional {
+        split -= 1;
+    }
+    if split == 0 || split == meta.morphemes.len() {
+        return None;
+    }
+    let stem_yomi: String = meta.morphemes[..split]
+        .iter()
+        .map(|m| m.yomi.as_str())
+        .collect();
+    if stem_yomi.is_empty() {
+        return None;
+    }
+    let tail = meta.morphemes[split..].to_vec();
+    Some((stem_yomi, tail))
 }
 
 fn replay_pre_edit_romaji(raw: &str) -> (String, String) {

@@ -188,13 +188,89 @@ fn learned_flush_reload_roundtrip_and_duplicate_disk_keys_last_wins() {
 
 #[test]
 fn user_word_pos_uses_tsv_label_for_supported_categories() {
-    let mut store = UserDictionaryStore::in_memory();
-    store.import_user_tsv("あおい\t葵\t人名\nまどうしょ\t魔導書\t名詞\n", true);
+    use crate::ime::mozc_dict::PosRole;
 
-    let person = store.lookup_user_exact("あおい");
-    let noun = store.lookup_user_exact("まどうしょ");
-    assert_eq!((person[0].lid, person[0].rid), (1921, 1921));
-    assert_eq!((noun[0].lid, noun[0].rid), (1851, 1851));
+    let mut store = UserDictionaryStore::in_memory();
+    store.import_user_tsv(
+        "\
+あおい\t葵\t人名\n\
+まどうしょ\t魔導書\t名詞\n\
+てんい\t転移\tサ変名詞\n\
+えくす\tエクス\t固有名詞\n\
+おうと\t王都\t地名\n\
+まどうしぎるど\t魔導士ギルド\t組織\n\
+おごそか\t厳か\t形容動詞\n\
+そっと\tそっと\t副詞\n\
+ああ\tああ\t感動詞\n\
+でんか\t殿下\t接尾人名\n\
+",
+        true,
+    );
+
+    let cases = [
+        ("あおい", 1921, PosRole::Content),
+        ("まどうしょ", 1851, PosRole::Content),
+        ("てんい", 1841, PosRole::Content),
+        ("えくす", 1920, PosRole::Content),
+        ("おうと", 1924, PosRole::Content),
+        ("まどうしぎるど", 1929, PosRole::Content),
+        ("おごそか", 1931, PosRole::Content),
+        ("そっと", 12, PosRole::Content),
+        ("ああ", 2591, PosRole::Content),
+        ("でんか", 1999, PosRole::Functional),
+    ];
+    for (yomi, expected_pos, expected_role) in cases {
+        let toks = store.lookup_user_exact(yomi);
+        assert_eq!(toks.len(), 1, "missing user word for {yomi}");
+        assert_eq!(
+            (toks[0].lid, toks[0].rid, toks[0].role),
+            (expected_pos, expected_pos, expected_role),
+            "unexpected POS/role for {yomi}"
+        );
+    }
+}
+
+#[test]
+fn learned_oov_prefix_lookup_filters_hiragana_endings_and_supports_long_words() {
+    use crate::ime::mozc_dict::PosRole;
+
+    let mut store = UserDictionaryStore::in_memory();
+    let long_yomi = "あーくえーてるゔぁーすとめぎどふれあ"; // 18 chars (> old 16-char cap)
+    let long_surf = "アークエーテルヴァーストメギドフレア";
+    store.record_selection(long_yomi, long_surf);
+    store.record_selection("あおい", "葵");
+    store.record_selection("あおいが", "葵が");
+    store.record_selection("きょうは", "今日は");
+    store.record_selection("めぎどふれあを", "メギドフレアを");
+
+    let text = format!("{long_yomi}をはなつ");
+    let prefixes = store.lookup_learned_prefixes(&text, 0, 32);
+    assert_eq!(prefixes.len(), 1, "expected only long Katakana OOV");
+    assert_eq!(prefixes[0].yomi, long_yomi);
+    assert_eq!(prefixes[0].surface, long_surf);
+    assert_eq!(prefixes[0].lid, 1851);
+    assert_eq!(prefixes[0].rid, 1851);
+    assert_eq!(prefixes[0].role, PosRole::Content);
+
+    let aoi_prefixes = store.lookup_learned_prefixes("あおいがわらった", 0, 32);
+    assert_eq!(
+        aoi_prefixes.len(),
+        1,
+        "full-clause 葵が must not be injected"
+    );
+    assert_eq!(aoi_prefixes[0].surface, "葵");
+
+    assert!(store
+        .lookup_learned_prefixes("きょうはいいてんき", 0, 32)
+        .is_empty());
+    assert!(store
+        .lookup_learned_prefixes("めぎどふれあをとなえた", 0, 32)
+        .is_empty());
+
+    // Exact lookup keeps all full-clause overrides (including hiragana-ending ones).
+    let exact = store.lookup_learned_exact("きょうは");
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].surface, "今日は");
 }
 
 #[test]

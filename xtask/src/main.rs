@@ -29,8 +29,19 @@ const FONT_SPECS: &[(&str, &str, &str)] = &[
 ];
 
 const MOZC_COMMIT: &str = "2b9916deb8204f121a91e6ddad7bf88f0567d706";
-const USER_DICT_GENERAL_NOUN_POS_ID: usize = 1851;
-const USER_DICT_PERSON_NAME_POS_ID: usize = 1921;
+const USER_DICT_POS_CHECKS: &[(usize, &str)] = &[
+    (12, "副詞,一般,"),
+    (1841, "名詞,サ変接続,"),
+    (1851, "名詞,一般,"),
+    (1920, "名詞,固有名詞,一般,"),
+    (1921, "名詞,固有名詞,人名,一般,"),
+    (1924, "名詞,固有名詞,地域,一般,"),
+    (1929, "名詞,固有名詞,組織,"),
+    (1931, "名詞,形容動詞語幹,"),
+    (1999, "名詞,接尾,人名,"),
+    (2591, "感動詞,"),
+];
+const USER_DICT_MAX_POS_ID: usize = 2591;
 const MOZC_FILES: &[(&str, &str)] = &[
     (
         "id.def",
@@ -304,7 +315,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
     // 1. Parse id.def -> POS roles (0=CONTENT, 1=FUNCTIONAL, 2=PREFIX)
     let id_def_path = fetch("id.def")?;
     let mut role_map: HashMap<usize, u8> = HashMap::with_capacity(4096);
-    let mut verified_user_dict_pos = [false; 2];
+    let mut verified_user_dict_pos = [false; USER_DICT_POS_CHECKS.len()];
     {
         let reader = BufReader::new(File::open(&id_def_path)?);
         for line in reader.lines() {
@@ -319,12 +330,11 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
                 continue;
             };
             let desc = trimmed[sp + 1..].trim();
-            let expected_user_pos = match id {
-                USER_DICT_GENERAL_NOUN_POS_ID => Some((0, "名詞,一般,")),
-                USER_DICT_PERSON_NAME_POS_ID => Some((1, "名詞,固有名詞,人名,一般,")),
-                _ => None,
-            };
-            if let Some((index, expected_prefix)) = expected_user_pos {
+            if let Some((index, &(_, expected_prefix))) = USER_DICT_POS_CHECKS
+                .iter()
+                .enumerate()
+                .find(|(_, &(pos_id, _))| pos_id == id)
+            {
                 if !desc.starts_with(expected_prefix) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
@@ -369,7 +379,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
                 format!("bad pos_count: {}", e),
             )
         })?;
-        if pos_count <= USER_DICT_PERSON_NAME_POS_ID {
+        if pos_count <= USER_DICT_MAX_POS_ID {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "Mozc connection matrix is missing user dictionary POS IDs",

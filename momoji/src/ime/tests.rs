@@ -616,6 +616,369 @@ fn handle_key_mutates_prefs_and_applies_external_pref_changes() {
 }
 
 #[test]
+fn stem_learning_transfers_across_particles_and_learned_kana_floats_first() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "あおい".into(),
+                surface: "青い".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "あおい".into(),
+                surface: "葵".into(),
+                lid: 1,
+                rid: 1,
+                cost: 2200,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "が".into(),
+                surface: "が".into(),
+                lid: 2,
+                rid: 2,
+                cost: 300,
+                role: PosRole::Functional,
+                comment: None,
+            },
+            DictToken {
+                yomi: "を".into(),
+                surface: "を".into(),
+                lid: 2,
+                rid: 2,
+                cost: 300,
+                role: PosRole::Functional,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+
+    // Type あおいが and select 葵が, then commit with Enter.
+    for key in [KeyCode::A, KeyCode::O, KeyCode::I, KeyCode::G, KeyCode::A] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Space),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    let aoi_ga_idx = ime
+        .render_state()
+        .active_candidates
+        .iter()
+        .position(|c| c.surface == "葵が")
+        .expect("葵が must be in candidates");
+    ime.focus_candidate_by_index(aoi_ga_idx);
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Enter),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(ime.kkc_engine.user_store.is_learned("あおい", "葵"));
+
+    // Next time with a DIFFERENT particle あおいを, 葵を must win at index 0.
+    for key in [KeyCode::A, KeyCode::O, KeyCode::I, KeyCode::W, KeyCode::O] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Space),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "葵を");
+    assert_eq!(
+        ime.render_state().active_candidates[0].surface,
+        "葵を",
+        "stem learning must boost 葵 under を"
+    );
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Escape),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+
+    // Learned katakana override floats to rank #1 rather than staying stuck at the tail.
+    ime.kkc_engine
+        .user_store
+        .record_selection("あおい", "アオイ");
+    let clauses = ime.kkc_engine.convert_sentence("あおい");
+    assert_eq!(clauses[0].candidates[0].surface, "アオイ");
+    assert!(clauses[0].candidates[0].is_learned);
+}
+
+#[test]
+fn conversion_f7_preserves_trailing_particle_then_converts_full_clause() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "めぎど".into(),
+                surface: "目義度".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1500,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "ふれあ".into(),
+                surface: "触れあ".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1500,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "を".into(),
+                surface: "を".into(),
+                lid: 2,
+                rid: 2,
+                cost: 200,
+                role: PosRole::Functional,
+                comment: None,
+            },
+            DictToken {
+                yomi: "の".into(),
+                surface: "の".into(),
+                lid: 2,
+                rid: 2,
+                cost: 200,
+                role: PosRole::Functional,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+
+    for key in [
+        KeyCode::M,
+        KeyCode::E,
+        KeyCode::G,
+        KeyCode::I,
+        KeyCode::D,
+        KeyCode::O,
+        KeyCode::F,
+        KeyCode::U,
+        KeyCode::R,
+        KeyCode::E,
+        KeyCode::A,
+        KeyCode::W,
+        KeyCode::O,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Space),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    // Extend clause 0 until it covers めぎどふれあを
+    while ime.render_state().clause_spans.len() > 1 {
+        ime.handle_key(
+            HardwareKeyStroke::with_mods(KeyCode::Right, true, false, false),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    // 1st F7 -> stem only katakana, preserving trailing を
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::F7),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "メギドフレアを");
+
+    // 2nd F7 -> full clause katakana including ヲ
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::F7),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "メギドフレアヲ");
+
+    // 3rd F7 -> cycles back to stem-only katakana, commit and verify stem is learned!
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::F7),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "メギドフレアを");
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Enter),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(ime
+        .kkc_engine
+        .user_store
+        .is_learned("めぎどふれあ", "メギドフレア"));
+
+    let next_clauses = ime.kkc_engine.convert_sentence("めぎどふれあの");
+    assert_eq!(next_clauses.len(), 1);
+    assert_eq!(next_clauses[0].current_surface(), "メギドフレアの");
+}
+
+#[test]
+fn resize_clause_preserves_left_and_right_context() {
+    struct ContextSensitiveDict;
+    impl KkcDictionary for ContextSensitiveDict {
+        fn pos_count(&self) -> usize {
+            10
+        }
+        fn lookup_exact(&self, yomi: &str, _max_results: usize) -> Vec<DictToken> {
+            self.all().into_iter().filter(|t| t.yomi == yomi).collect()
+        }
+        fn lookup_common_prefixes(
+            &self,
+            text: &str,
+            start_byte: usize,
+            _max_chars: usize,
+            _per_reading_limit: usize,
+        ) -> Vec<DictToken> {
+            let tail = &text[start_byte..];
+            self.all()
+                .into_iter()
+                .filter(|t| tail.starts_with(&t.yomi))
+                .collect()
+        }
+        fn transition_cost(&self, prev_rid: usize, next_lid: usize) -> i32 {
+            match (prev_rid, next_lid) {
+                (3, 5) => -2000, // favors 乙 after 甲
+                (4, 6) => -2000, // favors 丙 after 乙
+                _ => 500,
+            }
+        }
+        fn pos_role(&self, _lid: usize) -> PosRole {
+            PosRole::Content
+        }
+    }
+    impl ContextSensitiveDict {
+        fn all(&self) -> Vec<DictToken> {
+            vec![
+                DictToken {
+                    yomi: "あ".into(),
+                    surface: "甲".into(),
+                    lid: 1,
+                    rid: 3,
+                    cost: 100,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "い".into(),
+                    surface: "乙".into(),
+                    lid: 5,
+                    rid: 4,
+                    cost: 1000,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "い".into(),
+                    surface: "誤".into(),
+                    lid: 7,
+                    rid: 7,
+                    cost: 500,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "う".into(),
+                    surface: "丙".into(),
+                    lid: 6,
+                    rid: 6,
+                    cost: 1000,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+                DictToken {
+                    yomi: "う".into(),
+                    surface: "偽".into(),
+                    lid: 8,
+                    rid: 8,
+                    cost: 500,
+                    role: PosRole::Content,
+                    comment: None,
+                },
+            ]
+        }
+    }
+
+    let engine = ViterbiKkcEngine::new(
+        Box::new(ContextSensitiveDict),
+        UserDictionaryStore::in_memory(),
+    );
+    let clauses = engine.convert_sentence("あいう");
+    assert_eq!(clauses.len(), 3);
+    assert_eq!(clauses[0].current_surface(), "甲");
+    assert_eq!(clauses[1].current_surface(), "乙");
+    assert_eq!(clauses[2].current_surface(), "丙");
+
+    // Expand clause 1 from "い" to "いう", then shrink back to "い".
+    let grown = engine.resize_clause(&clauses, 1, 1);
+    assert_eq!(grown.len(), 2);
+    assert_eq!(grown[1].prev_rid, 3);
+    let shrunk = engine.resize_clause(&grown, 1, -1);
+    assert_eq!(shrunk.len(), 3);
+    assert_eq!(shrunk[1].prev_rid, 3);
+    assert_eq!(shrunk[1].current_surface(), "乙");
+    assert_eq!(shrunk[2].prev_rid, 4);
+    assert_eq!(shrunk[2].current_surface(), "丙");
+}
+
+#[test]
 fn real_mozc_mmap_integration() {
     let require_real_assets = crate::sys_util::real_assets_required_for_tests();
     let assets_root =
@@ -639,4 +1002,329 @@ fn real_mozc_mmap_integration() {
                 conn_path.display()
             );
     }
+}
+
+#[test]
+fn real_mozc_checkpoint_a_learning_transfer_and_long_conjugation() {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let assets_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
+    let dict_path = assets_root.join("ime/momoji_mozc.bin");
+    let conn_path = assets_root.join("ime/momoji_conn.bin");
+    if !(dict_path.is_file() && conn_path.is_file()) {
+        if require_real_assets {
+            panic!(
+                "required real assets are missing: {} and/or {}",
+                dict_path.display(),
+                conn_path.display()
+            );
+        }
+        return;
+    }
+
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
+    let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+
+    // Simulate committing あおいが as 葵が (whole clause + stem learning).
+    let init = engine.convert_sentence("あおいが");
+    let mut ime = JapaneseImeController::new(engine);
+    let mut prefs = ImePrefs::default();
+    assert!(!init.is_empty());
+    ime.kkc_engine
+        .user_store
+        .record_selection("あおいが", "葵が");
+    ime.kkc_engine.user_store.record_selection("あおい", "葵");
+
+    // 1. あおいをはかられてしまった
+    let clauses_a1 = ime
+        .kkc_engine
+        .convert_sentence("あおいをはかられてしまった");
+    assert_eq!(
+        clauses_a1[0].current_surface(),
+        "葵を",
+        "expected learned 葵 to transfer to particle を, got {:?}",
+        clauses_a1
+            .iter()
+            .map(|c| c.current_surface())
+            .collect::<Vec<_>>()
+    );
+    let verb_clause = clauses_a1
+        .iter()
+        .find(|c| c.yomi.starts_with("はから"))
+        .expect("verb clause starting with はから");
+    let verb_surfaces: Vec<&str> = verb_clause
+        .candidates
+        .iter()
+        .map(|c| c.surface.as_str())
+        .collect();
+    let stem_hits = ["測ら", "量ら", "計ら", "図ら"]
+        .iter()
+        .filter(|stem| verb_surfaces.iter().any(|s| s.starts_with(**stem)))
+        .count();
+    assert!(
+        stem_hits >= 2,
+        "expected >=2 homophone stems for {}, got {:?}",
+        verb_clause.yomi,
+        verb_surfaces
+    );
+
+    // 2. Long tail > 6 chars: はからせられてしまった
+    let clauses_a2 = ime.kkc_engine.convert_sentence("はからせられてしまった");
+    let a2_surfaces: Vec<&str> = clauses_a2
+        .iter()
+        .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+        .collect();
+    let a2_hits = ["測ら", "量ら", "計ら", "図ら"]
+        .iter()
+        .filter(|stem| a2_surfaces.iter().any(|s| s.starts_with(**stem)))
+        .count();
+    assert!(
+        a2_hits >= 2,
+        "expected >=2 homophone stems for はからせられてしまった, got {:?}",
+        a2_surfaces
+    );
+
+    // 3. あおいがささやいていたのではないか (tail 9 chars)
+    let clauses_a3 = ime
+        .kkc_engine
+        .convert_sentence("あおいがささやいていたのではないか");
+    assert_eq!(clauses_a3[0].current_surface(), "葵が");
+    let a3_merged: String = clauses_a3.iter().map(|c| c.current_surface()).collect();
+    let a3_has_sasayaki = a3_merged.contains("囁いていた")
+        || clauses_a3
+            .iter()
+            .any(|c| c.candidates.iter().any(|k| k.surface.contains("囁い")));
+    assert!(
+        a3_has_sasayaki,
+        "expected 囁い in あおいがささやいていたのではないか, got {:?}",
+        clauses_a3
+            .iter()
+            .map(|c| (
+                c.yomi.as_str(),
+                c.candidates
+                    .iter()
+                    .take(5)
+                    .map(|k| k.surface.as_str())
+                    .collect::<Vec<_>>()
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    // 4. Compound verb: かれはききなおした
+    let clauses_a4 = ime.kkc_engine.convert_sentence("かれはききなおした");
+    let kiki_clause = clauses_a4
+        .iter()
+        .find(|c| c.yomi.starts_with("きき"))
+        .expect("kiki clause");
+    let kiki_surfaces: Vec<&str> = kiki_clause
+        .candidates
+        .iter()
+        .map(|c| c.surface.as_str())
+        .collect();
+    assert!(
+        kiki_surfaces.iter().any(|s| s.contains("聞き直")),
+        "expected 聞き直 in {:?}",
+        kiki_surfaces
+    );
+    assert!(
+        kiki_surfaces
+            .iter()
+            .any(|s| s.contains("聴き直") || s.contains("訊き直")),
+        "expected 聴き直 or 訊き直 in {:?}",
+        kiki_surfaces
+    );
+    let _ = &mut prefs;
+}
+
+#[test]
+fn real_mozc_checkpoint_b_katakana_oov_and_secondary_learning() {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let assets_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
+    let dict_path = assets_root.join("ime/momoji_mozc.bin");
+    let conn_path = assets_root.join("ime/momoji_conn.bin");
+    if !(dict_path.is_file() && conn_path.is_file()) {
+        if require_real_assets {
+            panic!(
+                "required real assets are missing: {} and/or {}",
+                dict_path.display(),
+                conn_path.display()
+            );
+        }
+        return;
+    }
+
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
+    let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+    let mut ime = JapaneseImeController::new(engine);
+    let mut prefs = ImePrefs::default();
+
+    // 1. Strong foreign cue OOV: かれはえーてるゔぁーすとをとなえた
+    let strong_clauses = ime
+        .kkc_engine
+        .convert_sentence("かれはえーてるゔぁーすとをとなえた");
+    assert!(
+        strong_clauses
+            .iter()
+            .any(|c| c.current_surface() == "エーテルヴァーストを"),
+        "expected single clause エーテルヴァーストを, got {:?}",
+        strong_clauses
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Plain OOV (no strong cues): かれはぞるばどすをとなえた
+    let plain_clauses = ime
+        .kkc_engine
+        .convert_sentence("かれはぞるばどすをとなえた");
+    assert!(
+        plain_clauses.len() <= 4,
+        "ぞるばどす should not shatter into many fragments, got {:?}",
+        plain_clauses
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
+    ime.kkc_engine
+        .user_store
+        .record_selection("ぞるばどす", "ゾルバドス");
+    let plain_second = ime.kkc_engine.convert_sentence("ぞるばどすのはつどう");
+    assert_eq!(
+        plain_second[0].current_surface(),
+        "ゾルバドスの",
+        "learned ゾルバドス should match in a single clause, got {:?}",
+        plain_second
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
+
+    // 3. Compound/split spell: めぎどふれあを -> F7 preserves を -> commit learns stem
+    for ch in "megidofureawotonaeta".chars() {
+        let code = match ch {
+            'a' => KeyCode::A,
+            'd' => KeyCode::D,
+            'e' => KeyCode::E,
+            'f' => KeyCode::F,
+            'g' => KeyCode::G,
+            'i' => KeyCode::I,
+            'm' => KeyCode::M,
+            'n' => KeyCode::N,
+            'o' => KeyCode::O,
+            'r' => KeyCode::R,
+            't' => KeyCode::T,
+            'u' => KeyCode::U,
+            'w' => KeyCode::W,
+            _ => unreachable!(),
+        };
+        ime.handle_key(
+            HardwareKeyStroke::simple(code),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Space),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    while ime.render_state().clause_spans.len() > 2 {
+        ime.handle_key(
+            HardwareKeyStroke::with_mods(KeyCode::Right, true, false, false),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    let before_f7 = ime.render_state().inline_text;
+    if before_f7.starts_with("メギドフレアを") {
+        // Stem is already Katakana: 1st F7 toggles to full clause (including ヲ), 2nd F7 back to stem+を.
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F7),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(
+            ime.render_state().inline_text.starts_with("メギドフレアヲ"),
+            "expected F7 toggle to full clause from {before_f7}, got {}",
+            ime.render_state().inline_text
+        );
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F7),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(
+            ime.render_state().inline_text.starts_with("メギドフレアを"),
+            "expected 2nd F7 to restore stem+を (before={before_f7}), got {} (spans={:?})",
+            ime.render_state().inline_text,
+            ime.render_state().clause_spans
+        );
+    } else {
+        // 1st F7 -> メギドフレアを
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F7),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(
+            ime.render_state().inline_text.starts_with("メギドフレアを"),
+            "expected 1st F7 to keep を (before={before_f7}), got {}",
+            ime.render_state().inline_text
+        );
+        // 2nd F7 -> メギドフレアヲ
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F7),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(
+            ime.render_state().inline_text.starts_with("メギドフレアヲ"),
+            "expected 2nd F7 to convert full clause, got {}",
+            ime.render_state().inline_text
+        );
+        // 3rd F7 -> back to メギドフレアを
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F7),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Enter),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(ime
+        .kkc_engine
+        .user_store
+        .is_learned("めぎどふれあ", "メギドフレア"));
+    let second_spell = ime.kkc_engine.convert_sentence("めぎどふれあのはつどう");
+    assert_eq!(
+        second_spell[0].current_surface(),
+        "メギドフレアの",
+        "learned メギドフレア should convert directly, got {:?}",
+        second_spell
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
 }
