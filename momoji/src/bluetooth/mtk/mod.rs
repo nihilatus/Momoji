@@ -1,4 +1,5 @@
 mod adapter;
+mod bt_config;
 mod connect;
 mod dbus_cli;
 mod diag;
@@ -18,6 +19,7 @@ use dbus_cli::{dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,8 +65,10 @@ pub struct MtkBluedroidBackend {
     pub(super) devices: Vec<BtDeviceRow>,
     /// Remembers the last non-empty name seen for each MAC (uppercased) so when MTK Bluedroid
     /// clears `Name` to `""` right after `Pair()`, the UI keeps showing the device name instead
-    /// of a raw MAC address.
+    /// of a raw MAC address. Works alongside the read-only `bt_config.conf` fallback (which is
+    /// never inserted into this cache).
     pub(super) known_names: HashMap<String, String>,
+    pub(super) bt_config_path: PathBuf,
     pub(super) was_activated: bool,
     pub(super) sink: Option<PairingSink>,
     pub(super) cancel: Option<Arc<AtomicBool>>,
@@ -89,6 +93,7 @@ impl MtkBluedroidBackend {
             status_text: BT_STATUS_IDLE.to_string(),
             devices: Vec::new(),
             known_names: HashMap::new(),
+            bt_config_path: bt_config::default_bt_config_path(),
             was_activated: false,
             sink: None,
             cancel: None,
@@ -97,6 +102,14 @@ impl MtkBluedroidBackend {
             agent_error: None,
             introspected: false,
             device_introspected: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_bt_config_path(bt_config_path: PathBuf) -> Self {
+        Self {
+            bt_config_path,
+            ..Self::new()
         }
     }
 

@@ -350,7 +350,12 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
         &mut cur_class,
     );
 
-    // Sort: connected first, then paired, then HID (0x1812/0x1124), then named devices, then alphabetical.
+    sort_managed_devices(&mut devices);
+    devices
+}
+
+/// Sorts devices: connected first, then paired, then HID (0x1812/0x1124), then named devices, then alphabetical.
+pub(super) fn sort_managed_devices(devices: &mut [BtDeviceRow]) {
     devices.sort_by(|a, b| {
         let a_named = !a.has_mac_like_name();
         let b_named = !b.has_mac_like_name();
@@ -361,7 +366,6 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             .then_with(|| b_named.cmp(&a_named))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    devices
 }
 
 pub(super) fn extract_quoted_string(line: &str) -> Option<String> {

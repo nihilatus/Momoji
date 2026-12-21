@@ -368,3 +368,84 @@ fn post_pair_acl_retry_propagates_auth_failure_without_waiting_for_hid() {
     assert_eq!(ops.calls, ["disconnect", "wait_disconnected", "reconnect"]);
     assert!(!ops.calls.contains(&"wait_for_hid"));
 }
+
+#[test]
+fn bt_config_restored_name_flows_to_connect_outcome_rpa_match_and_adoption() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let cfg_path = std::env::temp_dir().join(format!(
+        "momoji-bt-connect-{}-{}-bt_config.conf",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(
+        &cfg_path,
+        b"[d1:23:45:67:89:72]\nName = MOBO K2TF83J\nLinkKey = SYNTHETIC_LINK_KEY\n",
+    )
+    .expect("write temp bt_config");
+
+    let sample = r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_D1_23_45_67_89_72"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant string "D1:23:45:67:89:72"
+                  )
+                  dict entry(
+                     string "Alias"
+                     variant string ""
+                  )
+                  dict entry(
+                     string "Name"
+                     variant string ""
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant boolean true
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant boolean true
+                  )
+               ]
+            )
+         ]
+      )
+"#;
+    let mut backend = MtkBluedroidBackend::with_bt_config_path(cfg_path.clone());
+    let devices = backend.resolve_managed_devices(sample);
+    let _ = std::fs::remove_file(&cfg_path);
+
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "MOBO K2TF83J");
+
+    let outcome = build_connect_outcome(&devices, "D1:23:45:67:89:72", true);
+    assert_eq!(outcome.name.as_deref(), Some("MOBO K2TF83J"));
+
+    assert_eq!(
+        find_reconnect_candidate(&devices, "AA:BB:CC:DD:EE:FF", Some("MOBO K2TF83J"))
+            .map(|dev| dev.mac.as_str()),
+        Some("D1:23:45:67:89:72")
+    );
+
+    let nodes = [SysfsKeyboardNode {
+        name: "MOBO K2TF83J".to_string(),
+        uniq: Some("72:89:67:45:23:D1".to_string()),
+        phys: None,
+        sysfs_path: PathBuf::from("/sys/devices/virtual/misc/uhid/input/input7/event3"),
+    }];
+    let mut reconnect = ReconnectState {
+        want_mac: None,
+        want_name: Some("MOBO K2TF83J".to_string()),
+        allow_adopt: true,
+        evdev_connected: true,
+        ..ReconnectState::default()
+    };
+    let _ = reconnect.adopt_connected_device(&devices, &nodes);
+    assert_eq!(reconnect.want_mac.as_deref(), Some("D1:23:45:67:89:72"));
+    assert_eq!(reconnect.want_name.as_deref(), Some("MOBO K2TF83J"));
+}

@@ -1,8 +1,9 @@
+use super::bt_config::load_bt_config_names;
 use super::dbus_cli::{
     dbus_call, is_mtk_bus_running_bounded, DbusError, ADAPTER_PATH, MTK_DBUS_DEST,
 };
 use super::diag::{bt_debug_enabled, log_introspection, log_wmt_kernel_tail};
-use super::parser::parse_managed_objects;
+use super::parser::{parse_managed_objects, sort_managed_devices};
 use super::radio::{
     ensure_wmt_loaded, is_wmt_ready, stop_mtk_processes, wmt_launcher_state, WmtLauncherState,
     MTK_PROCESSES, MTK_STATE_DIR,
@@ -10,6 +11,7 @@ use super::radio::{
 use super::{remaining_budget_ms, MtkBluedroidBackend, MTK_POWER_SETTLE};
 use crate::bluetooth::agent::PairingAgent;
 use crate::bluetooth::{BtDeviceRow, BtStatusSnapshot, WakeHealthReport};
+use std::collections::HashMap;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -324,19 +326,25 @@ impl MtkBluedroidBackend {
     }
 
     pub(super) fn resolve_managed_devices(&mut self, dbus_output: &str) -> Vec<BtDeviceRow> {
-        parse_managed_objects(dbus_output)
-            .into_iter()
-            .map(|mut d| {
-                let key = d.mac.to_ascii_uppercase();
-                if !d.has_mac_like_name() && !d.name.trim().is_empty() {
-                    self.known_names.insert(key, d.name.clone());
-                } else if let Some(cached) = self.known_names.get(&key) {
-                    d.name = cached.clone();
+        let mut devices = parse_managed_objects(dbus_output);
+        let mut bt_config_names: Option<HashMap<String, String>> = None;
+        for d in &mut devices {
+            let key = d.mac.trim().to_ascii_uppercase();
+            if !d.has_mac_like_name() && !d.name.trim().is_empty() {
+                self.known_names.insert(key, d.name.clone());
+            } else if let Some(cached) = self.known_names.get(&key) {
+                d.name = cached.clone();
+            } else {
+                let config_names = bt_config_names
+                    .get_or_insert_with(|| load_bt_config_names(&self.bt_config_path));
+                if let Some(config_name) = config_names.get(&key) {
+                    d.name = config_name.clone();
                 }
-                d
-            })
-            .filter(|d| d.paired || d.connected || d.is_hid_candidate || !d.has_mac_like_name())
-            .collect()
+            }
+        }
+        devices.retain(|d| d.paired || d.connected || d.is_hid_candidate || !d.has_mac_like_name());
+        sort_managed_devices(&mut devices);
+        devices
     }
 
     pub(super) fn query_devices(&mut self) -> Vec<BtDeviceRow> {

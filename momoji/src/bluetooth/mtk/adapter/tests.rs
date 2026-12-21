@@ -174,3 +174,207 @@ fn power_on_recovery_is_bounded_to_one_retry() {
     assert_eq!(ops.stop_calls, 1);
     assert_eq!(ops.powered_calls, 0);
 }
+
+struct TempBtConfig {
+    path: std::path::PathBuf,
+}
+
+impl TempBtConfig {
+    fn new(tag: &str, contents: &[u8]) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "momoji-bt-adapter-{}-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            tag
+        ));
+        std::fs::write(&path, contents).expect("write temp bt_config");
+        Self { path }
+    }
+
+    fn overwrite(&self, contents: &[u8]) {
+        std::fs::write(&self.path, contents).expect("overwrite temp bt_config");
+    }
+
+    fn remove(&self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for TempBtConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn dbus_device_block(mac: &str, alias: &str, name: &str, paired: bool, connected: bool) -> String {
+    let path_mac = mac.replace(':', "_");
+    format!(
+        r#"
+      dict entry(
+         object path "/org/bluez/hci0/dev_{path_mac}"
+         array [
+            dict entry(
+               string "org.bluez.Device1"
+               array [
+                  dict entry(
+                     string "Address"
+                     variant string "{mac}"
+                  )
+                  dict entry(
+                     string "Alias"
+                     variant string "{alias}"
+                  )
+                  dict entry(
+                     string "Name"
+                     variant string "{name}"
+                  )
+                  dict entry(
+                     string "Paired"
+                     variant boolean {paired}
+                  )
+                  dict entry(
+                     string "Connected"
+                     variant boolean {connected}
+                  )
+               ]
+            )
+         ]
+      )
+"#
+    )
+}
+
+#[test]
+fn bt_config_fallback_restores_cleared_name_on_cold_start_and_ignores_adapter() {
+    let cfg = TempBtConfig::new(
+        "cold-start",
+        b"[Adapter]\nName = Local Kobo\nLE_LOCAL_KEY_IRK = SYNTHETIC_TEST_KEY\n\
+          [d1:23:45:67:89:72]\nName = MOBO K2TF83J\nLinkKey = SYNTHETIC_LINK_KEY\n",
+    );
+    let mut backend = MtkBluedroidBackend::with_bt_config_path(cfg.path.clone());
+    let sample = format!(
+        "{}{}",
+        dbus_device_block("D1:23:45:67:89:72", "", "", true, true),
+        dbus_device_block("AA:BB:CC:DD:EE:FF", "", "", true, false),
+    );
+    let devices = backend.resolve_managed_devices(&sample);
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].mac, "D1:23:45:67:89:72");
+    assert_eq!(devices[0].name, "MOBO K2TF83J");
+    assert_eq!(devices[1].mac, "AA:BB:CC:DD:EE:FF");
+    assert_eq!(devices[1].name, "AA:BB:CC:DD:EE:FF");
+    assert!(!backend.known_names.contains_key("D1:23:45:67:89:72"));
+}
+
+#[test]
+fn display_name_resolution_follows_full_priority_order() {
+    let cfg = TempBtConfig::new(
+        "priority",
+        b"[11:11:11:11:11:01]\nName = Config Alias\n\
+          [11:11:11:11:11:02]\nName = Config Name\n\
+          [11:11:11:11:11:03]\nName = Config Cached\n\
+          [11:11:11:11:11:04]\nName = Config Fallback\n",
+    );
+    let mut backend = MtkBluedroidBackend::with_bt_config_path(cfg.path.clone());
+    backend
+        .known_names
+        .insert("11:11:11:11:11:03".to_string(), "Cached Name".to_string());
+
+    let sample = format!(
+        "{}{}{}{}{}",
+        dbus_device_block("11:11:11:11:11:01", "Live Alias", "Live Name", true, false),
+        dbus_device_block("11:11:11:11:11:02", "", "Live Name", true, false),
+        dbus_device_block("11:11:11:11:11:03", "", "", true, false),
+        dbus_device_block("11:11:11:11:11:04", "", "", true, false),
+        dbus_device_block("11:11:11:11:11:05", "", "", true, false),
+    );
+    let devices = backend.resolve_managed_devices(&sample);
+    let by_mac: HashMap<&str, &str> = devices
+        .iter()
+        .map(|d| (d.mac.as_str(), d.name.as_str()))
+        .collect();
+    assert_eq!(by_mac.get("11:11:11:11:11:01"), Some(&"Live Alias"));
+    assert_eq!(by_mac.get("11:11:11:11:11:02"), Some(&"Live Name"));
+    assert_eq!(by_mac.get("11:11:11:11:11:03"), Some(&"Cached Name"));
+    assert_eq!(by_mac.get("11:11:11:11:11:04"), Some(&"Config Fallback"));
+    assert_eq!(by_mac.get("11:11:11:11:11:05"), Some(&"11:11:11:11:11:05"));
+    assert!(!backend.known_names.contains_key("11:11:11:11:11:04"));
+}
+
+#[test]
+fn stale_bt_config_is_overridden_by_live_name_and_not_cached_in_known_names() {
+    let cfg = TempBtConfig::new("stale", b"[d1:23:45:67:89:72]\nName = Old Config Name\n");
+    let mut backend = MtkBluedroidBackend::with_bt_config_path(cfg.path.clone());
+
+    let cleared = dbus_device_block("D1:23:45:67:89:72", "", "", true, false);
+    assert_eq!(
+        backend.resolve_managed_devices(&cleared)[0].name,
+        "Old Config Name"
+    );
+
+    // Updating or removing bt_config.conf takes effect immediately because fallback is not cached.
+    cfg.overwrite(b"[d1:23:45:67:89:72]\nName = New Config Name\n");
+    assert_eq!(
+        backend.resolve_managed_devices(&cleared)[0].name,
+        "New Config Name"
+    );
+    cfg.remove();
+    assert_eq!(
+        backend.resolve_managed_devices(&cleared)[0].name,
+        "D1:23:45:67:89:72"
+    );
+
+    // Once D-Bus reports a live name, it overrides bt_config.conf and persists in known_names.
+    cfg.overwrite(b"[d1:23:45:67:89:72]\nName = Stale Config Name\n");
+    let live = dbus_device_block("D1:23:45:67:89:72", "", "Fresh Live Name", true, false);
+    assert_eq!(
+        backend.resolve_managed_devices(&live)[0].name,
+        "Fresh Live Name"
+    );
+    assert_eq!(
+        backend.resolve_managed_devices(&cleared)[0].name,
+        "Fresh Live Name"
+    );
+}
+
+#[test]
+fn missing_or_malformed_bt_config_falls_back_to_address() {
+    let missing_path = std::env::temp_dir().join(format!(
+        "momoji-bt-adapter-missing-{}-conf",
+        std::process::id()
+    ));
+    let mut backend = MtkBluedroidBackend::with_bt_config_path(missing_path);
+    let sample = dbus_device_block("D1:23:45:67:89:72", "", "", true, false);
+    assert_eq!(
+        backend.resolve_managed_devices(&sample)[0].name,
+        "D1:23:45:67:89:72"
+    );
+
+    let malformed = TempBtConfig::new("malformed", b"[d1:23:45:67:89:72\nName = Broken\n");
+    let mut backend_malformed = MtkBluedroidBackend::with_bt_config_path(malformed.path.clone());
+    assert_eq!(
+        backend_malformed.resolve_managed_devices(&sample)[0].name,
+        "D1:23:45:67:89:72"
+    );
+}
+
+#[test]
+fn sorting_reflects_names_restored_from_bt_config() {
+    let cfg = TempBtConfig::new(
+        "sort",
+        b"[00:00:00:00:00:01]\nName = Zeta KB\n\
+          [00:00:00:00:00:02]\nName = Alpha KB\n",
+    );
+    let mut backend = MtkBluedroidBackend::with_bt_config_path(cfg.path.clone());
+    let sample = format!(
+        "{}{}",
+        dbus_device_block("00:00:00:00:00:01", "", "", true, false),
+        dbus_device_block("00:00:00:00:00:02", "", "", true, false),
+    );
+    let devices = backend.resolve_managed_devices(&sample);
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].name, "Alpha KB");
+    assert_eq!(devices[1].name, "Zeta KB");
+}

@@ -1,8 +1,8 @@
 use super::dbus_cli::{dbus_call, dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use super::diag::{bt_debug_enabled, log_bt_kernel_tail, log_device_props, log_input_devices};
 use super::parser::{
-    find_reconnect_candidate, parse_connect_info, parse_managed_objects, short_err,
-    DeviceConnectInfo, UUID_BLE_HOGP, UUID_CLASSIC_HID,
+    find_reconnect_candidate, parse_connect_info, short_err, DeviceConnectInfo, UUID_BLE_HOGP,
+    UUID_CLASSIC_HID,
 };
 use super::radio::is_wmt_ready;
 use super::{
@@ -517,7 +517,7 @@ impl MtkBluedroidBackend {
                 "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
                 &[],
             )
-            .map(|out| parse_managed_objects(&out))
+            .map(|out| self.resolve_managed_devices(&out))
             .unwrap_or_default();
             if let Some(cand) = find_reconnect_candidate(&managed, mac, fallback_name) {
                 if !cand.mac.eq_ignore_ascii_case(mac) {

@@ -490,8 +490,9 @@ MOMOJI_HOME=/mnt/onboard/.adds/momoji-acceptance \
 
 1. 分別以 US ANSI、JIS、Mac JIS 鍵盤驗證模式切換、轉換、方向鍵與主要快捷鍵。
 2. 若鍵盤使用 BLE RPA，重新配對並觀察位址變化後的顯示名稱與重連目標。
+3. 在 D-Bus `Device1.Alias` 與 `Device1.Name` 皆為空、且 `/data/misc/bluedroid/bt_config.conf` 的 `[lowercase_mac]` 區段含有 `Name` 時，檢查 `[ 接続 ]` 列表與 `momoji.log`（含 `MOMOJI_BT_DEBUG=1`）。
 
-**預期：** 鍵帽與輸入一致；Alias／Name 為空時仍有可用標籤；RPA 位址變化不造成永久連到錯誤目標。沒有對應鍵盤的子項記為 `N/A` 並列型號，不得宣稱整列通過。
+**預期：** 鍵帽與輸入一致；Alias／Name 為空時仍以 `bt_config.conf` 對應 `[lowercase_mac]` 的 `Name` 補回（不誤用 `[Adapter]` 本機名稱，無紀錄時才退回 MAC），且日誌絕不輸出 `LinkKey`／`LE_LOCAL_KEY_*`；RPA 位址變化不造成永久連到錯誤目標。沒有對應鍵盤的子項記為 `N/A` 並列型號，不得宣稱整列通過。
 
 **證據：** 鍵盤與配列矩陣、必要時的隱私遮罩日誌。
 
