@@ -1188,10 +1188,12 @@ impl WriterApp {
                             path,
                             revision,
                             bytes,
+                            bigram,
                         } => Some(LearningSavePart {
                             path,
                             revision,
                             bytes,
+                            bigram,
                         }),
                         LearningSaveSnapshot::NoBackingFile => {
                             self.ime

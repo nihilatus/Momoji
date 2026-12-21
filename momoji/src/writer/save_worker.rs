@@ -316,6 +316,7 @@ pub(crate) struct LearningSavePart {
     pub path: PathBuf,
     pub revision: u64,
     pub bytes: Vec<u8>,
+    pub bigram: Option<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Debug)]
@@ -377,7 +378,12 @@ impl BackgroundSaveWorker {
                             // learning/config writes in the same job.
                             let draft = job.draft.map(execute_draft_part);
                             let learning = job.learning.map(|part| {
-                                let result = write_atomic_bytes(&part.path, &part.bytes);
+                                let mut result = write_atomic_bytes(&part.path, &part.bytes);
+                                if result.is_ok() {
+                                    if let Some((bg_path, bg_bytes)) = &part.bigram {
+                                        result = write_atomic_bytes(bg_path, bg_bytes);
+                                    }
+                                }
                                 LearningSaveDone {
                                     path: part.path,
                                     revision: part.revision,

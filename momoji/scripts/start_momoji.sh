@@ -20,6 +20,7 @@ Momoji を起動できません。
 .adds/momoji/drafts/
 .adds/momoji/dict/user_dict.tsv
 .adds/momoji/dict/learned_freq.tsv
+.adds/momoji/dict/learned_bigram.tsv
 
 dict/ と drafts/ は削除しないでください。
 EOF

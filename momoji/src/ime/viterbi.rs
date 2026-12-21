@@ -2,6 +2,9 @@ use crate::ime::homophone_notes;
 #[cfg(test)]
 use crate::ime::mozc_dict::EmptyKkcDictionary;
 use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};
+use crate::ime::number_rewriter;
+use crate::ime::single_kanji;
+use crate::ime::suffix_supp;
 use crate::ime::user_dict::{UserDictionaryStore, LEARNED_OOV_BASE_COST, MOZC_POS_GENERAL_NOUN};
 use crate::sys_util::{duration_us, perf_debug_enabled, perf_us_display};
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -212,6 +215,8 @@ const USER_LEARNED_MAX_CHARS: usize = 32;
 
 const MAX_ASTAR_POPS: usize = 256;
 const MAX_ASTAR_HEAP_SIZE: usize = 1024;
+const SINGLE_KANJI_BASE_COST: i32 = 18_000;
+const SINGLE_KANJI_MAX_YOMI_CHARS: usize = 4;
 
 // O(N) 2-state Katakana OOV chain costs.
 const KATA_OOV_OPEN_COST: i64 = 5200;
@@ -363,13 +368,14 @@ impl ViterbiKkcEngine {
         full_yomi: &str,
         stats: Option<&mut ConvertPerfStats>,
     ) -> Vec<BunsetsuClause> {
-        self.convert_sentence_inner_from(full_yomi, BOS_EOS_ID, stats)
+        self.convert_sentence_inner_from(full_yomi, BOS_EOS_ID, None, stats)
     }
 
     fn convert_sentence_inner_from(
         &self,
         full_yomi: &str,
         start_prev_rid: usize,
+        start_prev_context: Option<&str>,
         mut stats: Option<&mut ConvertPerfStats>,
     ) -> Vec<BunsetsuClause> {
         if full_yomi.is_empty() {
@@ -385,6 +391,7 @@ impl ViterbiKkcEngine {
 
         let mut result = Vec::with_capacity(grouped.len());
         let mut prev_rid = start_prev_rid;
+        let mut prev_context: Option<String> = start_prev_context.map(|s| s.to_string());
         for (idx, span) in grouped.iter().enumerate() {
             let clause_yomi = &full_yomi[span.start_byte..span.end_byte];
             let primary_surface: String = span.tokens.iter().map(|t| t.surface.as_str()).collect();
@@ -412,6 +419,7 @@ impl ViterbiKkcEngine {
                 clause_yomi,
                 prev_rid,
                 next_lid,
+                prev_context.as_deref(),
                 Some((primary_surface.as_str(), primary_meta)),
                 stats.as_ref().map(|_| &mut inner_us),
             );
@@ -423,14 +431,16 @@ impl ViterbiKkcEngine {
                 st.clauses = st.clauses.saturating_add(1);
                 st.total_cands = st.total_cands.saturating_add(candidates.len());
             }
-            result.push(BunsetsuClause {
+            let clause = BunsetsuClause {
                 yomi: clause_yomi.to_string(),
                 candidates,
                 selected_index: 0,
                 prev_rid,
                 last_rid,
                 candidate_meta,
-            });
+            };
+            prev_context = Some(clause.current_surface().to_string());
+            result.push(clause);
             prev_rid = last_rid;
         }
         result
@@ -472,6 +482,11 @@ impl ViterbiKkcEngine {
             BOS_EOS_ID
         } else {
             clauses[clause_index - 1].effective_last_rid()
+        };
+        let prev_context = if clause_index == 0 {
+            None
+        } else {
+            Some(clauses[clause_index - 1].current_surface())
         };
 
         let perf_t0 = perf_debug_enabled().then(Instant::now);
@@ -516,6 +531,7 @@ impl ViterbiKkcEngine {
             resized_yomi,
             prev_rid,
             rest_first_lid,
+            prev_context,
             Some((&resized_primary, resized_meta)),
             perf_stats.as_ref().map(|_| &mut inner_us),
         );
@@ -535,6 +551,7 @@ impl ViterbiKkcEngine {
             last_rid: resized_last_rid,
             candidate_meta: resized_candidate_meta,
         };
+        let resized_surface = resized_clause.current_surface().to_string();
 
         let mut out = Vec::with_capacity(clauses.len() + 1);
         out.extend_from_slice(&clauses[..clause_index]);
@@ -543,6 +560,7 @@ impl ViterbiKkcEngine {
             out.extend(self.convert_sentence_inner_from(
                 rest_yomi,
                 resized_last_rid,
+                Some(&resized_surface),
                 perf_stats.as_mut(),
             ));
         }
@@ -609,23 +627,44 @@ impl ViterbiKkcEngine {
             let learned_tokens =
                 self.user_store
                     .lookup_learned_prefixes(text, i, USER_LEARNED_MAX_CHARS);
+            let num_tokens = number_rewriter::digit_run_tokens(text, i);
+            let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(text, i);
+            let supp_suffixes = suffix_supp::lookup_suffix_prefixes(text, i);
 
             let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
+            let mut existing_suffix_keys: HashSet<(String, String, usize)> = HashSet::new();
             for t in usr_tokens.iter().chain(sys_tokens.iter()) {
                 existing_pairs.insert((t.yomi.clone(), t.surface.clone()));
+                existing_suffix_keys.insert((t.yomi.clone(), t.surface.clone(), t.lid));
             }
             let dedup_learned: Vec<DictToken> = learned_tokens
                 .into_iter()
                 .filter(|t| !existing_pairs.contains(&(t.yomi.clone(), t.surface.clone())))
                 .collect();
+            let dedup_suffixes: Vec<DictToken> = supp_suffixes
+                .into_iter()
+                .filter(|t| {
+                    !existing_suffix_keys.contains(&(t.yomi.clone(), t.surface.clone(), t.lid))
+                })
+                .collect();
 
-            let mut starts_here: Vec<usize> =
-                Vec::with_capacity(sys_tokens.len() + usr_tokens.len() + dedup_learned.len() + 4);
+            let mut starts_here: Vec<usize> = Vec::with_capacity(
+                sys_tokens.len()
+                    + usr_tokens.len()
+                    + dedup_learned.len()
+                    + num_tokens.len()
+                    + kana_num_tokens.len()
+                    + dedup_suffixes.len()
+                    + 4,
+            );
             let mut has_single_char = false;
 
             for t in usr_tokens
                 .into_iter()
                 .chain(dedup_learned)
+                .chain(num_tokens)
+                .chain(kana_num_tokens)
+                .chain(dedup_suffixes)
                 .chain(sys_tokens)
             {
                 let end = i + t.yomi.len();
@@ -968,6 +1007,7 @@ impl ViterbiKkcEngine {
         clause_yomi: &str,
         prev_rid: usize,
         next_lid: usize,
+        prev_context: Option<&str>,
     ) -> Vec<(String, i64, Option<String>, CandidateMeta)> {
         let len = clause_yomi.len();
         if len == 0 {
@@ -1014,23 +1054,41 @@ impl ViterbiKkcEngine {
             let learned_tokens =
                 self.user_store
                     .lookup_learned_prefixes(clause_yomi, i, USER_LEARNED_MAX_CHARS);
+            let num_tokens = number_rewriter::digit_run_tokens(clause_yomi, i);
+            let supp_suffixes = suffix_supp::lookup_suffix_prefixes(clause_yomi, i);
 
             let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
+            let mut existing_suffix_keys: HashSet<(String, String, usize)> = HashSet::new();
             for t in usr_tokens.iter().chain(sys_tokens.iter()) {
                 existing_pairs.insert((t.yomi.clone(), t.surface.clone()));
+                existing_suffix_keys.insert((t.yomi.clone(), t.surface.clone(), t.lid));
             }
             let dedup_learned: Vec<DictToken> = learned_tokens
                 .into_iter()
                 .filter(|t| !existing_pairs.contains(&(t.yomi.clone(), t.surface.clone())))
                 .collect();
+            let dedup_suffixes: Vec<DictToken> = supp_suffixes
+                .into_iter()
+                .filter(|t| {
+                    !existing_suffix_keys.contains(&(t.yomi.clone(), t.surface.clone(), t.lid))
+                })
+                .collect();
 
-            let mut starts_here: Vec<usize> =
-                Vec::with_capacity(sys_tokens.len() + usr_tokens.len() + dedup_learned.len() + 1);
+            let mut starts_here: Vec<usize> = Vec::with_capacity(
+                sys_tokens.len()
+                    + usr_tokens.len()
+                    + dedup_learned.len()
+                    + num_tokens.len()
+                    + dedup_suffixes.len()
+                    + 1,
+            );
             let mut has_single_char = false;
 
             for t in usr_tokens
                 .into_iter()
                 .chain(dedup_learned)
+                .chain(num_tokens)
+                .chain(dedup_suffixes)
                 .chain(sys_tokens)
             {
                 let end = i + t.yomi.len();
@@ -1038,8 +1096,16 @@ impl ViterbiKkcEngine {
                     if end == single_end {
                         has_single_char = true;
                     }
+                    let bigram_delta = if i == 0 {
+                        prev_context.map_or(0, |ctx| {
+                            self.user_store.bigram_cost_delta(ctx, &t.yomi, &t.surface) as i64
+                        })
+                    } else {
+                        0
+                    };
                     let word_cost = t.cost as i64
-                        + self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64;
+                        + self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64
+                        + bigram_delta;
                     let idx = nodes.len();
                     nodes.push(LatticeNode {
                         start_byte: i,
@@ -1226,6 +1292,7 @@ impl ViterbiKkcEngine {
         clause_yomi: &str,
         prev_rid: usize,
         next_lid: usize,
+        prev_context: Option<&str>,
         preferred_first: Option<(&str, CandidateMeta)>,
         inner_viterbi_us: Option<&mut u64>,
     ) -> (Vec<KkcCandidate>, Vec<CandidateMeta>) {
@@ -1250,7 +1317,12 @@ impl ViterbiKkcEngine {
             }
             let final_score = if apply_clause_delta {
                 let learned_delta = user_store.learning_cost_delta(clause_yomi, &surface);
-                raw_score.saturating_add(learned_delta)
+                let bigram_delta = prev_context.map_or(0, |ctx| {
+                    user_store.bigram_cost_delta(ctx, clause_yomi, &surface)
+                });
+                raw_score
+                    .saturating_add(learned_delta)
+                    .saturating_add(bigram_delta)
             } else {
                 raw_score
             };
@@ -1310,12 +1382,12 @@ impl ViterbiKkcEngine {
 
         // 2. Single-clause Forward Viterbi + Backward A* N-best (replaces exact + old Step 3)
         let t_inner = inner_viterbi_us.as_ref().map(|_| Instant::now());
-        let nbest = self.clause_nbest_paths(clause_yomi, prev_rid, next_lid);
+        let nbest = self.clause_nbest_paths(clause_yomi, prev_rid, next_lid, prev_context);
         if let (Some(t), Some(acc)) = (t_inner, inner_viterbi_us) {
             *acc = acc.saturating_add(duration_us(t.elapsed()));
         }
         for (surface, total_cost, comment, meta) in nbest {
-            // Single-morpheme paths already include learning_cost_delta(clause_yomi, surface).
+            // Single-morpheme paths already include learning_cost_delta + bigram_cost_delta.
             let apply_clause_delta = meta.morphemes.len() >= 2;
             let score = total_cost.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
             offer_into(
@@ -1329,12 +1401,61 @@ impl ViterbiKkcEngine {
             );
         }
 
+        // 2b. Vertical-friendly NumberRewriter candidates for kana numeral clauses
+        for (surface, raw_score, pos_id) in number_rewriter::kana_number_candidates(clause_yomi) {
+            let meta = CandidateMeta {
+                morphemes: vec![LearnedMorpheme {
+                    yomi: clause_yomi.to_string(),
+                    surface: surface.clone(),
+                    role: PosRole::Content,
+                }],
+                last_rid: Some(pos_id),
+            };
+            offer_into(
+                &mut best_by_surface,
+                &self.user_store,
+                surface,
+                raw_score,
+                None,
+                meta,
+                true,
+            );
+        }
+
+        // 2c. Literary/jinmeiyo single-kanji supplement (high baseline so normal top-30 stay stable)
+        if clause_yomi.chars().count() <= SINGLE_KANJI_MAX_YOMI_CHARS {
+            for &kanji in single_kanji::lookup(clause_yomi) {
+                let meta = CandidateMeta {
+                    morphemes: vec![LearnedMorpheme {
+                        yomi: clause_yomi.to_string(),
+                        surface: kanji.to_string(),
+                        role: PosRole::Content,
+                    }],
+                    last_rid: Some(MOZC_POS_GENERAL_NOUN),
+                };
+                offer_into(
+                    &mut best_by_surface,
+                    &self.user_store,
+                    kanji.to_string(),
+                    SINGLE_KANJI_BASE_COST,
+                    None,
+                    meta,
+                    true,
+                );
+            }
+        }
+
         // 3. Learned exact full-clause matches (ensures OOV / full-clause overrides enter pool).
         // Base against the best UNLEARNED score so a 1-hit learned override doesn't stack its
         // learning delta on top of another learned entry's already-discounted score.
+        let is_any_learned = |surface: &str| -> bool {
+            self.user_store.is_learned(clause_yomi, surface)
+                || prev_context
+                    .is_some_and(|ctx| self.user_store.is_bigram_learned(ctx, clause_yomi, surface))
+        };
         let unlearned_min = best_by_surface
             .values()
-            .filter(|s| !self.user_store.is_learned(clause_yomi, &s.surface))
+            .filter(|s| !is_any_learned(&s.surface))
             .map(|s| s.score)
             .min()
             .unwrap_or(LEARNED_OOV_BASE_COST);
@@ -1388,7 +1509,7 @@ impl ViterbiKkcEngine {
         if let Some((pref, pref_meta)) = preferred_first.filter(|(s, _)| !s.is_empty()) {
             let any_other_learned = best_by_surface
                 .keys()
-                .any(|k| k != pref && self.user_store.is_learned(clause_yomi, k));
+                .any(|k| k != pref && is_any_learned(k));
             let already_present = best_by_surface.contains_key(pref);
             if !(already_present && any_other_learned) {
                 let current_min = best_by_surface
@@ -1396,7 +1517,7 @@ impl ViterbiKkcEngine {
                     .map(|s| s.score)
                     .min()
                     .unwrap_or(5000);
-                let pref_learned = self.user_store.is_learned(clause_yomi, pref);
+                let pref_learned = is_any_learned(pref);
                 let target_score = if any_other_learned && !pref_learned {
                     current_min.saturating_add(1500)
                 } else {

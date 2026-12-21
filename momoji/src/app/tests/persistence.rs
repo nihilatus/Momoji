@@ -180,6 +180,10 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
         .kkc_engine
         .user_store
         .record_selection("かな", "仮名");
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_bigram_selection("音楽を", "きく", "聴く");
 
     assert!(app.flush_all_dirty(FlushOptions::forced(false)));
     assert_eq!(
@@ -191,6 +195,11 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
             .unwrap()
             .contains("かな\t仮名")
     );
+    assert!(
+        fs::read_to_string(root.root().join("dict").join("learned_bigram.tsv"))
+            .unwrap()
+            .contains("音楽を\tきく\t聴く")
+    );
     assert!(fs::read_to_string(app.config_path())
         .unwrap()
         .contains(&format!("font_size_px={}", app.config().font_size_px)));
@@ -198,6 +207,28 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
     assert!(!app.config_dirty());
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
     assert!(!app.has_dirty_since());
+    stop_test_app(app, root);
+}
+
+#[test]
+fn async_autosave_persists_bigram_learning_file() {
+    let (mut app, root) = test_app("async_bigram_save");
+    app.enable_async_autosave();
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_bigram_selection("音楽を", "きく", "聴く");
+
+    app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
+    app.tick_timers();
+    app.drain_in_flight_save();
+
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(
+        fs::read_to_string(root.root().join("dict").join("learned_bigram.tsv"))
+            .unwrap()
+            .contains("音楽を\tきく\t聴く")
+    );
     stop_test_app(app, root);
 }
 

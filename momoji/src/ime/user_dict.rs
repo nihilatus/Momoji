@@ -7,9 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const MAX_LEARNING_ENTRIES: usize = 12_000;
+const MAX_BIGRAM_ENTRIES: usize = 3_000;
+const MAX_BIGRAM_CONTEXT_CHARS: usize = 32;
 const BASE_LEARNING_BOOST: i32 = 2600;
 const PER_HIT_BOOST: i32 = 350;
 const MAX_HIT_BONUS_STEPS: i32 = 8;
+const BASE_BIGRAM_BOOST: i32 = 1600;
+const BIGRAM_PER_HIT_BOOST: i32 = 250;
+const BIGRAM_MAX_HIT_STEPS: i32 = 6;
+const BIGRAM_RECENCY_BONUS: i32 = 200;
 const USER_DICT_DEFAULT_COST: i32 = 2400;
 pub(crate) const MOZC_POS_GENERAL_NOUN: usize = 1851;
 pub(crate) const LEARNED_OOV_BASE_COST: i32 = 4200;
@@ -21,7 +27,9 @@ const MOZC_POS_ORGANIZATION: usize = 1929;
 const MOZC_POS_NA_ADJECTIVE: usize = 1931;
 const MOZC_POS_ADVERB: usize = 12;
 const MOZC_POS_INTERJECTION: usize = 2591;
-const MOZC_POS_PERSON_SUFFIX: usize = 1999;
+pub(crate) const MOZC_POS_PERSON_SUFFIX: usize = 1999;
+pub(crate) const MOZC_POS_NUMBER_ARABIC: usize = 2044;
+pub(crate) const MOZC_POS_NUMBER_KANJI: usize = 2046;
 
 pub const DEFAULT_USER_DICT_TEMPLATE: &str = "\
 # Momoji ユーザー辞書 (Mozc / MS-IME 互換 UTF-8 TSV)
@@ -90,12 +98,14 @@ pub enum LearningSaveSnapshot {
         path: PathBuf,
         revision: u64,
         bytes: Vec<u8>,
+        bigram: Option<(PathBuf, Vec<u8>)>,
     },
 }
 
 pub struct UserDictionaryStore {
     learning_revision: u64,
     learning_file: Option<PathBuf>,
+    bigram_file: Option<PathBuf>,
     user_dict_file: Option<PathBuf>,
     sequence_counter: u64,
     /// Learned frequencies keyed by normalized reading (`yomi`); each
@@ -104,8 +114,14 @@ pub struct UserDictionaryStore {
     /// applies to entries, not buckets).
     learned: HashMap<String, Vec<LearnedEntry>>,
     learned_count: usize,
+    /// Contextual bigram learning keyed by normalized reading (`norm_yomi`),
+    /// storing `(prev_context, stat)` pairs for zero-allocation O(1) lookup.
+    learned_bigrams: HashMap<String, Vec<(String, LearnedEntry)>>,
+    bigram_count: usize,
     user_words_by_yomi: HashMap<String, Vec<UserWordEntry>>,
     total_user_words: usize,
+    unigram_dirty: bool,
+    bigram_dirty: bool,
     learning_dirty: bool,
     learning_dirty_at: Option<Instant>,
 }
@@ -116,12 +132,17 @@ impl UserDictionaryStore {
         Self {
             learning_revision: 0,
             learning_file: None,
+            bigram_file: None,
             user_dict_file: None,
             sequence_counter: 0,
             learned: HashMap::with_capacity(256),
             learned_count: 0,
+            learned_bigrams: HashMap::with_capacity(128),
+            bigram_count: 0,
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
+            unigram_dirty: false,
+            bigram_dirty: false,
             learning_dirty: false,
             learning_dirty_at: None,
         }
@@ -136,15 +157,21 @@ impl UserDictionaryStore {
             });
         }
         let learning_file = dict_dir.join("learned_freq.tsv");
+        let bigram_file = dict_dir.join("learned_bigram.tsv");
         let mut store = Self {
             learning_revision: 0,
             learning_file: Some(learning_file),
+            bigram_file: Some(bigram_file),
             user_dict_file: Some(user_dict_file),
             sequence_counter: 0,
             learned: HashMap::with_capacity(256),
             learned_count: 0,
+            learned_bigrams: HashMap::with_capacity(128),
+            bigram_count: 0,
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
+            unigram_dirty: false,
+            bigram_dirty: false,
             learning_dirty: false,
             learning_dirty_at: None,
         };
@@ -158,6 +185,10 @@ impl UserDictionaryStore {
 
     pub fn learned_count(&self) -> usize {
         self.learned_count
+    }
+
+    pub fn bigram_count(&self) -> usize {
+        self.bigram_count
     }
 
     pub fn is_learning_dirty(&self) -> bool {
@@ -233,8 +264,66 @@ impl UserDictionaryStore {
                         self.learned_count += 1;
                     }
                 }
-                self.clear_learning_dirty();
+                self.unigram_dirty = false;
             }
+        }
+        if let Some(ref path) = self.bigram_file.clone() {
+            if let Ok(content) = fs::read_to_string(path) {
+                self.learned_bigrams.clear();
+                self.bigram_count = 0;
+                self.learned_bigrams
+                    .reserve((content.len() / 56).min(MAX_BIGRAM_ENTRIES));
+                for line in content.lines() {
+                    let mut parts = line.split('\t');
+                    let Some(prev_ctx) = parts.next() else {
+                        continue;
+                    };
+                    let Some(yomi) = parts.next() else { continue };
+                    let Some(surface) = parts.next() else {
+                        continue;
+                    };
+                    let Ok(count) = parts.next().unwrap_or("1").parse::<i32>() else {
+                        continue;
+                    };
+                    let Ok(last_seq) = parts.next().unwrap_or("0").parse::<u64>() else {
+                        continue;
+                    };
+                    let prev_ctx = prev_ctx.trim();
+                    if prev_ctx.is_empty()
+                        || prev_ctx.chars().count() > MAX_BIGRAM_CONTEXT_CHARS
+                        || yomi.is_empty()
+                        || surface.is_empty()
+                    {
+                        continue;
+                    }
+                    if last_seq > self.sequence_counter {
+                        self.sequence_counter = last_seq;
+                    }
+                    let count = count.clamp(1, 9999);
+                    let entries = self.learned_bigrams.entry(yomi.to_string()).or_default();
+                    if let Some((_, existing)) = entries
+                        .iter_mut()
+                        .find(|(ctx, e)| ctx == prev_ctx && e.surface == surface)
+                    {
+                        existing.count = count;
+                        existing.last_seq = last_seq;
+                    } else {
+                        entries.push((
+                            prev_ctx.to_string(),
+                            LearnedEntry {
+                                surface: surface.to_string(),
+                                count,
+                                last_seq,
+                            },
+                        ));
+                        self.bigram_count += 1;
+                    }
+                }
+                self.bigram_dirty = false;
+            }
+        }
+        if !self.unigram_dirty && !self.bigram_dirty {
+            self.clear_learning_dirty();
         }
     }
 
@@ -266,6 +355,60 @@ impl UserDictionaryStore {
             self.learned_count += 1;
         }
 
+        self.unigram_dirty = true;
+        self.learning_dirty = true;
+        self.learning_revision = self.learning_revision.wrapping_add(1);
+        if self.learning_dirty_at.is_none() {
+            self.learning_dirty_at = Some(Instant::now());
+        }
+    }
+
+    pub fn record_bigram_selection(&mut self, prev_context: &str, yomi: &str, surface: &str) {
+        let prev_ctx = prev_context.trim();
+        let norm_yomi = normalize_reading_cow(yomi);
+        if prev_ctx.is_empty()
+            || prev_ctx.chars().count() > MAX_BIGRAM_CONTEXT_CHARS
+            || prev_ctx.contains(['\t', '\n', '\r'])
+            || norm_yomi.is_empty()
+            || norm_yomi.contains(['\t', '\n', '\r'])
+            || surface.is_empty()
+            || surface.contains(['\t', '\n', '\r'])
+        {
+            return;
+        }
+        self.sequence_counter += 1;
+        let seq = self.sequence_counter;
+        let mut updated = false;
+        if let Some(entries) = self.learned_bigrams.get_mut(norm_yomi.as_ref()) {
+            if let Some((_, existing)) = entries
+                .iter_mut()
+                .find(|(ctx, e)| ctx == prev_ctx && e.surface == surface)
+            {
+                existing.count = (existing.count + 1).min(9999);
+                existing.last_seq = seq;
+                updated = true;
+            }
+        }
+        if !updated {
+            if self.bigram_count >= MAX_BIGRAM_ENTRIES {
+                self.evict_oldest_bigrams();
+            }
+            let entries = self
+                .learned_bigrams
+                .entry(norm_yomi.into_owned())
+                .or_default();
+            entries.push((
+                prev_ctx.to_string(),
+                LearnedEntry {
+                    surface: surface.to_string(),
+                    count: 1,
+                    last_seq: seq,
+                },
+            ));
+            self.bigram_count += 1;
+        }
+
+        self.bigram_dirty = true;
         self.learning_dirty = true;
         self.learning_revision = self.learning_revision.wrapping_add(1);
         if self.learning_dirty_at.is_none() {
@@ -287,6 +430,20 @@ impl UserDictionaryStore {
         Ok(())
     }
 
+    /// Writes every learned bigram as `{prev_context}\t{yomi}\t{surface}\t{count}\t{last_seq}\n`.
+    fn write_bigram_entries(&self, w: &mut impl Write) -> io::Result<()> {
+        for (yomi, entries) in &self.learned_bigrams {
+            for (prev_ctx, entry) in entries {
+                writeln!(
+                    w,
+                    "{}\t{}\t{}\t{}\t{}",
+                    prev_ctx, yomi, entry.surface, entry.count, entry.last_seq
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// 学習データを原子的にディスクへ書き出す（手動保存・原稿切替・終了前用）
     pub fn flush_learning_now(&mut self) -> io::Result<()> {
         if !self.learning_dirty {
@@ -297,19 +454,31 @@ impl UserDictionaryStore {
             return Ok(());
         };
 
-        crate::sys_util::write_atomic_with(&path, |file| {
-            let mut writer = BufWriter::new(file);
-            self.write_learned_entries(&mut writer)?;
-            writer.flush()
-        })?;
+        if self.unigram_dirty {
+            crate::sys_util::write_atomic_with(&path, |file| {
+                let mut writer = BufWriter::new(file);
+                self.write_learned_entries(&mut writer)?;
+                writer.flush()
+            })?;
+            self.unigram_dirty = false;
+        }
+        if self.bigram_dirty {
+            if let Some(bg_path) = self.bigram_file.clone() {
+                crate::sys_util::write_atomic_with(&bg_path, |file| {
+                    let mut writer = BufWriter::new(file);
+                    self.write_bigram_entries(&mut writer)?;
+                    writer.flush()
+                })?;
+            }
+            self.bigram_dirty = false;
+        }
 
         self.clear_learning_dirty();
         Ok(())
     }
 
-    /// Captures the learned-frequency bytes for a background write
-    /// without touching the dirty flags. The format is identical to
-    /// [`Self::flush_learning_now`]: `{yomi}\t{surface}\t{count}\t{last_seq}\n`.
+    /// Captures the learned-frequency bytes (and optional dirty bigram bytes)
+    /// for a background write without touching the dirty flags.
     pub fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot {
         if !self.learning_dirty {
             return LearningSaveSnapshot::Clean;
@@ -319,10 +488,20 @@ impl UserDictionaryStore {
         };
         let mut bytes = Vec::with_capacity(self.learned_count.saturating_mul(36));
         let _ = self.write_learned_entries(&mut bytes);
+        let bigram = if self.bigram_dirty {
+            self.bigram_file.clone().map(|bg_path| {
+                let mut bg_bytes = Vec::with_capacity(self.bigram_count.saturating_mul(52));
+                let _ = self.write_bigram_entries(&mut bg_bytes);
+                (bg_path, bg_bytes)
+            })
+        } else {
+            None
+        };
         LearningSaveSnapshot::Ready {
             path,
             revision: self.learning_revision(),
             bytes,
+            bigram,
         }
     }
 
@@ -364,6 +543,47 @@ impl UserDictionaryStore {
             0
         };
         -(BASE_LEARNING_BOOST + bonus_steps * PER_HIT_BOOST + recency_bonus)
+    }
+
+    pub fn bigram_cost_delta(&self, prev_context: &str, yomi: &str, surface: &str) -> i32 {
+        if self.learned_bigrams.is_empty() || prev_context.is_empty() {
+            return 0;
+        }
+        let prev_ctx = prev_context.trim();
+        let norm_yomi = normalize_reading_cow(yomi);
+        let Some((_, stat)) = self
+            .learned_bigrams
+            .get(norm_yomi.as_ref())
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(ctx, e)| ctx == prev_ctx && e.surface == surface)
+            })
+        else {
+            return 0;
+        };
+        let bonus_steps = stat.count.min(BIGRAM_MAX_HIT_STEPS);
+        let recency_bonus = if self.sequence_counter.saturating_sub(stat.last_seq) <= 20 {
+            BIGRAM_RECENCY_BONUS
+        } else {
+            0
+        };
+        -(BASE_BIGRAM_BOOST + bonus_steps * BIGRAM_PER_HIT_BOOST + recency_bonus)
+    }
+
+    pub fn is_bigram_learned(&self, prev_context: &str, yomi: &str, surface: &str) -> bool {
+        if self.learned_bigrams.is_empty() || prev_context.is_empty() {
+            return false;
+        }
+        let prev_ctx = prev_context.trim();
+        let norm_yomi = normalize_reading_cow(yomi);
+        self.learned_bigrams
+            .get(norm_yomi.as_ref())
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|(ctx, e)| ctx == prev_ctx && e.surface == surface)
+            })
     }
 
     pub fn is_learned(&self, yomi: &str, surface: &str) -> bool {
@@ -587,7 +807,60 @@ impl UserDictionaryStore {
         true
     }
 
+    fn evict_oldest_bigrams(&mut self) {
+        if self.bigram_count == 0 {
+            return;
+        }
+        let target = MAX_BIGRAM_ENTRIES - MAX_BIGRAM_ENTRIES / 10;
+        let n = self
+            .bigram_count
+            .saturating_sub(target)
+            .max(1)
+            .min(self.bigram_count);
+        let mut refs: Vec<(u64, &str, &str, &str)> = Vec::with_capacity(self.bigram_count);
+        for (yomi, entries) in &self.learned_bigrams {
+            for (ctx, entry) in entries {
+                refs.push((
+                    entry.last_seq,
+                    ctx.as_str(),
+                    yomi.as_str(),
+                    entry.surface.as_str(),
+                ));
+            }
+        }
+        if refs.is_empty() {
+            return;
+        }
+        let n = n.min(refs.len());
+        refs.select_nth_unstable_by_key(n - 1, |(last_seq, _, _, _)| *last_seq);
+        let evict: Vec<(String, String, String)> = refs[..n]
+            .iter()
+            .map(|(_, ctx, yomi, surface)| (ctx.to_string(), yomi.to_string(), surface.to_string()))
+            .collect();
+        for (ctx, yomi, surface) in evict {
+            let bucket_now_empty = match self.learned_bigrams.get_mut(&yomi) {
+                Some(entries) => {
+                    let Some(pos) = entries
+                        .iter()
+                        .position(|(c, e)| c == &ctx && e.surface == surface)
+                    else {
+                        continue;
+                    };
+                    entries.remove(pos);
+                    self.bigram_count = self.bigram_count.saturating_sub(1);
+                    entries.is_empty()
+                }
+                None => continue,
+            };
+            if bucket_now_empty {
+                self.learned_bigrams.remove(&yomi);
+            }
+        }
+    }
+
     fn clear_learning_dirty(&mut self) {
+        self.unigram_dirty = false;
+        self.bigram_dirty = false;
         self.learning_dirty = false;
         self.learning_dirty_at = None;
     }

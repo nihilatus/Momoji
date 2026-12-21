@@ -2,7 +2,10 @@ pub mod controller;
 pub mod homophone_notes;
 pub mod key_layout;
 pub mod mozc_dict;
+pub mod number_rewriter;
 pub mod romaji;
+pub mod single_kanji;
+pub mod suffix_supp;
 pub mod user_dict;
 pub mod viterbi;
 

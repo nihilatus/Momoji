@@ -295,14 +295,16 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     ));
 
     store.record_selection("かたかな", "片仮名");
-    let (path, revision, bytes) = match store.snapshot_learning_for_save() {
+    let (path, revision, bytes, bigram) = match store.snapshot_learning_for_save() {
         LearningSaveSnapshot::Ready {
             path,
             revision,
             bytes,
-        } => (path, revision, bytes),
+            bigram,
+        } => (path, revision, bytes, bigram),
         other => panic!("expected Ready snapshot, got {other:?}"),
     };
+    assert!(bigram.is_none(), "bigram snapshot must be None when clean");
     assert_eq!(path, root.join("learned_freq.tsv"));
     assert!(
         String::from_utf8_lossy(&bytes).contains("かたかな\t片仮名\t1\t"),
@@ -380,4 +382,73 @@ fn open_record_flush_and_reload_persists_without_tmp() {
     assert!(reloaded.learning_cost_delta("かたかな", "片仮名") < 0);
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bigram_record_flush_reload_and_snapshot() {
+    use super::LearningSaveSnapshot;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "momoji_user_dict_bigram_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+
+    let mut store = UserDictionaryStore::open(&root);
+    store.record_bigram_selection("音楽を", "きく", "聴く");
+    store.record_bigram_selection("音楽を", "きく", "聴く");
+    store.record_bigram_selection("話を", "きく", "聞く");
+    // Reject invalid contexts containing tabs or exceeding char cap.
+    store.record_bigram_selection("bad\tctx", "きく", "聴く");
+    store.record_bigram_selection("", "きく", "聴く");
+    assert_eq!(store.bigram_count(), 2);
+    assert!(store.is_bigram_learned("音楽を", "きく", "聴く"));
+    assert!(store.bigram_cost_delta("音楽を", "きく", "聴く") < 0);
+    assert_eq!(store.bigram_cost_delta("別の", "きく", "聴く"), 0);
+
+    match store.snapshot_learning_for_save() {
+        LearningSaveSnapshot::Ready { bigram, .. } => {
+            let (bg_path, bg_bytes) = bigram.expect("bigram bytes must be present when dirty");
+            assert_eq!(bg_path, root.join("learned_bigram.tsv"));
+            let text = String::from_utf8_lossy(&bg_bytes);
+            assert!(text.contains("音楽を\tきく\t聴く\t2\t"), "bg={text:?}");
+            assert!(text.contains("話を\tきく\t聞く\t1\t"), "bg={text:?}");
+        }
+        other => panic!("expected Ready snapshot, got {other:?}"),
+    }
+
+    store.flush_learning_now().unwrap();
+    assert!(!store.is_learning_dirty());
+    assert!(root.join("learned_bigram.tsv").is_file());
+
+    let reloaded = UserDictionaryStore::open(&root);
+    assert_eq!(reloaded.bigram_count(), 2);
+    assert!(reloaded.is_bigram_learned("音楽を", "きく", "聴く"));
+    assert!(reloaded.is_bigram_learned("話を", "きく", "聞く"));
+    assert!(reloaded.bigram_cost_delta("音楽を", "きく", "聴く") < 0);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bigram_evicts_oldest_ten_percent_at_capacity() {
+    let mut store = UserDictionaryStore::in_memory();
+    for i in 0..super::MAX_BIGRAM_ENTRIES + 1 {
+        store.record_bigram_selection(&format!("文脈{i}"), "よみ", &format!("語{i}"));
+    }
+    let evicted = super::MAX_BIGRAM_ENTRIES / 10;
+    let expected = super::MAX_BIGRAM_ENTRIES - evicted + 1;
+    assert_eq!(store.bigram_count(), expected);
+    assert!(!store.is_bigram_learned("文脈0", "よみ", "語0"));
+    assert!(store.is_bigram_learned(&format!("文脈{evicted}"), "よみ", &format!("語{evicted}")));
+    assert!(store.is_bigram_learned(
+        &format!("文脈{}", super::MAX_BIGRAM_ENTRIES),
+        "よみ",
+        &format!("語{}", super::MAX_BIGRAM_ENTRIES)
+    ));
 }

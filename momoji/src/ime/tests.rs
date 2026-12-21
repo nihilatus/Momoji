@@ -1328,3 +1328,226 @@ fn real_mozc_checkpoint_b_katakana_oov_and_secondary_learning() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn context_bigram_disambiguates_same_reading_by_previous_clause() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "おんがく".into(),
+                surface: "音楽".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "はなし".into(),
+                surface: "話".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "を".into(),
+                surface: "を".into(),
+                lid: 2,
+                rid: 2,
+                cost: 200,
+                role: PosRole::Functional,
+                comment: None,
+            },
+            DictToken {
+                yomi: "きく".into(),
+                surface: "聞く".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "きく".into(),
+                surface: "聴く".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1800,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+    engine
+        .user_store
+        .record_bigram_selection("音楽を", "きく", "聴く");
+    engine
+        .user_store
+        .record_bigram_selection("話を", "きく", "聞く");
+
+    let music = engine.convert_sentence("おんがくをきく");
+    assert_eq!(music.len(), 2);
+    assert_eq!(music[0].current_surface(), "音楽を");
+    assert_eq!(music[1].current_surface(), "聴く");
+
+    let talk = engine.convert_sentence("はなしをきく");
+    assert_eq!(talk.len(), 2);
+    assert_eq!(talk[0].current_surface(), "話を");
+    assert_eq!(talk[1].current_surface(), "聞く");
+}
+
+#[test]
+fn static_fiction_tables_single_kanji_and_homophones() {
+    assert!(single_kanji::lookup("りん").contains(&"凜"));
+    assert!(single_kanji::lookup("ほむら").contains(&"焔"));
+    assert!(single_kanji::lookup("おぼろ").contains(&"朧"));
+    assert!(single_kanji::lookup("みお").contains(&"澪"));
+    assert!(single_kanji::lookup("からす").contains(&"鴉"));
+
+    // Expanded literary homophones
+    assert!(homophone_notes::lookup("おもう", "想う", None).is_some());
+    assert!(homophone_notes::lookup("きる", "斬る", None).is_some());
+    assert!(homophone_notes::lookup("そうぞう", "創造", None).is_some());
+    assert!(homophone_notes::lookup("どうき", "動悸", None).is_some());
+    // Existing はかる entry remains unchanged for golden replay stability
+    assert_eq!(
+        homophone_notes::lookup("はかる", "測る", None).as_deref(),
+        Some("長さ・高さ・深さ・面積")
+    );
+
+    // Learned single kanji floats to rank #1
+    let mut engine = ViterbiKkcEngine::empty();
+    engine.user_store.record_selection("ほむら", "焔");
+    let clauses = engine.convert_sentence("ほむら");
+    assert_eq!(clauses[0].candidates[0].surface, "焔");
+}
+
+#[test]
+fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
+    use crate::ime::number_rewriter::{
+        digits_to_fullwidth, digits_to_positional_kanji, number_to_kanji_reading, parse_kana_number,
+    };
+
+    assert_eq!(parse_kana_number("ぜろ"), Some(0));
+    assert_eq!(parse_kana_number("れい"), Some(0));
+    assert_eq!(parse_kana_number("じゅうに"), Some(12));
+    assert_eq!(parse_kana_number("さんびゃくろくじゅうご"), Some(365));
+    assert_eq!(parse_kana_number("にせんにじゅうろく"), Some(2026));
+    assert_eq!(parse_kana_number("いちまんにせん"), Some(12_000));
+    assert_eq!(parse_kana_number("さんじゅうまんはっぴゃく"), Some(300_800));
+    assert_eq!(parse_kana_number("いちおく"), Some(100_000_000));
+    assert_eq!(parse_kana_number("じゅうじゅう"), None);
+    assert_eq!(parse_kana_number("いちいち"), None);
+    assert_eq!(parse_kana_number("きょう"), None);
+
+    assert_eq!(digits_to_fullwidth("2026"), "２０２６");
+    assert_eq!(digits_to_positional_kanji("2026"), "二〇二六");
+    assert_eq!(number_to_kanji_reading(0), "零");
+    assert_eq!(number_to_kanji_reading(12), "十二");
+    assert_eq!(number_to_kanji_reading(365), "三百六十五");
+    assert_eq!(number_to_kanji_reading(2026), "二千二十六");
+    assert_eq!(number_to_kanji_reading(12_000), "一万二千");
+    assert_eq!(number_to_kanji_reading(100_000_000), "一億");
+}
+
+#[test]
+fn real_mozc_phase2_bigram_suffix_and_numbers() {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let assets_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
+    let dict_path = assets_root.join("ime/momoji_mozc.bin");
+    let conn_path = assets_root.join("ime/momoji_conn.bin");
+    if !(dict_path.is_file() && conn_path.is_file()) {
+        if require_real_assets {
+            panic!(
+                "required real assets are missing: {} and/or {}",
+                dict_path.display(),
+                conn_path.display()
+            );
+        }
+        return;
+    }
+
+    // 1. Context bigram disambiguation with real Mozc
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
+    let mut engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+    engine
+        .user_store
+        .record_bigram_selection("音楽を", "きく", "聴く");
+    let music = engine.convert_sentence("おんがくをきく");
+    assert_eq!(
+        music.last().map(|c| c.current_surface()),
+        Some("聴く"),
+        "expected bigram-boosted 聴く after 音楽を, got {:?}",
+        music
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
+    let talk = engine.convert_sentence("はなしをきく");
+    assert_eq!(
+        talk.last().map(|c| c.current_surface()),
+        Some("聞く"),
+        "expected 聞く after 話を (no bigram boost), got {:?}",
+        talk.iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Literary honorific suffix supplement (あおいでんか -> 葵殿下 single bunsetsu)
+    engine
+        .user_store
+        .import_user_tsv("あおい\t葵\t人名\t主人公\n", true);
+    let honorific = engine.convert_sentence("あおいでんか");
+    assert_eq!(
+        honorific.len(),
+        1,
+        "expected 葵殿下 as a single bunsetsu, got {:?}",
+        honorific
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(honorific[0].current_surface(), "葵殿下");
+
+    // 3. NumberRewriter (kana numeral + mixed digit/prefix/counter)
+    let year_kana = engine.convert_sentence("にせんにじゅうろく");
+    let year_surfaces: Vec<&str> = year_kana
+        .iter()
+        .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+        .collect();
+    for expected in ["2026", "２０２６", "二〇二六", "二千二十六"] {
+        assert!(
+            year_surfaces.contains(&expected),
+            "missing {expected} in {year_surfaces:?}"
+        );
+    }
+
+    let ch_clauses = engine.convert_sentence("だい2しょう");
+    let ch_surfaces: Vec<&str> = ch_clauses
+        .iter()
+        .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+        .collect();
+    assert!(
+        ch_clauses.len() == 1 && ch_surfaces.contains(&"第二章") && ch_surfaces.contains(&"第2章"),
+        "expected single clause だい2しょう with 第二章 & 第2章, got clauses={:?} cands={:?}",
+        ch_clauses
+            .iter()
+            .map(|c| (c.yomi.as_str(), c.current_surface()))
+            .collect::<Vec<_>>(),
+        ch_surfaces
+    );
+
+    let year_digits = engine.convert_sentence("2026ねん");
+    let yd_surfaces: Vec<&str> = year_digits
+        .iter()
+        .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+        .collect();
+    assert!(
+        yd_surfaces.contains(&"2026年") && yd_surfaces.contains(&"二〇二六年"),
+        "expected 2026年 & 二〇二六年 in {yd_surfaces:?}"
+    );
+}
