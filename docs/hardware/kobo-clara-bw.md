@@ -55,8 +55,27 @@
 - **Virtual HID:** `CONFIG_UHID=y` (`/dev/uhid`), `CONFIG_HID_GENERIC=y`.
 - **Headless daemons (survive killing `nickel`):** `/bin/dbus-daemon --system`,
   `/usr/bin/wmt_launcher -p /lib/firmware`, kernel threads `[mtk_wmtd]` /
-  `[mtk_wmtd_worker]`, `/usr/local/Kobo/mtkbtd-launcher.sh` (runs `mtkbtd`),
-  and `/usr/bin/btservice`.
+  `[mtk_wmtd_worker]`, `/usr/local/Kobo/mtkbtd-launcher.sh` (one-shot
+  foreground; tree is PID 1 → `sh` → `mtkbtd` → `btservice`), and
+  `/usr/bin/btservice` (child of `mtkbtd`, not a sibling).
+- **Nickel Bluetooth Off does not terminate the BT daemons:** within one boot,
+  toggling Bluetooth off→on→off left `wmt_launcher`, `mtkbtd-launcher.sh`,
+  `mtkbtd`, and `btservice` PIDs unchanged, and Classic pairing spawned no new
+  process. `btservice` threads follow adapter state (11 off → 18
+  on/discovering → 19 connected → 11 off); `mtkbtd` stays at 3. Nickel turns
+  discovery on with power (`Discovering=true` immediately at `Powered=true`;
+  no Powered-only steady state captured). In 3-second steady windows
+  `btservice` `utime+stime` delta is 0 (connected idle +1); bursts appear only
+  in transition windows. Tick values are recorded unconverted (Hz unobtained
+  on device).
+- **Launcher & D-Bus activation converge on one entry point:**
+  `mtkbtd-launcher.sh` is two lines with no loop, watchdog, or respawn; the
+  system service `com.kobo.mtk.bluedroid`
+  (`Exec=/usr/local/Kobo/mtkbtd-launcher.sh`, `User=root`) activates the same
+  script, and `mtkbtd` (not `btservice`) owns the bus name. Killing `mtkbtd`
+  therefore also ends the launcher `sh`; no script-level respawn races
+  `stop_mtk_processes`. Whether `mtkbtd` internally respawns `btservice` was
+  not tested.
 - **Config & state:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`,
   `main.conf`); persistent Bluedroid state in `/data/misc/bluedroid`
   (`bt_config.conf`, `bt_config.bak`; created on first Bluetooth enable).
@@ -65,10 +84,11 @@
   sequence (`insmod wmt_drv.ko`, `wmt_loader`, `wmt_launcher`, WMT handshake,
   brief `/dev/wmtWifi` write `1` then `0` so Wi-Fi stays off); the executable
   sequence and its guards live in `bluetooth/mtk/radio.rs`.
-- **Stale daemon quirk:** if `mtkbtd` crashes while `btservice` remains,
-  `BluedroidManager1.On()` and `Adapter1.Powered = true` can return success
-  while `Powered` stays `false`. Stopping both daemons lets D-Bus activation
-  launch a clean instance.
+- **Stale daemon quirk:** if `mtkbtd` crashes while `btservice` remains
+  (orphaned to PID 1, since `btservice` is `mtkbtd`'s child and does not own
+  the bus name), `BluedroidManager1.On()` and `Adapter1.Powered = true` can
+  return success while `Powered` stays `false`. Stopping both daemons lets
+  D-Bus activation launch a clean instance.
 
 ### System D-Bus API (used subset)
 
@@ -163,7 +183,9 @@ this list records the device behavior each rule depends on.
 [D-Bus introspection](logs/2026-12-20_ssh-bluetooth-dbus-introspection.md),
 [full interface review](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md),
 [Classic snapshot](logs/2026-12-21_ssh-classic-hid-keyboard_connected-snapshot.md),
-[kernel config](logs/2026-12-21_ssh-kernelconfig-power-input-review.md).*
+[kernel config](logs/2026-12-21_ssh-kernelconfig-power-input-review.md),
+[daemon lifecycle across power toggle](logs/2026-12-21_root-shell_btservice-daemon-lifecycle-across-power-toggle.md),
+[launcher process tree & activation](logs/2026-12-21_root-shell_mtkbtd-launcher-process-tree-and-dbus-activation.md).*
 
 ---
 
