@@ -213,9 +213,10 @@ const SENTENCE_SYS_PER_READING_LIMIT: usize = 48;
 const CLAUSE_SYS_PER_READING_LIMIT: usize = 64;
 const USER_LEARNED_MAX_CHARS: usize = 32;
 
-const MAX_ASTAR_POPS: usize = 256;
-const MAX_ASTAR_HEAP_SIZE: usize = 1024;
+const MAX_ASTAR_POPS: usize = 512;
+const MAX_NODE_VISITS: usize = 64;
 const ASTAR_BEAM_MARGIN: i64 = 14_000;
+const EOS_SENTINEL: usize = usize::MAX;
 const SINGLE_KANJI_MAX_YOMI_CHARS: usize = 4;
 const SINGLE_KANJI_TAIL_LIMIT: usize = 8;
 
@@ -293,8 +294,11 @@ fn strong_kata_digraph_bytes(tail: &str) -> Option<usize> {
 struct AStarState {
     f_cost: i64,
     g_back: i64,
-    node_idx: usize,
-    path_idx: usize,
+    parent_g_back: i64,
+    from_node: usize,
+    rank: usize,
+    target_node: usize,
+    parent_path_idx: Option<usize>,
 }
 
 impl Ord for AStarState {
@@ -303,7 +307,11 @@ impl Ord for AStarState {
             .f_cost
             .cmp(&self.f_cost)
             .then_with(|| other.g_back.cmp(&self.g_back))
-            .then_with(|| other.node_idx.cmp(&self.node_idx))
+            .then_with(|| other.target_node.cmp(&self.target_node))
+            .then_with(|| other.from_node.cmp(&self.from_node))
+            .then_with(|| other.rank.cmp(&self.rank))
+            .then_with(|| other.parent_g_back.cmp(&self.parent_g_back))
+            .then_with(|| other.parent_path_idx.cmp(&self.parent_path_idx))
     }
 }
 
@@ -1099,7 +1107,7 @@ impl ViterbiKkcEngine {
 
     /// Single-clause Forward Viterbi + Backward A* N-best path generator.
     /// Returns `(surface, total_cost, first_content_comment, meta, path_boost_applied)`.
-    fn clause_nbest_paths(
+    pub(super) fn clause_nbest_paths(
         &self,
         clause_yomi: &str,
         prev_rid: usize,
@@ -1285,25 +1293,36 @@ impl ViterbiKkcEngine {
             return Vec::new();
         }
 
-        // Backward A* with exact admissible heuristic `nodes[u].best_total_cost`.
-        let mut heap: BinaryHeap<AStarState> = BinaryHeap::new();
-        let mut parent_links: Vec<(usize, Option<usize>)> = Vec::with_capacity(256);
-
+        // Lazy Backward K-best A* (Jiménez-Marzal / Huang-Chiang) with exact
+        // admissible heuristic `nodes[u].best_total_cost`. Each pop emits at most
+        // one sibling and one child edge, preventing heap starvation under high fanout.
+        let mut eos_edges: Vec<(i64, i64, usize)> = Vec::with_capacity(ends_at[len].len());
         for &last_idx in &ends_at[len] {
             let last = &nodes[last_idx];
             let eos_conn = self.dictionary.transition_cost(last.token.rid, next_lid) as i64;
-            let f_cost = last.best_total_cost.saturating_add(eos_conn);
-            let path_idx = parent_links.len();
-            parent_links.push((last_idx, None));
-            heap.push(AStarState {
-                f_cost,
-                g_back: eos_conn,
-                node_idx: last_idx,
-                path_idx,
-            });
+            let base_f = last.best_total_cost.saturating_add(eos_conn);
+            eos_edges.push((base_f, eos_conn, last_idx));
         }
+        eos_edges.sort_unstable();
 
-        let best_root_f = heap.iter().map(|state| state.f_cost).min().unwrap_or(0);
+        let best_root_f = eos_edges[0].0;
+        let beam_limit = best_root_f.saturating_add(ASTAR_BEAM_MARGIN);
+        let mut sorted_incoming: Vec<Option<Vec<(i64, i64, usize)>>> = vec![None; nodes.len()];
+        let mut visits: Vec<usize> = vec![0; nodes.len()];
+        let mut heap: BinaryHeap<AStarState> = BinaryHeap::new();
+        let mut parent_links: Vec<(usize, Option<usize>)> = Vec::with_capacity(256);
+
+        let (first_f, first_eos_conn, first_last_idx) = eos_edges[0];
+        heap.push(AStarState {
+            f_cost: first_f,
+            g_back: first_eos_conn,
+            parent_g_back: 0,
+            from_node: EOS_SENTINEL,
+            rank: 0,
+            target_node: first_last_idx,
+            parent_path_idx: None,
+        });
+
         let mut results = Vec::new();
         let mut seen_surfaces: HashSet<String> = HashSet::new();
         let mut pops = 0usize;
@@ -1313,12 +1332,38 @@ impl ViterbiKkcEngine {
                 break;
             };
             pops += 1;
-            if state.node_idx == 0 {
+
+            // Push sibling edge (`rank + 1` from the same `from_node`) before
+            // emitting a complete path or checking `MAX_NODE_VISITS`.
+            let next_rank = state.rank + 1;
+            let next_edge = if state.from_node == EOS_SENTINEL {
+                eos_edges.get(next_rank).copied()
+            } else {
+                sorted_incoming[state.from_node]
+                    .as_deref()
+                    .and_then(|edges| edges.get(next_rank).copied())
+            };
+            if let Some((next_base_f, next_step, next_target)) = next_edge {
+                let next_f = state.parent_g_back.saturating_add(next_base_f);
+                if next_f <= beam_limit {
+                    heap.push(AStarState {
+                        f_cost: next_f,
+                        g_back: state.parent_g_back.saturating_add(next_step),
+                        parent_g_back: state.parent_g_back,
+                        from_node: state.from_node,
+                        rank: next_rank,
+                        target_node: next_target,
+                        parent_path_idx: state.parent_path_idx,
+                    });
+                }
+            }
+
+            if state.target_node == 0 {
                 let mut surface = String::new();
                 let mut morphemes = Vec::new();
                 let mut comment = None;
                 let mut last_rid = None;
-                let mut cur_link = parent_links[state.path_idx].1;
+                let mut cur_link = state.parent_path_idx;
                 while let Some(link_idx) = cur_link {
                     let (n_idx, next_link) = parent_links[link_idx];
                     let tok = &nodes[n_idx].token;
@@ -1368,42 +1413,49 @@ impl ViterbiKkcEngine {
                 continue;
             }
 
-            let cur_node = &nodes[state.node_idx];
-            let incoming = &ends_at[cur_node.start_byte];
-            let mut predecessors = Vec::with_capacity(incoming.len());
-            for &prev_idx in incoming {
-                let prev_node = &nodes[prev_idx];
-                let conn = if prev_idx == 0 && cur_node.token.lid == 0 && cur_node.token.rid == 0 {
-                    0i64
-                } else {
-                    self.dictionary
-                        .transition_cost(prev_node.token.rid, cur_node.token.lid)
-                        as i64
-                };
-                let new_g_back = state
-                    .g_back
-                    .saturating_add(cur_node.word_cost)
-                    .saturating_add(conn);
-                let new_f = prev_node.best_total_cost.saturating_add(new_g_back);
-                if new_f <= best_root_f.saturating_add(ASTAR_BEAM_MARGIN) {
-                    predecessors.push((new_f, new_g_back, prev_idx));
-                }
+            let target = state.target_node;
+            visits[target] += 1;
+            if visits[target] > MAX_NODE_VISITS {
+                continue;
             }
-            predecessors.sort_unstable_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.cmp(&b.2))
+
+            let incoming_edges = sorted_incoming[target].get_or_insert_with(|| {
+                let cur_node = &nodes[target];
+                let incoming = &ends_at[cur_node.start_byte];
+                let mut edges = Vec::with_capacity(incoming.len());
+                for &prev_idx in incoming {
+                    let prev_node = &nodes[prev_idx];
+                    let conn =
+                        if prev_idx == 0 && cur_node.token.lid == 0 && cur_node.token.rid == 0 {
+                            0i64
+                        } else {
+                            self.dictionary
+                                .transition_cost(prev_node.token.rid, cur_node.token.lid)
+                                as i64
+                        };
+                    let step = cur_node.word_cost.saturating_add(conn);
+                    let base_f = prev_node.best_total_cost.saturating_add(step);
+                    edges.push((base_f, step, prev_idx));
+                }
+                edges.sort_unstable();
+                edges
             });
-            let remaining = MAX_ASTAR_HEAP_SIZE.saturating_sub(heap.len());
-            for (new_f, new_g_back, prev_idx) in predecessors.into_iter().take(remaining) {
-                let path_idx = parent_links.len();
-                parent_links.push((prev_idx, Some(state.path_idx)));
-                heap.push(AStarState {
-                    f_cost: new_f,
-                    g_back: new_g_back,
-                    node_idx: prev_idx,
-                    path_idx,
-                });
+
+            if let Some(&(first_base_f, first_step, first_prev)) = incoming_edges.first() {
+                let child_f = state.g_back.saturating_add(first_base_f);
+                if child_f <= beam_limit {
+                    let new_path_idx = parent_links.len();
+                    parent_links.push((target, state.parent_path_idx));
+                    heap.push(AStarState {
+                        f_cost: child_f,
+                        g_back: state.g_back.saturating_add(first_step),
+                        parent_g_back: state.g_back,
+                        from_node: target,
+                        rank: 0,
+                        target_node: first_prev,
+                        parent_path_idx: Some(new_path_idx),
+                    });
+                }
             }
         }
 

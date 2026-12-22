@@ -2405,3 +2405,87 @@ fn romaji_backspace_property_keeps_raw_and_display_buffers_aligned() {
         assert!(ime.render_state().inline_text.is_empty());
     }
 }
+
+#[test]
+fn lazy_astar_high_fanout_tail_does_not_starve_low_cost_stems() {
+    let mut entries = Vec::with_capacity(10 + 1 + 150 + 8);
+    // 10 low-cost stem homophones
+    for i in 0..10i32 {
+        entries.push(DictToken {
+            yomi: "ぷぷ".into(),
+            surface: format!("幹{i}"),
+            lid: 1,
+            rid: 1,
+            cost: 1000 + i * 20,
+            role: PosRole::Content,
+            comment: None,
+        });
+    }
+    // 1 best middle morpheme + 150 slightly higher-cost distractor branches
+    entries.push(DictToken {
+        yomi: "ぺぺ".into(),
+        surface: "中".into(),
+        lid: 2,
+        rid: 2,
+        cost: 500,
+        role: PosRole::Functional,
+        comment: None,
+    });
+    for k in 0..150i32 {
+        entries.push(DictToken {
+            yomi: "ぺぺ".into(),
+            surface: format!("干{k}"),
+            lid: 2,
+            rid: 2,
+            cost: 900 + k,
+            role: PosRole::Functional,
+            comment: None,
+        });
+    }
+    // 8 equal-cost tail nodes that previously overflowed MAX_ASTAR_HEAP_SIZE (1024)
+    for _ in 0..8 {
+        entries.push(DictToken {
+            yomi: "ぽぽ".into(),
+            surface: "尾".into(),
+            lid: 2,
+            rid: 2,
+            cost: 500,
+            role: PosRole::Functional,
+            comment: None,
+        });
+    }
+
+    let engine = ViterbiKkcEngine::new(
+        Box::new(MockDict { entries }),
+        UserDictionaryStore::in_memory(),
+    );
+    let paths = engine.clause_nbest_paths("ぷぷぺぺぽぽ", 0, 0, None);
+    assert!(
+        paths.len() >= 10,
+        "expected >= 10 paths without starvation, got {}",
+        paths.len()
+    );
+    for i in 0..10 {
+        let expected_surface = format!("幹{i}中尾");
+        let expected_cost = 2400 + (i as i64) * 20;
+        assert_eq!(paths[i].0, expected_surface, "wrong surface at rank {i}");
+        assert_eq!(paths[i].1, expected_cost, "wrong cost at rank {i}");
+        if i > 0 {
+            assert!(
+                paths[i - 1].1 < paths[i].1,
+                "costs must be strictly increasing at rank {i}"
+            );
+        }
+    }
+
+    let clauses = engine.convert_sentence("ぷぷぺぺぽぽ");
+    assert_eq!(clauses.len(), 1);
+    assert_eq!(clauses[0].yomi, "ぷぷぺぺぽぽ");
+    for (i, cand) in clauses[0].candidates.iter().enumerate().take(10) {
+        assert_eq!(
+            cand.surface,
+            format!("幹{i}中尾"),
+            "wrong candidate surface at rank {i}"
+        );
+    }
+}
