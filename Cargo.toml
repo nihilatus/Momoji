@@ -5,12 +5,12 @@ resolver = "2"
 [workspace.package]
 rust-version = "1.100.1"
 
-# Release profile decided 2026-12-18 by maintainer review: opt-level 2 balances speed/size,
-# codegen-units 16 enables parallel compilation, strip = "debuginfo" keeps symbols for solo
-# on-device debugging, lto = false (release default) for faster builds and faithful backtraces.
-# Revisit if binary size measurably hurts.
+# Release profile updated 2026-12-22 for production on-device use (after resolving the
+# sickel D-Bus re-activation reboot race): opt-level 3 + full LTO + single codegen-unit
+# maximize single-core Cortex-A53 throughput and shrink the static binary; strip = "symbols"
+# drops debug info and symbol tables from the release binary.
 [profile.release]
-opt-level = 2
-lto = false
-codegen-units = 16
-strip = "debuginfo"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
