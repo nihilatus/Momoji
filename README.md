@@ -4,7 +4,7 @@
 
 > Turn a closed **Kobo Clara BW** into a **phone-free, Wi-Fi-free, distraction-free** pure-Rust Japanese E-Ink Writer Deck (Pomera-style).
 
-> **Current version: v0.11.7** — First AI-assisted on-device recon over RNDIS SSH (192.168.7.2), single-core anti-stall hardening, and multi-clause IME upgrades
+> **Current version: v0.12.0** — Sickel reboot race fixed, page-stable writing auto-pagination, FAT32 local-timezone sync, IME quality & Aozora eval, and production-optimized release build
 
 > All screenshots are rendered by the local simulator using the real fonts and dictionary (not photographs). Click a thumbnail to expand inline, or click "Original PNG" to view the full image.
 
