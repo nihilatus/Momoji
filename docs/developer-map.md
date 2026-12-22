@@ -111,7 +111,7 @@ NickelMenu: Momoji / Momoji Debug
 | :--- | :--- | :--- |
 | 新增／修改快捷鍵與按鍵分派 | `momoji/src/app/keyboard.rs`、`momoji/src/app/keymap.rs` | 先看 `handle_key_stroke` 與 `resolve_key` 的分派順序 |
 | 觸控點選、選單互動回應 | `momoji/src/app/menu.rs`（`handle_touch_tap`） | 命中區域定義在對應 `ui/` layout 函式 |
-| IME 轉換、romaji、學習字頻 | `momoji/src/ime/controller.rs`、`momoji/src/ime/viterbi.rs`、`momoji/src/ime/romaji.rs`、`momoji/src/ime/user_dict.rs` | 偏好變更走 `WriterApp::update_config` |
+| IME 轉換、romaji、學習字頻 | `momoji/src/ime/controller.rs`、`momoji/src/ime/viterbi/`、`momoji/src/ime/romaji.rs`、`momoji/src/ime/user_dict.rs` | 偏好變更走 `WriterApp::update_config` |
 | Mozc 二進位格式、辭典建置 | `xtask/src/main.rs`（建置端）＋ `momoji/src/ime/mozc_dict.rs`（讀取端） | 改格式須升版並要求重下載完整包；缺檔／不相容由 preflight 阻止啟動 |
 | 直排／橫排版式、禁則、原稿用紙換算 | `momoji/src/writer/cjk_rules.rs`、`momoji/src/writer/layout.rs` | 量測經 `TextMeasurer` trait，勿讓 `writer` 依賴 `render` |
 | 游標移動、刪除、選取的字簇邊界 | `momoji/src/writer/cjk_rules.rs`、`momoji/src/writer/layout_cache.rs` | 禁止以 `.chars()`／原始位元組偏移切割 |

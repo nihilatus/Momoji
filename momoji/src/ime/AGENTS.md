@@ -30,3 +30,12 @@
 - Lattice-cost, learning/bigram-weight, A* pruning, or rewriter-order changes must pass the real-Mozc `tests/fixtures/ime/eval_corpus.tsv` golden corpus and warm-learning-table regression; `MockDict` alone is insufficient.
 - Scope is offline fiction bunsetsu conversion only. Do not add live prediction, emoji/symbol expansion, or dynamic online model training.
 - Verified upstream Mozc OSS dictionary limitations (non-bugs such as `雨がフル`, `輪廻のハズレ`, cold-start homophones, and missing colloquial hiragana long vowels) live in [`docs/ime-mozc-oss-limitations.md`](../../../docs/ime-mozc-oss-limitations.md); leave them to learning/`user_dict.tsv` and `tier=accuracy` tracking rather than warping global POS weights or rewriting eval targets.
+
+## 6. Key Conversion & Pre-Edit Invariants Index
+
+- **Lattice token SSOT (`viterbi/mod.rs`)**: Stage 1 and Stage 2 share `collect_position_tokens`; add new token sources or change deduplication rules only there.
+- **6-state Katakana OOV DP (`viterbi/stage1.rs`)**: `PlainLen1`/`StrongLen1` single-char exit penalties are factored into memoryless states to preserve optimal substructure; keep `kata_oov_six_state_dp_preserves_optimal_substructure` passing.
+- **Lazy K-Best A\* (`viterbi/astar.rs`)**: Each pop pushes at most one sibling and one child edge; never add a hard heap-size cap that can starve low-cost stems under high fanout.
+- **Learning damping & functional-word exclusion (`viterbi/stage1.rs`, `viterbi/astar.rs`)**: `PosRole::Functional` never receives frequency learning; multi-content-word paths damp system-dictionary unigram boosts so native Mozc collocations stay intact.
+- **Stage 2 ranking rules (`viterbi/ranking.rs`)**: Step 3 learned exact matches supplement OOV paths only without overwriting A\* scores or `CandidateMeta`; Step 5 non-OOV Stage-1 paths never overwrite existing Stage-2 candidates; `extra_delta` deduplicates whole-clause vs path-level boosts.
+- **`raw_romaji_buf` alignment (`controller.rs`)**: During `PreEdit`, `replay_pre_edit_romaji(&raw_romaji_buf)` must match `(hiragana_buf, pending_romaji)` across Backspace, sokuon, `n'` canonicalization, and `Esc` fallback.
