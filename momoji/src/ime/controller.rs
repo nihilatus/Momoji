@@ -404,9 +404,16 @@ impl JapaneseImeController {
                     self.pending_romaji.pop();
                     self.raw_romaji_buf.pop();
                 } else if !self.hiragana_buf.is_empty() {
-                    if let Some((start, committed_chars, replaced_chars)) =
+                    let (replayed_hira, replayed_pend) =
+                        replay_pre_edit_romaji(&self.raw_romaji_buf);
+                    let aligned =
+                        replayed_hira == self.hiragana_buf && replayed_pend == self.pending_romaji;
+                    let unit = if aligned {
                         last_committed_romaji_unit(&self.raw_romaji_buf)
-                    {
+                    } else {
+                        None
+                    };
+                    if let Some((start, committed_chars, replaced_chars)) = unit {
                         self.raw_romaji_buf.truncate(start);
                         let (mut hiragana, mut pending) =
                             replay_pre_edit_romaji(&self.raw_romaji_buf);
@@ -546,6 +553,7 @@ impl JapaneseImeController {
         match stroke.key {
             KeyCode::Escape | KeyCode::Backspace => {
                 self.pending_romaji.clear();
+                self.latin_cycle_stage = 0;
                 self.clauses.clear();
                 self.focused_clause_index = 0;
                 self.phase = if self.hiragana_buf.is_empty() {
@@ -589,8 +597,10 @@ impl JapaneseImeController {
                         self.focused_clause_index =
                             self.focused_clause_index.min(self.clauses.len() - 1);
                     }
+                    self.latin_cycle_stage = 0;
                 } else if self.focused_clause_index > 0 {
                     self.focused_clause_index -= 1;
+                    self.latin_cycle_stage = 0;
                     self.phase = ImePhase::InlineConvert;
                 }
                 return ImeKeyOutcome::consumed_empty();
@@ -604,8 +614,10 @@ impl JapaneseImeController {
                         self.focused_clause_index =
                             self.focused_clause_index.min(self.clauses.len() - 1);
                     }
+                    self.latin_cycle_stage = 0;
                 } else if self.focused_clause_index + 1 < self.clauses.len() {
                     self.focused_clause_index += 1;
+                    self.latin_cycle_stage = 0;
                     self.phase = ImePhase::InlineConvert;
                 }
                 return ImeKeyOutcome::consumed_empty();
@@ -672,14 +684,27 @@ impl JapaneseImeController {
         }
     }
 
-    fn start_inline_conversion(&mut self) {
-        let flushed = romaji::flush_pending(&self.pending_romaji);
+    fn flush_pending_into_hiragana(&mut self) {
+        if self.pending_romaji.is_empty() {
+            return;
+        }
+        if self.pending_romaji == "n" {
+            self.hiragana_buf.push('ん');
+            self.raw_romaji_buf.push('\'');
+        } else {
+            let flushed = romaji::flush_pending(&self.pending_romaji);
+            self.hiragana_buf.push_str(&flushed);
+        }
         self.pending_romaji.clear();
-        self.hiragana_buf.push_str(&flushed);
+    }
+
+    fn start_inline_conversion(&mut self) {
+        self.flush_pending_into_hiragana();
         if self.hiragana_buf.is_empty() {
             self.reset_buffers();
             return;
         }
+        self.latin_cycle_stage = 0;
         self.clauses = self.kkc_engine.convert_sentence(&self.hiragana_buf);
         self.focused_clause_index = 0;
         self.phase = ImePhase::InlineConvert;
@@ -739,23 +764,22 @@ impl JapaneseImeController {
     }
 
     fn apply_pre_edit_transliteration(&mut self, cmd: TranslitCmd) {
-        let mut flushed = self.hiragana_buf.clone();
-        flushed.push_str(&romaji::flush_pending(&self.pending_romaji));
-        if flushed.is_empty() {
+        let pre_flush_raw = self.raw_romaji_buf.clone();
+        self.flush_pending_into_hiragana();
+        if self.hiragana_buf.is_empty() {
             return;
         }
-        self.pending_romaji.clear();
-        self.hiragana_buf = flushed.clone();
+        let flushed = self.hiragana_buf.clone();
 
         let target = match cmd {
             TranslitCmd::Hiragana => flushed.clone(),
             TranslitCmd::FullKatakana | TranslitCmd::KanaCycle => hiragana_to_katakana(&flushed),
             TranslitCmd::HalfKatakana => hiragana_to_half_katakana(&flushed),
             TranslitCmd::LatinCycle => {
-                let raw = if self.raw_romaji_buf.is_empty() {
+                let raw = if pre_flush_raw.is_empty() {
                     flushed.clone()
                 } else {
-                    self.raw_romaji_buf.clone()
+                    pre_flush_raw
                 };
                 self.cycle_latin_form(&raw)
             }
@@ -871,8 +895,18 @@ impl JapaneseImeController {
                 (form, meta)
             }
             TranslitCmd::LatinCycle => {
-                let base = if self.clauses.len() == 1 && !self.raw_romaji_buf.is_empty() {
-                    self.raw_romaji_buf.clone()
+                let hira_start_byte: usize = self.clauses[..self.focused_clause_index]
+                    .iter()
+                    .map(|c| c.yomi.len())
+                    .sum();
+                let hira_end_byte = hira_start_byte + yomi.len();
+                let base = if !self.raw_romaji_buf.is_empty() {
+                    slice_raw_romaji_for_hiragana_span(
+                        &self.raw_romaji_buf,
+                        hira_start_byte,
+                        hira_end_byte,
+                    )
+                    .unwrap_or_else(|| yomi.clone())
                 } else {
                     yomi.clone()
                 };
@@ -1027,6 +1061,91 @@ fn last_committed_romaji_unit(raw: &str) -> Option<(usize, usize, usize)> {
     }
 
     last_committed_start
+}
+
+fn slice_raw_romaji_for_hiragana_span(
+    raw: &str,
+    hira_start_byte: usize,
+    hira_end_byte: usize,
+) -> Option<String> {
+    if raw.is_empty() || hira_start_byte >= hira_end_byte {
+        return None;
+    }
+    let mut hiragana = String::new();
+    let mut pending = String::new();
+    let mut pending_start: Option<usize> = None;
+    let mut units: Vec<(usize, usize, usize, usize)> = Vec::new();
+
+    for (index, ch) in raw.char_indices() {
+        let unit_raw_start = pending_start.unwrap_or(index);
+        let res = romaji::feed(&pending, ch, &hiragana);
+        let mut merged_raw_start = unit_raw_start;
+        if res.replace_prev_chars > 0 {
+            for _ in 0..res.replace_prev_chars {
+                hiragana.pop();
+            }
+            let new_hira_start = hiragana.len();
+            while let Some(&(uh_s, uh_e, ur_s, _)) = units.last() {
+                if uh_e > new_hira_start {
+                    merged_raw_start = merged_raw_start.min(ur_s);
+                    units.pop();
+                    if uh_s < new_hira_start {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        if !res.committed_kana.is_empty() {
+            let uh_start = hiragana.len();
+            hiragana.push_str(&res.committed_kana);
+            let uh_end = hiragana.len();
+            let ur_end = if res.new_pending.is_empty() {
+                index + ch.len_utf8()
+            } else {
+                index
+            };
+            units.push((uh_start, uh_end, merged_raw_start, ur_end));
+        }
+        pending = res.new_pending;
+        pending_start = if pending.is_empty() {
+            None
+        } else if res.committed_kana.is_empty() {
+            pending_start.or(Some(index))
+        } else {
+            Some(index)
+        };
+    }
+
+    if !pending.is_empty() {
+        let flushed = romaji::flush_pending(&pending);
+        if !flushed.is_empty() {
+            let uh_start = hiragana.len();
+            let uh_end = uh_start + flushed.len();
+            units.push((
+                uh_start,
+                uh_end,
+                pending_start.unwrap_or(raw.len()),
+                raw.len(),
+            ));
+        }
+    }
+
+    let raw_start = units
+        .iter()
+        .find(|&&(uh_s, _, _, _)| uh_s == hira_start_byte)
+        .map(|&(_, _, ur_s, _)| ur_s)?;
+    let raw_end = units
+        .iter()
+        .rev()
+        .find(|&&(_, uh_e, _, _)| uh_e == hira_end_byte)
+        .map(|&(_, _, _, ur_e)| ur_e)?;
+    if raw_start < raw_end && raw_end <= raw.len() {
+        Some(raw[raw_start..raw_end].to_string())
+    } else {
+        None
+    }
 }
 
 fn is_mode_toggle_stroke(stroke: HardwareKeyStroke) -> bool {

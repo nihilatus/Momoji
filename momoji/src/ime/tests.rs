@@ -2914,3 +2914,203 @@ fn real_mozc_kana_numeral_counters_expand_formats_and_keep_kanji_first() {
         "expected 二十 & 20 for にじゅうしゃ, got {sha_surfaces:?}"
     );
 }
+
+#[test]
+fn escape_then_backspace_after_trailing_n_preserves_preceding_kana_and_romaji() {
+    let type_keys = |ime: &mut JapaneseImeController, prefs: &mut ImePrefs, keys: &[KeyCode]| {
+        for &key in keys {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+        }
+    };
+
+    // 1. nihon -> Space -> Escape -> Backspace -> にほ -> F9 -> niho
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs = ImePrefs::default();
+    type_keys(
+        &mut ime,
+        &mut prefs,
+        &[
+            KeyCode::N,
+            KeyCode::I,
+            KeyCode::H,
+            KeyCode::O,
+            KeyCode::N,
+            KeyCode::Space,
+            KeyCode::Escape,
+            KeyCode::Backspace,
+        ],
+    );
+    assert_eq!(ime.phase(), ImePhase::PreEdit);
+    assert_eq!(ime.render_state().inline_text, "にほ");
+    assert!(ime.preedit_romaji_is_aligned_for_test());
+    type_keys(&mut ime, &mut prefs, &[KeyCode::F9]);
+    assert_eq!(ime.render_state().inline_text, "niho");
+
+    // 2. kan -> Space -> Escape -> Backspace -> か (must not drop to Idle)
+    let mut ime2 = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs2 = ImePrefs::default();
+    type_keys(
+        &mut ime2,
+        &mut prefs2,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::Space,
+            KeyCode::Escape,
+            KeyCode::Backspace,
+        ],
+    );
+    assert_eq!(ime2.phase(), ImePhase::PreEdit);
+    assert_eq!(ime2.render_state().inline_text, "か");
+    assert!(ime2.preedit_romaji_is_aligned_for_test());
+
+    // 3. kan -> F7 -> Escape -> Backspace -> か (must not drop to Idle)
+    let mut ime3 = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs3 = ImePrefs::default();
+    type_keys(
+        &mut ime3,
+        &mut prefs3,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::F7,
+            KeyCode::Escape,
+            KeyCode::Backspace,
+        ],
+    );
+    assert_eq!(ime3.phase(), ImePhase::PreEdit);
+    assert_eq!(ime3.render_state().inline_text, "か");
+    assert!(ime3.preedit_romaji_is_aligned_for_test());
+}
+
+#[test]
+fn escape_then_backspace_after_dangling_consonant_pops_single_char_and_realigns() {
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs = ImePrefs::default();
+    for key in [
+        KeyCode::K,
+        KeyCode::A,
+        KeyCode::K,
+        KeyCode::Space,
+        KeyCode::Escape,
+        KeyCode::Backspace,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::PreEdit);
+    assert_eq!(ime.render_state().inline_text, "か");
+    assert!(ime.preedit_romaji_is_aligned_for_test());
+
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::F9),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "ka");
+}
+
+#[test]
+fn multi_clause_f9_latin_cycle_slices_focused_clause_romaji() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "きょう".into(),
+                surface: "今日".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "てんき".into(),
+                surface: "天気".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+    for key in [
+        KeyCode::K,
+        KeyCode::Y,
+        KeyCode::O,
+        KeyCode::U,
+        KeyCode::T,
+        KeyCode::E,
+        KeyCode::N,
+        KeyCode::K,
+        KeyCode::I,
+        KeyCode::Space,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.render_state().clause_spans.len(), 2);
+    assert_eq!(ime.render_state().inline_text, "今日天気");
+
+    for expected in ["kyou天気", "KYOU天気", "ｋｙｏｕ天気"] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F9),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert_eq!(ime.render_state().inline_text, expected);
+    }
+
+    // Move focus to clause 1 and verify F9/F10 cycle only clause 1's romaji.
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Right),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::F9),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "ｋｙｏｕtenki");
+
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::F10),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.render_state().inline_text, "ｋｙｏｕTENKI");
+}
