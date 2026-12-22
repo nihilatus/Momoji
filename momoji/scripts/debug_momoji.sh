@@ -53,28 +53,83 @@ process_alive() {
     killall -0 "$1" 2>/dev/null
 }
 
-stop_watchdog() {
+stop_process_now() {
     PROCESS_NAME="$1"
-    killall -TERM "$PROCESS_NAME" 2>/dev/null
-    sleep 0.5
-    if process_alive "$PROCESS_NAME"; then
-        killall -KILL "$PROCESS_NAME" 2>/dev/null
+    if ! process_alive "$PROCESS_NAME"; then
+        return 0
     fi
-}
-
-stop_native() {
-    stop_watchdog sickel
-    stop_watchdog fickel
-    stop_watchdog hindenburg
-
-    killall -TERM nickel 2>/dev/null
+    killall -TERM "$PROCESS_NAME" 2>/dev/null
     WAITED=0
-    while process_alive nickel && [ "$WAITED" -lt 30 ]; do
+    while process_alive "$PROCESS_NAME" && [ "$WAITED" -lt 5 ]; do
         sleep 0.1
         WAITED=$((WAITED + 1))
     done
-    if process_alive nickel; then
-        killall -KILL nickel 2>/dev/null
+    if process_alive "$PROCESS_NAME"; then
+        killall -KILL "$PROCESS_NAME" 2>/dev/null
+        WAITED=0
+        while process_alive "$PROCESS_NAME" && [ "$WAITED" -lt 10 ]; do
+            sleep 0.1
+            WAITED=$((WAITED + 1))
+        done
+    fi
+}
+
+sickel_alive() {
+    process_alive sickel || process_alive sickel-launcher || process_alive sickel-launcher.sh
+}
+
+stop_sickel() {
+    stop_process_now sickel-launcher
+    stop_process_now sickel-launcher.sh
+    stop_process_now sickel
+}
+
+stop_native() {
+    # Signal nickel and watchdogs together so nickel cannot linger and re-activate
+    # sickel over the session bus during serial sleep gaps.
+    for PROC in sickel-launcher sickel-launcher.sh sickel fickel hindenburg nickel; do
+        killall -TERM "$PROC" 2>/dev/null
+    done
+
+    WAITED=0
+    while (process_alive nickel || process_alive hindenburg || process_alive fickel) && [ "$WAITED" -lt 30 ]; do
+        if [ "$WAITED" -eq 5 ]; then
+            for PROC in sickel-launcher sickel-launcher.sh sickel fickel hindenburg; do
+                killall -KILL "$PROC" 2>/dev/null
+            done
+        fi
+        sleep 0.1
+        WAITED=$((WAITED + 1))
+    done
+
+    for PROC in fickel hindenburg nickel; do
+        if process_alive "$PROC"; then
+            killall -KILL "$PROC" 2>/dev/null
+            KILL_WAIT=0
+            while process_alive "$PROC" && [ "$KILL_WAIT" -lt 20 ]; do
+                sleep 0.1
+                KILL_WAIT=$((KILL_WAIT + 1))
+            done
+        fi
+    done
+
+    # Allow any in-flight com.kobo.watchdog.Sickel D-Bus activation emitted as
+    # nickel exited to settle, then sweep sickel/sickel-launcher if present.
+    SWEEP=0
+    while [ "$SWEEP" -lt 3 ]; do
+        if sickel_alive; then
+            echo "[debug] Stopping lingering/respawned sickel (pass $((SWEEP + 1)))" >>"$LOG"
+            stop_sickel
+        fi
+        sleep 0.5
+        if ! sickel_alive; then
+            break
+        fi
+        SWEEP=$((SWEEP + 1))
+    done
+    if sickel_alive; then
+        echo "[debug] WARNING: sickel still alive after post-nickel sweep" >>"$LOG"
+        stop_sickel
     fi
 }
 

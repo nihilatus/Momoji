@@ -385,3 +385,17 @@ only the device/OS facts it depends on are restated here:
   [`sys_util.rs`](../../momoji/src/sys_util.rs) (`.tmp` + file `fsync` +
   `rename`, tolerating directory-`fsync` errors), with `sync` before exit
   or USB mass-storage mode.
+- **`sickel` session-bus D-Bus activation:** although
+  `/usr/local/Kobo/sickel-launcher.sh` is a single-line wrapper with no loop,
+  `/usr/share/dbus-1/services/com.kobo.watchdog.Sickel.service`
+  (`Exec=/usr/local/Kobo/sickel-launcher.sh`) is D-Bus-activated on the
+  session bus (`/bin/dbus-daemon --session`; spawned `sickel-launcher` has
+  `PPid: 1`). `libnickel.so.1.0.0` calls `SickelProxy::Ping()` and
+  `ScopedSickelDisable`, so killing `sickel` before `nickel` exits allows
+  `nickel` to re-activate a fresh `sickel` that calls `reboot(2)` ~80 s later
+  (bypassing launcher `EXIT` traps). Stop `nickel`/`hindenburg`/`fickel`
+  together with `sickel`/`sickel-launcher`, then allow a settle window and
+  re-sweep/verify `sickel` and `sickel-launcher` are gone after `nickel` has
+  exited.
+
+*Evidence: [sickel D-Bus activation & reboot](logs/2026-12-22_root-shell_sickel-dbus-activation-and-reboot.md).*
