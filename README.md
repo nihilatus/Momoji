@@ -1,75 +1,78 @@
-# Momoji
+# <ruby>百字帖<rp> (</rp><rt>Momoji</rt><rp>)</rp></ruby>
 
-> 把封閉式 **Kobo Clara BW** 化身為**免手機、免 Wi-Fi、零分心的**純 Rust 日文電子紙 Writer Deck（Pomera 風格）。
+**English** · [日本語](docs/README.ja.md) · [繁體中文](docs/README.zh-TW.md)
 
-> **目前版本：v0.11.7** — AI 首次經 RNDIS SSH（192.168.7.2）實機探路、單核防卡死強化與 IME 連文節升級
+> Turn a closed **Kobo Clara BW** into a **phone-free, Wi-Fi-free, distraction-free** pure-Rust Japanese E-Ink Writer Deck (Pomera-style).
 
-> 截圖皆為本機模擬器以真實字型與辭典渲染（非實拍）。點縮圖在原處展開，點「原圖」看原始 PNG。
+> **Current version: v0.11.7** — First AI-assisted on-device recon over RNDIS SSH (192.168.7.2), single-core anti-stall hardening, and multi-clause IME upgrades
+
+> All screenshots are rendered by the local simulator using the real fonts and dictionary (not photographs). Click a thumbnail to expand inline, or click "Original PNG" to view the full image.
 
 <table>
 <tr>
-<td align="center"><details><summary><img src="docs/images/momoji-hero-outline.png" width="180" alt="Momoji 大綱模式畫面：左側大綱面板依章節階層列出標題，右側為直排原稿正文"><br>大綱模式</summary><img src="docs/images/momoji-hero-outline.png" width="480" alt="Momoji 大綱模式（展開）"><br><a href="docs/images/momoji-hero-outline.png">看原始 PNG</a></details></td>
-<td align="center"><details><summary><img src="docs/images/writer-vertical.png" width="180" alt="Momoji 直排原稿畫面"><br>直排原稿</summary><img src="docs/images/writer-vertical.png" width="480" alt="Momoji 直排原稿（展開）"><br><a href="docs/images/writer-vertical.png">看原始 PNG</a></details></td>
-<td align="center"><details><summary><img src="docs/images/ime-candidates.png" width="180" alt="Momoji 底欄選字列與同音語短註"><br>轉換選字</summary><img src="docs/images/ime-candidates.png" width="480" alt="Momoji 轉換選字列（展開）"><br><a href="docs/images/ime-candidates.png">看原始 PNG</a></details></td>
-<td align="center"><details><summary><img src="docs/images/menu-basic.png" width="180" alt="Momoji 設定選單基本頁"><br>設定選單</summary><img src="docs/images/menu-basic.png" width="480" alt="Momoji 設定選單（展開）"><br><a href="docs/images/menu-basic.png">看原始 PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/momoji-hero-outline.png" width="180" alt="Momoji outline mode: chapter hierarchy panel on the left, vertical manuscript on the right"><br>Outline Mode</summary><img src="docs/images/momoji-hero-outline.png" width="480" alt="Momoji outline mode (expanded)"><br><a href="docs/images/momoji-hero-outline.png">Original PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/writer-vertical.png" width="180" alt="Momoji vertical manuscript view"><br>Vertical Draft</summary><img src="docs/images/writer-vertical.png" width="480" alt="Momoji vertical manuscript (expanded)"><br><a href="docs/images/writer-vertical.png">Original PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/ime-candidates.png" width="180" alt="Momoji bottom candidate bar with homophone usage glosses"><br>IME Candidates</summary><img src="docs/images/ime-candidates.png" width="480" alt="Momoji candidate bar (expanded)"><br><a href="docs/images/ime-candidates.png">Original PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/menu-basic.png" width="180" alt="Momoji settings menu basic tab"><br>Settings Menu</summary><img src="docs/images/menu-basic.png" width="480" alt="Momoji settings menu (expanded)"><br><a href="docs/images/menu-basic.png">Original PNG</a></details></td>
 </tr>
 <tr>
-<td align="center"><details><summary><img src="docs/images/menu-draft.png" width="180" alt="Momoji 設定選單原稿頁"><br>原稿分頁</summary><img src="docs/images/menu-draft.png" width="480" alt="Momoji 原稿分頁（展開）"><br><a href="docs/images/menu-draft.png">看原始 PNG</a></details></td>
-<td align="center"><details><summary><img src="docs/images/split-screen.png" width="180" alt="Momoji 分割螢幕雙原稿"><br>分割螢幕</summary><img src="docs/images/split-screen.png" width="480" alt="Momoji 分割螢幕（展開）"><br><a href="docs/images/split-screen.png">看原始 PNG</a></details></td>
-<td align="center"><details><summary><img src="docs/images/split-diff.png" width="180" alt="Momoji 差分比較（左唯讀 .bak、右現稿）"><br>差分比較</summary><img src="docs/images/split-diff.png" width="480" alt="Momoji 差分比較（展開）"><br><a href="docs/images/split-diff.png">看原始 PNG</a></details></td>
-<td align="center"><details><summary><img src="docs/images/recovery-dialog.png" width="180" alt="Momoji 啟動復舊確認對話框"><br>復舊確認</summary><img src="docs/images/recovery-dialog.png" width="480" alt="Momoji 啟動復舊確認（展開）"><br><a href="docs/images/recovery-dialog.png">看原始 PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/menu-draft.png" width="180" alt="Momoji settings menu drafts tab"><br>Drafts Tab</summary><img src="docs/images/menu-draft.png" width="480" alt="Momoji drafts tab (expanded)"><br><a href="docs/images/menu-draft.png">Original PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/split-screen.png" width="180" alt="Momoji split-screen dual drafts"><br>Split Screen</summary><img src="docs/images/split-screen.png" width="480" alt="Momoji split screen (expanded)"><br><a href="docs/images/split-screen.png">Original PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/split-diff.png" width="180" alt="Momoji diff view (read-only .bak on the left, current draft on the right)"><br>Diff View</summary><img src="docs/images/split-diff.png" width="480" alt="Momoji diff view (expanded)"><br><a href="docs/images/split-diff.png">Original PNG</a></details></td>
+<td align="center"><details><summary><img src="docs/images/recovery-dialog.png" width="180" alt="Momoji startup recovery confirmation dialog"><br>Recovery Prompt</summary><img src="docs/images/recovery-dialog.png" width="480" alt="Momoji recovery confirmation (expanded)"><br><a href="docs/images/recovery-dialog.png">Original PNG</a></details></td>
 </tr>
 </table>
 
-## 這是什麼
+## What Is Momoji?
 
-Momoji 是直接在 Kobo 本機執行的單機日文寫作程式：接管前景、直寫電子紙、以實體藍牙鍵盤輸入，
-把電子書閱讀器當作純寫作終端——不經手機中繼、不用網路、沒有書庫與通知干擾。
-目標使用者是想用電子紙長篇寫作、但拒絕分心與連網依賴的人。
+Momoji is a standalone Japanese writing application running natively on Kobo: it takes over the foreground, renders directly to the E-Ink display, and takes input from a physical Bluetooth keyboard—turning an e-reader into a dedicated writing terminal with no phone relay, no network connection, and no library or notification clutter.
+It is built for writers who want to draft long-form prose on E-Ink without distractions or connectivity dependencies.
 
-## 如何滿足發起人的需求
+## How It Meets the Creator's Needs
 
-| 需求 | 作法 |
+| Need | Approach |
 | :--- | :--- |
-| 隨身即寫、零分心 | 本體＋藍牙鍵盤，啟動不到 0.5 秒，全程關閉 Wi-Fi |
-| 日文輸入實用 | 離線 Mozc 約 150 萬詞，兩段式連文節轉換，不跳窗 |
-| 長篇寫得下去 | 大綱／分割／差分工作區，直橫排、禁則、400 字原稿用紙換算 |
-| 稿子不遺失 | 背景自動存檔、`.bak`／WAL、異常中斷後復舊確認 |
+| Write anywhere, zero distractions | Device + Bluetooth keyboard, sub-0.5s startup, Wi-Fi stays off throughout |
+| Practical Japanese input | Offline Mozc (~1.5M entries), two-stage multi-clause conversion, no popup clutter |
+| Built for long-form drafting | Outline / split / diff workspace, vertical & horizontal layout, *kinsoku* line breaking, 400-char *genkō yōshi* count |
+| Never lose a draft | Silent background autosave, `.bak` / WAL journaling, recovery prompt after unexpected shutdown |
 
-## 硬體與限制
+## Hardware & Limitations
 
-- **實測機型：Kobo Clara BW N365**（韌體 4.46；MT8110 ARMv7、6 吋 300 PPI Carta 1300、1072×1448、438 MiB RAM，停 Nickel 後約 355 MiB 可用，無 swap）。其他機型未實測。
-- 顯示與藍牙皆為 MTK 平台專用（`hwtcon` framebuffer、`com.kobo.mtk.bluedroid` D-Bus，非標準 BlueZ），換機型需重做後端。
-- 僅支援實體藍牙鍵盤（US ANSI／JIS／Mac JIS）；硬體不支援 USB OTG 有線鍵盤。
-- 前置需安裝 [NickelMenu](https://pgaskin.net/NickelMenu/)；原稿存於隱藏目錄 `.adds/momoji/`，不會被原生書庫掃描。
+- **Verified device: Kobo Clara BW N365** (firmware 4.46; MT8110 ARMv7, 6" 300 PPI Carta 1300, 1072×1448, 438 MiB RAM, ~355 MiB available after stopping Nickel, no swap). Other models have not been tested.
+- Both display and Bluetooth backends are MTK-platform-specific (`hwtcon` framebuffer and `com.kobo.mtk.bluedroid` D-Bus, not standard BlueZ); porting to another device requires re-implementing those backends.
+- Physical Bluetooth keyboards only (US ANSI / JIS / Mac JIS); USB OTG wired keyboards are not supported by the hardware.
+- Requires [NickelMenu](https://pgaskin.net/NickelMenu/). Drafts live under the hidden `.adds/momoji/` directory so Kobo's native library will not scan them.
 
-## 給開發者
+## For Developers
 
-- **開發與驗證環境：Linux（本機用 WSL2）；以下指令皆為 Bash。**
-- 100% 純 Rust 靜態連結（runtime 僅 `libc`、`swash`、`unicode-segmentation`、`zbus`），目標 `armv7-unknown-linux-musleabihf`；正式建置經 `.cargo/config.toml` 固定 `-C target-cpu=cortex-a53`（N365 唯一實測機型，含 NEON/VFPv4），產物不可在 generic ARMv7 裝置執行。
-- 改顯示／輸入／藍牙／前光／存檔前，先讀硬體 SSOT [docs/hardware/kobo-clara-bw.md](docs/hardware/kobo-clara-bw.md) 與各模組 `AGENTS.md`。
-- 模組地圖：[docs/developer-map.md](docs/developer-map.md)
-- 工具鏈由 `rust-toolchain.toml` 鎖定（使用 rustup 時會自動切換並安裝所需 components/targets）；ARMv7 交叉建置需 `arm-linux-musleabihf-gcc` 作為 linker（如 CI 的 cross 容器會自動偵測）。
+- **Development & verification environment: Linux (WSL2 locally); all commands below are for Bash.**
+- 100% pure-Rust static binary (runtime dependencies are limited to `libc`, `swash`, `unicode-segmentation`, and `zbus`), targeting `armv7-unknown-linux-musleabihf`. Release builds pin `-C target-cpu=cortex-a53` via `.cargo/config.toml` (N365 is the only verified device, with NEON/VFPv4), so release binaries will not run on generic ARMv7 devices.
+- Before modifying display, input, Bluetooth, frontlight, or persistence code, read the hardware SSOT [docs/hardware/kobo-clara-bw.md](docs/hardware/kobo-clara-bw.md) and each module's `AGENTS.md`.
+- Module map: [docs/developer-map.md](docs/developer-map.md) (in Traditional Chinese)
+- The toolchain is pinned by `rust-toolchain.toml` (rustup automatically selects it and installs required components/targets). Cross-compiling for ARMv7 requires `arm-linux-musleabihf-gcc` as the linker (auto-detected inside CI's cross container).
 
 ```bash
-cargo xtask verify          # 預設 --fast：格式／Clippy／架構門禁（不跑一般 workspace tests／simulator）
-cargo run --release -p xtask -- prepare-assets   # 字型＋Mozc 辭典（需網路）
+cargo xtask verify          # default --fast: fmt / Clippy / architecture gates (skips general workspace tests / simulator)
+cargo run --release -p xtask -- prepare-assets   # fonts + Mozc dictionary (requires network)
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
   cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
 ```
 
-## 安裝（略述）
+## Installation (Overview)
 
-1. 依官方說明安裝 NickelMenu。
-2. 從 GitHub Actions 的 `Build Momoji Standalone` 下載 Artifact：首次安裝、補齊必要資產或更新字典格式時用完整版 `momoji-release`；僅更新相容程式時用 `momoji-update`。
-3. 更新前建議先透過 USB 備份 `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。請覆蓋程式與資產，**不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`**。
-4. 將 `.adds/momoji/` 與 `.adds/nm/momoji` 複製到 Kobo 對應路徑，安全退出 USB。
-5. 在 Kobo 點 NickelMenu → **Momoji**，再由 `[ ☰ 設定 ] → [ 接続 ]` 配對藍牙鍵盤。
+1. Install NickelMenu following the official instructions.
+2. Download an artifact from GitHub Actions (`Build Momoji Standalone`): use the full `momoji-release` package for first-time installs, missing required assets, or dictionary format updates; use `momoji-update` for compatible binary-only updates.
+3. Before updating, back up `.adds/momoji/drafts/`, `.adds/momoji/dict/user_dict.tsv`, and `.adds/momoji/dict/learned_freq.tsv` over USB. Overwrite the program and asset files—**do not delete the entire `.adds/momoji/`, `dict/`, or `drafts/` directories**.
+4. Copy `.adds/momoji/` and `.adds/nm/momoji` to the matching paths on your Kobo, then safely eject USB.
+5. On the Kobo, tap NickelMenu → **Momoji**, then pair your Bluetooth keyboard from `[ ☰ 設定 ] → [ 接続 ]`.
 
-三份字型與兩份 Mozc 二進位辭典都是必要資產。若檔案缺失、無法讀取或格式不相容，NickelMenu 會顯示完整包與上述備份提示並留在 Kobo 原生系統，不會以空辭典或缺字字型降級啟動。
+All three fonts and both binary Mozc dictionary files are required assets. If any file is missing, unreadable, or incompatible, NickelMenu displays the full-package and backup notice and stays on Kobo's native system rather than starting in a degraded state with an empty dictionary or missing fonts.
 
-完整操作說明（快捷鍵、五分頁選單、復舊流程、自訂辭典、除錯）見 [docs/user-guide.md](docs/user-guide.md)。
+For full usage instructions (shortcuts, five-tab menu, recovery flow, user dictionary, and debugging), see [docs/user-guide.md](docs/user-guide.md) (in Traditional Chinese).
 
-## 致謝
+## Acknowledgments
 
-辭典 [Google Mozc](https://github.com/google/mozc) · 字型 Noto Serif JP／Noto Sans JP／Klee One（OFL 1.1）· 啟動整合 [NickelMenu](https://pgaskin.net/NickelMenu/)
+Dictionary: [Google Mozc](https://github.com/google/mozc) · Fonts: Noto Serif JP / Noto Sans JP / Klee One (OFL 1.1) · Launcher integration: [NickelMenu](https://pgaskin.net/NickelMenu/)
+
+Special thanks to the AI assistants who helped build this project—walking alongside me through the spiderweb of meaning woven by language.
