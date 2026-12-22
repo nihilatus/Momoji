@@ -644,6 +644,53 @@ fn handle_soft_sleep_input_event(
     }
 }
 
+fn sync_and_log_kernel_timezone(context: &str) {
+    match sys_util::sync_kernel_timezone_to_localtime() {
+        sys_util::KernelTzSyncOutcome::AlreadyConsistent { minutes_west } => {
+            eprintln!(
+                "[time] Kernel timezone already matches localtime ({context}, minuteswest={minutes_west}, offset_secs={})",
+                i64::from(minutes_west).saturating_mul(-60),
+            );
+        }
+        sys_util::KernelTzSyncOutcome::Synced {
+            previous_minutes_west,
+            new_minutes_west,
+            epoch_delta_secs,
+        } => {
+            eprintln!(
+                "[time] Synced kernel timezone to localtime ({context}, minuteswest={previous_minutes_west}->{new_minutes_west}, offset_secs={}, epoch_delta={epoch_delta_secs}s)",
+                i64::from(new_minutes_west).saturating_mul(-60),
+            );
+            if epoch_delta_secs.unsigned_abs() > 5 {
+                eprintln!(
+                    "[time] WARNING: CLOCK_REALTIME shifted by {epoch_delta_secs}s during kernel timezone sync"
+                );
+            }
+        }
+        sys_util::KernelTzSyncOutcome::ReadbackMismatch {
+            target_minutes_west,
+            actual_minutes_west,
+            epoch_delta_secs,
+        } => {
+            eprintln!(
+                "[time] WARNING: kernel timezone readback mismatch ({context}, target={target_minutes_west}, actual={actual_minutes_west:?}, epoch_delta={epoch_delta_secs}s)"
+            );
+        }
+        sys_util::KernelTzSyncOutcome::Skipped { reason } => {
+            eprintln!("[time] Skipped kernel timezone sync ({context}, reason={reason})");
+        }
+        sys_util::KernelTzSyncOutcome::Failed {
+            stage,
+            target_minutes_west,
+            errno,
+        } => {
+            eprintln!(
+                "[time] Failed to sync kernel timezone ({context}, stage={stage}, target={target_minutes_west}, errno={errno})"
+            );
+        }
+    }
+}
+
 fn run_sleep_cycle(
     app: &mut WriterApp,
     fb: &EinkDisplay,
@@ -798,6 +845,7 @@ fn run_sleep_cycle(
     app.clear_transient_notice();
     app.reset_pairing_modal_state();
 
+    sync_and_log_kernel_timezone("wake");
     app.set_device_state(hw.read_state());
     if app.device_state().is_low_battery_exit() {
         eprintln!(
@@ -955,6 +1003,7 @@ fn main() {
         fb.width,
         fb.height
     );
+    sync_and_log_kernel_timezone("startup");
 
     let running = Arc::new(AtomicBool::new(true));
     let (input_rx, existing_keyboard) =

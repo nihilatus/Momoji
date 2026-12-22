@@ -770,5 +770,161 @@ pub fn time_layout_snapshot() -> TimeLayoutSnapshot {
     }
 }
 
+/// Linux `sys_settimeofday` rejects `tz_minuteswest` outside `[-15h, +15h]` with `EINVAL`.
+const KERNEL_TZ_MAX_MINUTES_WEST: i64 = 15 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelTzSyncOutcome {
+    /// Kernel `sys_tz` already matched libc localtime; no `settimeofday` syscall was issued.
+    AlreadyConsistent { minutes_west: i32 },
+    /// Kernel `sys_tz` was updated via the two-step no-warp `SYS_settimeofday` sequence.
+    Synced {
+        previous_minutes_west: i32,
+        new_minutes_west: i32,
+        epoch_delta_secs: i64,
+    },
+    /// `SYS_settimeofday` succeeded, but readback did not match `target_minutes_west`.
+    ReadbackMismatch {
+        target_minutes_west: i32,
+        actual_minutes_west: Option<i64>,
+        epoch_delta_secs: i64,
+    },
+    /// Sync was skipped because libc/kernel timezone was unavailable or out of range.
+    Skipped { reason: &'static str },
+    /// A raw `SYS_settimeofday` syscall failed (for example `EPERM` without `CAP_SYS_TIME`).
+    Failed {
+        stage: &'static str,
+        target_minutes_west: i32,
+        errno: i32,
+    },
+}
+
+fn libc_offset_secs_to_minutes_west(offset_secs: i64) -> Option<i32> {
+    let max_secs = KERNEL_TZ_MAX_MINUTES_WEST * 60;
+    if !(-max_secs..=max_secs).contains(&offset_secs) {
+        return None;
+    }
+    let minutes_west = -(offset_secs / 60);
+    i32::try_from(minutes_west).ok()
+}
+
+fn set_kernel_tz_minuteswest(minutes_west: i32) -> Result<(), i32> {
+    let timezone = KernelTimezone {
+        minutes_west,
+        dst_time: 0,
+    };
+    // SAFETY: `tv` is null so the kernel does not read a `timeval` pointer
+    // (avoiding any 32/64-bit `timeval` ABI mismatch); `timezone` is a valid,
+    // initialized `#[repr(C)]` `struct timezone` for the duration of the raw
+    // `SYS_settimeofday` syscall (musl's `settimeofday` wrapper discards `tz`
+    // and returns 0 without invoking the kernel when `tv` is null).
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_settimeofday,
+            std::ptr::null::<libc::timeval>(),
+            &timezone as *const KernelTimezone,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EINVAL))
+    }
+}
+
+fn sync_kernel_timezone_with<G, S, E>(
+    libc_offset_secs: Option<i64>,
+    mut get_kernel_tz: G,
+    mut set_kernel_tz: S,
+    mut read_epoch_secs: E,
+) -> KernelTzSyncOutcome
+where
+    G: FnMut() -> Option<i64>,
+    S: FnMut(i32) -> Result<(), i32>,
+    E: FnMut() -> i64,
+{
+    let Some(libc_offset_secs) = libc_offset_secs else {
+        return KernelTzSyncOutcome::Skipped {
+            reason: "libc_unavailable",
+        };
+    };
+    let Some(current_kernel_tz) = get_kernel_tz() else {
+        return KernelTzSyncOutcome::Skipped {
+            reason: "kernel_tz_unavailable",
+        };
+    };
+    let Some(target_minutes_west) = libc_offset_secs_to_minutes_west(libc_offset_secs) else {
+        return KernelTzSyncOutcome::Skipped {
+            reason: "offset_out_of_range",
+        };
+    };
+    let Ok(previous_minutes_west) = i32::try_from(current_kernel_tz) else {
+        return KernelTzSyncOutcome::Skipped {
+            reason: "kernel_tz_out_of_range",
+        };
+    };
+    if previous_minutes_west == target_minutes_west {
+        return KernelTzSyncOutcome::AlreadyConsistent {
+            minutes_west: target_minutes_west,
+        };
+    }
+
+    let epoch_before = read_epoch_secs();
+    if let Err(errno) = set_kernel_tz(0) {
+        return KernelTzSyncOutcome::Failed {
+            stage: "disarm_warp",
+            target_minutes_west,
+            errno,
+        };
+    }
+    if target_minutes_west != 0 {
+        if let Err(errno) = set_kernel_tz(target_minutes_west) {
+            return KernelTzSyncOutcome::Failed {
+                stage: "apply_tz",
+                target_minutes_west,
+                errno,
+            };
+        }
+    }
+    let epoch_after = read_epoch_secs();
+    let epoch_delta_secs = epoch_after.saturating_sub(epoch_before);
+    let actual_minutes_west = get_kernel_tz();
+    if actual_minutes_west != Some(i64::from(target_minutes_west)) {
+        return KernelTzSyncOutcome::ReadbackMismatch {
+            target_minutes_west,
+            actual_minutes_west,
+            epoch_delta_secs,
+        };
+    }
+    KernelTzSyncOutcome::Synced {
+        previous_minutes_west,
+        new_minutes_west: target_minutes_west,
+        epoch_delta_secs,
+    }
+}
+
+/// Syncs Linux kernel `sys_tz` (`tz_minuteswest`) to the active libc local
+/// timezone (`/etc/localtime` / `TZ`) so FAT32 (`/mnt/onboard`) writes local
+/// wall-clock timestamps instead of UTC.
+///
+/// Uses a two-step raw `SYS_settimeofday(NULL, &tz)` sequence: first with
+/// `minutes_west = 0` to disarm Linux's one-time boot `warp_clock()`, then
+/// with the target offset so `CLOCK_REALTIME` does not jump.
+///
+/// Only call on the standalone runtime path (never from `--probe-hw`,
+/// `--check-assets`, or `--probe-wal`, which run while Nickel is alive).
+pub fn sync_kernel_timezone_to_localtime() -> KernelTzSyncOutcome {
+    let (epoch_secs, _) = system_epoch_secs_nanos(SystemTime::now());
+    let libc_offset_secs = libc_local_offset(epoch_secs).map(|(offset, _)| offset);
+    sync_kernel_timezone_with(
+        libc_offset_secs,
+        kernel_tz_minuteswest,
+        set_kernel_tz_minuteswest,
+        || system_epoch_secs_nanos(SystemTime::now()).0,
+    )
+}
+
 #[cfg(test)]
 mod tests;

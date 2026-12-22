@@ -258,3 +258,228 @@ fn describe_etc_localtime_reports_missing_path() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn kernel_timezone_layout_matches_linux_uapi() {
+    assert_eq!(std::mem::size_of::<KernelTimezone>(), 8);
+    assert_eq!(std::mem::align_of::<KernelTimezone>(), 4);
+    assert_eq!(std::mem::offset_of!(KernelTimezone, minutes_west), 0);
+    assert_eq!(std::mem::offset_of!(KernelTimezone, dst_time), 4);
+}
+
+#[test]
+fn libc_offset_secs_to_minutes_west_converts_and_bounds_offsets() {
+    assert_eq!(libc_offset_secs_to_minutes_west(28_800), Some(-480));
+    assert_eq!(libc_offset_secs_to_minutes_west(32_400), Some(-540));
+    assert_eq!(libc_offset_secs_to_minutes_west(0), Some(0));
+    assert_eq!(libc_offset_secs_to_minutes_west(-18_000), Some(300));
+    assert_eq!(libc_offset_secs_to_minutes_west(19_800), Some(-330));
+    assert_eq!(libc_offset_secs_to_minutes_west(54_000), Some(-900));
+    assert_eq!(libc_offset_secs_to_minutes_west(-54_000), Some(900));
+    assert_eq!(libc_offset_secs_to_minutes_west(54_001), None);
+    assert_eq!(libc_offset_secs_to_minutes_west(-54_001), None);
+    assert_eq!(libc_offset_secs_to_minutes_west(i64::MIN), None);
+    assert_eq!(libc_offset_secs_to_minutes_west(i64::MAX), None);
+}
+
+#[test]
+fn sync_kernel_timezone_with_uses_two_step_no_warp_sequence_for_kobo_mismatch() {
+    let kernel_tz = Cell::new(Some(0i64));
+    let mut calls = Vec::new();
+    let outcome = sync_kernel_timezone_with(
+        Some(28_800),
+        || kernel_tz.get(),
+        |minutes_west| {
+            calls.push(minutes_west);
+            kernel_tz.set(Some(i64::from(minutes_west)));
+            Ok(())
+        },
+        || 1_797_815_342,
+    );
+    assert_eq!(calls, vec![0, -480]);
+    assert_eq!(
+        outcome,
+        KernelTzSyncOutcome::Synced {
+            previous_minutes_west: 0,
+            new_minutes_west: -480,
+            epoch_delta_secs: 0,
+        }
+    );
+}
+
+#[test]
+fn sync_kernel_timezone_with_is_noop_when_already_consistent() {
+    let mut calls = Vec::new();
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(28_800),
+            || Some(-480),
+            |minutes_west| {
+                calls.push(minutes_west);
+                Ok(())
+            },
+            || 100,
+        ),
+        KernelTzSyncOutcome::AlreadyConsistent { minutes_west: -480 }
+    );
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(0),
+            || Some(0),
+            |minutes_west| {
+                calls.push(minutes_west);
+                Ok(())
+            },
+            || 100,
+        ),
+        KernelTzSyncOutcome::AlreadyConsistent { minutes_west: 0 }
+    );
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn sync_kernel_timezone_with_applies_zero_target_in_single_step() {
+    let kernel_tz = Cell::new(Some(-60i64));
+    let mut calls = Vec::new();
+    let outcome = sync_kernel_timezone_with(
+        Some(0),
+        || kernel_tz.get(),
+        |minutes_west| {
+            calls.push(minutes_west);
+            kernel_tz.set(Some(i64::from(minutes_west)));
+            Ok(())
+        },
+        || 500,
+    );
+    assert_eq!(calls, vec![0]);
+    assert_eq!(
+        outcome,
+        KernelTzSyncOutcome::Synced {
+            previous_minutes_west: -60,
+            new_minutes_west: 0,
+            epoch_delta_secs: 0,
+        }
+    );
+}
+
+#[test]
+fn sync_kernel_timezone_with_handles_skips_failures_and_readback_mismatch() {
+    let mut calls = Vec::new();
+    assert_eq!(
+        sync_kernel_timezone_with(
+            None,
+            || Some(0),
+            |mw| {
+                calls.push(mw);
+                Ok(())
+            },
+            || 0
+        ),
+        KernelTzSyncOutcome::Skipped {
+            reason: "libc_unavailable"
+        }
+    );
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(28_800),
+            || None,
+            |mw| {
+                calls.push(mw);
+                Ok(())
+            },
+            || 0
+        ),
+        KernelTzSyncOutcome::Skipped {
+            reason: "kernel_tz_unavailable"
+        }
+    );
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(60_000),
+            || Some(0),
+            |mw| {
+                calls.push(mw);
+                Ok(())
+            },
+            || 0
+        ),
+        KernelTzSyncOutcome::Skipped {
+            reason: "offset_out_of_range"
+        }
+    );
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(28_800),
+            || Some(i64::from(i32::MAX) + 1),
+            |mw| {
+                calls.push(mw);
+                Ok(())
+            },
+            || 0
+        ),
+        KernelTzSyncOutcome::Skipped {
+            reason: "kernel_tz_out_of_range"
+        }
+    );
+    assert!(calls.is_empty());
+
+    // Failure during disarm_warp must stop before Step 2.
+    let mut disarm_calls = Vec::new();
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(28_800),
+            || Some(0),
+            |mw| {
+                disarm_calls.push(mw);
+                Err(libc::EPERM)
+            },
+            || 0,
+        ),
+        KernelTzSyncOutcome::Failed {
+            stage: "disarm_warp",
+            target_minutes_west: -480,
+            errno: libc::EPERM,
+        }
+    );
+    assert_eq!(disarm_calls, vec![0]);
+
+    // Failure during apply_tz reports stage="apply_tz".
+    let mut apply_calls = Vec::new();
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(28_800),
+            || Some(0),
+            |mw| {
+                apply_calls.push(mw);
+                if mw == 0 {
+                    Ok(())
+                } else {
+                    Err(libc::EINVAL)
+                }
+            },
+            || 0,
+        ),
+        KernelTzSyncOutcome::Failed {
+            stage: "apply_tz",
+            target_minutes_west: -480,
+            errno: libc::EINVAL,
+        }
+    );
+    assert_eq!(apply_calls, vec![0, -480]);
+
+    // Readback mismatch reports target, actual, and epoch delta.
+    let mut epochs = [1_000i64, 1_002i64].into_iter();
+    assert_eq!(
+        sync_kernel_timezone_with(
+            Some(28_800),
+            || Some(0),
+            |_| Ok(()),
+            || epochs.next().unwrap_or(1_002),
+        ),
+        KernelTzSyncOutcome::ReadbackMismatch {
+            target_minutes_west: -480,
+            actual_minutes_west: Some(0),
+            epoch_delta_secs: 2,
+        }
+    );
+}
