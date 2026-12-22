@@ -295,16 +295,16 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     ));
 
     store.record_selection("かたかな", "片仮名");
-    let (path, revision, bytes, bigram) = match store.snapshot_learning_for_save() {
+    let (revision, unigram, bigram) = match store.snapshot_learning_for_save() {
         LearningSaveSnapshot::Ready {
-            path,
             revision,
-            bytes,
+            unigram,
             bigram,
-        } => (path, revision, bytes, bigram),
+        } => (revision, unigram, bigram),
         other => panic!("expected Ready snapshot, got {other:?}"),
     };
     assert!(bigram.is_none(), "bigram snapshot must be None when clean");
+    let (path, bytes) = unigram.expect("unigram bytes must be present when dirty");
     assert_eq!(path, root.join("learned_freq.tsv"));
     assert!(
         String::from_utf8_lossy(&bytes).contains("かたかな\t片仮名\t1\t"),
@@ -412,7 +412,13 @@ fn bigram_record_flush_reload_and_snapshot() {
     assert_eq!(store.bigram_cost_delta("別の", "きく", "聴く"), 0);
 
     match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready { bigram, .. } => {
+        LearningSaveSnapshot::Ready {
+            unigram, bigram, ..
+        } => {
+            assert!(
+                unigram.is_none(),
+                "unigram snapshot must be None when only bigrams are dirty"
+            );
             let (bg_path, bg_bytes) = bigram.expect("bigram bytes must be present when dirty");
             assert_eq!(bg_path, root.join("learned_bigram.tsv"));
             let text = String::from_utf8_lossy(&bg_bytes);
@@ -424,6 +430,7 @@ fn bigram_record_flush_reload_and_snapshot() {
 
     store.flush_learning_now().unwrap();
     assert!(!store.is_learning_dirty());
+    assert!(!root.join("learned_freq.tsv").exists());
     assert!(root.join("learned_bigram.tsv").is_file());
 
     let reloaded = UserDictionaryStore::open(&root);
@@ -534,4 +541,44 @@ fn bigram_evicts_oldest_ten_percent_at_capacity() {
         "よみ",
         &format!("語{}", super::MAX_BIGRAM_ENTRIES)
     ));
+}
+
+#[test]
+fn flush_learning_now_error_reports_failing_file_path() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "momoji_user_dict_flush_err_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let mut store = UserDictionaryStore::open(&root);
+    let freq_path = root.join("learned_freq.tsv");
+    let bigram_path = root.join("learned_bigram.tsv");
+
+    std::fs::create_dir(&freq_path).unwrap();
+    store.record_selection("かたかな", "片仮名");
+    let err = store.flush_learning_now().unwrap_err();
+    assert!(
+        err.to_string().contains("learned_freq.tsv"),
+        "expected unigram path in error, got: {err}"
+    );
+    std::fs::remove_dir(&freq_path).unwrap();
+    store.flush_learning_now().unwrap();
+
+    std::fs::create_dir(&bigram_path).unwrap();
+    store.record_bigram_selection("音楽を", "きく", "聴く");
+    let err = store.flush_learning_now().unwrap_err();
+    assert!(
+        err.to_string().contains("learned_bigram.tsv"),
+        "expected bigram path in error, got: {err}"
+    );
+    std::fs::remove_dir(&bigram_path).unwrap();
+    store.flush_learning_now().unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
 }

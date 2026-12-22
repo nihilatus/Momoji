@@ -42,7 +42,7 @@
 2. **下載建置套件**：前往本專案的 **Actions → Build Momoji Standalone**（需登入 GitHub 帳號才能下載 Artifact）：
    - **首次安裝、補齊必要資產，或更新字型／Mozc 辭典格式**：下載完整的 **`momoji-release`**。
    - **僅更新相容程式**：下載較小的 **`momoji-update`**（不含固定字型與辭典，直接覆蓋既有檔案即可，無須刪除原本的資產）。
-3. **先備份使用者資料**：透過 USB 另存 `.adds/momoji/drafts/` 整個目錄、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。完整更新是覆蓋程式與資產，**不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`**。
+3. **先備份使用者資料**：透過 USB 另存 `.adds/momoji/drafts/` 整個目錄、`.adds/momoji/dict/user_dict.tsv`、`.adds/momoji/dict/learned_freq.tsv` 與 `.adds/momoji/dict/learned_bigram.tsv`。完整更新是覆蓋程式與資產，**不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`**。
 4. **複製檔案至 Kobo 根目錄**：
    - **完整安裝包**：將 `.adds/momoji/`（含執行檔、字型與 Mozc 二進位辭典）與 `.adds/nm/momoji` 複製到 Kobo 對應路徑。
    - **程式更新包**：僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典。
@@ -273,13 +273,13 @@
 **怎麼做：**
 
 1. 使用設定底部的 **`Koboに戻る`**（兩段確認；會自動存檔並乾淨重開機回到 Kobo）。Momoji 啟動後不會暫停再自動恢復 Nickel，所以離開一定要走這個路徑。
-2. 需要傳檔時，回到 Kobo 後再接上電腦，安全退出 USB 後在電腦開啟「顯示隱藏檔案」，即可存取 `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。備份稿件時請保留整個 `drafts/`，不要只挑 `.txt`，才能一併保留復舊用備份與暫存資料。
+2. 需要傳檔時，回到 Kobo 後再接上電腦，安全退出 USB 後在電腦開啟「顯示隱藏檔案」，即可存取 `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv`、`.adds/momoji/dict/learned_freq.tsv` 與 `.adds/momoji/dict/learned_bigram.tsv`。備份稿件時請保留整個 `drafts/`，不要只挑 `.txt`，才能一併保留復舊用備份與暫存資料。
 
 **做完確認**：回到 Kobo 主畫面即代表已乾淨結束；稿件以 `.txt` 形式放在隱藏目錄，電腦上可直接編輯（辭典編輯說明見 §3）。
 
 ### 我想更新程式（不換字型與辭典）
 
-**怎麼做**：先備份 `drafts/`、`dict/user_dict.tsv` 與 `dict/learned_freq.tsv`，再下載 `momoji-update` 包，僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典（完整安裝與檔案對照見 §1）。若新版需要不同辭典格式，或啟動檢查指出資產缺失／不相容，就必須改用完整 `momoji-release`；不要刪除 `dict/` 或 `drafts/`。
+**怎麼做**：先備份 `drafts/`、`dict/user_dict.tsv`、`dict/learned_freq.tsv` 與 `dict/learned_bigram.tsv`，再下載 `momoji-update` 包，僅覆蓋 `.adds/momoji/momoji`、`.adds/momoji/start_momoji.sh`、`.adds/momoji/debug_momoji.sh` 與 `.adds/nm/momoji`，保留裝置上既有的字型與辭典（完整安裝與檔案對照見 §1）。若新版需要不同辭典格式，或啟動檢查指出資產缺失／不相容，就必須改用完整 `momoji-release`；不要刪除 `dict/` 或 `drafts/`。
 
 ---
 
@@ -290,7 +290,7 @@
 **先這樣處理：**
 
 1. 這是啟動前檢查，不是當機：Momoji 尚未關閉 Wi-Fi、停止 Nickel 或接管畫面，裝置會留在 Kobo 原生系統，也不會因此重開機。
-2. 先透過 USB 備份 `.adds/momoji/drafts/` 整個目錄、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。
+2. 先透過 USB 備份 `.adds/momoji/drafts/` 整個目錄、`.adds/momoji/dict/user_dict.tsv`、`.adds/momoji/dict/learned_freq.tsv` 與 `.adds/momoji/dict/learned_bigram.tsv`。
 3. 下載完整 **`momoji-release`**，覆蓋程式、三份字型與兩份 Mozc 辭典後安全退出 USB。`momoji-update` 不含這些資產，無法修復缺檔或格式不相容。
 4. 不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`；完整更新不應清除你的稿件、自製字典或學習字頻。補齊後再次點 **NickelMenu → Momoji**。
 

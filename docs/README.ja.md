@@ -63,7 +63,7 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
 
 1. 公式手順に従って NickelMenu をインストールします。
 2. GitHub Actions の `Build Momoji Standalone` から Artifact をダウンロードします。初回インストール、必須アセットの補完、辞書形式の更新時は完全版の `momoji-release` を、互換性のあるプログラムのみの更新時は `momoji-update` を使用してください。
-3. 更新前に USB 経由で `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv`、`.adds/momoji/dict/learned_freq.tsv` をバックアップすることを推奨します。プログラムとアセットを上書きコピーし、**`.adds/momoji/`、`dict/`、`drafts/` ごと削除しないでください**。
+3. 更新前に USB 経由で `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv`、`.adds/momoji/dict/learned_freq.tsv`、`.adds/momoji/dict/learned_bigram.tsv` をバックアップすることを推奨します。プログラムとアセットを上書きコピーし、**`.adds/momoji/`、`dict/`、`drafts/` ごと削除しないでください**。
 4. `.adds/momoji/` と `.adds/nm/momoji` を Kobo の対応パスへコピーし、USB を安全に取り外します。
 5. Kobo 上で NickelMenu → **Momoji** をタップし、`[ ☰ 設定 ] → [ 接続 ]` から Bluetooth キーボードをペアリングします。
 

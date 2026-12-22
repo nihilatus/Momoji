@@ -189,7 +189,7 @@ ACCEPT-LARGE-BASE-END
 
 **時機：每次發版。風險：`UI`／`WRITE`。**
 
-1. 先建立測試原稿、非預設設定、`dict/user_dict.tsv` 及學習字頻 `dict/learned_freq.tsv`，記錄 `drafts/`、`dict/`、`momoji.conf`、`assets/` 的雜湊。
+1. 先建立測試原稿、非預設設定、`dict/user_dict.tsv` 及學習字頻 `dict/learned_freq.tsv` 與 `dict/learned_bigram.tsv`，記錄 `drafts/`、`dict/`、`momoji.conf`、`assets/` 的雜湊。
 2. 僅覆蓋 `momoji-update` 所含檔案，安全退出 USB；在**尚未重新啟動 Momoji 前**再次比對。
 3. 啟動後確認原稿、設定、自訂辭典與真實 Mozc 轉換仍可用。
 
@@ -201,10 +201,10 @@ ACCEPT-LARGE-BASE-END
 
 **時機：每次發版；preflight、launcher、字型或辭典格式變更必測。風險：`UI`。**
 
-1. 在專用測試機先備份並記錄 `drafts/`、`dict/user_dict.tsv`、`dict/learned_freq.tsv` 的雜湊；分別隔離一份必要字型、`momoji_mozc.bin`、`momoji_conn.bin`，另準備一個 KDMD 版本不相容的測試辭典，一次只套用一種異常。
+1. 在專用測試機先備份並記錄 `drafts/`、`dict/user_dict.tsv`、`dict/learned_freq.tsv`、`dict/learned_bigram.tsv` 的雜湊；分別隔離一份必要字型、`momoji_mozc.bin`、`momoji_conn.bin`，另準備一個 KDMD 版本不相容的測試辭典，一次只套用一種異常。
 2. 記錄 Nickel PID、Wi-Fi 狀態與開機時間，透過 NickelMenu 分別點 `Momoji` 與 `Momoji Debug`。
-3. 確認錯誤窗要求安裝完整 `momoji-release`，並列出上述三項備份路徑；關閉錯誤窗後仍在 Kobo 原生系統。
-4. 確認 Nickel PID 未消失、Wi-Fi 狀態未變、沒有 framebuffer 接管或重開機，三項使用者資料與其餘未隔離檔案逐 byte 不變；`/tmp/momoji.log` 有對應 preflight 錯誤。
+3. 確認錯誤窗要求安裝完整 `momoji-release`，並列出上述四項備份路徑；關閉錯誤窗後仍在 Kobo 原生系統。
+4. 確認 Nickel PID 未消失、Wi-Fi 狀態未變、沒有 framebuffer 接管或重開機，四項使用者資料與其餘未隔離檔案逐 byte 不變；`/tmp/momoji.log` 有對應 preflight 錯誤。
 5. 以完整 `momoji-release` 補齊資產，安全退出 USB，再確認 `Momoji` 可正常啟動且真實漢字轉換可用。
 
 **預期：** 每一種缺失／無法讀取／格式不相容都在接管前失敗，不出現空辭典、整頁方塊字或「更新成功但轉換消失」；失敗路徑沒有 launcher `EXIT` trap 的 sync／reboot 行為。

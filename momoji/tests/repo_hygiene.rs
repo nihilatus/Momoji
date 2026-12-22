@@ -1132,8 +1132,15 @@ fn kobo_launch_chains_gate_takeover_on_required_assets() {
             .unwrap_or_else(|| panic!("{name} must show asset help on failure"));
         assert!(preflight < launch && launch < help, "{name} chain order");
     }
+    assert!(
+        debug.contains("start_momoji.sh --debug"),
+        "Momoji Debug must invoke start_momoji.sh --debug"
+    );
 
     let start = read_text_file(&root.join("momoji/scripts/start_momoji.sh"));
+    let debug_mode = start
+        .find("--debug)")
+        .expect("start_momoji.sh must support --debug");
     let direct_guard = start
         .find("if ! check_assets; then")
         .expect("direct launcher must repeat preflight");
@@ -1146,14 +1153,20 @@ fn kobo_launch_chains_gate_takeover_on_required_assets() {
     let reboot_trap = start
         .find("trap 'APP_RC=$?; finish' EXIT")
         .expect("launcher reboot trap must exist");
+    assert!(debug_mode < direct_guard);
     assert!(direct_guard < wifi_shutdown && direct_guard < nickel_stop);
     assert!(direct_guard < reboot_trap);
+    assert!(
+        start.contains("count_live_procs wmt_launcher"),
+        "start_momoji.sh must guard /dev/wmtWifi against duplicate wmt_launcher"
+    );
     for required in [
         "momoji-release",
         "momoji-update",
         ".adds/momoji/drafts/",
         ".adds/momoji/dict/user_dict.tsv",
         ".adds/momoji/dict/learned_freq.tsv",
+        ".adds/momoji/dict/learned_bigram.tsv",
     ] {
         assert!(
             start.contains(required),
@@ -1162,13 +1175,16 @@ fn kobo_launch_chains_gate_takeover_on_required_assets() {
     }
 
     let debug_script = read_text_file(&root.join("momoji/scripts/debug_momoji.sh"));
-    let debug_guard = debug_script
-        .find("start_momoji.sh\" --check-assets")
-        .expect("debug launcher must repeat preflight");
-    let debug_wifi = debug_script
-        .find("\ndisable_wifi\n")
-        .expect("debug Wi-Fi shutdown call must exist");
-    assert!(debug_guard < debug_wifi);
+    assert!(
+        debug_script.contains("exec /bin/sh \"$MOMOJI_DIR/start_momoji.sh\" --debug"),
+        "debug_momoji.sh must delegate directly to start_momoji.sh --debug"
+    );
+    for forbidden in ["disable_wifi", "stop_native", "killall", "/dev/wmtWifi"] {
+        assert!(
+            !debug_script.contains(forbidden),
+            "debug_momoji.sh shim must not duplicate takeover logic ({forbidden})"
+        );
+    }
 }
 
 #[test]

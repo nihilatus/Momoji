@@ -632,12 +632,8 @@ impl WriterApp {
                     .complete_learning_save(learning_done.revision);
                 false
             }
-            Err(err) => {
-                eprintln!(
-                    "[user_dict] Failed to flush {}: {}",
-                    learning_done.path.display(),
-                    err
-                );
+            Err((path, err)) => {
+                eprintln!("[user_dict] Failed to flush {}: {}", path.display(), err);
                 true
             }
         }
@@ -793,7 +789,7 @@ impl WriterApp {
         let t_learning = perf.then(Instant::now);
         if self.ime.kkc_engine.user_store.is_learning_dirty() {
             if let Err(err) = self.ime.kkc_engine.user_store.flush_learning_now() {
-                eprintln!("[user_dict] Failed to flush learned_freq.tsv: {}", err);
+                eprintln!("[user_dict] Failed to flush learning file: {}", err);
                 ime_learning = PersistenceOutcome::Failed(err.to_string());
             }
         }
@@ -1185,14 +1181,12 @@ impl WriterApp {
                     };
                     let learning_part = match learning_snapshot {
                         LearningSaveSnapshot::Ready {
-                            path,
                             revision,
-                            bytes,
+                            unigram,
                             bigram,
                         } => Some(LearningSavePart {
-                            path,
                             revision,
-                            bytes,
+                            unigram,
                             bigram,
                         }),
                         LearningSaveSnapshot::NoBackingFile => {

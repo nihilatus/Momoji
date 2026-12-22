@@ -1,6 +1,7 @@
 #!/bin/sh
-# Momoji 單機版一鍵啟動腳本（供 NickelMenu 呼叫）
+# Momoji 單機版啟動腳本（供 NickelMenu 呼叫；傳入 --debug 啟用黑盒子除錯模式）
 # 放置在 Kobo 的 /mnt/onboard/.adds/momoji/start_momoji.sh
+# 請以 UTF-8 (無 BOM) + Unix LF 換行儲存
 
 MOMOJI_DIR="/mnt/onboard/.adds/momoji"
 APP_BIN="$MOMOJI_DIR/momoji"
@@ -8,6 +9,12 @@ LOG_FILE="/tmp/momoji.log"
 PERSIST_LOG_FILE="$MOMOJI_DIR/momoji.log"
 PREV_LOG_FILE="$MOMOJI_DIR/momoji.log.prev"
 PID_FILE="/tmp/momoji.pid"
+LOG_TAG="start"
+DEBUG_MODE=0
+# --debug 抓完 EXIT 與 dmesg 後的動作：reboot（比照正式版重開／RC=42 關機）或 none（保留現場）
+ON_EXIT_ACTION="${ON_EXIT_ACTION:-reboot}"
+HB_INTERVAL="${HB_INTERVAL:-15}"
+MOMOJI_ARGS="${MOMOJI_ARGS:-}"
 
 print_asset_help() {
     cat <<'EOF'
@@ -44,9 +51,18 @@ case "${1:-}" in
         print_asset_help
         exit 0
         ;;
+    --debug)
+        DEBUG_MODE=1
+        LOG_FILE="$MOMOJI_DIR/crash_repro.log"
+        LOG_TAG="debug"
+        ;;
 esac
 
 trap '' HUP
+
+if [ "$DEBUG_MODE" -eq 1 ]; then
+    mkdir -p "$MOMOJI_DIR"
+fi
 
 if [ "${MOMOJI_DETACHED:-0}" != "1" ]; then
     exec setsid env MOMOJI_DETACHED=1 /bin/sh "$0" "$@" </dev/null >>"$LOG_FILE" 2>&1
@@ -55,9 +71,19 @@ fi
 # This second guard covers direct script launches. It runs before the PID
 # handling, Wi-Fi shutdown, Nickel termination, and the rebooting EXIT trap.
 if ! check_assets; then
-    echo "[start] Required assets are unavailable; leaving Nickel untouched" >>"$LOG_FILE"
+    echo "[$LOG_TAG] Required assets are unavailable; leaving Nickel untouched" >>"$LOG_FILE"
     exit 1
 fi
+
+read_bl() {
+    LEDA=$(cat /sys/class/backlight/lm3630a_leda/brightness /sys/class/leds/lm3630a_leda/brightness 2>/dev/null | head -n 1)
+    LEDB=$(cat /sys/class/backlight/lm3630a_ledb/brightness /sys/class/leds/lm3630a_ledb/brightness 2>/dev/null | head -n 1)
+    echo "leda=${LEDA:-?} ledb=${LEDB:-?}"
+}
+
+dump_mem() {
+    grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
+}
 
 count_live_procs() {
     COUNT_NAME="$1"
@@ -90,7 +116,7 @@ disable_wifi() {
     if [ -w /dev/wmtWifi ]; then
         WMT_COUNT=$(count_live_procs wmt_launcher)
         if [ "$WMT_COUNT" -gt 1 ]; then
-            echo "[start] WARNING: duplicate wmt_launcher ($WMT_COUNT); skipping /dev/wmtWifi write 0" >>"$LOG_FILE"
+            echo "[$LOG_TAG] WARNING: duplicate wmt_launcher ($WMT_COUNT); skipping /dev/wmtWifi write 0" >>"$LOG_FILE"
         else
             echo 0 > /dev/wmtWifi 2>/dev/null
         fi
@@ -166,7 +192,7 @@ stop_native() {
     SWEEP=0
     while [ "$SWEEP" -lt 3 ]; do
         if sickel_alive; then
-            echo "[start] Stopping lingering/respawned sickel (pass $((SWEEP + 1)))" >>"$LOG_FILE"
+            echo "[$LOG_TAG] Stopping lingering/respawned sickel (pass $((SWEEP + 1)))" >>"$LOG_FILE"
             stop_sickel
         fi
         sleep 0.5
@@ -176,7 +202,7 @@ stop_native() {
         SWEEP=$((SWEEP + 1))
     done
     if sickel_alive; then
-        echo "[start] WARNING: sickel still alive after post-nickel sweep" >>"$LOG_FILE"
+        echo "[$LOG_TAG] WARNING: sickel still alive after post-nickel sweep" >>"$LOG_FILE"
         stop_sickel
     fi
 }
@@ -186,6 +212,47 @@ finish() {
         return
     fi
     FINISHED=1
+
+    if [ -n "$HB_PID" ]; then
+        kill "$HB_PID" 2>/dev/null
+        wait "$HB_PID" 2>/dev/null
+    fi
+
+    if [ "$DEBUG_MODE" -eq 1 ]; then
+        {
+            echo "=== EXIT code=$APP_RC $(date 2>/dev/null) ==="
+            echo "--- UPTIME AFTER ---"
+            uptime
+            echo "--- BACKLIGHT AFTER ---"
+            read_bl
+            echo "--- MEM AFTER ---"
+            dump_mem
+            echo "--- PS AFTER EXIT ---"
+            ps | grep -E 'nickel|sickel|fickel|hindenburg|on-animator|watchdog|momoji|bt' | grep -v grep
+            echo "--- DMESG FILTERED ---"
+            dmesg | grep -iE 'oom|kill|panic|watchdog|lm3630|hwtcon|epdc|bt|bluedroid|segfault|vfat|mmc' | tail -n 50
+            echo "--- DMESG TAIL 60 ---"
+            dmesg | tail -n 60
+            echo "=== END CAPTURE (action=$ON_EXIT_ACTION) ==="
+        } >> "$LOG_FILE" 2>&1
+
+        rm -f "$PID_FILE"
+        sync 2>/dev/null
+        sleep 2
+
+        if [ "$ON_EXIT_ACTION" = "reboot" ]; then
+            if [ "$APP_RC" -eq 42 ]; then
+                if ! /sbin/poweroff; then
+                    poweroff
+                fi
+            else
+                if ! /sbin/reboot; then
+                    reboot
+                fi
+            fi
+        fi
+        return
+    fi
 
     echo "[exit] rc=$APP_RC $(date 2>/dev/null)" >> "$LOG_FILE" 2>/dev/null
 
@@ -234,21 +301,76 @@ if [ -f "$PID_FILE" ]; then
 fi
 
 chmod +x "$APP_BIN" 2>/dev/null
-echo "[start] launching standalone momoji $(date 2>/dev/null)" > "$LOG_FILE"
+if [ "$DEBUG_MODE" -eq 1 ]; then
+    BIN_NAME=$(basename "$APP_BIN")
+    {
+        echo "========================================"
+        echo "=== START $(date 2>/dev/null) ==="
+        echo "--- UPTIME ---"
+        uptime
+        echo "--- PSTORE (前次 Kernel Crash 痕跡) ---"
+        ls -la /sys/fs/pstore/ 2>/dev/null || echo "(no pstore)"
+        echo "--- BACKLIGHT BEFORE ---"
+        read_bl
+        echo "--- MEM BEFORE ---"
+        dump_mem
+        echo "--- PS BEFORE ---"
+        ps | grep -E 'nickel|sickel|fickel|hindenburg|on-animator|watchdog|momoji|bt' | grep -v grep
+    } >> "$LOG_FILE" 2>&1
+    sync 2>/dev/null
+else
+    echo "[start] launching standalone momoji $(date 2>/dev/null)" > "$LOG_FILE"
+fi
 
 disable_wifi
 stop_native
 sync 2>/dev/null
 
+if [ "$DEBUG_MODE" -eq 1 ]; then
+    {
+        echo "--- PS AFTER STOP ---"
+        ps | grep -E 'nickel|sickel|fickel|hindenburg|on-animator|watchdog|momoji|bt' | grep -v grep
+        echo "--- LAUNCHING: $APP_BIN $MOMOJI_ARGS ---"
+    } >> "$LOG_FILE" 2>&1
+    sync 2>/dev/null
+fi
+
 APP_RC=1
 APP_PID=
+HB_PID=
 FINISHED=0
 trap 'APP_RC=$?; finish' EXIT
 
-RUST_BACKTRACE=1 MOMOJI_HOME="$MOMOJI_DIR" MOMOJI_MANAGED_LAUNCHER=1 "$APP_BIN" >>"$LOG_FILE" 2>&1 &
+if [ "$DEBUG_MODE" -eq 1 ]; then
+    export RUST_BACKTRACE=full
+    MOMOJI_HOME="$MOMOJI_DIR" MOMOJI_MANAGED_LAUNCHER=1 "$APP_BIN" $MOMOJI_ARGS >>"$LOG_FILE" 2>&1 &
+else
+    RUST_BACKTRACE=1 MOMOJI_HOME="$MOMOJI_DIR" MOMOJI_MANAGED_LAUNCHER=1 "$APP_BIN" >>"$LOG_FILE" 2>&1 &
+fi
 APP_PID=$!
 echo "$APP_PID" > "$PID_FILE"
 trap 'handle_signal' INT TERM
+
+if [ "$DEBUG_MODE" -eq 1 ]; then
+    # 背景心跳：每 15 秒寫入 uptime、momoji RSS、系統可用記憶體與背光並強制 sync
+    (
+        while kill -0 "$APP_PID" 2>/dev/null; do
+            MPID="$APP_PID"
+            if [ ! -r "/proc/$MPID/status" ]; then
+                MPID=$(pidof "$BIN_NAME" 2>/dev/null | awk '{print $1}')
+                [ -z "$MPID" ] && MPID="$APP_PID"
+            fi
+            RSS=$(awk '/^VmRSS:/ {print $2$3}' "/proc/$MPID/status" 2>/dev/null)
+            MEM=$(awk '/^(MemFree|MemAvailable):/ {printf "%s%s ", $1, $2}' /proc/meminfo 2>/dev/null)
+            BL=$(read_bl)
+            UP=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+            echo "[HB up=${UP}s pid=${MPID} rss=${RSS:-?} ${MEM}${BL}]" >> "$LOG_FILE"
+            sync 2>/dev/null
+            sleep "$HB_INTERVAL"
+        done
+    ) &
+    HB_PID=$!
+fi
 
 wait "$APP_PID"
 APP_RC=$?

@@ -32,4 +32,4 @@
 
 ## Launcher-private names
 
-`MOMOJI_DETACHED` 與 `MOMOJI_DEBUG_DETACHED` 只是 shell script re-exec guard，不由 Rust binary 讀取，因此不屬於 `ENV_VAR_REGISTRY`。`MOMOJI_DIR`、`MOMOJI_BIN`、`MOMOJI_ARGS` 等則是 script-local shell variables，也不是跨 process 的公開介面。
+`MOMOJI_DETACHED` 只是 shell script re-exec guard，不由 Rust binary 讀取，因此不屬於 `ENV_VAR_REGISTRY`。`MOMOJI_DIR`、`MOMOJI_ARGS`、`ON_EXIT_ACTION`、`HB_INTERVAL` 等則是 script-local shell variables，也不是跨 process 的公開介面。

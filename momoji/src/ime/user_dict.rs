@@ -95,9 +95,8 @@ pub enum LearningSaveSnapshot {
     Clean,
     NoBackingFile,
     Ready {
-        path: PathBuf,
         revision: u64,
-        bytes: Vec<u8>,
+        unigram: Option<(PathBuf, Vec<u8>)>,
         bigram: Option<(PathBuf, Vec<u8>)>,
     },
 }
@@ -459,17 +458,22 @@ impl UserDictionaryStore {
         if !self.learning_dirty {
             return Ok(());
         }
-        let Some(path) = self.learning_file.clone() else {
+        if self.learning_file.is_none() && self.bigram_file.is_none() {
             self.clear_learning_dirty();
             return Ok(());
-        };
+        }
 
         if self.unigram_dirty {
-            crate::sys_util::write_atomic_with(&path, |file| {
-                let mut writer = BufWriter::new(file);
-                self.write_learned_entries(&mut writer)?;
-                writer.flush()
-            })?;
+            if let Some(path) = self.learning_file.clone() {
+                crate::sys_util::write_atomic_with(&path, |file| {
+                    let mut writer = BufWriter::new(file);
+                    self.write_learned_entries(&mut writer)?;
+                    writer.flush()
+                })
+                .map_err(|err| {
+                    io::Error::new(err.kind(), format!("{}: {}", path.display(), err))
+                })?;
+            }
             self.unigram_dirty = false;
         }
         if self.bigram_dirty {
@@ -478,6 +482,9 @@ impl UserDictionaryStore {
                     let mut writer = BufWriter::new(file);
                     self.write_bigram_entries(&mut writer)?;
                     writer.flush()
+                })
+                .map_err(|err| {
+                    io::Error::new(err.kind(), format!("{}: {}", bg_path.display(), err))
                 })?;
             }
             self.bigram_dirty = false;
@@ -487,17 +494,24 @@ impl UserDictionaryStore {
         Ok(())
     }
 
-    /// Captures the learned-frequency bytes (and optional dirty bigram bytes)
+    /// Captures optional dirty unigram and/or bigram learning bytes
     /// for a background write without touching the dirty flags.
     pub fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot {
-        if !self.learning_dirty {
+        if !self.learning_dirty || (!self.unigram_dirty && !self.bigram_dirty) {
             return LearningSaveSnapshot::Clean;
         }
-        let Some(path) = self.learning_file.clone() else {
+        if self.learning_file.is_none() && self.bigram_file.is_none() {
             return LearningSaveSnapshot::NoBackingFile;
+        }
+        let unigram = if self.unigram_dirty {
+            self.learning_file.clone().map(|path| {
+                let mut buf = Vec::with_capacity(self.learned_count.saturating_mul(36));
+                let _ = self.write_learned_entries(&mut buf);
+                (path, buf)
+            })
+        } else {
+            None
         };
-        let mut bytes = Vec::with_capacity(self.learned_count.saturating_mul(36));
-        let _ = self.write_learned_entries(&mut bytes);
         let bigram = if self.bigram_dirty {
             self.bigram_file.clone().map(|bg_path| {
                 let mut bg_bytes = Vec::with_capacity(self.bigram_count.saturating_mul(52));
@@ -507,10 +521,12 @@ impl UserDictionaryStore {
         } else {
             None
         };
+        if unigram.is_none() && bigram.is_none() {
+            return LearningSaveSnapshot::NoBackingFile;
+        }
         LearningSaveSnapshot::Ready {
-            path,
             revision: self.learning_revision(),
-            bytes,
+            unigram,
             bigram,
         }
     }
@@ -888,10 +904,7 @@ impl Drop for UserDictionaryStore {
     fn drop(&mut self) {
         if self.learning_dirty {
             if let Err(err) = self.flush_learning_now() {
-                eprintln!(
-                    "[user_dict] Failed to flush learned_freq.tsv on drop: {}",
-                    err
-                );
+                eprintln!("[user_dict] Failed to flush learning file on drop: {}", err);
             }
         }
     }

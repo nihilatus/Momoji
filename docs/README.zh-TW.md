@@ -64,7 +64,7 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
 
 1. 依官方說明安裝 NickelMenu。
 2. 從 GitHub Actions 的 `Build Momoji Standalone` 下載 Artifact：首次安裝、補齊必要資產或更新字典格式時用完整版 `momoji-release`；僅更新相容程式時用 `momoji-update`。
-3. 更新前建議先透過 USB 備份 `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv` 與 `.adds/momoji/dict/learned_freq.tsv`。請覆蓋程式與資產，**不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`**。
+3. 更新前建議先透過 USB 備份 `.adds/momoji/drafts/`、`.adds/momoji/dict/user_dict.tsv`、`.adds/momoji/dict/learned_freq.tsv` 與 `.adds/momoji/dict/learned_bigram.tsv`。請覆蓋程式與資產，**不要刪除整個 `.adds/momoji/`、`dict/` 或 `drafts/`**。
 4. 將 `.adds/momoji/` 與 `.adds/nm/momoji` 複製到 Kobo 對應路徑，安全退出 USB。
 5. 在 Kobo 點 NickelMenu → **Momoji**，再由 `[ ☰ 設定 ] → [ 接続 ]` 配對藍牙鍵盤。
 

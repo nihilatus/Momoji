@@ -313,17 +313,15 @@ fn execute_draft_part(part: DraftSavePart) -> DraftSaveDone {
 
 #[derive(Debug)]
 pub(crate) struct LearningSavePart {
-    pub path: PathBuf,
     pub revision: u64,
-    pub bytes: Vec<u8>,
+    pub unigram: Option<(PathBuf, Vec<u8>)>,
     pub bigram: Option<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Debug)]
 pub(crate) struct LearningSaveDone {
-    pub path: PathBuf,
     pub revision: u64,
-    pub result: io::Result<()>,
+    pub result: Result<(), (PathBuf, io::Error)>,
 }
 
 #[derive(Debug)]
@@ -378,14 +376,20 @@ impl BackgroundSaveWorker {
                             // learning/config writes in the same job.
                             let draft = job.draft.map(execute_draft_part);
                             let learning = job.learning.map(|part| {
-                                let mut result = write_atomic_bytes(&part.path, &part.bytes);
+                                let mut result: Result<(), (PathBuf, io::Error)> = Ok(());
+                                if let Some((path, bytes)) = part.unigram {
+                                    if let Err(err) = write_atomic_bytes(&path, &bytes) {
+                                        result = Err((path, err));
+                                    }
+                                }
                                 if result.is_ok() {
-                                    if let Some((bg_path, bg_bytes)) = &part.bigram {
-                                        result = write_atomic_bytes(bg_path, bg_bytes);
+                                    if let Some((bg_path, bg_bytes)) = part.bigram {
+                                        if let Err(err) = write_atomic_bytes(&bg_path, &bg_bytes) {
+                                            result = Err((bg_path, err));
+                                        }
                                     }
                                 }
                                 LearningSaveDone {
-                                    path: part.path,
                                     revision: part.revision,
                                     result,
                                 }

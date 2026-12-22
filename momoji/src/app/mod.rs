@@ -4,6 +4,7 @@ mod keyboard;
 mod keymap;
 mod menu;
 mod outline;
+pub mod perf;
 mod persistence;
 mod recovery;
 mod timers;

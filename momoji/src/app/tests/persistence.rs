@@ -224,11 +224,56 @@ fn async_autosave_persists_bigram_learning_file() {
     app.drain_in_flight_save();
 
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!root.root().join("dict").join("learned_freq.tsv").exists());
     assert!(
         fs::read_to_string(root.root().join("dict").join("learned_bigram.tsv"))
             .unwrap()
             .contains("音楽を\tきく\t聴く")
     );
+    stop_test_app(app, root);
+}
+
+#[test]
+fn async_autosave_bigram_only_skips_unigram_write_and_retains_dirty_on_bigram_error() {
+    let (mut app, root) = test_app("async_bigram_only_isolation");
+    app.enable_async_autosave();
+    let dict_dir = root.root().join("dict");
+    let learned_path = dict_dir.join("learned_freq.tsv");
+    let bigram_path = dict_dir.join("learned_bigram.tsv");
+
+    // 1. Blocking learned_freq.tsv with a directory must not prevent a
+    // bigram-only async autosave from succeeding and clearing dirty.
+    fs::create_dir(&learned_path).unwrap();
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_bigram_selection("音楽を", "きく", "聴く");
+    app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
+    app.tick_timers();
+    app.drain_in_flight_save();
+
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(fs::read_to_string(&bigram_path)
+        .unwrap()
+        .contains("音楽を\tきく\t聴く"));
+    fs::remove_dir(&learned_path).unwrap();
+
+    // 2. Blocking learned_bigram.tsv with a directory must fail the
+    // bigram-only async autosave and keep learning dirty.
+    fs::remove_file(&bigram_path).unwrap();
+    fs::create_dir(&bigram_path).unwrap();
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_bigram_selection("話を", "きく", "聞く");
+    app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
+    app.tick_timers();
+    app.drain_in_flight_save();
+
+    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+
+    fs::remove_dir(&bigram_path).unwrap();
+    assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
     stop_test_app(app, root);
 }
 

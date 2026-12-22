@@ -97,7 +97,7 @@ NickelMenu: Momoji / Momoji Debug
   → main.rs 在開啟 fbdev／輸入／D-Bus 前執行 validate_required_assets
      → render/font.rs: SwashFontEngine::load_from_dir_strict 驗證三份必要字型
      → ime/mozc_dict.rs: MozcMmapDictionary::open 驗證辭典與接續矩陣
-  → 失敗：chain_failure 執行 start_momoji.sh --show-asset-help，由 Nickel 顯示完整 momoji-release 與 drafts／user_dict／learned_freq 備份提示；不執行 launcher、不停止 Nickel、不重開機
+  → 失敗：chain_failure 執行 start_momoji.sh --show-asset-help，由 Nickel 顯示完整 momoji-release 與 drafts／user_dict／learned_freq／learned_bigram 備份提示；不執行 launcher、不停止 Nickel、不重開機
   → 成功：chain_success 以 cmd_spawn 啟動正式／除錯 launcher
      → launcher 內再次 preflight（涵蓋直接腳本啟動），成功才關 Wi-Fi、停止 Nickel
      → main.rs 正式啟動再以 strict loaders 載入資產；不得以空辭典或整份字型 fallback 降級
@@ -126,7 +126,7 @@ NickelMenu: Momoji / Momoji Debug
 | 前光參數、電池遙測、suspend 底層 | `momoji/src/hardware.rs` | 安全上限與順序以硬體 SSOT §4 為準，本文件不重抄 |
 | 存檔、復舊、WAL、原子寫入 | `momoji/src/app/persistence.rs`、`momoji/src/writer/drafts/mod.rs`、`momoji/src/writer/wal.rs`、`momoji/src/sys_util.rs` | 持久寫入走 `sys_util` 原子 helper 或指定唯一路徑（草稿唯一寫入路徑／WAL，見 writer AGENTS §1），由 repo_hygiene 直接寫入門禁限制；暫存檔與持久路徑規則見根 AGENTS.md §3 |
 | 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `ime::ImePrefs`，值存於 `AppConfig.ime` |
-| 主迴圈節奏、事件合併、退出碼 | `momoji/src/main.rs`、`momoji/src/app/timers.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers` |
+| 主迴圈節奏、事件合併、退出碼、效能監控 | `momoji/src/main.rs`、`momoji/src/app/timers.rs`、`momoji/src/app/perf.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers`；`PerfIdleMonitor` 與 frame perf 記錄在 `app/perf.rs` |
 | 新增／修改測試 | 單元測試與模組同置於 `tests.rs` 或 `tests/`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
 | 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`、base-dir policy）、`momoji/src/sys_util.rs` 的 env registry／解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；`--probe-wal` 在寫入前強制隔離 absolute home；env 名稱一律用 `ENV_*` constant 並登記，完整介面見 [environment.md](environment.md)，由 `repo_hygiene` 強制同步 |
 | 打包、launcher 腳本、CI、驗證門禁、模擬器 | `.github/workflows/build-kobo.yml`、`momoji/scripts/`、`xtask/src/verify.rs`、`xtask/src/sim/` | 驗證門禁權威定義見 `xtask/src/verify.rs` 開頭 header |

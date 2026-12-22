@@ -5,10 +5,10 @@ menu_item :main :Momoji :cmd_output :9000:quiet:/bin/sh /mnt/onboard/.adds/momoj
   chain_failure :cmd_output :9000:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --show-asset-help
 
 menu_item :main :Momoji Debug :cmd_output :9000:quiet:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --check-assets
-  chain_success :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/momoji/debug_momoji.sh
+  chain_success :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --debug
   chain_failure :cmd_output :9000:/bin/sh /mnt/onboard/.adds/momoji/start_momoji.sh --show-asset-help
 menu_item :main :Check Uptime :cmd_output :5000:uptime; ls -la /sys/fs/pstore 2>/dev/null || echo no_pstore
-menu_item :main :Check Debug Sh :cmd_output :5000:ls -l /mnt/onboard/.adds/momoji/debug_momoji.sh 2>&1; echo -n "CR_count="; tr -cd '\r' < /mnt/onboard/.adds/momoji/debug_momoji.sh 2>/dev/null | wc -c; /bin/sh -n /mnt/onboard/.adds/momoji/debug_momoji.sh 2>&1; echo done
+menu_item :main :Check Debug Sh :cmd_output :5000:for s in start_momoji.sh debug_momoji.sh; do f="/mnt/onboard/.adds/momoji/$s"; ls -l "$f" 2>&1; echo -n "$s CR_count="; tr -cd '\r' < "$f" 2>/dev/null | wc -c; /bin/sh -n "$f" 2>&1; done; echo done
 
 menu_item :main :硬體與鍵盤 Probe :cmd_output :8000:/mnt/onboard/.adds/momoji/momoji --probe-hw > /mnt/onboard/.adds/momoji/probe.log 2>&1 && echo "Done: saved to probe.log" || echo "Failed: check probe.log"
 

@@ -70,8 +70,8 @@ printf 'base64 /tmp/momoji.log\nexit\n' \
 ## 3. RNDIS 網卡名稱與 `start_momoji.sh` 相容性
 
 - 實測 RNDIS 網卡介面名稱為 **`rndis0`**（`192.168.7.2/24`，UDC `11211000.usb`）——**不是 `usb0`，也不是 `eth0`**。
-- [start_momoji.sh](../momoji/scripts/start_momoji.sh) 與 [debug_momoji.sh](../momoji/scripts/debug_momoji.sh) 的 `disable_wifi()` 只會關閉 `wlan0` 和 `eth0`，且不會動到 `sshd`，因此**開著 RNDIS SSH 進入 Momoji 不會斷線**。
-- 另已實測 `/usr/local/Kobo/sickel-launcher.sh` **本身**雖為單行包裝（無重生迴圈），但 `/usr/share/dbus-1/services/com.kobo.watchdog.Sickel.service` 會由 **session bus**（`/bin/dbus-daemon --session`）按需啟動它（`sickel-launcher` 的 `PPid` 為 `1`）。只要 `nickel` 還活著，其 `SickelProxy::Ping()` / `ScopedSickelDisable` 就可能把剛殺掉的 `sickel` 重新拉起，並於 ~80 秒後直接呼叫 `reboot(2)`（繞過 launcher 的 `EXIT` trap）。[start_momoji.sh](../momoji/scripts/start_momoji.sh) 與 [debug_momoji.sh](../momoji/scripts/debug_momoji.sh) 已改為同步終止 `nickel` 與各看門狗，並在 `nickel` 死亡後緩衝並補清 `sickel` / `sickel-launcher`（詳見 [硬體 SSOT §6](hardware/kobo-clara-bw.md#6-runtime--integration-guardrails)）。
+- [start_momoji.sh](../momoji/scripts/start_momoji.sh)（[debug_momoji.sh](../momoji/scripts/debug_momoji.sh) 已縮為轉發至 `start_momoji.sh --debug` 的相容入口）的 `disable_wifi()` 只會關閉 `wlan0` 和 `eth0`，且不會動到 `sshd`，因此**開著 RNDIS SSH 進入 Momoji 不會斷線**。
+- 另已實測 `/usr/local/Kobo/sickel-launcher.sh` **本身**雖為單行包裝（無重生迴圈），但 `/usr/share/dbus-1/services/com.kobo.watchdog.Sickel.service` 會由 **session bus**（`/bin/dbus-daemon --session`）按需啟動它（`sickel-launcher` 的 `PPid` 為 `1`）。只要 `nickel` 還活著，其 `SickelProxy::Ping()` / `ScopedSickelDisable` 就可能把剛殺掉的 `sickel` 重新拉起，並於 ~80 秒後直接呼叫 `reboot(2)`（繞過 launcher 的 `EXIT` trap）。[start_momoji.sh](../momoji/scripts/start_momoji.sh)（含 `--debug`／[debug_momoji.sh](../momoji/scripts/debug_momoji.sh)）已改為同步終止 `nickel` 與各看門狗，並在 `nickel` 死亡後緩衝並補清 `sickel` / `sickel-launcher`（詳見 [硬體 SSOT §6](hardware/kobo-clara-bw.md#6-runtime--integration-guardrails)）。
 
 ---
 
