@@ -19,6 +19,7 @@
 | **暫停並原地復活 Nickel（`SIGSTOP` 熱切回書庫）** | 不做 | 進入時直接終止 `nickel` 與 userspace 看門狗（`sickel`/`fickel`/`hindenburg`）；退出一律由 launcher 執行重開機或低電量關機（`rc=42`）（[AGENTS.md](../AGENTS.md)）。 |
 | **多機型抽象／標準 BlueZ 後端／非 Linux 平台相容層** | 不做 | 目前唯一實測機型為 Kobo Clara BW N365（MT8110 單核、`hwtcon`、`com.kobo.mtk.bluedroid`）；不在主幹維護未實測機型或跨平台 shim。 |
 | **缺資產降級啟動（空辭典／缺字型 fallback）** | 不做 | 三份字型與兩份 Mozc 二進位辭典都是必要資產；`--check-assets` preflight 未通過時必須留在 Nickel，避免空辭典或整頁方塊字（[developer-map.md](developer-map.md)）。 |
+| **移植 Google Mozc C++ 引擎本體或魔改全局 POS 權重** | 不做 | 違反純 Rust 靜態連結邊界，且 Mozc OSS 不含商用版私有搭配模型，無法根治同品詞同音異義冷啟動問題；已知侷限交由學習表／`user_dict.tsv` 處理（[Mozc OSS 侷限與不修正邊界](ime-mozc-oss-limitations.md)）。 |
 | **犧牲穩定性或轉換正確性的微秒級低延遲微優化** | 不做 | 單核 MT8110 搭配 E-Ink 刷新主導延遲；優化優先序固定為：**防死當重開／防掉稿 ＞ 可除錯性 ＞ 待機省電 ＞ 體感微調**。 |
 
 ---

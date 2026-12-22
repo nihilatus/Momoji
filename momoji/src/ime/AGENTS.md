@@ -29,3 +29,4 @@
 
 - Lattice-cost, learning/bigram-weight, A* pruning, or rewriter-order changes must pass the real-Mozc `tests/fixtures/ime/eval_corpus.tsv` golden corpus and warm-learning-table regression; `MockDict` alone is insufficient.
 - Scope is offline fiction bunsetsu conversion only. Do not add live prediction, emoji/symbol expansion, or dynamic online model training.
+- Verified upstream Mozc OSS dictionary limitations (non-bugs such as `雨がフル`, `輪廻のハズレ`, cold-start homophones, and missing colloquial hiragana long vowels) live in [`docs/ime-mozc-oss-limitations.md`](../../../docs/ime-mozc-oss-limitations.md); leave them to learning/`user_dict.tsv` and `tier=accuracy` tracking rather than warping global POS weights or rewriting eval targets.
