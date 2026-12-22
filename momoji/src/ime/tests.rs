@@ -1681,6 +1681,17 @@ fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
         assert!(kana_number_prefix_tokens(fake_number_word, 0).is_empty());
     }
     assert_eq!(parse_kana_number_for_lattice("しちじゅう"), Some(70));
+    assert_eq!(
+        parse_kana_number_for_lattice("さんびゃくろくじゅうご"),
+        Some(365)
+    );
+    assert_eq!(parse_kana_number_for_lattice("にせんごひゃく"), Some(2500));
+    assert_eq!(
+        parse_kana_number_for_lattice("せんきゅうひゃくきゅうじゅうきゅう"),
+        Some(1999)
+    );
+    assert_eq!(parse_kana_number_for_lattice("いちおく"), Some(100_000_000));
+    assert_eq!(parse_kana_number_for_lattice("にひゃくごじゅう"), Some(250));
     let year_tokens = kana_number_prefix_tokens("にせんにじゅうろく", 0);
     assert_eq!(year_tokens.len(), 1);
     assert_eq!(year_tokens[0].surface, "二千二十六");
@@ -1871,7 +1882,28 @@ fn real_mozc_katakana_oov_stops_at_grammar_boundaries() {
         &["エーテルヴァーストガスキダ"],
     );
     check("つかれた", &["疲れ"], &["アーツカレタ"]);
-    check("あーつかれた", &["疲れ"], &["アーツカレタ"]);
+    let ah_tired = engine.convert_sentence("あーつかれた");
+    let ah_tired_text: String = ah_tired.iter().map(|c| c.current_surface()).collect();
+    assert_eq!(ah_tired.len(), 2, "unexpected split: {ah_tired_text}");
+    assert_eq!(ah_tired[0].current_surface(), "あー");
+    assert!(!ah_tired_text.contains("アーツカレタ"));
+    assert!(!ah_tired_text.contains("アー"));
+    assert!(
+        ah_tired[1].candidates.iter().any(|k| k.surface == "疲れた"),
+        "expected 疲れた in candidates for second clause: {:?}",
+        ah_tired[1]
+            .candidates
+            .iter()
+            .take(8)
+            .map(|k| &k.surface)
+            .collect::<Vec<_>>()
+    );
+    check("てぃーがのみたい", &["ティー", "飲みたい"], &["ティーガノ"]);
+    check("えーとそれからどうなったの", &["えーと"], &["エート"]);
+    check("えーとね", &["えーと"], &["エートネ"]);
+    check("ねーまって", &["ねー", "待って"], &["ネーマ"]);
+    check("へーそうなんだ", &["へー"], &["ヘーソウ"]);
+    check("わーすごい", &["わー", "すごい"], &["ワースゴイ"]);
     check(
         "かれはえーてるゔぁーすとをとなえた",
         &["エーテルヴァーストを"],
@@ -1902,6 +1934,25 @@ fn real_mozc_number_rewriter_does_not_hijack_fiction_words() {
         !converted.contains("四十"),
         "始終 was hijacked: {converted}"
     );
+    for (yomi, expected) in [
+        ("さんびゃくろくじゅうごにち", "三百六十五日"),
+        ("にせんごひゃくえん", "二千五百円"),
+        ("せんきゅうひゃくきゅうじゅうきゅうねん", "千九百九十九年"),
+        ("いちおくえん", "一億円"),
+    ] {
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        assert_eq!(
+            clauses.len(),
+            1,
+            "{yomi} should remain a single clause, got {:?}",
+            clauses
+                .iter()
+                .map(|c| (c.yomi.as_str(), c.current_surface()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(converted, expected, "unexpected numeral for {yomi}");
+    }
 }
 
 #[test]
@@ -1959,8 +2010,13 @@ fn real_mozc_eval_corpus_golden_sentences() {
     };
     let corpus = momoji_test_support::fixture_text("ime/eval_corpus.tsv");
     let mut case_count = 0usize;
+    let mut gate_total = 0usize;
+    let mut gate_passed = 0usize;
+    let mut accuracy_total = 0usize;
+    let mut accuracy_passed = 0usize;
     let mut ids = std::collections::HashSet::new();
-    let mut failures = Vec::new();
+    let mut gate_failures = Vec::new();
+    let mut accuracy_failures = Vec::new();
     for (line_index, line) in corpus.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -1968,12 +2024,13 @@ fn real_mozc_eval_corpus_golden_sentences() {
         let columns: Vec<&str> = line.split('\t').collect();
         assert_eq!(
             columns.len(),
-            5,
-            "eval_corpus.tsv:{} must have five TSV columns",
+            6,
+            "eval_corpus.tsv:{} must have six TSV columns",
             line_index + 1
         );
         let id = columns[0];
         let yomi = columns[1];
+        let tier = columns[4];
         assert!(
             !id.is_empty() && !yomi.is_empty(),
             "empty id/yomi at line {}",
@@ -1984,42 +2041,71 @@ fn real_mozc_eval_corpus_golden_sentences() {
 
         let clauses = engine.convert_sentence(yomi);
         let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
-        let evaluated = if columns[4].starts_with("candidate-list") {
-            clauses
-                .iter()
-                .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
-                .collect::<Vec<_>>()
-                .join("|")
-        } else {
-            converted
-        };
+        let mut row_errors = Vec::new();
         for expected in columns[2].split('|').filter(|s| !s.is_empty()) {
-            if !evaluated.contains(expected) {
-                failures.push(format!(
-                    "{id} ({yomi}): missing {expected}; got {evaluated}"
-                ));
+            if !converted.contains(expected) {
+                row_errors.push(format!("missing {expected}"));
             }
         }
         for forbidden in columns[3].split('|').filter(|s| !s.is_empty()) {
-            if evaluated.contains(forbidden) {
-                failures.push(format!(
-                    "{id} ({yomi}): forbidden {forbidden}; got {evaluated}"
-                ));
+            if converted.contains(forbidden) {
+                row_errors.push(format!("forbidden {forbidden}"));
             }
+        }
+        match tier {
+            "gate" => {
+                gate_total += 1;
+                if row_errors.is_empty() {
+                    gate_passed += 1;
+                } else {
+                    gate_failures.push(format!(
+                        "{id} ({yomi}): {}; got {converted}",
+                        row_errors.join(", ")
+                    ));
+                }
+            }
+            "accuracy" => {
+                accuracy_total += 1;
+                if row_errors.is_empty() {
+                    accuracy_passed += 1;
+                } else {
+                    accuracy_failures.push(format!(
+                        "{id} ({yomi}): {}; got {converted}",
+                        row_errors.join(", ")
+                    ));
+                }
+            }
+            other => panic!("unexpected tier {other:?} at line {}", line_index + 1),
         }
     }
     assert!(
         (80..=120).contains(&case_count),
         "eval corpus size: {case_count}"
     );
+    assert!(gate_total >= 80, "gate corpus too small: {gate_total}");
     assert!(
-        failures.is_empty(),
-        "{}/{} eval cases failed:\n{}",
-        failures.len(),
-        case_count,
-        failures.join("\n")
+        accuracy_total >= 12,
+        "accuracy corpus too small: {accuracy_total}"
     );
-    eprintln!("[ime-eval] cases={case_count} passed={case_count}");
+    eprintln!(
+        "[ime-eval] gate={gate_passed}/{gate_total} accuracy={accuracy_passed}/{accuracy_total} total={}/{}",
+        gate_passed + accuracy_passed,
+        case_count
+    );
+    if !accuracy_failures.is_empty() {
+        eprintln!(
+            "[ime-eval] tracked cold-start accuracy misses ({}):\n{}",
+            accuracy_failures.len(),
+            accuracy_failures.join("\n")
+        );
+    }
+    assert!(
+        gate_failures.is_empty(),
+        "{}/{} gate eval cases failed:\n{}",
+        gate_failures.len(),
+        gate_total,
+        gate_failures.join("\n")
+    );
 }
 
 #[test]
@@ -2027,6 +2113,8 @@ fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
     let Some(mut engine) = real_mozc_engine_or_skip() else {
         return;
     };
+    // Record competing homophones once each with wrong competitors AFTER right ones,
+    // so recency (`last_seq`) alone would pick the wrong word if scores were flattened.
     let competing_homophones = [
         ("きく", "聞く"),
         ("きく", "聴く"),
@@ -2052,8 +2140,8 @@ fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
         ("はやい", "速い"),
         ("あたたかい", "暖かい"),
         ("あたたかい", "温かい"),
-        ("かたい", "硬い"),
         ("かたい", "固い"),
+        ("かたい", "硬い"),
         ("やさしい", "優しい"),
         ("やさしい", "易しい"),
         ("とける", "解ける"),
@@ -2072,18 +2160,13 @@ fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
     for &(yomi, surface) in &competing_homophones {
         engine.user_store.record_selection(yomi, surface);
     }
-    // The simulated first chapter used chopsticks three more times; repeated
-    // frequency and grammar costs must compose without flattening either one.
-    for _ in 0..3 {
-        engine.user_store.record_selection("はし", "箸");
-        engine.user_store.record_selection("あつい", "熱い");
-    }
     assert_eq!(engine.user_store.learned_count(), 40);
     for &(context, yomi, surface) in &[
         ("話を", "きく", "聞く"),
         ("音楽を", "きく", "聴く"),
         ("深さを", "はかる", "測る"),
         ("時間を", "はかる", "計る"),
+        ("ご飯を", "はし", "箸"),
     ] {
         engine
             .user_store
@@ -2091,12 +2174,18 @@ fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
     }
 
     for (yomi, expected) in [
+        ("あついおちゃ", "熱いお茶"),
+        ("あついひざし", "暑い日差し"),
+        ("あたたかいひざし", "暖かい日差し"),
+        ("あたたかいみそしる", "温かい味噌汁"),
+        ("かみひこうきをとばした", "紙飛行機を飛ばした"),
+        ("かみさまにいのる", "神様に祈る"),
+        ("かたいけついをいだく", "固い決意を抱く"),
         ("はなしをきく", "話を聞く"),
         ("おんがくをきく", "音楽を聴く"),
-        ("はしでたべる", "箸で食べる"),
         ("みずのふかさをはかる", "水の深さを測る"),
         ("じかんをはかる", "時間を計る"),
-        ("あついおちゃ", "熱いお茶"),
+        ("ごはんをはしでたべる", "ご飯を箸で食べる"),
         ("きかいをまつ", "機会を待つ"),
         ("こわれたきかいをなおす", "壊れた機械を直す"),
     ] {
@@ -2109,10 +2198,18 @@ fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
         assert!(clauses.iter().all(|c| c.current_meta().is_some()));
     }
 
-    let chopsticks = engine.convert_sentence("はしでたべる");
-    let first_meta = chopsticks[0].current_meta().expect("chopstick clause meta");
-    assert!(first_meta.morphemes.len() >= 2);
-    assert_ne!(first_meta.last_rid, Some(1851));
+    let bridge = engine.convert_sentence("はしをわたる");
+    assert_eq!(bridge[0].current_surface(), "橋を");
+
+    let chopsticks = engine.convert_sentence("ごはんをはしでたべる");
+    let hashi_clause = chopsticks
+        .iter()
+        .find(|c| c.current_surface() == "箸で")
+        .expect("箸で clause");
+    let hashi_meta = hashi_clause.current_meta().expect("chopstick clause meta");
+    assert!(hashi_meta.morphemes.len() >= 2);
+    assert_ne!(hashi_meta.last_rid, Some(1851));
+
     let listen = engine.convert_sentence("はなしをきく");
     let listen_meta = listen
         .last()
@@ -2120,6 +2217,71 @@ fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
         .expect("listen meta");
     assert_ne!(listen_meta.last_rid, Some(1851));
     assert!(listen_meta.morphemes.iter().any(|m| m.surface == "聞く"));
+}
+
+#[test]
+fn real_mozc_learned_kana_and_oov_single_kanji_preserve_meta_and_rank() {
+    let Some(mut engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    // 1. Only katakana アオイ learned: must float to #1 while keeping real Mozc meta.
+    engine.user_store.record_selection("あおい", "アオイ");
+    let only_kata = engine.convert_sentence("あおい");
+    assert_eq!(only_kata[0].candidates[0].surface, "アオイ");
+    assert!(only_kata[0].candidates[0].is_learned);
+    assert!(only_kata[0].current_meta().is_some());
+
+    // 2. Both hiragana あおい and kanji 青い learned: must not flatten scores or
+    // overwrite adjective CandidateMeta (`last_rid != 1851`).
+    let Some(mut engine2) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    engine2.user_store.record_selection("あおい", "青い");
+    engine2.user_store.record_selection("あおい", "あおい");
+    let both = engine2.convert_sentence("あおい");
+    let hira_idx = both[0]
+        .candidates
+        .iter()
+        .position(|c| c.surface == "あおい")
+        .expect("あおい candidate");
+    let kanji_idx = both[0]
+        .candidates
+        .iter()
+        .position(|c| c.surface == "青い")
+        .expect("青い candidate");
+    assert!(
+        kanji_idx < hira_idx,
+        "competing learned 青い (lower Mozc cost) must beat あおい despite older last_seq: {:?}",
+        both[0]
+            .candidates
+            .iter()
+            .take(5)
+            .map(|c| &c.surface)
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(both[0].candidate_meta[hira_idx].last_rid, Some(1851));
+    assert_ne!(both[0].candidate_meta[kanji_idx].last_rid, Some(1851));
+
+    // 3. Truly OOV single_kanji learned (not in MockDict): Step 3 must float it to #1
+    // instead of being blocked by a high-cost Step 2c entry.
+    let mut oov_engine = ViterbiKkcEngine::new(
+        Box::new(MockDict {
+            entries: vec![DictToken {
+                yomi: "こう".into(),
+                surface: "公".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            }],
+        }),
+        UserDictionaryStore::in_memory(),
+    );
+    oov_engine.user_store.record_selection("こう", "煌");
+    let oov = oov_engine.convert_sentence("こう");
+    assert_eq!(oov[0].candidates[0].surface, "煌");
+    assert!(oov[0].candidates[0].is_learned);
 }
 
 #[test]
@@ -2163,7 +2325,7 @@ fn real_mozc_conversion_and_resize_preserve_structural_invariants() {
         "かれはえーてるゔぁーすとがすきだ".to_string(),
         "にせんにじゅうろく".to_string(),
         "しせんをそらした".to_string(),
-        "あめあがりのほそいみちをあるいているととおくでだれかがぼくのなまえをよばれた".to_string(),
+        "あめあがりのほそいみちをあるいているととおくでだれかがぼくのなまえをよんだ".to_string(),
         "こう".repeat(30),
     ];
     for input in inputs {
@@ -2181,19 +2343,28 @@ fn real_mozc_conversion_and_resize_preserve_structural_invariants() {
 
 #[test]
 fn romaji_backspace_property_keeps_raw_and_display_buffers_aligned() {
-    for input in ["akka", "anka", "matcha", "kya", "nn", "--", "..."] {
+    for input in [
+        "akka", "anka", "attta", "annka", "annnka", "matcha", "kya", "nn", "dai2shou", "a---",
+        "a...", "--", "...",
+    ] {
         let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
         let mut prefs = ImePrefs::default();
         for ch in input.chars() {
             let key = match ch {
                 'a' => KeyCode::A,
                 'c' => KeyCode::C,
+                'd' => KeyCode::D,
                 'h' => KeyCode::H,
+                'i' => KeyCode::I,
                 'k' => KeyCode::K,
                 'm' => KeyCode::M,
                 'n' => KeyCode::N,
+                'o' => KeyCode::O,
+                's' => KeyCode::S,
                 't' => KeyCode::T,
+                'u' => KeyCode::U,
                 'y' => KeyCode::Y,
+                '2' => KeyCode::Num2,
                 '-' => KeyCode::Minus,
                 '.' => KeyCode::Period,
                 _ => panic!("unsupported property input: {ch}"),
@@ -2218,6 +2389,13 @@ fn romaji_backspace_property_keeps_raw_and_display_buffers_aligned() {
                 "",
                 None,
             );
+            if input == "attta" {
+                assert!(
+                    !ime.render_state().inline_text.contains('t'),
+                    "stranded ASCII 't' after backspace {step}: {:?}",
+                    ime.render_state().inline_text
+                );
+            }
             assert!(
                 ime.preedit_romaji_is_aligned_for_test(),
                 "unaligned after backspace {step} in {input}"

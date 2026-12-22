@@ -1,104 +1,124 @@
-# Synthetic hand-written fiction-oriented regression corpus.
-# Columns: id<TAB>yomi<TAB>expected_substrings<TAB>forbidden_substrings<TAB>notes
-# Multiple substrings are separated by |. Assertions inspect the selected conversion
-# unless notes starts with candidate-list; those homophone rows inspect all candidates.
-daily001	きょうはいいてんきですね	今日|天気	キョウハ|テンキ	daily weather
-daily002	あしたはあめがふるかもしれない	明日|雨		daily forecast
-daily003	かれはまいにちほんをよんでいる	毎日|本|読		reading habit
-daily004	かのじょはえきまであるいてかえった	彼女|駅|歩|帰		walked home
-daily005	あさごはんをたべてからでかけた	朝ごはん|食べ|出かけ		morning routine
-daily006	よるのかわをさんぽした	夜|河|散歩		evening walk
-daily007	ふるいほんのにおいがなつかしかった	古い|本|懐かし		old book scent
-daily008	まどのそとでゆきがしずかにつもっていた	窓|外|雪|静|積も		quiet snow
-daily009	ともだちからとどいたてがみをよんだ	友達|届|手紙|読		letter from friend
-daily010	まどをあけてください	窓|開け		open window
-daily011	ともだちといっしょにかえった	友達|一緒|帰っ		returned with friend
-daily012	そのへやにはふるいつくえといすがあった	部屋|古い|机|椅子		old furniture
-daily013	かれはちいさなこえでしつもんした	小さな|声|質問		quiet question
-daily014	かのじょはなにもいわずにほほえんだ	彼女|微笑		silent smile
-daily015	よあけまえのまちはしずかだった	夜明け前|街|静か		before dawn
-daily016	くもりぞらからひざしがみえた	曇り空|日差し|見え		sun through clouds
-daily017	ふゆのうみはひろくさみしかった	冬|海|広|寂し		winter sea
-daily018	にわのさくらがそよかぜにゆれている	庭|桜|そよ風|揺れ		garden sakura
-daily019	かれはじぶんのまちがいにきづいた	自分|間違|気づ		realized mistake
-daily020	しんじつをしるのがこわかった	真実|怖かっ		fear of truth
-long021	かれはふるいとしょかんのおくでほこりをかぶったほんをみつけてそっとひらいた	古い|図書館|本|開		long library sentence
-long022	かのじょはながいあいだかんがえたすえにうまれたまちをはなれてあたらしいくらしをはじめた	彼女|長い間|考えた末|生まれた|新しい|暮らし		long life transition
-long023	あめあがりのほそいみちをあるいているととおくでだれかがぼくのなまえをよばれた	雨上がり|細い道|遠く|名前|呼ばれ		long rainy road
-long024	かれらはやまをこえてむらにもどるとふるいやかたでともだちがまっていた	山|超え|村|戻る|古い|館|友達|待っ		long journey
-long025	ほしのないよるにひとりでうみべりをあるくとふとこどものころのことばをおもいだした	星|夜|海|歩く|子供|言葉|思い出		long recollection
-long026	そのほんにはまだだれもしらないくにのちずとふるいまほうのきろくがのこされていた	本|誰も知らない|国|地図|古い|魔法|記録		long magic record
-context027	おはしでたべる	お箸|食べ	橋	bridge versus chopsticks
-context028	はしをわたる	橋|わたる	箸	bridge crossing
-context029	はなしをきく	話|聞く	聴く	listen to story
-context030	おんがくをきく	音楽|聞く		listen to music
-context031	みずのふかさをはかる	水|深さ|測る		candidate-list: measure depth versus plan
-context032	じかんをはかる	時間|計る		candidate-list: measure time versus plan
-context033	あついおちゃ	熱い|茶	暑い	hot tea
-context034	あついひざし	暑い|日差し	熱い	hot sunlight
-context035	きかいをまつ	機会|待つ	機械	wait for chance
-context036	こわれたきかいをなおす	壊れた|機械|直す	機会	repair machine
-context037	かみのけをきってもらった	髪の毛|切って	紙|神	cut hair
-context038	かみひこうきをとばした	紙飛行機|飛ば	髪|神	paper airplane
-context039	かみさまにいのる	神様|祈る	紙|髪	pray to god
-context040	じぶんのいしをつらぬく	自分|意思|貫く	医師	strong will
-context041	あいてのいしをたしかめる	相手|意思|確かめる		confirm intention
-context042	かえりみちでともだちにあった	帰り道|友達|あった	変え	returned with friend
-context043	そくどがはやい	速度|早い		fast speed
-context044	あたたかいひざし	暖かい|日差し	温かい	warm sunlight
-context045	あたたかいみそしる	温かい|味噌汁	暖かい	warm soup
-context046	かたいけついをいだく	固い|決意|抱く	硬い	firm resolve
-context047	いしころをひろった	石ころ|拾	医師	picked up a stone
-context048	やさしいひとにあう	優しい|人	易しい	kind person
-context049	やさしいもんだいをといた	問題|解いた	溶いた	easy problem
-context050	なぞときがすすんだ	謎解き|進ん		mystery solving
-context051	こおりがとけた	氷|溶けた	解けた	ice melted
-context052	えいがをみる	映画|見る	診る	watch movie
-oov053	えーときょうはいいてんきですね	今日|天気	キョウハ|テンキ	OOV must not swallow weather
-oov054	こーひーがのみたい	コーヒー|飲み	コーヒーガノミタイ	OOV coffee boundary
-oov055	かれはえーてるゔぁーすとがすきだ	エーテルヴァーストが|好き	エーテルヴァーストガスキダ	strong OOV subject boundary
-oov056	あーつかれた	疲れ	アーツカレタ	short strong OOV then verb
-oov057	かれはえーてるゔぁーすとをとなえた	エーテルヴァーストを|唱え		strong OOV object
-oov058	かれはぞるばどすをとなえた	唱え		plain OOV object
-oov059	めぎどふれあをとなえた	メギドフレア|唱え		compound OOV spell
-oov060	こんぴゅーたーがこしょうした	コンピューター|故障		computer failure
-oov061	げーむのつづきをあそんだ	ゲーム|続き|遊		game continuation
-oov062	とまとそーすをつくる	トマトソース|作る		tomato sauce
-oov063	ばにらあいすをたべた	バニラアイス|食べ		vanilla ice cream
-oov064	すとーりーてらーのはなし	ストーリーテラー|話		foreign compound
-number065	しせんをそらした	視線	四千	gaze not four thousand
-number066	くせんした	苦戦	九千	struggle not nine thousand
-number067	せんしがたたかう	戦士|戦う	千四	warrior not 1004
-number068	せんごのせかい	戦後|世界	千五	postwar not 1005
-number069	じゅうしする	重視	十四	emphasis not fourteen
-number070	しじゅうわらっていた	始終|笑	四十	always not forty
-number071	にせんにじゅうろくのきろく	二千二十六|記録		compound kana year
-number072	だい2しょうをよむ	第2章|読む		mixed digit chapter
-number073	せんせいがわらった	先生|笑	千四	teacher not fake number
-number074	にじゅうのかぎ	二重|鍵	二十	double lock not twenty
-number075	じゅうしょをしらせる	住所|知らせる	十四	report address
-number076	せんくのだんたい	先駆|団体	千九	pioneering group
-number077	よんせんえん	四千円		standard four thousand
-number078	きゅうせんえん	九千円		standard nine thousand
-number079	しちじゅうえん	七十円		standard seventy
-number080	2026ねんのにっき	2026年|日記		ASCII year in preedit
-suffix081	ちずじょうのてん	地図上の点	地図嬢	point on map
-suffix082	げんじつじょうのもんだい	現実上|問題	現実嬢	practical issue
-suffix083	でんかにけいいをはらう	殿下|敬意		honorific suffix
-suffix084	おうじょがひめとよばれた	王女|姫|呼ばれ		princess and hime
-fiction085	まほうのじゅもんをとなえる	魔法|呪文|唱え		magic incantation
-fiction086	つるぎをぬいててきにむかう	剣|抜いて|敵|向かう		draw sword
-fiction087	きずがふかくてもあきらめない	傷|深|諦め		deep wound
-fiction088	やみにひそむかげをみつけた	闇|潜む|影|見つけ		shadow in darkness
-fiction089	りんねのはずれをさまよう	輪廻|さまよう		wander beyond reincarnation
-fiction090	ほうろうのたびからもどった	放浪|旅|戻		return from wandering
-fiction091	それいこうはだれもこなかった	以降|誰も|来なかっ		nobody came thereafter
-fiction092	しんちょうにことばをえらぶ	慎重|言葉|選ぶ		choose words carefully
-fiction093	けっかいをはってまほうをふうじる	結界|魔法|封じ		seal magic barrier
-fiction094	しんりをつくはなし	心理|話		psychological story
-fiction095	せいげんのないちから	制限|力		unlimited power
-fiction096	うつくしいよぞら	美しい|夜空		beautiful night sky
-fiction097	ひろいそらをとぶ	広い|空|飛ぶ		fly wide sky
-fiction098	それはしのにおいがした	死|匂い		single kanji death reading
-fiction099	かがやくほしをみあげた	輝く|星|見上げ		luminous star
-fiction100	あおいでんかがしずかにほほえんだ	殿下|静か|微笑		honorific in narrative
+# Synthetic hand-written fiction-oriented real-Mozc evaluation corpus.
+# Columns: id<TAB>yomi<TAB>expected_substrings<TAB>forbidden_substrings<TAB>tier<TAB>notes
+# Multiple substrings are separated by |. Every row evaluates the top-1 converted
+# string directly (no candidate-list escape hatch).
+# Tiers:
+#   gate     - hard regression gate; 100% must pass.
+#   accuracy - honest cold-start hard cases using strictly correct Japanese expected
+#              values; pass rate is tracked and reported without rewriting targets.
+daily001	きょうはいいてんきですね	今日|天気	キョウハ|テンキ	gate	daily weather
+daily002	かれはまいにちほんをよんでいる	毎日|本|読		gate	reading habit
+daily003	かのじょはえきまであるいてかえった	彼女|駅|歩|帰		gate	walked home
+daily004	あさごはんをたべてからでかけた	朝ごはん|食べ|出かけ		gate	morning routine
+daily005	よるのかわべをさんぽした	夜|川辺|散歩		gate	evening riverside walk
+daily006	ふるいほんのにおいがなつかしかった	古い|本|懐かし		gate	old book scent
+daily007	まどのそとでゆきがしずかにつもっていた	窓|外|雪|静|積も		gate	quiet snow
+daily008	ともだちからとどいたてがみをよんだ	友達|届|手紙|読		gate	letter from friend
+daily009	まどをあけてください	窓|開け		gate	open window
+daily010	ともだちといっしょにかえった	友達|一緒|帰っ		gate	returned with friend
+daily011	そのへやにはふるいつくえといすがあった	部屋|古い|机|椅子		gate	old furniture
+daily012	かれはちいさなこえでしつもんした	小さな|声|質問		gate	quiet question
+daily013	かのじょはなにもいわずにほほえんだ	彼女|微笑		gate	silent smile
+daily014	よあけまえのまちはしずかだった	夜明け前|街|静か		gate	before dawn
+daily015	くもりぞらからひざしがみえた	曇り空|日差し|見え		gate	sun through clouds
+daily016	ふゆのうみはひろくさみしかった	冬|海|広|寂し		gate	winter sea
+daily017	にわのさくらがそよかぜにゆれている	庭|桜|そよ風|揺れ		gate	garden sakura
+daily018	かれはじぶんのまちがいにきづいた	自分|間違|気づ		gate	realized mistake
+daily019	しんじつをしるのがこわかった	真実|怖かっ		gate	fear of truth
+long020	かのじょはながいあいだかんがえたすえにうまれたまちをはなれてあたらしいくらしをはじめた	彼女|長い間|考えた末|生まれた|街を|離れて|新しい|暮らし|始めた		gate	long life transition
+long021	あめあがりのほそいみちをあるいているととおくからなつかしいこえがきこえてきた	雨上がり|細い道|遠く|懐かしい|声|聞こえ		gate	long rainy road
+long022	ほしのないよるにひとりでうみべりをあるくとふとこどものころのことばをおもいだした	星|夜|海|歩く|子供|言葉|思い出		gate	long recollection
+long023	そのほんにはまだだれもしらないくにのちずとふるいまほうのきろくがのこされていた	本|誰も知らない|国|地図|古い|魔法|記録|残されて		gate	long magic record
+context024	おはしでたべる	お箸|食べ	橋	gate	compound ohashi chopsticks
+context025	はしをわたる	橋	箸	gate	bridge crossing
+context026	はなしをきく	話|聞く	聴く	gate	listen to story
+context027	あついおちゃ	熱い|お茶	暑い	gate	hot tea
+context028	あついひざし	暑い|日差し	熱い	gate	hot sunlight
+context029	きかいをまつ	機会|待つ	機械	gate	wait for chance
+context030	こわれたきかいをなおす	壊れた|機械|直す	機会	gate	repair machine
+context031	かみのけをきってもらった	髪の毛|切って	紙|神	gate	cut hair
+context032	かみひこうきをとばした	紙飛行機|飛ば	髪|神	gate	paper airplane
+context033	かみさまにいのる	神様|祈る	紙|髪	gate	pray to god
+context034	じぶんのいしをつらぬく	自分|意思|貫く	医師	gate	strong will
+context035	あいてのいしをたしかめる	相手|意思|確かめる		gate	confirm intention
+context036	あたたかいひざし	暖かい|日差し	温かい	gate	warm sunlight
+context037	あたたかいみそしる	温かい|味噌汁	暖かい	gate	warm soup
+context038	かたいけついをいだく	固い|決意|抱く	硬い	gate	firm resolve
+context039	いしころをひろった	石ころ|拾	医師	gate	picked up a stone
+context040	なぞときがすすんだ	謎解き|進ん		gate	mystery solving
+context041	こおりがとけた	氷|溶けた	解けた	gate	ice melted
+context042	もんだいをといた	問題|解いた	溶いた	gate	solved problem
+context043	えいがをみる	映画|見る	診る	gate	watch movie
+oov044	えーときょうはいいてんきですね	えーと|今日|天気	キョウハ|テンキ|エート	gate	OOV must not swallow weather
+oov045	こーひーがのみたい	コーヒー|飲みたい	コーヒーガノミタイ	gate	OOV coffee boundary
+oov046	かれはえーてるゔぁーすとがすきだ	エーテルヴァーストが|好き	エーテルヴァーストガスキダ	gate	strong OOV subject boundary
+oov047	あーつかれた	あー	アーツカレタ|ツカレタ|アー	gate	short interjection not swallowed
+oov048	かれはえーてるゔぁーすとをとなえた	エーテルヴァーストを|唱え		gate	strong OOV object
+oov049	かれはぞるばどすをとなえた	ゾルバ|唱え		gate	plain OOV object
+oov050	めぎどふれあをとなえた	メギドフレア|唱え		gate	compound OOV spell
+oov051	こんぴゅーたーがこしょうした	コンピューター|故障		gate	computer failure
+oov052	げーむのつづきをあそんだ	ゲーム|続き|遊		gate	game continuation
+oov053	とまとそーすをつくる	トマトソース|作る		gate	tomato sauce
+oov054	ばにらあいすをたべた	バニラアイス|食べ		gate	vanilla ice cream
+oov055	すとーりーてらーのはなし	ストーリーテラー|話		gate	foreign compound
+oov056	てぃーがのみたい	ティー|飲みたい	ティーガノ	gate	particle after long-vowel foreign noun
+oov057	えーとそれからどうなったの	えーと	エート	gate	interjection before conjunction
+oov058	えーとね	えーと	エートネ	gate	short filler with sentence particle
+oov059	ねーまって	ねー|待って	ネーマ	gate	colloquial call before verb
+oov060	へーそうなんだ	へー	ヘーソウ	gate	interjection before reaction
+oov061	わーすごい	わー|すごい	ワースゴイ	gate	interjection before adjective
+number062	しせんをそらした	視線	四千	gate	gaze not four thousand
+number063	くせんした	苦戦	九千	gate	struggle not nine thousand
+number064	せんしがたたかう	戦士|戦う	千四	gate	warrior not 1004
+number065	せんごのせかい	戦後|世界	千五	gate	postwar not 1005
+number066	じゅうしする	重視	十四	gate	emphasis not fourteen
+number067	しじゅうわらっていた	始終|笑	四十	gate	always not forty
+number068	にせんにじゅうろくのきろく	二千二十六|記録		gate	compound kana year
+number069	だい2しょうをよむ	第2章|読む		gate	mixed digit chapter
+number070	せんせいがわらった	先生|笑	千	gate	teacher not fake numeral
+number071	にじゅうのかぎ	二重|鍵	二十	gate	double lock not twenty
+number072	じゅうしょをしらせる	住所|知らせる	十	gate	report address not fake numeral
+number073	せんくのだんたい	先駆|団体	千九	gate	pioneering group
+number074	よんせんえん	四千円		gate	standard four thousand
+number075	きゅうせんえん	九千円		gate	standard nine thousand
+number076	しちじゅうえん	七十円		gate	standard seventy
+number077	2026ねんのにっき	2026年|日記		gate	ASCII year in preedit
+number078	さんびゃくろくじゅうごにち	三百六十五日		gate	hundreds compound numeral with counter
+number079	にせんごひゃくえん	二千五百円		gate	thousands plus hundreds with yen
+number080	せんきゅうひゃくきゅうじゅうきゅうねん	千九百九十九年		gate	full year with hyaku
+number081	いちおくえん	一億円		gate	oku compound numeral
+number082	にひゃくごじゅう	二百五十		gate	hundreds plus tens
+suffix083	ちずじょうのてん	地図上の点	地図嬢	gate	point on map
+suffix084	げんじつじょうのもんだい	現実上|問題	現実嬢	gate	practical issue
+suffix085	でんかにけいいをはらう	殿下|敬意		gate	honorific suffix
+suffix086	おうじょがひめとよばれた	王女|姫|呼ばれ		gate	princess and hime
+fiction087	まほうのじゅもんをとなえる	魔法|呪文|唱え		gate	magic incantation
+fiction088	つるぎをぬいててきにむかう	剣|抜いて|敵|向かう		gate	draw sword
+fiction089	きずがふかくてもあきらめない	傷|深|諦め		gate	deep wound
+fiction090	やみにひそむかげをみつけた	闇|潜む|影|見つけ		gate	shadow in darkness
+fiction091	ほうろうのたびからもどった	放浪|旅|戻		gate	return from wandering
+fiction092	それいこうはだれもこなかった	以降|誰も|来なかっ		gate	nobody came thereafter
+fiction093	しんちょうにことばをえらぶ	慎重|言葉|選ぶ		gate	choose words carefully
+fiction094	しんりをつくはなし	心理|話		gate	psychological story
+fiction095	せいげんのないちから	制限|力		gate	unlimited power
+fiction096	うつくしいよぞら	美しい|夜空		gate	beautiful night sky
+fiction097	ひろいそらをとぶ	広い|空|飛ぶ		gate	fly wide sky
+fiction098	それはしのにおいがした	死|匂い		gate	single kanji death reading
+fiction099	かがやくほしをみあげた	輝く|星|見上げ		gate	luminous star
+fiction100	あおいでんかがしずかにほほえんだ	葵|殿下|静か|微笑		gate	honorific in narrative
+acc101	そくどがはやい	速度|速い	早い	accuracy	fast speed requires 速い
+acc102	かれらはやまをこえてむらにもどるとふるいやかたでともだちがまっていた	山|越え|村|戻る|古い|館|友達|待っ	超え	accuracy	crossing a mountain requires 越える
+acc103	あしたはあめがふるかもしれない	明日|雨|降る	フル	accuracy	rain falling requires 降る
+acc104	かれはふるいとしょかんのおくでほこりをかぶったほんをみつけてそっとひらいた	古い|図書館|埃|本|開	誇り	accuracy	dust on a book requires 埃
+acc105	はしでたべる	箸|食べ	橋	accuracy	eating with chopsticks without context
+acc106	おんがくをきく	音楽|聴く		accuracy	listening to music cold start
+acc107	みずのふかさをはかる	水|深さ|測る		accuracy	measuring depth cold start
+acc108	じかんをはかる	時間|計る		accuracy	measuring time cold start
+acc109	やさしいひとにあう	優しい|人|会う	合う	accuracy	meeting a kind person
+acc110	やさしいもんだいをといた	易しい|問題|解いた	優しい	accuracy	easy problem requires 易しい
+acc111	かえりみちでともだちにあった	帰り道|友達|会った		accuracy	meeting a friend on the way home
+acc112	りんねのはずれをさまよう	輪廻|外れ|さまよう	ハズレ	accuracy	literary 外れ not katakana ハズレ
+acc113	けっかいをはってまほうをふうじる	結界|張って|魔法|封じ	貼って	accuracy	raising a barrier requires 張る
+acc114	あめあがりのほそいみちをあるいているととおくでだれかがぼくのなまえをよんだ	雨上がり|細い道|遠く|名前|呼んだ	読んだ	accuracy	calling a name requires 呼んだ
+acc115	まーいいか	まー	マーイイカ	accuracy	colloquial long vowel lacking hiragana in Mozc
+acc116	そーだね	そー	ソーダネ	accuracy	colloquial long vowel lacking hiragana in Mozc

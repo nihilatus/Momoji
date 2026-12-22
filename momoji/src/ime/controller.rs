@@ -415,23 +415,42 @@ impl JapaneseImeController {
                             for _ in 0..committed_chars {
                                 remaining.pop();
                             }
-                            // A trailing doubled consonant or `n` represented an
+                            // A trailing doubled consonant or `n` represented one or more
                             // already-visible っ/ん before this deletion. Canonicalize
                             // that residue so replay(raw) still exactly reproduces it.
-                            let canonical =
-                                if pending == "n" && remaining == format!("{}ん", hiragana) {
-                                    Some("n'")
-                                } else if pending.chars().count() == 1
-                                    && remaining == format!("{}っ", hiragana)
+                            let canonical = if pending == "n"
+                                && remaining == format!("{}ん", hiragana)
+                            {
+                                Some((pending.len(), "n'".to_string()))
+                            } else if pending.len() == 1
+                                && self.raw_romaji_buf.ends_with(pending.as_str())
+                            {
+                                let b = pending.as_bytes()[0];
+                                let run_len = self
+                                    .raw_romaji_buf
+                                    .as_bytes()
+                                    .iter()
+                                    .rev()
+                                    .take_while(|&&x| x == b)
+                                    .count();
+                                let prefix_raw =
+                                    &self.raw_romaji_buf[..self.raw_romaji_buf.len() - run_len];
+                                let (prefix_hira, prefix_pend) = replay_pre_edit_romaji(prefix_raw);
+                                if prefix_pend.is_empty()
+                                    && remaining
+                                        == format!("{}{}", prefix_hira, "っ".repeat(run_len))
                                 {
-                                    Some("xtu")
+                                    Some((run_len, "xtu".repeat(run_len)))
                                 } else {
                                     None
-                                };
-                            if let Some(replacement) = canonical {
-                                let new_len = self.raw_romaji_buf.len() - pending.len();
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some((trim_len, replacement)) = canonical {
+                                let new_len = self.raw_romaji_buf.len() - trim_len;
                                 self.raw_romaji_buf.truncate(new_len);
-                                self.raw_romaji_buf.push_str(replacement);
+                                self.raw_romaji_buf.push_str(&replacement);
                                 (hiragana, pending) = replay_pre_edit_romaji(&self.raw_romaji_buf);
                             }
                         }
@@ -709,12 +728,7 @@ impl JapaneseImeController {
                     }
                 }
             }
-            prev_surface = if surf.chars().last().is_some_and(|ch| {
-                matches!(
-                    ch,
-                    '。' | '、' | '！' | '？' | '「' | '」' | '『' | '』' | '…' | '―'
-                )
-            }) {
+            prev_surface = if crate::ime::viterbi::ends_with_bigram_boundary_punct(surf) {
                 None
             } else {
                 Some(surf.to_string())

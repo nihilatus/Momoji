@@ -22,9 +22,28 @@ fn src_unit_and_integration_tests_can_share_the_fixture_loader() {
     );
 
     let eval_corpus = momoji_test_support::fixture_text("ime/eval_corpus.tsv");
-    let eval_cases = eval_corpus
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .count();
+    let mut eval_cases = 0usize;
+    let mut gate_cases = 0usize;
+    let mut accuracy_cases = 0usize;
+    for (line_idx, line) in eval_corpus.lines().enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(
+            cols.len(),
+            6,
+            "eval_corpus.tsv:{} must have 6 TSV columns",
+            line_idx + 1
+        );
+        match cols[4] {
+            "gate" => gate_cases += 1,
+            "accuracy" => accuracy_cases += 1,
+            other => panic!("unexpected tier {other:?} at line {}", line_idx + 1),
+        }
+        eval_cases += 1;
+    }
     assert!((80..=120).contains(&eval_cases));
+    assert!(gate_cases >= 80);
+    assert!(accuracy_cases >= 12);
 }

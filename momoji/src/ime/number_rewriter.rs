@@ -153,7 +153,7 @@ pub(crate) fn digit_run_tokens(text: &str, start_byte: usize) -> Vec<DictToken> 
     out
 }
 
-fn match_unit(s: &str) -> Option<(u64, usize)> {
+fn match_unit(s: &str, strict_lattice: bool) -> Option<(u64, usize)> {
     const UNITS: &[(&str, u64)] = &[
         ("きゅう", 9),
         ("しち", 7),
@@ -170,6 +170,9 @@ fn match_unit(s: &str) -> Option<(u64, usize)> {
         ("く", 9),
     ];
     for &(prefix, val) in UNITS {
+        if strict_lattice && matches!(prefix, "し" | "く") {
+            continue;
+        }
         if val < 10 && s.starts_with(prefix) {
             return Some((val, prefix.len()));
         }
@@ -177,7 +180,7 @@ fn match_unit(s: &str) -> Option<(u64, usize)> {
     None
 }
 
-fn parse_small_section(s: &str) -> Option<u64> {
+fn parse_small_section(s: &str, strict_lattice: bool) -> Option<u64> {
     if s.is_empty() {
         return None;
     }
@@ -269,7 +272,7 @@ fn parse_small_section(s: &str) -> Option<u64> {
             continue;
         }
 
-        let (digit, used) = match_unit(rest)?;
+        let (digit, used) = match_unit(rest, strict_lattice)?;
         let multiplier = &rest[..used];
         let after_digit = &rest[used..];
         if let Some(after_mul) = after_digit.strip_prefix("せん") {
@@ -319,6 +322,18 @@ fn parse_small_section(s: &str) -> Option<u64> {
 
 /// Parses standard Japanese kana numeral readings (`0..=999_999_999_999`).
 pub(crate) fn parse_kana_number(yomi: &str) -> Option<u64> {
+    parse_kana_number_impl(yomi, false)
+}
+
+/// Parses a kana numeral for lattice injection with conservative digit forms.
+/// Non-standard `し` (4) and `く` (9) in ones/tens are rejected at unit-match
+/// time so words such as `戦士`, `重視`, and `始終` cannot become fake numerals,
+/// while standard `しち` (7), `ひゃく`/`びゃく`/`ぴゃく` (100s), and `おく` (10^8) remain valid.
+pub(crate) fn parse_kana_number_for_lattice(yomi: &str) -> Option<u64> {
+    parse_kana_number_impl(yomi, true)
+}
+
+fn parse_kana_number_impl(yomi: &str, strict_lattice: bool) -> Option<u64> {
     if yomi.is_empty() {
         return None;
     }
@@ -334,7 +349,7 @@ pub(crate) fn parse_kana_number(yomi: &str) -> Option<u64> {
         let val = if head.is_empty() {
             return None;
         } else {
-            parse_small_section(head)?
+            parse_small_section(head, strict_lattice)?
         };
         if val >= 10_000 {
             return None;
@@ -348,7 +363,7 @@ pub(crate) fn parse_kana_number(yomi: &str) -> Option<u64> {
         let val = if head.is_empty() {
             return None;
         } else {
-            parse_small_section(head)?
+            parse_small_section(head, strict_lattice)?
         };
         if val >= 10_000 {
             return None;
@@ -358,27 +373,10 @@ pub(crate) fn parse_kana_number(yomi: &str) -> Option<u64> {
     }
 
     if !rest.is_empty() {
-        total = total.checked_add(parse_small_section(rest)?)?;
+        total = total.checked_add(parse_small_section(rest, strict_lattice)?)?;
     }
 
     (total > 0 && total <= MAX_NUMBER).then_some(total)
-}
-
-/// Parses a kana numeral for lattice injection with conservative digit forms.
-/// Non-standard `し` (4) and `く` (9) in ones/tens are rejected so common
-/// words such as `戦士`, `重視`, and `始終` cannot become cheap fake numerals.
-/// The standard `しち` reading for 7 remains valid.
-pub(crate) fn parse_kana_number_for_lattice(yomi: &str) -> Option<u64> {
-    if yomi
-        .match_indices('く')
-        .any(|(index, _)| !yomi[..index].ends_with('ろ'))
-        || yomi
-            .match_indices('し')
-            .any(|(index, _)| !yomi[index..].starts_with("しち"))
-    {
-        return None;
-    }
-    parse_kana_number(yomi)
 }
 
 /// Emits a single compound kanji numeral token (`n >= 10`) starting at
@@ -430,12 +428,20 @@ pub(crate) fn kana_number_prefix_tokens(text: &str, start_byte: usize) -> Vec<Di
     let Some((end, n)) = best else {
         return Vec::new();
     };
-    // Do not stop just before a non-standard し/く digit and thereby turn
-    // せんし/じゅうく into a shorter but still misleading numeric token.
-    if tail[end..].starts_with(['し', 'く']) {
+    let yomi = &tail[..end];
+    if matches!(yomi, "じゅう" | "ひゃく" | "せん") {
         return Vec::new();
     }
-    let yomi = &tail[..end];
+    // Do not stop just before a non-standard し/く digit and thereby turn
+    // せんし/じゅうく into a shorter but still misleading numeric token.
+    // Common post-number particles (`くらい`, `しか`) remain allowed.
+    let remainder = &tail[end..];
+    if remainder.starts_with(['し', 'く'])
+        && !remainder.starts_with("くらい")
+        && !remainder.starts_with("しか")
+    {
+        return Vec::new();
+    }
     vec![DictToken {
         yomi: yomi.to_string(),
         surface: number_to_kanji_reading(n),

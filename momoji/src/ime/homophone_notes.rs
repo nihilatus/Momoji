@@ -9,7 +9,7 @@ enum StemConjugation {
 
 struct StemRule {
     yomi_stem: String,
-    okurigana_head: char,
+    okurigana_stem: String,
     okurigana_tail: char,
     conjugation: StemConjugation,
     note: &'static str,
@@ -118,11 +118,11 @@ fn db() -> &'static HomophoneDb {
                 if !kanji_stem.chars().any(is_hiragana) {
                     let yomi_stem: String = y_chars[..yi].iter().collect();
                     let okurigana = &s_chars[si..];
-                    let okurigana_head = okurigana[0];
                     let okurigana_tail = *okurigana.last().expect("non-empty trailing okurigana");
-                    let conjugation = if okurigana.len() == 2
+                    let okurigana_stem: String = okurigana[..okurigana.len() - 1].iter().collect();
+                    let conjugation = if okurigana.len() >= 2
                         && okurigana_tail == 'る'
-                        && is_i_or_e_dan(okurigana_head)
+                        && is_i_or_e_dan(okurigana[okurigana.len() - 2])
                     {
                         StemConjugation::Ichidan
                     } else {
@@ -130,7 +130,7 @@ fn db() -> &'static HomophoneDb {
                     };
                     stem_by_kanji.entry(kanji_stem).or_default().push(StemRule {
                         yomi_stem,
-                        okurigana_head,
+                        okurigana_stem,
                         okurigana_tail,
                         conjugation,
                         note,
@@ -459,6 +459,7 @@ fn db() -> &'static HomophoneDb {
             ("かくせい", "覚醒", "眠り・迷いから目覚める"),
             ("かくだい", "拡大", "大きさや範囲を広げる"),
             ("かこ", "過去", "過ぎ去った時間"),
+            ("かご", "過誤", "あやまち・落ち度"),
             ("かじょう", "過剰", "必要量を超えていること"),
             ("かじょう", "箇条", "書き並べた項目の一つ"),
             ("かんかく", "感覚", "五感や直感的な感じ方"),
@@ -804,8 +805,8 @@ pub fn lookup(yomi: &str, surface: &str, custom_comment: Option<&str>) -> Option
     }
     let kanji_stem = &surface[..okurigana_start];
     let inflected_okurigana = &surface[okurigana_start..];
-    let inflection_head = inflected_okurigana.chars().next()?;
     if let Some(rules) = d.stem_by_kanji.get(kanji_stem) {
+        let mut best_match: Option<(usize, &StemRule)> = None;
         let mut sole_prefix_rule = None;
         let mut prefix_rule_count = 0usize;
         for rule in rules {
@@ -814,12 +815,27 @@ pub fn lookup(yomi: &str, surface: &str, custom_comment: Option<&str>) -> Option
             }
             prefix_rule_count += 1;
             sole_prefix_rule = Some(rule);
-            let conjugation_matches = inflection_head == rule.okurigana_head
-                || (rule.conjugation == StemConjugation::Godan
-                    && godan_inflection_matches(rule.okurigana_tail, inflection_head));
+            let Some(rest) = inflected_okurigana.strip_prefix(&rule.okurigana_stem) else {
+                continue;
+            };
+            let conjugation_matches = match rule.conjugation {
+                StemConjugation::Ichidan => {
+                    !rule.okurigana_stem.is_empty() || rest.chars().next().is_some()
+                }
+                StemConjugation::Godan => rest
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| godan_inflection_matches(rule.okurigana_tail, ch)),
+            };
             if conjugation_matches {
-                return Some(rule.note.to_string());
+                let stem_len = rule.okurigana_stem.len();
+                if best_match.is_none_or(|(best_len, _)| stem_len > best_len) {
+                    best_match = Some((stem_len, rule));
+                }
             }
+        }
+        if let Some((_, rule)) = best_match {
+            return Some(rule.note.to_string());
         }
         // Preserve inflected notes for an unambiguous single stem even when its
         // euphonic form no longer shares the dictionary okurigana head.

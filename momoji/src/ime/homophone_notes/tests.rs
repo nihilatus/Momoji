@@ -85,6 +85,22 @@ fn stem_lookup_distinguishes_godan_and_ichidan_okurigana() {
         lookup("はなれた", "放れた", None).as_deref(),
         Some("縛りや手元から自由になる")
     );
+    assert_eq!(
+        lookup("とらえた", "捕らえた", None).as_deref(),
+        Some("獲物や犯人を生け捕る")
+    );
+    assert_eq!(
+        lookup("とらない", "捕らない", None).as_deref(),
+        Some("生き物・虫や魚をつかまえる")
+    );
+    assert_eq!(
+        lookup("とった", "捕った", None).as_deref(),
+        Some("生き物・虫や魚をつかまえる")
+    );
+    assert_eq!(
+        lookup("かご", "過誤", None).as_deref(),
+        Some("あやまち・落ち度")
+    );
 }
 
 #[test]

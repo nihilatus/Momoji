@@ -57,7 +57,7 @@ strings byte-for-byte without adding extra trailing newlines.
 
 | Fixture | Provenance | Note |
 | --- | --- | --- |
-| `ime/eval_corpus.tsv` | synthetic | Hand-written fiction-oriented golden sentences with `id`, `yomi`, expected and forbidden substrings, and notes. `candidate-list` rows explicitly test homophone presence in the candidate list; all other rows test selected conversion output. The real-Mozc test requires 80–120 unique cases. |
+| `ime/eval_corpus.tsv` | synthetic | Hand-written fiction-oriented golden corpus with 6 TSV columns: `id`, `yomi`, `expected_substrings`, `forbidden_substrings`, `tier`, and `notes`. Every row evaluates top-1 converted output directly (no `candidate-list` escape hatch). `tier=gate` rows must pass 100%; `tier=accuracy` rows track hard cold-start real-Mozc cases with strictly correct Japanese expected values and never rewrite targets to match wrong output. |
 
 ## Hardware LM3630A frontlight
 

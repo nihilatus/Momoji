@@ -216,17 +216,21 @@ const USER_LEARNED_MAX_CHARS: usize = 32;
 const MAX_ASTAR_POPS: usize = 256;
 const MAX_ASTAR_HEAP_SIZE: usize = 1024;
 const ASTAR_BEAM_MARGIN: i64 = 14_000;
-const SINGLE_KANJI_BASE_COST: i32 = 18_000;
 const SINGLE_KANJI_MAX_YOMI_CHARS: usize = 4;
 const SINGLE_KANJI_TAIL_LIMIT: usize = 8;
+
+// Stage-1 damping for system-dictionary tokens so single-morpheme unigram learning
+// cannot shatter native Mozc collocations (e.g. 熱いお茶 / 暑い日差し / 紙飛行機).
+const STAGE1_SYS_LEARNING_DIVISOR: i64 = 4;
+const STAGE1_SYS_LEARNING_MIN_DELTA: i64 = -1000;
 
 // O(N) 2-state Katakana OOV chain costs.
 const MAX_KATA_OOV_RUN_CHARS: u16 = 16;
 const KATA_OOV_OPEN_COST: i64 = 5200;
 const KATA_OOV_PLAIN_CHAR_COST: i64 = 2200;
-const KATA_OOV_STRONG_DISCOUNT: i64 = 4200;
+const KATA_OOV_STRONG_DISCOUNT: i64 = 3000;
 const KATA_OOV_STRONG_CHAR_COST: i64 = 650;
-const KATA_OOV_NEAR_CUE_CHAR_COST: i64 = 1500;
+const KATA_OOV_NEAR_CUE_CHAR_COST: i64 = 1750;
 const KATA_OOV_SINGLE_CHAR_EXIT_PENALTY: i64 = 4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +256,19 @@ struct LatticeNode {
 
 fn is_kata_oov_char(ch: char) -> bool {
     (('\u{3041}'..='\u{3096}').contains(&ch) && ch != 'を') || matches!(ch, 'ー' | '・')
+}
+
+fn is_kata_oov_common_particle(ch: char) -> bool {
+    matches!(ch, 'は' | 'が' | 'の' | 'に' | 'で' | 'と' | 'も')
+}
+
+pub(crate) fn ends_with_bigram_boundary_punct(s: &str) -> bool {
+    s.chars().last().is_some_and(|ch| {
+        matches!(
+            ch,
+            '。' | '、' | '！' | '？' | '「' | '」' | '『' | '』' | '…' | '―'
+        )
+    })
 }
 
 fn is_strong_kata_single_char(ch: char) -> bool {
@@ -444,7 +461,11 @@ impl ViterbiKkcEngine {
                 last_rid,
                 candidate_meta,
             };
-            prev_context = Some(clause.current_surface().to_string());
+            prev_context = if ends_with_bigram_boundary_punct(clause.current_surface()) {
+                None
+            } else {
+                Some(clause.current_surface().to_string())
+            };
             prev_rid = clause.effective_last_rid();
             result.push(clause);
         }
@@ -491,7 +512,12 @@ impl ViterbiKkcEngine {
         let prev_context = if clause_index == 0 {
             None
         } else {
-            Some(clauses[clause_index - 1].current_surface())
+            let prev_surf = clauses[clause_index - 1].current_surface();
+            if ends_with_bigram_boundary_punct(prev_surf) {
+                None
+            } else {
+                Some(prev_surf)
+            }
         };
 
         let perf_t0 = perf_debug_enabled().then(Instant::now);
@@ -562,10 +588,15 @@ impl ViterbiKkcEngine {
         out.extend_from_slice(&clauses[..clause_index]);
         out.push(resized_clause);
         if !rest_yomi.is_empty() {
+            let rest_prev_context = if ends_with_bigram_boundary_punct(&resized_surface) {
+                None
+            } else {
+                Some(resized_surface.as_str())
+            };
             out.extend(self.convert_sentence_inner_from(
                 rest_yomi,
                 resized_last_rid,
-                Some(&resized_surface),
+                rest_prev_context,
                 perf_stats.as_mut(),
             ));
         }
@@ -665,21 +696,29 @@ impl ViterbiKkcEngine {
             );
             let mut has_single_char = false;
 
-            for t in usr_tokens
+            for (is_sys, t) in usr_tokens
                 .into_iter()
                 .chain(dedup_learned)
                 .chain(num_tokens)
                 .chain(kana_num_tokens)
                 .chain(dedup_suffixes)
-                .chain(sys_tokens)
+                .map(|t| (false, t))
+                .chain(sys_tokens.into_iter().map(|t| (true, t)))
             {
                 let end = i + t.yomi.len();
                 if end <= len {
                     if end == single_end {
                         has_single_char = true;
                     }
-                    let word_cost = t.cost as i64
-                        + self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64;
+                    let raw_learning =
+                        self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64;
+                    let learning_delta = if is_sys {
+                        (raw_learning / STAGE1_SYS_LEARNING_DIVISOR)
+                            .max(STAGE1_SYS_LEARNING_MIN_DELTA)
+                    } else {
+                        raw_learning
+                    };
+                    let word_cost = t.cost as i64 + learning_delta;
                     let idx = nodes.len();
                     nodes.push(LatticeNode {
                         start_byte: i,
@@ -821,6 +860,7 @@ impl ViterbiKkcEngine {
                 idx: usize,
                 kind: KataOovKind,
                 is_strong_cue: bool,
+                is_particle: bool,
                 run_chars: u16,
                 lid: usize,
                 rid: usize,
@@ -830,10 +870,19 @@ impl ViterbiKkcEngine {
                 .iter()
                 .map(|&next_idx| {
                     let n = &nodes[next_idx];
+                    let is_particle = n.kata_oov_kind != KataOovKind::None
+                        && !n.is_strong_cue
+                        && n.oov_run_chars == 1
+                        && n.token
+                            .yomi
+                            .chars()
+                            .next()
+                            .is_some_and(is_kata_oov_common_particle);
                     StartMeta {
                         idx: next_idx,
                         kind: n.kata_oov_kind,
                         is_strong_cue: n.is_strong_cue,
+                        is_particle,
                         run_chars: n.oov_run_chars,
                         lid: n.token.lid,
                         rid: n.token.rid,
@@ -913,7 +962,10 @@ impl ViterbiKkcEngine {
                             };
                             let char_cost = if meta.is_strong_cue {
                                 KATA_OOV_STRONG_CHAR_COST
-                            } else if prev_kind == KataOovKind::Strong && prev_since_cue < 2 {
+                            } else if prev_kind == KataOovKind::Strong
+                                && prev_since_cue < 2
+                                && !meta.is_particle
+                            {
                                 KATA_OOV_NEAR_CUE_CHAR_COST
                             } else {
                                 KATA_OOV_PLAIN_CHAR_COST
@@ -1469,11 +1521,6 @@ impl ViterbiKkcEngine {
             *acc = acc.saturating_add(duration_us(t.elapsed()));
         }
         for (surface, total_cost, comment, meta, path_boost_applied) in nbest {
-            // Step 4 owns learned kana fallback promotion; excluding it here avoids
-            // both a duplicate pool entry and any overwrite of an existing A* score.
-            if is_learned_kana_fallback(&surface) {
-                continue;
-            }
             // A* already applied its path-level boosts. For a whole-clause boost, add only
             // the difference so the stronger of the two applies exactly once.
             let apply_clause_delta = meta.morphemes.len() >= 2;
@@ -1517,34 +1564,6 @@ impl ViterbiKkcEngine {
                 || prev_context
                     .is_some_and(|ctx| self.user_store.is_bigram_learned(ctx, clause_yomi, surface))
         };
-
-        // 2c. Learned literary single kanji stay in the main ranking pool so they can
-        // float to rank #1. Unlearned supplements are appended after truncation below.
-        if clause_yomi.chars().count() <= SINGLE_KANJI_MAX_YOMI_CHARS {
-            for &kanji in single_kanji::lookup(clause_yomi) {
-                if !is_any_learned(kanji) {
-                    continue;
-                }
-                let meta = CandidateMeta {
-                    morphemes: vec![LearnedMorpheme {
-                        yomi: clause_yomi.to_string(),
-                        surface: kanji.to_string(),
-                        role: PosRole::Content,
-                    }],
-                    last_rid: Some(MOZC_POS_GENERAL_NOUN),
-                };
-                offer_into(
-                    &mut best_by_surface,
-                    &self.user_store,
-                    kanji.to_string(),
-                    SINGLE_KANJI_BASE_COST,
-                    None,
-                    meta,
-                    true,
-                    0,
-                );
-            }
-        }
 
         // 3. Learned exact full-clause matches supplement OOV paths only. Never flatten
         // an A* candidate's grammar-sensitive score or replace its CandidateMeta.
@@ -1595,9 +1614,26 @@ impl ViterbiKkcEngine {
         }
 
         // 4. Promote any learned Kana fallbacks BEFORE sorting so they float to rank #1
+        // without replacing an A* candidate's CandidateMeta or flattening scores when a
+        // competing non-kana candidate is also learned.
+        let any_non_kana_learned = best_by_surface.keys().any(|k| {
+            k != clause_yomi && k != kata.as_str() && k != half_kata.as_str() && is_any_learned(k)
+        });
         for fb in [clause_yomi.to_string(), kata.clone(), half_kata.clone()] {
             if !fb.is_empty() && self.user_store.is_learned(clause_yomi, &fb) {
-                if best_by_surface.contains_key(&fb) {
+                if let Some(existing) = best_by_surface.get_mut(&fb) {
+                    // Promote only if no competing non-kana candidate is learned, or if `fb`
+                    // is an OOV entry (not in the dictionary) whose cost is a synthetic placeholder.
+                    if !any_non_kana_learned || !dictionary_surfaces.contains(&fb) {
+                        let learned_delta = self.user_store.learning_cost_delta(clause_yomi, &fb);
+                        let bigram_delta = prev_context.map_or(0, |ctx| {
+                            self.user_store.bigram_cost_delta(ctx, clause_yomi, &fb)
+                        });
+                        let target = learned_base
+                            .saturating_add(learned_delta)
+                            .saturating_add(bigram_delta);
+                        existing.score = existing.score.min(target);
+                    }
                     continue;
                 }
                 let meta = CandidateMeta {
@@ -1623,9 +1659,36 @@ impl ViterbiKkcEngine {
 
         // 5. Ensure Viterbi's contextual 1st choice is present
         if let Some((pref, pref_meta)) = preferred_first.filter(|(s, _)| !s.is_empty()) {
+            let is_clause_or_sole_stem_learned = |s: &Scored| -> bool {
+                if is_any_learned(&s.surface) {
+                    return true;
+                }
+                let mut content_morphemes = s
+                    .meta
+                    .morphemes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.role == PosRole::Content);
+                let Some((idx, sole_content)) = content_morphemes.next() else {
+                    return false;
+                };
+                if content_morphemes.next().is_some() {
+                    return false;
+                }
+                self.user_store
+                    .is_learned(&sole_content.yomi, &sole_content.surface)
+                    || (idx == 0
+                        && prev_context.is_some_and(|ctx| {
+                            self.user_store.is_bigram_learned(
+                                ctx,
+                                &sole_content.yomi,
+                                &sole_content.surface,
+                            )
+                        }))
+            };
             let any_other_learned = best_by_surface
-                .keys()
-                .any(|k| k != pref && is_any_learned(k));
+                .values()
+                .any(|s| s.surface != pref && is_clause_or_sole_stem_learned(s));
             let already_present = best_by_surface.contains_key(pref);
             if !(already_present && any_other_learned) {
                 let current_min = best_by_surface
@@ -1633,7 +1696,10 @@ impl ViterbiKkcEngine {
                     .map(|s| s.score)
                     .min()
                     .unwrap_or(5000);
-                let pref_learned = is_any_learned(pref);
+                let pref_learned = best_by_surface
+                    .get(pref)
+                    .is_some_and(is_clause_or_sole_stem_learned)
+                    || is_any_learned(pref);
                 let target_score = if any_other_learned && !pref_learned {
                     current_min.saturating_add(1500)
                 } else {
