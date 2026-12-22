@@ -763,22 +763,24 @@ impl ViterbiKkcEngine {
             let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(text, i, false);
             let supp_suffixes = suffix_supp::lookup_suffix_prefixes(text, i);
 
-            let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
-            let mut existing_suffix_keys: HashSet<(String, String, usize)> = HashSet::new();
-            for t in usr_tokens.iter().chain(sys_tokens.iter()) {
-                existing_pairs.insert((t.yomi.clone(), t.surface.clone()));
-                existing_suffix_keys.insert((t.yomi.clone(), t.surface.clone(), t.lid));
+            let mut dedup_learned = learned_tokens;
+            if !dedup_learned.is_empty() {
+                dedup_learned.retain(|t| {
+                    !usr_tokens
+                        .iter()
+                        .chain(sys_tokens.iter())
+                        .any(|u| u.yomi == t.yomi && u.surface == t.surface)
+                });
             }
-            let dedup_learned: Vec<DictToken> = learned_tokens
-                .into_iter()
-                .filter(|t| !existing_pairs.contains(&(t.yomi.clone(), t.surface.clone())))
-                .collect();
-            let dedup_suffixes: Vec<DictToken> = supp_suffixes
-                .into_iter()
-                .filter(|t| {
-                    !existing_suffix_keys.contains(&(t.yomi.clone(), t.surface.clone(), t.lid))
-                })
-                .collect();
+            let mut dedup_suffixes = supp_suffixes;
+            if !dedup_suffixes.is_empty() {
+                dedup_suffixes.retain(|t| {
+                    !usr_tokens
+                        .iter()
+                        .chain(sys_tokens.iter())
+                        .any(|u| u.yomi == t.yomi && u.surface == t.surface && u.lid == t.lid)
+                });
+            }
 
             let mut starts_here: Vec<usize> = Vec::with_capacity(
                 sys_tokens.len()
@@ -1256,22 +1258,24 @@ impl ViterbiKkcEngine {
             let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(clause_yomi, i, true);
             let supp_suffixes = suffix_supp::lookup_suffix_prefixes(clause_yomi, i);
 
-            let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
-            let mut existing_suffix_keys: HashSet<(String, String, usize)> = HashSet::new();
-            for t in usr_tokens.iter().chain(sys_tokens.iter()) {
-                existing_pairs.insert((t.yomi.clone(), t.surface.clone()));
-                existing_suffix_keys.insert((t.yomi.clone(), t.surface.clone(), t.lid));
+            let mut dedup_learned = learned_tokens;
+            if !dedup_learned.is_empty() {
+                dedup_learned.retain(|t| {
+                    !usr_tokens
+                        .iter()
+                        .chain(sys_tokens.iter())
+                        .any(|u| u.yomi == t.yomi && u.surface == t.surface)
+                });
             }
-            let dedup_learned: Vec<DictToken> = learned_tokens
-                .into_iter()
-                .filter(|t| !existing_pairs.contains(&(t.yomi.clone(), t.surface.clone())))
-                .collect();
-            let dedup_suffixes: Vec<DictToken> = supp_suffixes
-                .into_iter()
-                .filter(|t| {
-                    !existing_suffix_keys.contains(&(t.yomi.clone(), t.surface.clone(), t.lid))
-                })
-                .collect();
+            let mut dedup_suffixes = supp_suffixes;
+            if !dedup_suffixes.is_empty() {
+                dedup_suffixes.retain(|t| {
+                    !usr_tokens
+                        .iter()
+                        .chain(sys_tokens.iter())
+                        .any(|u| u.yomi == t.yomi && u.surface == t.surface && u.lid == t.lid)
+                });
+            }
 
             let mut starts_here: Vec<usize> = Vec::with_capacity(
                 sys_tokens.len()

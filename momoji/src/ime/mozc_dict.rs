@@ -336,21 +336,76 @@ impl KkcDictionary for MozcMmapDictionary {
         max_chars: usize,
         per_reading_limit: usize,
     ) -> Vec<DictToken> {
-        if start_byte >= text.len() || !text.is_char_boundary(start_byte) {
+        if self.reading_count == 0
+            || max_chars == 0
+            || per_reading_limit == 0
+            || start_byte >= text.len()
+            || !text.is_char_boundary(start_byte)
+        {
             return Vec::new();
         }
         let tail = &text[start_byte..];
         let mut out = Vec::new();
+        let mut lo = 0usize;
+        let mut hi = self.reading_count;
         let mut char_count = 0usize;
         for (rel_idx, ch) in tail.char_indices() {
-            let end = rel_idx + ch.len_utf8();
             char_count += 1;
-            if char_count > max_chars {
+            if char_count > max_chars || lo >= hi {
                 break;
             }
-            let sub = &tail[..end];
-            if let Some(idx) = self.find_reading_index(sub.as_bytes()) {
-                self.read_tokens_at(idx, sub, per_reading_limit, &mut out);
+            let sub = &tail[..rel_idx + ch.len_utf8()];
+            let sub_bytes = sub.as_bytes();
+
+            // Lower-bound binary search within [lo, hi) for the first key >= sub_bytes.
+            let mut b_lo = lo;
+            let mut b_hi = hi;
+            while b_lo < b_hi {
+                let mid = b_lo + (b_hi - b_lo) / 2;
+                let Some(yomi) = self.yomi_slice(mid) else {
+                    return out;
+                };
+                if yomi < sub_bytes {
+                    b_lo = mid + 1;
+                } else {
+                    b_hi = mid;
+                }
+            }
+            lo = b_lo;
+            if lo >= hi {
+                break;
+            }
+
+            let Some(first_yomi) = self.yomi_slice(lo) else {
+                break;
+            };
+            if first_yomi == sub_bytes {
+                self.read_tokens_at(lo, sub, per_reading_limit, &mut out);
+                lo += 1;
+                if lo >= hi {
+                    break;
+                }
+            } else if !first_yomi.starts_with(sub_bytes) {
+                break;
+            }
+
+            // Narrow [lo, hi) to the monotonic run of keys sharing prefix sub_bytes.
+            let mut b_lo = lo;
+            let mut b_hi = hi;
+            while b_lo < b_hi {
+                let mid = b_lo + (b_hi - b_lo) / 2;
+                let Some(yomi) = self.yomi_slice(mid) else {
+                    return out;
+                };
+                if yomi.starts_with(sub_bytes) {
+                    b_lo = mid + 1;
+                } else {
+                    b_hi = mid;
+                }
+            }
+            hi = b_lo;
+            if lo >= hi {
+                break;
             }
         }
         out

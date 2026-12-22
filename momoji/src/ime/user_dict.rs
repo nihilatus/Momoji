@@ -114,12 +114,14 @@ pub struct UserDictionaryStore {
     /// applies to entries, not buckets).
     learned: HashMap<String, Vec<LearnedEntry>>,
     learned_count: usize,
+    max_learned_yomi_chars: usize,
     /// Contextual bigram learning keyed by normalized reading (`norm_yomi`),
     /// storing `(prev_context, stat)` pairs for zero-allocation O(1) lookup.
     learned_bigrams: HashMap<String, Vec<(String, LearnedEntry)>>,
     bigram_count: usize,
     user_words_by_yomi: HashMap<String, Vec<UserWordEntry>>,
     total_user_words: usize,
+    max_user_yomi_chars: usize,
     unigram_dirty: bool,
     bigram_dirty: bool,
     learning_dirty: bool,
@@ -137,10 +139,12 @@ impl UserDictionaryStore {
             sequence_counter: 0,
             learned: HashMap::with_capacity(256),
             learned_count: 0,
+            max_learned_yomi_chars: 0,
             learned_bigrams: HashMap::with_capacity(128),
             bigram_count: 0,
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
+            max_user_yomi_chars: 0,
             unigram_dirty: false,
             bigram_dirty: false,
             learning_dirty: false,
@@ -166,10 +170,12 @@ impl UserDictionaryStore {
             sequence_counter: 0,
             learned: HashMap::with_capacity(256),
             learned_count: 0,
+            max_learned_yomi_chars: 0,
             learned_bigrams: HashMap::with_capacity(128),
             bigram_count: 0,
             user_words_by_yomi: HashMap::with_capacity(128),
             total_user_words: 0,
+            max_user_yomi_chars: 0,
             unigram_dirty: false,
             bigram_dirty: false,
             learning_dirty: false,
@@ -224,6 +230,7 @@ impl UserDictionaryStore {
             if let Ok(content) = fs::read_to_string(path) {
                 self.learned.clear();
                 self.learned_count = 0;
+                self.max_learned_yomi_chars = 0;
                 self.sequence_counter = 0;
                 self.learned
                     .reserve((content.len() / 40).min(MAX_LEARNING_ENTRIES));
@@ -251,6 +258,8 @@ impl UserDictionaryStore {
                     // `(yomi, surface)` line overwrites the earlier stat,
                     // matching the old `HashMap::insert` semantics.
                     let count = count.clamp(1, 9999);
+                    self.max_learned_yomi_chars =
+                        self.max_learned_yomi_chars.max(yomi.chars().count());
                     let entries = self.learned.entry(yomi.to_string()).or_default();
                     if let Some(existing) = entries.iter_mut().find(|e| e.surface == surface) {
                         existing.count = count;
@@ -332,6 +341,7 @@ impl UserDictionaryStore {
         if norm_yomi.is_empty() || surface.is_empty() {
             return;
         }
+        self.max_learned_yomi_chars = self.max_learned_yomi_chars.max(norm_yomi.chars().count());
         self.sequence_counter += 1;
         let seq = self.sequence_counter;
         let mut updated = false;
@@ -621,7 +631,9 @@ impl UserDictionaryStore {
         start_byte: usize,
         max_chars: usize,
     ) -> Vec<DictToken> {
+        let limit = max_chars.min(self.max_user_yomi_chars);
         if self.user_words_by_yomi.is_empty()
+            || limit == 0
             || start_byte >= text.len()
             || !text.is_char_boundary(start_byte)
         {
@@ -632,7 +644,7 @@ impl UserDictionaryStore {
         let mut count = 0usize;
         for (rel_idx, ch) in tail.char_indices() {
             count += 1;
-            if count > max_chars {
+            if count > limit {
                 break;
             }
             let sub = &tail[..rel_idx + ch.len_utf8()];
@@ -667,7 +679,11 @@ impl UserDictionaryStore {
         start_byte: usize,
         max_chars: usize,
     ) -> Vec<DictToken> {
-        if self.learned.is_empty() || start_byte >= text.len() || !text.is_char_boundary(start_byte)
+        let limit = max_chars.min(self.max_learned_yomi_chars);
+        if self.learned.is_empty()
+            || limit == 0
+            || start_byte >= text.len()
+            || !text.is_char_boundary(start_byte)
         {
             return Vec::new();
         }
@@ -676,7 +692,7 @@ impl UserDictionaryStore {
         let mut count = 0usize;
         for (rel_idx, ch) in tail.char_indices() {
             count += 1;
-            if count > max_chars {
+            if count > limit {
                 break;
             }
             let sub = &tail[..rel_idx + ch.len_utf8()];
@@ -708,6 +724,7 @@ impl UserDictionaryStore {
         if replace_existing {
             self.user_words_by_yomi.clear();
             self.total_user_words = 0;
+            self.max_user_yomi_chars = 0;
         }
         let mut imported = 0usize;
         for raw_line in tsv_content.lines() {
@@ -724,6 +741,7 @@ impl UserDictionaryStore {
             if yomi.is_empty() || surface.is_empty() {
                 continue;
             }
+            self.max_user_yomi_chars = self.max_user_yomi_chars.max(yomi.chars().count());
             let pos_label = cols
                 .get(2)
                 .map(|s| s.trim())

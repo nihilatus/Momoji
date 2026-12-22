@@ -463,6 +463,62 @@ fn learned_prefixes_skip_trailing_hiragana_and_japanese_punctuation() {
 }
 
 #[test]
+fn prefix_lookup_respects_max_yomi_char_bounds_across_reload_and_import() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "momoji_user_dict_max_bound_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mut store = UserDictionaryStore::open(&root);
+    assert_eq!(store.max_user_yomi_chars, 0);
+    assert_eq!(store.max_learned_yomi_chars, 0);
+
+    // Import replace with a 5-char reading, then append a 2-char reading.
+    store.import_user_tsv("まどうしょ\t魔導書\t名詞\n", true);
+    assert_eq!(store.max_user_yomi_chars, 5);
+    store.import_user_tsv("あお\t蒼\t名詞\n", false);
+    assert_eq!(store.max_user_yomi_chars, 5);
+    assert_eq!(store.lookup_user_prefixes("まどうしょを", 0, 32).len(), 1);
+
+    // Replace with a shorter 3-char reading shrinks max_user_yomi_chars.
+    store.import_user_tsv("あおい\t葵\t人名\n", true);
+    assert_eq!(store.max_user_yomi_chars, 3);
+    assert_eq!(store.lookup_user_prefixes("あおいが", 0, 32).len(), 1);
+    assert!(store.lookup_user_prefixes("まどうしょを", 0, 32).is_empty());
+
+    // Learned selections update max_learned_yomi_chars and survive reload.
+    store.record_selection("ぞるばどす", "ゾルバドス");
+    assert_eq!(store.max_learned_yomi_chars, 5);
+    assert_eq!(
+        store.lookup_learned_prefixes("ぞるばどすを", 0, 32).len(),
+        1
+    );
+    store.flush_learning_now().unwrap();
+
+    let mut reloaded = UserDictionaryStore::open(&root);
+    assert_eq!(reloaded.max_learned_yomi_chars, 5);
+    assert_eq!(
+        reloaded
+            .lookup_learned_prefixes("ぞるばどすを", 0, 32)
+            .len(),
+        1
+    );
+    // Persisting a shorter learned file resets max_learned_yomi_chars on reload.
+    std::fs::write(root.join("learned_freq.tsv"), "あお\t蒼\t1\t1\n").unwrap();
+    reloaded.reload_from_disk();
+    assert_eq!(reloaded.max_learned_yomi_chars, 2);
+    assert_eq!(reloaded.lookup_learned_prefixes("あおい", 0, 32).len(), 1);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn bigram_evicts_oldest_ten_percent_at_capacity() {
     let mut store = UserDictionaryStore::in_memory();
     for i in 0..super::MAX_BIGRAM_ENTRIES + 1 {
