@@ -10,6 +10,7 @@ struct FakePostPairAclRetryOps {
     hid_ready: bool,
     cancel_after_disconnect: bool,
     cancel_after_wait_disconnected: bool,
+    cancel_after_settle: bool,
     cancel_after_reconnect: bool,
     reconnect_error: Option<ConnectError>,
     calls: Vec<&'static str>,
@@ -33,6 +34,13 @@ impl PostPairAclRetryOps for FakePostPairAclRetryOps {
             self.cancelled = true;
         }
         self.wait_disconnected_result
+    }
+
+    fn settle_after_disconnect(&mut self) {
+        self.calls.push("settle");
+        if self.cancel_after_settle {
+            self.cancelled = true;
+        }
     }
 
     fn reconnect(&mut self) -> Result<(), ConnectError> {
@@ -225,6 +233,7 @@ fn post_pair_acl_retry_runs_once_and_accepts_hid_after_reconnect() {
         [
             "disconnect",
             "wait_disconnected",
+            "settle",
             "reconnect",
             "wait_for_hid"
         ]
@@ -299,8 +308,22 @@ fn post_pair_acl_retry_cancellation_prevents_or_stops_reconnect() {
     );
     assert_eq!(
         cancelled_during_reconnect.calls,
-        ["disconnect", "wait_disconnected", "reconnect"]
+        ["disconnect", "wait_disconnected", "settle", "reconnect"]
     );
+}
+
+#[test]
+fn post_pair_acl_retry_cancellation_during_settle_prevents_reconnect() {
+    let mut ops = FakePostPairAclRetryOps {
+        wait_disconnected_result: true,
+        cancel_after_settle: true,
+        ..FakePostPairAclRetryOps::default()
+    };
+    assert_eq!(
+        run_post_pair_acl_retry_once(&mut ops, true, false, false),
+        Err(ConnectError::Cancelled)
+    );
+    assert_eq!(ops.calls, ["disconnect", "wait_disconnected", "settle"]);
 }
 
 #[test]
@@ -335,6 +358,7 @@ fn post_pair_acl_retry_is_bounded_to_one_attempt_when_hid_stays_missing() {
         [
             "disconnect",
             "wait_disconnected",
+            "settle",
             "reconnect",
             "wait_for_hid"
         ]
@@ -365,7 +389,10 @@ fn post_pair_acl_retry_propagates_auth_failure_without_waiting_for_hid() {
         run_post_pair_acl_retry_once(&mut ops, true, false, false),
         Err(auth_failed)
     );
-    assert_eq!(ops.calls, ["disconnect", "wait_disconnected", "reconnect"]);
+    assert_eq!(
+        ops.calls,
+        ["disconnect", "wait_disconnected", "settle", "reconnect"]
+    );
     assert!(!ops.calls.contains(&"wait_for_hid"));
 }
 

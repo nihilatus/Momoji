@@ -26,6 +26,8 @@ struct FakeBackend {
     refresh_gate_skip: usize,
     gated_refresh_snapshot: Option<BtStatusSnapshot>,
     connect_gate: Option<Gate>,
+    reconnect_gate: Option<Gate>,
+    ensure_discoverable_calls: Arc<AtomicUsize>,
     dropped: Option<Arc<AtomicBool>>,
 }
 
@@ -62,6 +64,8 @@ impl FakeBackend {
             refresh_gate_skip: 0,
             gated_refresh_snapshot: None,
             connect_gate: None,
+            reconnect_gate: None,
+            ensure_discoverable_calls: Arc::new(AtomicUsize::new(0)),
             dropped: None,
         };
         (backend, reconnect_calls, wake_calls, suspend_calls)
@@ -152,7 +156,19 @@ impl BluetoothBackend for FakeBackend {
     ) -> AutoReconnectOutcome {
         self.reconnect_calls.fetch_add(1, Ordering::SeqCst);
         *self.reconnect_mac.lock().unwrap() = Some(mac.to_string());
+        if let Some(mut gate) = self.reconnect_gate.take() {
+            if let Some(tx) = gate.entered_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = gate.release_rx.take() {
+                let _ = rx.recv();
+            }
+        }
         self.next_outcome.lock().unwrap().clone()
+    }
+    fn ensure_discoverable_for_reconnect(&mut self) {
+        self.ensure_discoverable_calls
+            .fetch_add(1, Ordering::SeqCst);
     }
     fn disconnect_device(&mut self, _mac: &str) -> Result<(), String> {
         Ok(())
@@ -868,4 +884,108 @@ fn shutdown_waits_for_worker_exit() {
         dropped.load(Ordering::SeqCst),
         "shutdown must wait until worker drops backend (and PairingAgent)"
     );
+}
+
+#[test]
+fn auto_reconnect_publishes_powered_and_connecting_status_before_blocking_connect() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::NotReady("timeout".into()));
+    backend.powered = false;
+    backend.reconnect_gate = Some(Gate {
+        entered_tx: Some(entered_tx),
+        release_rx: Some(release_rx),
+    });
+
+    let mut svc = BluetoothService::spawn(Box::new(backend));
+    svc.send(BtCommand::AutoReconnect {
+        mac: "AA:BB:CC:DD:EE:FF".into(),
+        fallback_name: Some("MOBO KB".into()),
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker entered auto_reconnect_device");
+
+    let events = svc.poll_events();
+    let saw_powered_connecting = events.iter().any(|ev| match ev {
+        BtEvent::StatusUpdated(snap) => {
+            snap.powered && snap.connecting_mac.as_deref() == Some("AA:BB:CC:DD:EE:FF")
+        }
+        _ => false,
+    });
+    assert!(
+        saw_powered_connecting,
+        "expected powered+connecting StatusUpdated before gate release: {:?}",
+        events
+    );
+    release_tx.send(()).unwrap();
+    svc.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn late_reader_attached_set_reconnect_target_preserves_freshly_connected_mac() {
+    let (backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+    let reconnect_mac = Arc::clone(&backend.reconnect_mac);
+
+    let mut svc = BluetoothService::spawn(Box::new(backend));
+    svc.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut connected = false;
+    while Instant::now() < deadline && !connected {
+        for ev in svc.poll_events() {
+            if matches!(ev, BtEvent::DeviceConnected { .. }) {
+                connected = true;
+            }
+        }
+        if !connected {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(connected);
+
+    svc.send(BtCommand::SetReconnectTarget {
+        mac: None,
+        name: Some("KB".into()),
+        prefer_live_adoption: true,
+    });
+    svc.notify_wake(false);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && reconnect_mac.lock().unwrap().is_none() {
+        let _ = svc.poll_events();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        reconnect_mac.lock().unwrap().as_deref(),
+        Some("AA:BB:CC:DD:EE:FF")
+    );
+    svc.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn unexpected_evdev_disconnect_re_enables_discoverable_for_reconnect() {
+    let (backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+    let disc_calls = Arc::clone(&backend.ensure_discoverable_calls);
+    let mut svc = BluetoothService::spawn(Box::new(backend));
+
+    svc.send(BtCommand::SetReconnectTarget {
+        mac: Some("AA:BB:CC:DD:EE:FF".into()),
+        name: Some("KB".into()),
+        prefer_live_adoption: false,
+    });
+    svc.send(BtCommand::NotifyEvdevState { connected: true });
+    svc.send(BtCommand::NotifyEvdevState { connected: false });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && disc_calls.load(Ordering::SeqCst) == 0 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(disc_calls.load(Ordering::SeqCst), 1);
+
+    // Explicit Disconnect clears want_mac, so a subsequent evdev drop must not re-enable.
+    svc.send(BtCommand::NotifyEvdevState { connected: true });
+    svc.send(BtCommand::Disconnect("AA:BB:CC:DD:EE:FF".into()));
+    svc.send(BtCommand::NotifyEvdevState { connected: false });
+    let _ = svc.prepare_suspend(Duration::from_secs(2));
+    assert_eq!(disc_calls.load(Ordering::SeqCst), 1);
+    svc.shutdown(Duration::from_secs(2));
 }

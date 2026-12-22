@@ -1226,82 +1226,17 @@ impl PairingAgent {
 
     pub fn register(&self, dest: &str) -> Result<&'static str, String> {
         let path = ObjectPath::try_from(KOBO_AGENT_PATH).map_err(|e| e.to_string())?;
-        let mut broadcast_registered =
-            self.register_broadcast_agent(dest, &path, AGENT_CAPABILITIES[0]);
-        let mut last_err = String::new();
-        for &cap in AGENT_CAPABILITIES {
-            let first_err = match self.conn.call_method(
-                Some(dest),
-                "/org/bluez",
-                Some("org.bluez.AgentManager1"),
-                "RegisterAgent",
-                &(path.clone(), cap),
-            ) {
-                Ok(_) => None,
-                Err(e) => Some(e.to_string()),
-            };
-            let final_res = match first_err {
-                None => Ok(()),
-                Some(msg) => {
-                    eprintln!("[bt-agent] RegisterAgent ({}) first try -> {}", cap, msg);
-                    if msg.contains("AlreadyExists") {
-                        self.try_unregister_stale(dest);
-                        broadcast_registered = false;
-                        self.conn
-                            .call_method(
-                                Some(dest),
-                                "/org/bluez",
-                                Some("org.bluez.AgentManager1"),
-                                "RegisterAgent",
-                                &(path.clone(), cap),
-                            )
-                            .map(|_| ())
-                            .map_err(|e| e.to_string())
-                    } else {
-                        Err(msg)
-                    }
-                }
-            };
-            match final_res {
-                Ok(()) => {
-                    eprintln!("[bt-agent] AgentManager1.RegisterAgent ({}) -> OK", cap);
-                }
-                Err(msg) => {
-                    eprintln!(
-                        "[bt-agent] AgentManager1.RegisterAgent ({}) failed: {}",
-                        cap, msg
-                    );
-                    last_err = msg;
-                    continue;
-                }
-            }
-            if let Err(e) = self.conn.call_method(
-                Some(dest),
-                "/org/bluez",
-                Some("org.bluez.AgentManager1"),
-                "RequestDefaultAgent",
-                &path,
-            ) {
-                eprintln!("[bt-agent] RequestDefaultAgent failed: {}", e);
-            }
-            if !broadcast_registered {
-                self.register_broadcast_agent(dest, &path, cap);
-            }
-            eprintln!(
-                "[bt-agent] Registered {} (capability=\"{}\") via {}/org/bluez",
-                KOBO_AGENT_PATH, cap, dest
-            );
-            return Ok(cap);
-        }
-        if broadcast_registered {
-            eprintln!(
-                "[bt-agent] Registered {} (capability=\"{}\") via BroadcastAgentManager1",
-                KOBO_AGENT_PATH, AGENT_CAPABILITIES[0]
-            );
-            Ok(AGENT_CAPABILITIES[0])
-        } else {
-            Err(last_err)
-        }
+        let mut ops = MtkAgentRegisterOps {
+            agent: self,
+            dest,
+            path,
+        };
+        let cap = register_agent_with_ops(&mut ops)?;
+        eprintln!(
+            "[bt-agent] Registered {} (capability=\"{}\") via {}/org/bluez",
+            KOBO_AGENT_PATH, cap, dest
+        );
+        Ok(cap)
     }
 
     pub fn unregister(&self, dest: &str) {
@@ -1352,6 +1287,103 @@ fn emit_broadcast_pin_displayed(
         "DisplayedPinCode",
         &(device, accepted),
     )
+}
+
+trait AgentRegisterOps {
+    fn register_agent_manager(&mut self, cap: &str) -> Result<(), String>;
+    fn unregister_stale(&mut self);
+    fn request_default_agent(&mut self) -> Result<(), String>;
+    fn register_broadcast_agent(&mut self, cap: &str) -> bool;
+}
+
+fn register_agent_with_ops<O: AgentRegisterOps>(ops: &mut O) -> Result<&'static str, String> {
+    let mut last_err = String::new();
+    for &cap in AGENT_CAPABILITIES {
+        let final_res = match ops.register_agent_manager(cap) {
+            Ok(()) => Ok(()),
+            Err(msg) => {
+                eprintln!("[bt-agent] RegisterAgent ({}) first try -> {}", cap, msg);
+                if msg.contains("AlreadyExists") {
+                    ops.unregister_stale();
+                    ops.register_agent_manager(cap)
+                } else {
+                    Err(msg)
+                }
+            }
+        };
+        match final_res {
+            Ok(()) => {
+                eprintln!("[bt-agent] AgentManager1.RegisterAgent ({}) -> OK", cap);
+            }
+            Err(msg) => {
+                eprintln!(
+                    "[bt-agent] AgentManager1.RegisterAgent ({}) failed: {}",
+                    cap, msg
+                );
+                last_err = msg;
+                continue;
+            }
+        }
+        if let Err(e) = ops.request_default_agent() {
+            eprintln!("[bt-agent] RequestDefaultAgent failed: {}", e);
+        }
+        let _ = ops.register_broadcast_agent(cap);
+        return Ok(cap);
+    }
+    if ops.register_broadcast_agent(AGENT_CAPABILITIES[0]) {
+        eprintln!(
+            "[bt-agent] Registered {} (capability=\"{}\") via BroadcastAgentManager1",
+            KOBO_AGENT_PATH, AGENT_CAPABILITIES[0]
+        );
+        Ok(AGENT_CAPABILITIES[0])
+    } else {
+        Err(last_err)
+    }
+}
+
+struct MtkAgentRegisterOps<'a> {
+    agent: &'a PairingAgent,
+    dest: &'a str,
+    path: ObjectPath<'a>,
+}
+
+impl AgentRegisterOps for MtkAgentRegisterOps<'_> {
+    fn register_agent_manager(&mut self, cap: &str) -> Result<(), String> {
+        self.agent
+            .conn
+            .call_method(
+                Some(self.dest),
+                "/org/bluez",
+                Some("org.bluez.AgentManager1"),
+                "RegisterAgent",
+                &(self.path.clone(), cap),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn unregister_stale(&mut self) {
+        self.agent.try_unregister_stale(self.dest);
+    }
+
+    fn request_default_agent(&mut self) -> Result<(), String> {
+        self.agent
+            .conn
+            .call_method(
+                Some(self.dest),
+                "/org/bluez",
+                Some("org.bluez.AgentManager1"),
+                "RequestDefaultAgent",
+                &self.path,
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn register_broadcast_agent(&mut self, cap: &str) -> bool {
+        self.agent
+            .register_broadcast_agent(self.dest, &self.path, cap)
+    }
 }
 
 #[cfg(test)]

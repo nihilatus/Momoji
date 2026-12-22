@@ -249,6 +249,10 @@ pub trait BluetoothBackend: Send {
             agent_re_registered: false,
         }
     }
+    /// Best-effort re-enabling of `Adapter1.Discoverable` after an unexpected keyboard
+    /// disconnect so Classic BR/EDR HID keyboards can reconnect immediately even if
+    /// Bluedroid's `DiscoverableTimeout` (180 s) has elapsed.
+    fn ensure_discoverable_for_reconnect(&mut self) {}
     /// Receives the UI prompt channel used by the pairing agent. Default: unused.
     fn attach_pairing_sink(&mut self, _sink: PairingSink) {}
     /// Receives the shared cancellation flag checked during slow Pair/Connect calls.

@@ -2,7 +2,7 @@ use super::connect::ConnectError;
 use super::dbus_cli::{
     dbus_call, dbus_call_cancellable, dbus_call_cancellable_until, dbus_call_timeout, DbusError,
 };
-use super::diag::log_device_props;
+use super::diag::{log_adapter_connect_diagnostics, log_device_props};
 use super::parser::{
     find_newly_paired_candidate, parse_managed_objects, short_err, DeviceConnectInfo,
 };
@@ -236,11 +236,13 @@ impl MtkBluedroidBackend {
         }
     }
 
-    /// Fast path for BLE HOGP (0x1812) devices that are not yet bonded:
-    /// only used when `UUIDs` explicitly advertises HOGP `0x1812` or `AddressType="random"`.
-    /// On MTK Bluedroid, calling `Connect()` before `Pair()` on an unadvertised Android RPA
-    /// causes a half-bonded state (`Paired=true` on Kobo, unpaired on phone) and `connection timeout`.
-    pub(super) fn try_direct_ble_connect(
+    /// Fast path for unpaired BLE HOGP (`0x1812`) or strictly identified Classic BR/EDR HID
+    /// keyboards (`Class` peripheral+keyboard bit, `Appearance == 0`, or `0x1124`).
+    /// On MTK Bluedroid, calling `Connect()` directly on an unpaired Classic HID keyboard
+    /// atomically pairs, resolves SDP, and creates `/dev/uhid` (~1.47 s measured).
+    /// Unadvertised Android BLE RPAs (`Class == 0` / `0x0500` without keyboard bit) are excluded
+    /// so they never hit the half-bonded `connection timeout` quirk.
+    pub(super) fn try_direct_unpaired_connect(
         &mut self,
         mac: &str,
         dev_path: &str,
@@ -248,14 +250,29 @@ impl MtkBluedroidBackend {
         connect_timeout_ms: u32,
     ) -> Result<bool, ConnectError> {
         let is_ble_hid = info.is_ble_hid();
-        if !is_ble_hid || info.paired || self.get_device_bool(dev_path, "Paired") {
+        let is_classic_hid = info.is_classic_hid_direct_connect();
+        if (!is_ble_hid && !is_classic_hid)
+            || info.paired
+            || self.get_device_bool(dev_path, "Paired")
+        {
             return Ok(false);
         }
-        eprintln!(
-            "[bt-mtk] BLE HID detected ({}, hogp={}, rand_prop={}); trying direct Connect before Pair",
-            mac, info.has_ble_hogp, info.address_type_random
-        );
-        self.status_text = format!("BLE直接接続中 ({})...", mac);
+        let label = if is_ble_hid {
+            eprintln!(
+                "[bt-mtk] BLE HID detected ({}, hogp={}, rand_prop={}); trying direct Connect before Pair",
+                mac, info.has_ble_hogp, info.address_type_random
+            );
+            self.status_text = format!("BLE直接接続中 ({})...", mac);
+            "Direct BLE Connect"
+        } else {
+            eprintln!(
+                "[bt-mtk] Classic HID detected ({}, uuid={}, kbd_class={}, icon={}); trying direct Connect before Pair",
+                mac, info.has_classic_hid, info.has_classic_keyboard_class, info.has_keyboard_icon
+            );
+            self.status_text = format!("直接接続中 ({})...", mac);
+            "Direct Classic Connect"
+        };
+        let t0 = Instant::now();
         let direct_res = dbus_call_cancellable(
             dev_path,
             "org.bluez.Device1.Connect",
@@ -263,39 +280,47 @@ impl MtkBluedroidBackend {
             connect_timeout_ms,
             self.cancel.as_deref(),
         );
+        let elapsed = t0.elapsed().as_secs_f32();
         if self.is_cancelled() {
             self.abort_pending_connect(dev_path);
             self.clear_pairing_prompt();
             self.status_text = "接続を中止しました".to_string();
             return Err(ConnectError::Cancelled);
         }
-        let direct_timed_out = match &direct_res {
+        let (direct_timed_out, hard_non_timeout_err) = match &direct_res {
             Ok(_) => {
-                eprintln!("[bt-mtk] Direct BLE Connect({}) OK", mac);
-                false
+                eprintln!("[bt-mtk] {}({}) OK ({:.2}s)", label, mac, elapsed);
+                (false, false)
             }
             Err(DbusError::AlreadyConnected) => {
                 eprintln!(
-                    "[bt-mtk] Direct BLE Connect({}) returned AlreadyConnected",
-                    mac
+                    "[bt-mtk] {}({}) returned AlreadyConnected ({:.2}s)",
+                    label, mac, elapsed
                 );
-                false
+                (false, false)
             }
             Err(e) => {
                 eprintln!(
-                    "[bt-mtk] Direct BLE Connect({}) returned: {}",
+                    "[bt-mtk] {}({}) returned ({:.2}s): {}",
+                    label,
                     mac,
+                    elapsed,
                     short_err(&e.to_string())
                 );
-                matches!(e, DbusError::Timeout(_))
+                let timed_out = matches!(e, DbusError::Timeout(_));
+                (timed_out, !timed_out)
             }
         };
-        let direct_ok = self.wait_device_bool(dev_path, "Connected", Duration::from_secs(5));
+        let direct_ok = if hard_non_timeout_err && !self.has_active_pairing_prompt() {
+            self.get_device_bool(dev_path, "Connected")
+        } else {
+            self.wait_device_bool(dev_path, "Connected", Duration::from_secs(5))
+        };
         if direct_ok {
             if self.has_active_pairing_prompt() {
                 eprintln!(
-                    "[bt-mtk] Direct BLE Connect({}) has active pairing prompt; waiting for pairing completion",
-                    mac
+                    "[bt-mtk] {}({}) has active pairing prompt; waiting for pairing completion",
+                    label, mac
                 );
                 self.wait_for_active_pairing_prompt_to_finish(
                     dev_path,
@@ -310,8 +335,8 @@ impl MtkBluedroidBackend {
                 }
                 if !self.get_device_bool(dev_path, "Connected") {
                     eprintln!(
-                        "[bt-mtk] Direct BLE Connect({}) dropped during pairing; falling back to Pair -> Connect",
-                        mac
+                        "[bt-mtk] {}({}) dropped during pairing; falling back to Pair -> Connect",
+                        label, mac
                     );
                     return Ok(false);
                 }
@@ -323,8 +348,8 @@ impl MtkBluedroidBackend {
                 self.abort_pending_connect(dev_path);
             }
             eprintln!(
-                "[bt-mtk] Direct BLE Connect did not establish link ({}); falling back to Pair -> Connect",
-                mac
+                "[bt-mtk] {} did not establish link ({}); falling back to Pair -> Connect",
+                label, mac
             );
         }
         Ok(false)
@@ -461,6 +486,7 @@ impl MtkBluedroidBackend {
 
         // 2) Connect device (never use unsupported ConnectProfile).
         self.status_text = format!("接続中 ({})...", mac);
+        let connect_t0 = Instant::now();
         let mut connect_err: Option<DbusError> = None;
         match dbus_call_cancellable(
             dev_path,
@@ -469,12 +495,25 @@ impl MtkBluedroidBackend {
             connect_timeout_ms,
             self.cancel.as_deref(),
         ) {
-            Ok(_) => eprintln!("[bt-mtk] Connect({}) OK", mac),
+            Ok(_) => eprintln!(
+                "[bt-mtk] Connect({}) OK ({:.2}s)",
+                mac,
+                connect_t0.elapsed().as_secs_f32()
+            ),
             Err(DbusError::AlreadyConnected) => {
-                eprintln!("[bt-mtk] Connect({}) returned AlreadyConnected", mac);
+                eprintln!(
+                    "[bt-mtk] Connect({}) returned AlreadyConnected ({:.2}s)",
+                    mac,
+                    connect_t0.elapsed().as_secs_f32()
+                );
             }
             Err(e) => {
-                eprintln!("[bt-mtk] Connect({}) failed: {}", mac, e);
+                eprintln!(
+                    "[bt-mtk] Connect({}) failed ({:.2}s): {}",
+                    mac,
+                    connect_t0.elapsed().as_secs_f32(),
+                    e
+                );
                 connect_err = Some(e);
             }
         }
@@ -490,6 +529,7 @@ impl MtkBluedroidBackend {
             if matches!(connect_err, Some(DbusError::Timeout(_))) {
                 self.abort_pending_connect(dev_path);
             }
+            log_adapter_connect_diagnostics();
             let _ = self.resolve_post_pair_mac(mac, &HashSet::new());
             let reason = match &connect_err {
                 Some(e) => e.to_string(),

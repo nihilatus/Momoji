@@ -1,5 +1,8 @@
 use super::dbus_cli::{dbus_call, dbus_call_cancellable, DbusError, ADAPTER_PATH};
-use super::diag::{bt_debug_enabled, log_bt_kernel_tail, log_device_props, log_input_devices};
+use super::diag::{
+    bt_debug_enabled, log_adapter_connect_diagnostics, log_bt_kernel_tail, log_device_props,
+    log_input_devices,
+};
 use super::parser::{
     find_reconnect_candidate, parse_connect_info, short_err, DeviceConnectInfo, UUID_BLE_HOGP,
     UUID_CLASSIC_HID,
@@ -7,7 +10,7 @@ use super::parser::{
 use super::radio::is_wmt_ready;
 use super::{
     device_path, MtkBluedroidBackend, AUTO_RECONNECT_CONNECT_TIMEOUT_MS, COLD_BOOT_DISCOVERY_WAIT,
-    COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS,
+    COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS, POST_DISCONNECT_SETTLE,
 };
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, BtDeviceRow, ConnectOutcome};
@@ -94,6 +97,7 @@ trait PostPairAclRetryOps {
     fn is_cancelled(&mut self) -> bool;
     fn disconnect(&mut self);
     fn wait_disconnected(&mut self) -> bool;
+    fn settle_after_disconnect(&mut self);
     fn reconnect(&mut self) -> Result<(), ConnectError>;
     fn wait_for_hid(&mut self) -> bool;
 }
@@ -130,6 +134,11 @@ fn run_post_pair_acl_retry_once<O: PostPairAclRetryOps>(
             Err(ConnectError::HidNotEstablished)
         };
     }
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+
+    ops.settle_after_disconnect();
     if ops.is_cancelled() {
         return Err(ConnectError::Cancelled);
     }
@@ -220,7 +229,20 @@ impl PostPairAclRetryOps for MtkPostPairAclRetry<'_> {
         disconnected
     }
 
+    fn settle_after_disconnect(&mut self) {
+        let step = Duration::from_millis(200);
+        let deadline = Instant::now() + POST_DISCONNECT_SETTLE;
+        while Instant::now() < deadline && !self.backend.is_cancelled() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(step.min(remaining));
+        }
+    }
+
     fn reconnect(&mut self) -> Result<(), ConnectError> {
+        let _ = log_device_props("pre-connect-retry", self.target_path);
         self.backend.establish_dbus_connection(
             self.target_mac,
             self.target_path,
@@ -254,6 +276,8 @@ impl MtkBluedroidBackend {
         // Stop both our own scan and any leftover daemon discovery loop before Pair/Connect.
         self.settle_discovery();
         self.set_adapter_bool("Pairable", true);
+        // [HARDWARE] Classic BR/EDR HID keyboards fail to reconnect while Discoverable=false.
+        self.set_adapter_bool("Discoverable", true);
         self.ensure_agent();
         let dev_path = device_path(mac);
         self.ensure_device_introspected(&dev_path);
@@ -271,19 +295,21 @@ impl MtkBluedroidBackend {
             }
         };
 
-        // Kobo MTK Bluedroid requires Trusted=true BEFORE calling Pair() or Connect().
-        if let Err(e) = dbus_call(
-            &dev_path,
-            "org.freedesktop.DBus.Properties.Set",
-            &[
-                "string:org.bluez.Device1",
-                "string:Trusted",
-                "variant:boolean:true",
-            ],
-        ) {
-            eprintln!("[bt-mtk] Pre-pair Set Trusted({}) failed: {}", mac, e);
-        } else {
-            let _ = self.wait_device_bool(&dev_path, "Trusted", Duration::from_secs(2));
+        // [HARDWARE] Kobo MTK Bluedroid rejects `Device1.Pair()` unless `Trusted=true` first.
+        if !connect_info.trusted {
+            if let Err(e) = dbus_call(
+                &dev_path,
+                "org.freedesktop.DBus.Properties.Set",
+                &[
+                    "string:org.bluez.Device1",
+                    "string:Trusted",
+                    "variant:boolean:true",
+                ],
+            ) {
+                eprintln!("[bt-mtk] Pre-pair Set Trusted({}) failed: {}", mac, e);
+            } else {
+                let _ = self.wait_device_bool(&dev_path, "Trusted", Duration::from_secs(2));
+            }
         }
 
         if self.is_cancelled() {
@@ -291,8 +317,12 @@ impl MtkBluedroidBackend {
             return Err(ConnectError::Cancelled);
         }
 
-        let already_connected_via_ble =
-            self.try_direct_ble_connect(mac, &dev_path, &connect_info, ble_connect_timeout_ms)?;
+        let connected_directly = self.try_direct_unpaired_connect(
+            mac,
+            &dev_path,
+            &connect_info,
+            ble_connect_timeout_ms,
+        )?;
 
         if self.is_cancelled() {
             self.clear_pairing_prompt();
@@ -302,12 +332,11 @@ impl MtkBluedroidBackend {
 
         let mut target_mac = mac.to_string();
         let mut target_path = dev_path;
-        let mut just_paired = false;
-
-        if !already_connected_via_ble {
+        let just_paired = if connected_directly {
+            !connect_info.paired && self.get_device_bool(&target_path, "Paired")
+        } else {
             let pre_pair_paired = self.snapshot_paired_macs();
             let pair_outcome = self.ensure_paired(&target_mac, &target_path, &pre_pair_paired)?;
-            just_paired = pair_outcome.just_paired;
             let resolved_mac = pair_outcome.resolved_mac.or_else(|| {
                 (pair_outcome.just_paired && !self.get_device_bool(&target_path, "Connected"))
                     .then(|| self.resolve_post_pair_mac(&target_mac, &pre_pair_paired))
@@ -333,7 +362,8 @@ impl MtkBluedroidBackend {
                 }
             }
             self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
-        }
+            pair_outcome.just_paired
+        };
 
         if self.has_active_pairing_prompt() {
             eprintln!(
@@ -383,7 +413,11 @@ impl MtkBluedroidBackend {
                 self.status_text = "接続を中止しました".to_string();
                 return Err(ConnectError::Cancelled);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                log_bt_kernel_tail();
+                log_adapter_connect_diagnostics();
+                return Err(err);
+            }
         }
         if !kbd_ready || bt_debug_enabled() {
             log_bt_kernel_tail();

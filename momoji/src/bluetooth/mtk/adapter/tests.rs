@@ -378,3 +378,123 @@ fn sorting_reflects_names_restored_from_bt_config() {
     assert_eq!(devices[0].name, "Alpha KB");
     assert_eq!(devices[1].name, "Zeta KB");
 }
+
+struct FakePowerOffOps {
+    bus_running: bool,
+    cancelled: bool,
+    powered_state: Result<bool, DbusError>,
+    set_powered_false_res: Result<(), DbusError>,
+    bluedroid_off_res: Result<(), DbusError>,
+    calls: Vec<&'static str>,
+}
+
+impl FakePowerOffOps {
+    fn active_ok() -> Self {
+        Self {
+            bus_running: true,
+            cancelled: false,
+            powered_state: Ok(true),
+            set_powered_false_res: Ok(()),
+            bluedroid_off_res: Ok(()),
+            calls: Vec::new(),
+        }
+    }
+}
+
+impl PowerOffOps for FakePowerOffOps {
+    fn is_cancelled(&mut self) -> bool {
+        self.cancelled
+    }
+
+    fn is_bus_running(&mut self) -> bool {
+        self.bus_running
+    }
+
+    fn unregister_agent(&mut self) {
+        self.calls.push("unregister_agent");
+    }
+
+    fn query_powered_state(&mut self) -> Result<bool, DbusError> {
+        self.calls.push("query_powered_state");
+        self.powered_state.clone()
+    }
+
+    fn disable_discoverable_and_discovery(&mut self) {
+        self.calls.push("disable_discoverable_and_discovery");
+    }
+
+    fn set_powered_false(&mut self) -> Result<(), DbusError> {
+        self.calls.push("set_powered_false");
+        self.set_powered_false_res.clone()
+    }
+
+    fn call_bluedroid_off(&mut self) -> Result<(), DbusError> {
+        self.calls.push("call_bluedroid_off");
+        self.bluedroid_off_res.clone()
+    }
+}
+
+#[test]
+fn power_off_sequence_skips_all_calls_when_bus_not_running() {
+    let mut ops = FakePowerOffOps {
+        bus_running: false,
+        ..FakePowerOffOps::active_ok()
+    };
+    assert!(!run_power_off_sequence(&mut ops));
+    assert!(ops.calls.is_empty());
+}
+
+#[test]
+fn power_off_sequence_skips_redundant_off_calls_when_already_powered_false() {
+    let mut ops = FakePowerOffOps {
+        powered_state: Ok(false),
+        ..FakePowerOffOps::active_ok()
+    };
+    assert!(!run_power_off_sequence(&mut ops));
+    assert_eq!(ops.calls, ["unregister_agent", "query_powered_state"]);
+}
+
+#[test]
+fn power_off_sequence_runs_full_shutdown_when_powered_true() {
+    let mut ops = FakePowerOffOps::active_ok();
+    assert!(!run_power_off_sequence(&mut ops));
+    assert_eq!(
+        ops.calls,
+        [
+            "unregister_agent",
+            "query_powered_state",
+            "disable_discoverable_and_discovery",
+            "set_powered_false",
+            "call_bluedroid_off",
+        ]
+    );
+}
+
+#[test]
+fn power_off_sequence_escalates_on_off_timeout_or_query_error() {
+    let mut off_timeout = FakePowerOffOps {
+        bluedroid_off_res: Err(DbusError::Timeout(None)),
+        ..FakePowerOffOps::active_ok()
+    };
+    assert!(run_power_off_sequence(&mut off_timeout));
+
+    let mut query_timeout = FakePowerOffOps {
+        powered_state: Err(DbusError::Timeout(None)),
+        ..FakePowerOffOps::active_ok()
+    };
+    assert!(run_power_off_sequence(&mut query_timeout));
+    assert_eq!(
+        query_timeout.calls,
+        ["unregister_agent", "query_powered_state"]
+    );
+}
+
+#[test]
+fn power_off_sequence_does_not_escalate_when_cancelled() {
+    let mut ops = FakePowerOffOps {
+        cancelled: true,
+        ..FakePowerOffOps::active_ok()
+    };
+    assert!(!run_power_off_sequence(&mut ops));
+    assert!(ops.calls.is_empty());
+}

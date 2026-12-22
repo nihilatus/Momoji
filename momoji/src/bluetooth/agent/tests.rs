@@ -1,4 +1,7 @@
-use super::{BroadcastReply, PairingCoordinator, KOBO_AGENT_PATH, STALE_AGENT_PATHS};
+use super::{
+    register_agent_with_ops, AgentRegisterOps, BroadcastReply, PairingCoordinator, KOBO_AGENT_PATH,
+    STALE_AGENT_PATHS,
+};
 use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -310,4 +313,86 @@ fn display_passkey_updates_entered_digits_without_changing_prompt_id() {
         .expect("updated passkey");
     assert_eq!(updated.id, first.id);
     assert_eq!(updated.entered, Some(3));
+}
+
+struct FakeAgentRegisterOps {
+    agent_manager_results: Vec<Result<(), String>>,
+    broadcast_result: bool,
+    agent_calls: usize,
+    calls: Vec<&'static str>,
+}
+
+impl AgentRegisterOps for FakeAgentRegisterOps {
+    fn register_agent_manager(&mut self, _cap: &str) -> Result<(), String> {
+        self.calls.push("agent_manager");
+        let res = self
+            .agent_manager_results
+            .get(self.agent_calls)
+            .cloned()
+            .unwrap_or(Ok(()));
+        self.agent_calls += 1;
+        res
+    }
+
+    fn unregister_stale(&mut self) {
+        self.calls.push("unregister_stale");
+    }
+
+    fn request_default_agent(&mut self) -> Result<(), String> {
+        self.calls.push("request_default");
+        Ok(())
+    }
+
+    fn register_broadcast_agent(&mut self, _cap: &str) -> bool {
+        self.calls.push("broadcast");
+        self.broadcast_result
+    }
+}
+
+#[test]
+fn register_agent_prefers_agent_manager_without_stale_cleanup_on_clean_daemon() {
+    let mut ops = FakeAgentRegisterOps {
+        agent_manager_results: vec![Ok(())],
+        broadcast_result: true,
+        agent_calls: 0,
+        calls: Vec::new(),
+    };
+    assert_eq!(register_agent_with_ops(&mut ops), Ok("DisplayYesNo"));
+    assert_eq!(ops.calls, ["agent_manager", "request_default", "broadcast"]);
+}
+
+#[test]
+fn register_agent_clears_stale_slot_once_on_already_exists() {
+    let mut ops = FakeAgentRegisterOps {
+        agent_manager_results: vec![
+            Err("org.bluez.Error.AlreadyExists: call .UnregisterAgent first".to_string()),
+            Ok(()),
+        ],
+        broadcast_result: true,
+        agent_calls: 0,
+        calls: Vec::new(),
+    };
+    assert_eq!(register_agent_with_ops(&mut ops), Ok("DisplayYesNo"));
+    assert_eq!(
+        ops.calls,
+        [
+            "agent_manager",
+            "unregister_stale",
+            "agent_manager",
+            "request_default",
+            "broadcast",
+        ]
+    );
+}
+
+#[test]
+fn register_agent_falls_back_to_broadcast_when_agent_manager_fails() {
+    let mut ops = FakeAgentRegisterOps {
+        agent_manager_results: vec![Err("org.bluez.Error.InvalidArguments".to_string())],
+        broadcast_result: true,
+        agent_calls: 0,
+        calls: Vec::new(),
+    };
+    assert_eq!(register_agent_with_ops(&mut ops), Ok("DisplayYesNo"));
+    assert_eq!(ops.calls, ["agent_manager", "broadcast"]);
 }

@@ -4,17 +4,31 @@ use std::collections::HashSet;
 pub(super) const UUID_CLASSIC_HID: &str = "00001124-0000-1000-8000-00805f9b34fb";
 pub(super) const UUID_BLE_HOGP: &str = "00001812-0000-1000-8000-00805f9b34fb";
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct DeviceConnectInfo {
     pub(super) paired: bool,
+    pub(super) trusted: bool,
     pub(super) has_ble_hogp: bool,
     pub(super) has_classic_hid: bool,
     pub(super) address_type_random: bool,
+    pub(super) appearance: u16,
+    pub(super) has_keyboard_icon: bool,
+    pub(super) has_classic_keyboard_class: bool,
 }
 
 impl DeviceConnectInfo {
     pub(super) fn is_ble_hid(&self) -> bool {
         self.has_ble_hogp || (self.address_type_random && !self.has_classic_hid)
+    }
+
+    /// Classic BR/EDR HID keyboard candidate safe for direct `Device1.Connect()` before `Pair()`.
+    /// Strictly excludes BLE devices (`is_ble_hid()`, non-zero BLE `Appearance`) and generic
+    /// `Class == 0` / `0x0500` (without minor keyboard bit `0x0040`) so unadvertised Android
+    /// BLE RPAs never enter the direct-connect path.
+    pub(super) fn is_classic_hid_direct_connect(&self) -> bool {
+        !self.is_ble_hid()
+            && self.appearance == 0
+            && (self.has_classic_hid || self.has_classic_keyboard_class)
     }
 }
 
@@ -40,17 +54,52 @@ pub(super) fn parse_connect_info(getall_out: &str) -> DeviceConnectInfo {
         if let Some(key) = cur_key.take() {
             match key.as_str() {
                 "UUIDs" => {
-                    if line.contains("array [") && !line.contains(']') {
-                        in_uuids = true;
+                    if line.contains("array [") {
+                        let lower = line.to_ascii_lowercase();
+                        if lower.contains(UUID_BLE_HOGP) {
+                            info.has_ble_hogp = true;
+                        }
+                        if lower.contains(UUID_CLASSIC_HID) {
+                            info.has_classic_hid = true;
+                        }
+                        if !line.contains(']') {
+                            in_uuids = true;
+                        }
                     }
                 }
                 "Paired" => {
                     info.paired = line.contains("boolean true");
                 }
+                "Trusted" => {
+                    info.trusted = line.contains("boolean true");
+                }
                 "AddressType" => {
                     if let Some(val) = extract_quoted_string(line) {
                         info.address_type_random = val.eq_ignore_ascii_case("random");
                     }
+                }
+                "Appearance" => {
+                    if let Some(num) = line
+                        .split_whitespace()
+                        .last()
+                        .and_then(|s| s.parse::<u16>().ok())
+                    {
+                        info.appearance = num;
+                    }
+                }
+                "Class" => {
+                    if let Some(num) = line
+                        .split_whitespace()
+                        .last()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        info.has_classic_keyboard_class =
+                            ((num & 0x1F00) == 0x0500) && ((num & 0x0040) != 0);
+                    }
+                }
+                "Icon" => {
+                    info.has_keyboard_icon =
+                        extract_quoted_string(line).is_some_and(|v| v == "input-keyboard");
                 }
                 _ => {}
             }

@@ -1,4 +1,4 @@
-use super::dbus_cli::{dbus_call, DbusError, ADAPTER_PATH};
+use super::dbus_cli::{dbus_call, dbus_call_timeout, DbusError, ADAPTER_PATH};
 use super::parser::extract_quoted_string;
 use std::fs;
 use std::process::Command;
@@ -198,4 +198,52 @@ pub(super) fn log_input_devices(tag: &str) {
         tag,
         crate::input::describe_sysfs_input_devices()
     );
+}
+
+/// Logs key `Adapter1` state flags (`Powered`, `Discoverable`, `DiscoverableTimeout`,
+/// `Pairable`, `Discovering`) on connection failures while omitting local addresses.
+pub(super) fn log_adapter_connect_diagnostics() {
+    match dbus_call_timeout(
+        ADAPTER_PATH,
+        "org.freedesktop.DBus.Properties.GetAll",
+        &["string:org.bluez.Adapter1"],
+        Some(1_000),
+    ) {
+        Ok(out) => {
+            let mut pairs: Vec<String> = Vec::new();
+            let mut cur_key: Option<String> = None;
+            for raw in out.lines() {
+                let line = raw.trim();
+                if let Some(key) = cur_key.take() {
+                    if matches!(
+                        key.as_str(),
+                        "Powered"
+                            | "Discoverable"
+                            | "DiscoverableTimeout"
+                            | "Pairable"
+                            | "Discovering"
+                    ) {
+                        if let Some(val) = line.strip_prefix("variant") {
+                            pairs.push(format!("{}={}", key, val.trim()));
+                        }
+                    }
+                    continue;
+                }
+                if line.starts_with("string \"") {
+                    if let Some(k) = extract_quoted_string(line) {
+                        cur_key = Some(k);
+                    }
+                }
+            }
+            eprintln!(
+                "[bt-mtk] adapter-diag {} -> {}",
+                ADAPTER_PATH,
+                pairs.join(" | ")
+            );
+        }
+        Err(e) => eprintln!(
+            "[bt-mtk] adapter-diag {} GetAll failed: {}",
+            ADAPTER_PATH, e
+        ),
+    }
 }

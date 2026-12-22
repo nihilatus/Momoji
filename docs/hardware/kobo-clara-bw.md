@@ -99,11 +99,25 @@
 - **Config & state:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`,
   `main.conf`); persistent Bluedroid state in `/data/misc/bluedroid`
   (`bt_config.conf`, `bt_config.bak`; created on first Bluetooth enable).
+  `main.conf` sets `Name=Kobo`, `InitVolume=false`, and `[Policy]`
+  `ReconnectAttempts=10`, `ReconnectUUIDs=00001124-...,0000110b-...`,
+  `ReconnectIntervals=1,2,4,8,16,32,64`. `bt_stack.conf` ships with
+  `BtSnoopLogOutput=false`, `BtStackLog2File=false`, and
+  `mt66xx_fwlog_level=0`, whose configured output paths target the 16 KB
+  `/var/log` tmpfs — never enable them on device.
 - **Cold-boot WMT:** if neither Wi-Fi nor Bluetooth has been enabled since
   boot, `/dev/stpbt` does not exist. Bring-up follows Nickel's `MTK.cpp`
   sequence (`insmod wmt_drv.ko`, `wmt_loader`, `wmt_launcher`, WMT handshake,
   brief `/dev/wmtWifi` write `1` then `0` so Wi-Fi stays off); the executable
   sequence and its guards live in `bluetooth/mtk/radio.rs`.
+- **[HARDWARE] Activation, power-off & connect timings:** cold D-Bus
+  activation via `BluedroidManager1.On()` took ~3.15 s (`rc=0`) and left
+  `Adapter1.Powered = false`, so `Adapter1.Set(Powered=true)` is still required
+  afterward. Calling `Adapter1.Set(Powered=false)` or `BluedroidManager1.Off()`
+  when `Powered` is already `false` can time out with `NoReply`. Daemon-side
+  `Device1.Connect()` failure timeouts were measured at ~15.23 s
+  (`org.bluez.Error.Failed: connection timeout`) and ~5.98 s
+  (`connection failed`).
 - **Stale daemon quirk:** if `mtkbtd` crashes while `btservice` remains
   (orphaned to PID 1, since `btservice` is `mtkbtd`'s child and does not own
   the bus name), `BluedroidManager1.On()` and `Adapter1.Powered = true` can
@@ -156,19 +170,24 @@ this list records the device behavior each rule depends on.
    first Classic pairing.
 4. **Empty remote names, `bt_config.conf` & BLE RPA switching:** observed
    remote `Device1.Alias` values are empty (local `Adapter1.Alias` is
-   unaffected). Classic `Device1.Name` is state-dependent: empty in connected
-   snapshots, non-empty in disconnected post-boot snapshots (clearing trigger
-   — `Pair()` vs connect — is not established). BLE devices may switch RPA →
-   Identity Address after pairing. `/data/misc/bluedroid/bt_config.conf`
-   persists `Name` under `[lowercase_mac]` alongside sensitive `LinkKey` /
-   `LE_LOCAL_KEY_*` entries.
-5. **`Trusted` is not a `Connect()` gate for bonded devices:** bonded Classic
-   devices auto-connect and accept manual `Connect()` with
-   `Device1.Trusted = false`, and toggling `Trusted` mid-session does not drop
-   HID. `Trusted` is not stored in `bt_config.conf`'s `[lowercase_mac]`
-   section (Nickel-paired bonds read `true` post-reboot; Momoji-paired read
-   `false`), while both persist identical 22-key Classic-only sections with
-   `LinkKeyType = 4`, `PinLength = 0`, and D-Bus `LegacyPairing = false`.
+   unaffected). Classic `Device1.Name` is state-dependent: empty during
+   initial discovery before pairing, populated to the remote name immediately
+   after `Pair()` / `Connect()`, still non-empty right after `Connect()` OK,
+   and empty in some later connected snapshots (clearing occurs later, not
+   synchronously during `Pair()` or initial `Connect()`). BLE devices may
+   switch RPA → Identity Address after pairing.
+   `/data/misc/bluedroid/bt_config.conf` persists `Name` under
+   `[lowercase_mac]` alongside sensitive `LinkKey` / `LE_LOCAL_KEY_*` entries.
+5. **`Trusted` gates `Pair()`, not `Connect()` on bonded devices:**
+   `[HARDWARE]` calling `Device1.Pair()` with `Device1.Trusted = false` fails
+   immediately (~0.04 s) with `org.bluez.Error.InvalidArguments: device must
+   be trusted before pairing`. By contrast, bonded Classic devices
+   auto-connect and accept manual `Connect()` with `Device1.Trusted = false`,
+   and toggling `Trusted` mid-session does not drop HID. `Trusted` is not
+   stored in `bt_config.conf`'s `[lowercase_mac]` section (Nickel-paired bonds
+   read `true` post-reboot; Momoji-paired read `false`), while both persist
+   identical 22-key Classic-only sections with `LinkKeyType = 4`,
+   `PinLength = 0`, and D-Bus `LegacyPairing = false`.
 6. **Pairing Agent ownership & capability limits:** `com.kobo.bluetooth.Agent`
    is owned by `nickel` normally — never call it synchronously from a
    NickelMenu `cmd_output` script (D-Bus deadlock). When `nickel` is
@@ -185,10 +204,27 @@ this list records the device behavior each rule depends on.
 7. **[HARDWARE] Classic HID `uhid` `uniq` may be a reversed BD_ADDR:** the
    Classic keyboard's sysfs `uniq` was the 6-byte reversal of its D-Bus
    `Address`, with no `phys`.
-8. **[HARDWARE] Classic first pairing can leave a transient ACL without HID:**
-   after `Pair()` returns OK, `Connected=true` with `ServicesResolved=false`
-   and `UUIDs=[]` while SDP runs in the background; an immediate `Connect()`
-   returns `AlreadyConnected` without creating a HID node.
+8. **[HARDWARE] Classic first pairing vs direct `Connect()`:** after `Pair()`
+   returns OK, a Classic link can lack a HID node both when `Connected=true`
+   with `ServicesResolved=false` / `UUIDs=[]` (immediate `Connect()` returns
+   `AlreadyConnected`) **and** when `Connected=false` after `Pair()`,
+   `Connect()` returns `OK`, and `ServicesResolved=true` with
+   `UUIDs=[00001124]` is already populated. By contrast, calling
+   `Device1.Connect()` directly on an unpaired Classic HID keyboard
+   (`Class = 9536` / `0x2540`, `Icon = "input-keyboard"`) atomically paired,
+   resolved SDP, wrote `HidDescriptor`, and created `/dev/uhid` (`event3`) in
+   ~1.47 s. `/dev/input/eventN` creation is asynchronous after `Connect()`
+   returns `OK` (initially possibly `dev_exists=0`).
+9. **[HARDWARE] `Adapter1.Discoverable = false` blocks incoming Classic HID
+   reconnections:** after cold power-on (`Powered = true`),
+   `Adapter1.Discoverable` defaults to `false` (`DiscoverableTimeout = 180`
+   s). While `Discoverable = false`, a bonded Classic BR/EDR HID keyboard
+   (`MOBO K2TF83J`) fails to reconnect on keyboard power-cycle/wake, and host
+   `Device1.Connect()` fails with `connection timeout` (~15.23 s) even after
+   restarting `mtkbtd`/`btservice`. Setting `Adapter1.Discoverable = true`
+   immediately enables peripheral-initiated reconnection (`event3` created,
+   `Connected = true`, typing works) even with Wi-Fi off and without
+   `StartDiscovery`.
 
 *Evidence: [CLI log](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md),
 [agent capabilities](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md),
@@ -198,7 +234,8 @@ this list records the device behavior each rule depends on.
 [kernel config](logs/2026-12-21_ssh-kernelconfig-power-input-review.md),
 [daemon lifecycle across power toggle](logs/2026-12-21_root-shell_btservice-daemon-lifecycle-across-power-toggle.md),
 [launcher process tree & activation](logs/2026-12-21_root-shell_mtkbtd-launcher-process-tree-and-dbus-activation.md),
-[bond storage A/B & Trusted reconnect](logs/2026-12-21_root-shell_bt-bond-storage-ab-and-trusted-reconnect-test.md).*
+[bond storage A/B & Trusted reconnect](logs/2026-12-21_root-shell_bt-bond-storage-ab-and-trusted-reconnect-test.md),
+[cold on, direct connect & Discoverable reconnect](logs/2026-12-22_root-shell_bt-cold-on-direct-connect-and-discoverable-reconnect.md).*
 
 ---
 

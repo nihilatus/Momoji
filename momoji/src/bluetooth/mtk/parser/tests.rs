@@ -256,3 +256,102 @@ fn newly_paired_rpa_resolution_requires_one_candidate() {
     });
     assert!(find_newly_paired_candidate(&ambiguous, "11:22:33:44:55:66", &before).is_none());
 }
+
+#[test]
+fn parse_connect_info_classifies_classic_hid_vs_ble_and_unadvertised_rpa() {
+    let mobo_classic = r#"
+      dict entry(
+         string "Appearance"
+         variant uint16 0
+      )
+      dict entry(
+         string "Class"
+         variant uint32 9536
+      )
+      dict entry(
+         string "Icon"
+         variant string "input-keyboard"
+      )
+      dict entry(
+         string "Paired"
+         variant boolean false
+      )
+      dict entry(
+         string "Trusted"
+         variant boolean true
+      )
+      dict entry(
+         string "UUIDs"
+         variant array [
+         ]
+      )
+"#;
+    let mobo = parse_connect_info(mobo_classic);
+    assert!(mobo.trusted);
+    assert!(!mobo.paired);
+    assert!(mobo.has_keyboard_icon);
+    assert!(mobo.has_classic_keyboard_class);
+    assert!(!mobo.is_ble_hid());
+    assert!(mobo.is_classic_hid_direct_connect());
+
+    // WriterDeck BLE snapshot has Class=1280 (0x0500 without minor keyboard bit 0x0040).
+    let writerdeck_class_only = r#"
+      dict entry(
+         string "Class"
+         variant uint32 1280
+      )
+      dict entry(
+         string "UUIDs"
+         variant array [
+         ]
+      )
+"#;
+    let writerdeck = parse_connect_info(writerdeck_class_only);
+    assert!(!writerdeck.is_ble_hid());
+    assert!(!writerdeck.is_classic_hid_direct_connect());
+
+    // Unadvertised Android BLE RPA (Class=0, UUIDs=[]) must never take direct connect.
+    let android_rpa = r#"
+      dict entry(
+         string "Class"
+         variant uint32 0
+      )
+      dict entry(
+         string "UUIDs"
+         variant array [
+         ]
+      )
+"#;
+    let rpa = parse_connect_info(android_rpa);
+    assert!(!rpa.is_ble_hid());
+    assert!(!rpa.is_classic_hid_direct_connect());
+
+    // Non-zero BLE Appearance excludes direct Classic connect even with input-keyboard Icon.
+    let ble_appearance = r#"
+      dict entry(
+         string "Appearance"
+         variant uint16 961
+      )
+      dict entry(
+         string "Class"
+         variant uint32 9536
+      )
+      dict entry(
+         string "Icon"
+         variant string "input-keyboard"
+      )
+"#;
+    let ble_kbd = parse_connect_info(ble_appearance);
+    assert!(!ble_kbd.is_classic_hid_direct_connect());
+
+    // Single-line Classic HID UUID array still enables Classic direct connect.
+    let single_line_uuid = r#"
+      dict entry(
+         string "UUIDs"
+         variant array [ string "00001124-0000-1000-8000-00805f9b34fb" ]
+      )
+"#;
+    let classic_uuid = parse_connect_info(single_line_uuid);
+    assert!(classic_uuid.has_classic_hid);
+    assert!(classic_uuid.is_classic_hid_direct_connect());
+}

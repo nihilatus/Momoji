@@ -29,7 +29,18 @@ use std::time::{Duration, Instant};
 pub(super) const BLE_CONNECT_TIMEOUT_MS: u32 = 60_000;
 pub(super) const PAIR_TIMEOUT_MS: u32 = 60_000;
 pub(super) const CONNECT_TIMEOUT_MS: u32 = 18_000;
-pub(super) const AUTO_RECONNECT_CONNECT_TIMEOUT_MS: u32 = 8_000;
+/// [HARDWARE] `mtkbtd`'s internal `Device1.Connect` timeout is ~15.2 s; keeping auto-reconnect
+/// at 18 s prevents mid-flight `NoReply` + `Abort-Connect Disconnect` loops.
+pub(super) const AUTO_RECONNECT_CONNECT_TIMEOUT_MS: u32 = 18_000;
+/// [DEFAULT] Cold `BluedroidManager1.On` activation took ~3.15 s on device; 10 s gives headroom
+/// before escalating to daemon restart recovery.
+pub(super) const BLUEDROID_ON_TIMEOUT_MS: u32 = 10_000;
+/// [DEFAULT] Headroom for `Adapter1.Set(Powered=true)` immediately after cold activation.
+pub(super) const ADAPTER_POWER_SET_TIMEOUT_MS: u32 = 5_000;
+/// [DEFAULT] Bounded timeout for `Powered=false` / `BluedroidManager1.Off` when actively powered.
+pub(super) const POWER_OFF_CALL_TIMEOUT_MS: u32 = 3_000;
+/// [DEFAULT] Cancellable settle pause after post-pair ACL disconnect before retrying `Connect()`.
+pub(super) const POST_DISCONNECT_SETTLE: Duration = Duration::from_millis(1_000);
 pub(super) const CANCEL_PAIR_TIMEOUT_MS: u32 = 3_000;
 pub(super) const ABORT_DISCONNECT_TIMEOUT_MS: u32 = 3_000;
 /// How long to wait for Adapter1.Powered to flip true after BluedroidManager1.On.
@@ -216,6 +227,19 @@ impl BluetoothBackend for MtkBluedroidBackend {
         }
 
         self.powered = true;
+        if !self.is_cancelled() {
+            let _ = self.dbus_call_bounded(
+                ADAPTER_PATH,
+                "org.freedesktop.DBus.Properties.Set",
+                &[
+                    "string:org.bluez.Adapter1",
+                    "string:Discoverable",
+                    "variant:boolean:false",
+                ],
+                1_000,
+                Some(deadline),
+            );
+        }
         for device in self
             .query_devices_until(Some(deadline))
             .into_iter()
@@ -272,6 +296,12 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
     fn on_wake_health_check(&mut self) -> WakeHealthReport {
         self.on_wake_health_check_inner()
+    }
+
+    fn ensure_discoverable_for_reconnect(&mut self) {
+        if self.powered && is_wmt_ready() && !self.is_cancelled() {
+            self.set_adapter_bool("Discoverable", true);
+        }
     }
 
     fn disconnect_device(&mut self, mac: &str) -> Result<(), String> {

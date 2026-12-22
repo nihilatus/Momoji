@@ -255,7 +255,42 @@ impl BtWorker {
         if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
             return;
         }
-        let outcome = self.backend.auto_reconnect_device(mac, fallback_name);
+        let mut pre = self.backend.refresh_status();
+        if self.ctrl.is_superseded(cmd_epoch) {
+            self.reconnect.clear_timer();
+            return;
+        }
+        let display = fallback_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(mac);
+        let outcome = if !pre.powered && !self.reconnect.evdev_connected {
+            pre.status_text = format!("Bluetooth を起動中（{}）...", display);
+            pre.connecting_mac = Some(mac.to_string());
+            let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
+            match self.backend.set_powered(true) {
+                Ok(()) => {
+                    if self.ctrl.is_superseded(cmd_epoch) {
+                        self.reconnect.clear_timer();
+                        return;
+                    }
+                    let mut powered_snap = self.backend.refresh_status();
+                    if self.ctrl.is_superseded(cmd_epoch) {
+                        self.reconnect.clear_timer();
+                        return;
+                    }
+                    powered_snap.status_text = format!("自動再接続中 ({})...", display);
+                    powered_snap.connecting_mac = Some(mac.to_string());
+                    let _ = self.evt_tx.send(BtEvent::StatusUpdated(powered_snap));
+                    self.backend.auto_reconnect_device(mac, fallback_name)
+                }
+                Err(e) => AutoReconnectOutcome::NotReady(e),
+            }
+        } else {
+            pre.status_text = format!("自動再接続中 ({})...", display);
+            pre.connecting_mac = Some(mac.to_string());
+            let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
+            self.backend.auto_reconnect_device(mac, fallback_name)
+        };
         if self.ctrl.is_superseded(cmd_epoch) {
             self.reconnect.clear_timer();
             return;
@@ -578,10 +613,19 @@ impl BtWorker {
                     name,
                     prefer_live_adoption,
                 } => {
-                    self.reconnect.allow_adopt = mac.is_none() && name.is_some();
+                    let keep_existing_mac =
+                        prefer_live_adoption && mac.is_none() && self.reconnect.want_mac.is_some();
+                    if keep_existing_mac {
+                        if name.is_some() {
+                            self.reconnect.want_name = name;
+                        }
+                    } else {
+                        self.reconnect.want_mac = mac;
+                        self.reconnect.want_name = name;
+                    }
+                    self.reconnect.allow_adopt =
+                        self.reconnect.want_mac.is_none() && self.reconnect.want_name.is_some();
                     self.reconnect.prefer_live_adoption = prefer_live_adoption;
-                    self.reconnect.want_mac = mac;
-                    self.reconnect.want_name = name;
                     if self.reconnect.want_mac.is_none() {
                         self.reconnect.clear_timer();
                     }
@@ -598,6 +642,7 @@ impl BtWorker {
                         self.reconnect.clear_timer();
                     } else if was_connected && !self.scanning {
                         if let Some(mac) = self.reconnect.want_mac.clone() {
+                            self.backend.ensure_discoverable_for_reconnect();
                             self.reconnect.begin_schedule(RetrySchedule::Disconnect);
                             if let Some(delay) = self.reconnect.schedule_next(Instant::now()) {
                                 eprintln!(
