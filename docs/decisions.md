@@ -21,6 +21,7 @@
 | **缺資產降級啟動（空辭典／缺字型 fallback）** | 不做 | 三份字型與兩份 Mozc 二進位辭典都是必要資產；`--check-assets` preflight 未通過時必須留在 Nickel，避免空辭典或整頁方塊字（[developer-map.md](developer-map.md)）。 |
 | **移植 Google Mozc C++ 引擎本體或魔改全局 POS 權重** | 不做 | 違反純 Rust 靜態連結邊界，且 Mozc OSS 不含商用版私有搭配模型，無法根治同品詞同音異義冷啟動問題；已知侷限交由學習表／`user_dict.tsv` 處理（[Mozc OSS 侷限與不修正邊界](ime-mozc-oss-limitations.md)）。 |
 | **犧牲穩定性或轉換正確性的微秒級低延遲微優化** | 不做 | 單核 MT8110 搭配 E-Ink 刷新主導延遲；優化優先序固定為：**防死當重開／防掉稿 ＞ 可除錯性 ＞ 待機省電 ＞ 體感微調**。 |
+| **`btservice` 背景 CPU 自旋監控與定時重啟** | 不做（維持主動開／關藍牙失敗時的被動重啟復原） | 原先懷疑與「不明硬重啟」有關的 `btservice` 背景自旋屬未證實社群傳聞；RNDIS SSH 即時監控已確認先前的硬重啟元兇為 `sickel` 透過 session D-Bus 復活（[sickel 實測日誌](hardware/logs/2026-12-22_root-shell_sickel-dbus-activation-and-reboot.md)），當時 `btservice` 並未自旋（`tk=80`），平時亦處於閒置（[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus)）。現有程式保留開／關藍牙失敗或 `Powered=false` 時的一次性 `mtkbtd`/`btservice` 重啟復原（`mtk/adapter.rs`），不額外做背景 CPU 輪詢。 |
 
 ---
 
@@ -36,4 +37,3 @@
 ## 三、尚未收斂／待實機觀察後決定（Open Items）
 
 1. **磁吸皮套（Hall sensor `gpio-426` / `event0`）休眠／喚醒整合**：已確認硬體具備喚醒能力且 `event0` 會回報訊號（非標準 `SW_LID`），待決定是否實作蓋上自動休眠／掀開喚醒，或維持僅電源鍵控制休眠。
-2. **`btservice` 背景自旋監控與自動重啟**：目前只在主動開／關藍牙失敗時自動重啟 `mtkbtd`/`btservice`；待透過 RNDIS SSH 抓到不明硬重啟的現場證據後，再評估是否需要背景 CPU 監看與自動復原機制。

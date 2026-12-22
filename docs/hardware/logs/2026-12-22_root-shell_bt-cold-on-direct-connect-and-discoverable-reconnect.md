@@ -2,7 +2,7 @@
 
 > Context: RNDIS SSH root shell and Momoji runtime logs during Classic BR/EDR HID keyboard (`MOBO K2TF83J`) reconnect reliability investigation.
 > Device/FW: Kobo Clara BW N365, FW 4.46.23852.
-> Scope: `/etc/bluetooth/main.conf` and `bt_stack.conf`, `BluedroidManager1.On` cold activation timing, `Device1.Pair()` `Trusted` requirement, direct `Device1.Connect()` on unpaired Classic HID (with `dbus-monitor` excerpt), post-reboot `Connect()` timeouts, `Adapter1.Discoverable` check, Knob A (`Discoverable=true`) reconnect verification, and key Momoji log excerpts.
+> Scope: `/etc/bluetooth/main.conf` and `bt_stack.conf`, `BluedroidManager1.On` cold activation timing, `Device1.Pair()` `Trusted` requirement, direct `Device1.Connect()` on unpaired Classic HID (with `dbus-monitor` excerpt), post-reboot `Connect()` timeouts, `Adapter1.Discoverable` check, Knob A (`Discoverable=true`) reconnect verification, `Adapter1.DiscoverableTimeout` (`5` / `0` / `3600` s) expiry behavior, and key Momoji log excerpts.
 > Authority: [Hardware SSOT](../kobo-clara-bw.md); this file preserves redacted raw evidence only.
 > Redaction & excerpts: Line endings normalized to LF; paired keyboard MAC redacted to `D1:XX:XX:XX:XX:72` (`d1:xx:xx:xx:xx:72`, `D1_XX_XX_XX_XX_72`, reversed `72:XX:XX:XX:XX:D1`); local adapter MAC redacted to `XX:XX:XX:XX:XX:XX`; Windows username redacted to `<user>`; no `LinkKey` or `LE_LOCAL_KEY_*` values present (`bt_config.conf` printed keys only). The `dbus-monitor` block is an excerpt of Step 2B signals (lines 1079-1162 and 1335-1420), and Momoji/Round 1-2 blocks are verbatim line-range excerpts.
 
@@ -1132,4 +1132,86 @@ method return sender=:1.2 -> dest=:1.165 reply_serial=2
 [bt-mtk] post-pair managed: [D1:XX:XX:XX:XX:72(name="MOBO K2TF83J",paired=true,conn=false,hid=true)]
 [bt-mtk] Connect(D1:XX:XX:XX:XX:72) not established: Error org.freedesktop.DBus.Error.NoReply: Did not receive a reply. Possible causes include: the remote application did not send a reply, the message bus security policy blocked the reply, the reply timeout expired, or the network connection was broken.
 [bt-retry] Exhausted host reconnect attempts; entering passive standby
+```
+
+## 6. `Adapter1.DiscoverableTimeout` Expiry Probe (`5` s, `0` s, `3600` s)
+
+Part A (`5` s expires to `false` by +7 s; `0` s immediately flips `Discoverable` back to `false`):
+
+```text
+[root@kobo ~]# # ?? 5 ???? Discoverable?? 7 ?????????? false
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Set \
+>   string:org.bluez.Adapter1 string:DiscoverableTimeout variant:uint32:5
+Get \
+  string:org.bluez.Adapter1 string:Discoverablemethod return sender=:1.4 -> dest=:1.8 reply_serial=2
+[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Set \
+>   string:org.bluez.Adapter1 string:Discoverable variant:boolean:true
+method return sender=:1.4 -> dest=:1.9 reply_serial=2
+[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.GetAll string:org.bluez.Adapter1 \
+>   | grep -A1 -E 'string "(Discoverable|DiscoverableTimeout)"'
+         string "Discoverable"
+         variant             boolean true
+--
+         string "DiscoverableTimeout"
+         variant             uint32 5
+[root@kobo ~]#
+[root@kobo ~]# sleep 7
+[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Get \
+>   string:org.bluez.Adapter1 string:Discoverable
+method return sender=:1.4 -> dest=:1.11 reply_serial=2
+   variant       boolean false
+[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Set \
+>   string:org.bluez.Adapter1 string:DiscoverableTimeout variant:uint32:0
+method return sender=:1.4 -> dest=:1.12 reply_serial=2
+ep -A1 -E 'string "(Discoverable|DiscoverableTimeout)"'[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Set \
+>   string:org.bluez.Adapter1 string:Discoverable variant:boolean:true
+method return sender=:1.4 -> dest=:1.13 reply_serial=2
+[root@kobo ~]#
+[root@kobo ~]# # ?????????? 0?? Discoverable=true
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.GetAll string:org.bluez.Adapter1 \
+>   | grep -A1 -E 'string "(Discoverable|DiscoverableTimeout)"'
+         string "Discoverable"
+         variant             boolean false
+--
+         string "DiscoverableTimeout"
+         variant             uint32 0
+[root@kobo ~]#
+```
+
+Part B (`3600` s accepted without clamping; `Discoverable` remained `true` at +3 s; full 3600 s expiry not waited out):
+
+```text
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Set \
+>   string:org.bluez.Adapter1 string:DiscoverableTimeout variant:uint32:3600
+method return sender=:1.4 -> dest=:1.16 reply_serial=2
+coverable|DiscoverableTimeout)"'[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.Set \
+>   string:org.bluez.Adapter1 string:Discoverable variant:boolean:true
+method return sender=:1.4 -> dest=:1.17 reply_serial=2
+[root@kobo ~]#
+[root@kobo ~]# sleep 3
+[root@kobo ~]#
+[root@kobo ~]# dbus-send --system --print-reply --dest=com.kobo.mtk.bluedroid /org/bluez/hci0 \
+>   org.freedesktop.DBus.Properties.GetAll string:org.bluez.Adapter1 \
+>   | grep -A1 -E 'string "(Discoverable|DiscoverableTimeout)"'
+         string "Discoverable"
+         variant             boolean true
+--
+         string "DiscoverableTimeout"
+         variant             uint32 3600
+[root@kobo ~]#
 ```

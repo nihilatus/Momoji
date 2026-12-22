@@ -224,7 +224,13 @@ this list records the device behavior each rule depends on.
    restarting `mtkbtd`/`btservice`. Setting `Adapter1.Discoverable = true`
    immediately enables peripheral-initiated reconnection (`event3` created,
    `Connected = true`, typing works) even with Wi-Fi off and without
-   `StartDiscovery`.
+   `StartDiscovery`. `mtkbtd` actively enforces `DiscoverableTimeout`
+   (setting `5` s flipped `Discoverable` back to `false` within 7 s).
+   Unlike standard BlueZ, **`DiscoverableTimeout = 0` is NOT infinite** — it
+   expires `Discoverable = true` immediately back to `false` (never set `0`
+   expecting infinite discoverability). Setting `DiscoverableTimeout = 3600`
+   was accepted without clamping and kept `Discoverable = true` at +3 s
+   (full 3600 s expiry was not waited out).
 
 *Evidence: [CLI log](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md),
 [agent capabilities](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md),

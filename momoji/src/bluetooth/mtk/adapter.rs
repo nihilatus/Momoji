@@ -73,7 +73,7 @@ fn run_power_on_with_recovery<O: PowerOnRecoveryOps>(ops: &mut O) -> Result<(), 
                 return Err(PowerOnError::Cancelled);
             }
             eprintln!(
-                "[bt-mtk] Adapter did not become Powered=true within {}s (stale/spinning btservice?); restarting mtkbtd/btservice",
+                "[bt-mtk] Adapter did not become Powered=true within {}s (stale/unresponsive btservice?); restarting mtkbtd/btservice",
                 MTK_POWER_SETTLE.as_secs()
             );
         }

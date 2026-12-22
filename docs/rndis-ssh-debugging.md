@@ -80,7 +80,7 @@ printf 'base64 /tmp/momoji.log\nexit\n' \
 1. **`load average ≈ 5.00` 是正常閒置值**
    實測系統常駐 5 條 `D` state（uninterruptible sleep）核心執行緒：`feeding_thread`、`dispatch_mdp`、`cfa_color_mappi`（×2）、`touch_boost`。不要把 `load average 5.00` 誤判成單核 CPU 滿載；請改看 `/proc/<pid>/stat` 第 14+15 欄 ticks 的差值。
 2. **`CONFIG_HZ = 100`**
-   CPU ticks 換算率為 **100 ticks/秒 = 100% 單核 CPU**。每 2 秒取樣時，正常閒置差值應為 `0~2`；若接近 `+200` 才是真的滿核自旋（例如異常的 `btservice`）。
+   CPU ticks 換算率為 **100 ticks/秒 = 100% 單核 CPU**。每 2 秒取樣時，正常閒置差值應為 `0~2`；若接近 `+200` 才是真的滿核自旋（代表異常行程滿核自旋）。
 3. **`panic_on_oops = 1`、`panic = 1`（1 秒硬重開）**
    實測核心設定 `CONFIG_PANIC_ON_OOPS=y` 與 `CONFIG_PANIC_TIMEOUT=1`。任何驅動 oops 都會立刻升級為 panic 並於 **1 秒後強制重開**，加上沒有 `pstore`（見 [硬體 SSOT §1](hardware/kobo-clara-bw.md#1-platform-os--filesystem)），在機器上會表現成「無遺言的瞬間硬重啟」。只有靠 SSH 即時串流到 PC 端才留得住最後幾行。
 4. **切勿開啟 `/dev/watchdog` 或 `/dev/watchdog0`**
@@ -117,7 +117,7 @@ printf 'cat /dev/kmsg\n' | ssh -T -o BatchMode=yes root@192.168.7.2 | tee ./kobo
 "cat /dev/kmsg`n" | ssh -T -o BatchMode=yes root@192.168.7.2 | Tee-Object -FilePath .\kobo_kmsg.log
 ```
 
-### 視窗 2：每 2 秒取樣系統與關鍵行程（抓 `btservice` 自旋／OOM／電壓異常）
+### 視窗 2：每 2 秒取樣系統與關鍵行程（抓異常 CPU 自旋／OOM／電壓異常）
 
 **Bash / WSL2：**
 
