@@ -2,7 +2,7 @@
 
 > **目的：** 記錄已透過真實 Mozc 二進位資產與上游原始檔（`dictionary00..09.txt`、`connection_single_column.txt`）驗證的 **Mozc OSS 靜態資料侷限**。後續維護者與 AI 協作若在冷啟動轉換看到下列現象，請勿誤判為 `xtask` 編譯漏字、`momoji_conn.bin` 索引反轉或 Viterbi 實作 Bug，亦不得為了湊測試全綠而竄改 `eval_corpus.tsv` 預期答案。
 >
-> **相關文件：** IME 模組守則見 [momoji/src/ime/AGENTS.md](../momoji/src/ime/AGENTS.md)；架構不做事項見 [docs/decisions.md](decisions.md)。
+> **相關文件：** IME 模組守則見 [momoji/src/ime/AGENTS.md](../momoji/src/ime/AGENTS.md)；Open-Set 盲測數據與 Go/No-Go 結論見 [docs/ime-open-set-eval-report.md](ime-open-set-eval-report.md)；架構不做事項見 [docs/decisions.md](decisions.md)。
 
 ---
 

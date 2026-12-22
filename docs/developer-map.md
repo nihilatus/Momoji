@@ -185,6 +185,9 @@ cargo xtask sim --list
 cargo xtask sim --scenario 02_ime
 cargo xtask sim --allow-empty-assets --no-png   # 僅開發用 host 模擬器的明確 asset-free 模式；Kobo 正式啟動不允許（verify --host/--ci 不帶此旗標）
 cargo xtask sim --update-golden   # 人工審核 target/sim-output 圖片差異後才可重生 golden 基準
+# IME Open-Set 離線量化盲測（青空文庫現代假名遣い小說；輸出至 gitignored target/ime-eval/）
+python3 tools/ime_eval/fetch_aozora_corpus.py --out target/ime-eval/aozora_open_set.tsv --total 600 --audit 200 --seed 20261222
+cargo run --release -p xtask -- ime-eval --corpus target/ime-eval/aozora_open_set.tsv --report target/ime-eval/report.md --errors target/ime-eval/error_cases.tsv
 # Kobo ARMv7 交叉建置（CI 使用 cross 容器並自動偵測 linker）
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
   cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
