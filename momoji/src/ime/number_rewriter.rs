@@ -8,6 +8,7 @@ const DIGIT_ARABIC_COST: i32 = 2000;
 const DIGIT_POS_KANJI_COST: i32 = 2150;
 const DIGIT_READING_KANJI_COST: i32 = 2250;
 const DIGIT_FULLWIDTH_COST: i32 = 2400;
+const KANA_NUMBER_LATTICE_COST: i32 = 4800;
 
 /// Converts ASCII digits `'0'..='9'` to full-width `'０'..='９'`.
 pub(crate) fn digits_to_fullwidth(digits: &str) -> String {
@@ -87,6 +88,10 @@ pub(crate) fn number_to_kanji_reading(mut n: u64) -> String {
 /// Emits lattice tokens for an ASCII digit run starting at `start_byte`
 /// using real Mozc `名詞,数` POS IDs (`2044` Arabic, `2046` Kanji) so
 /// prefixes (`第`) and counters (`章`, `年`, `人`) connect natively.
+///
+/// This is used for digits typed inside an existing `PreEdit`, such as
+/// `だい2しょう`. In `Idle`, number keys intentionally commit ASCII digits
+/// directly; they do not enter romaji pre-edit or call this rewriter.
 pub(crate) fn digit_run_tokens(text: &str, start_byte: usize) -> Vec<DictToken> {
     if start_byte >= text.len() || !text.is_char_boundary(start_byte) {
         return Vec::new();
@@ -265,16 +270,28 @@ fn parse_small_section(s: &str) -> Option<u64> {
         }
 
         let (digit, used) = match_unit(rest)?;
+        let multiplier = &rest[..used];
         let after_digit = &rest[used..];
         if let Some(after_mul) = after_digit.strip_prefix("せん") {
-            if max_rank <= 3 || digit == 1 || digit == 3 || digit == 8 {
+            if max_rank <= 3
+                || digit == 1
+                || digit == 3
+                || digit == 8
+                || matches!(multiplier, "し" | "く")
+            {
                 return None;
             }
             total += digit * 1000;
             max_rank = 3;
             rest = after_mul;
         } else if let Some(after_mul) = after_digit.strip_prefix("ひゃく") {
-            if max_rank <= 2 || digit == 1 || digit == 3 || digit == 6 || digit == 8 {
+            if max_rank <= 2
+                || digit == 1
+                || digit == 3
+                || digit == 6
+                || digit == 8
+                || matches!(multiplier, "し" | "く")
+            {
                 return None;
             }
             total += digit * 100;
@@ -347,6 +364,23 @@ pub(crate) fn parse_kana_number(yomi: &str) -> Option<u64> {
     (total > 0 && total <= MAX_NUMBER).then_some(total)
 }
 
+/// Parses a kana numeral for lattice injection with conservative digit forms.
+/// Non-standard `し` (4) and `く` (9) in ones/tens are rejected so common
+/// words such as `戦士`, `重視`, and `始終` cannot become cheap fake numerals.
+/// The standard `しち` reading for 7 remains valid.
+pub(crate) fn parse_kana_number_for_lattice(yomi: &str) -> Option<u64> {
+    if yomi
+        .match_indices('く')
+        .any(|(index, _)| !yomi[..index].ends_with('ろ'))
+        || yomi
+            .match_indices('し')
+            .any(|(index, _)| !yomi[index..].starts_with("しち"))
+    {
+        return None;
+    }
+    parse_kana_number(yomi)
+}
+
 /// Emits a single compound kanji numeral token (`n >= 10`) starting at
 /// `start_byte` so sentence-level Viterbi keeps readings like
 /// `にせんにじゅうろく` together as one bunsetsu (`二千二十六`) instead of
@@ -387,7 +421,7 @@ pub(crate) fn kana_number_prefix_tokens(text: &str, start_byte: usize) -> Vec<Di
         }
         let end = rel_idx + ch.len_utf8();
         let sub = &tail[..end];
-        if let Some(n) = parse_kana_number(sub) {
+        if let Some(n) = parse_kana_number_for_lattice(sub) {
             if n >= 10 {
                 best = Some((end, n));
             }
@@ -396,13 +430,18 @@ pub(crate) fn kana_number_prefix_tokens(text: &str, start_byte: usize) -> Vec<Di
     let Some((end, n)) = best else {
         return Vec::new();
     };
+    // Do not stop just before a non-standard し/く digit and thereby turn
+    // せんし/じゅうく into a shorter but still misleading numeric token.
+    if tail[end..].starts_with(['し', 'く']) {
+        return Vec::new();
+    }
     let yomi = &tail[..end];
     vec![DictToken {
         yomi: yomi.to_string(),
         surface: number_to_kanji_reading(n),
         lid: MOZC_POS_NUMBER_KANJI,
         rid: MOZC_POS_NUMBER_KANJI,
-        cost: 3200,
+        cost: KANA_NUMBER_LATTICE_COST,
         role: PosRole::Content,
         comment: None,
     }]

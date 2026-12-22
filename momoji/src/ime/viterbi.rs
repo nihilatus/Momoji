@@ -215,14 +215,18 @@ const USER_LEARNED_MAX_CHARS: usize = 32;
 
 const MAX_ASTAR_POPS: usize = 256;
 const MAX_ASTAR_HEAP_SIZE: usize = 1024;
+const ASTAR_BEAM_MARGIN: i64 = 14_000;
 const SINGLE_KANJI_BASE_COST: i32 = 18_000;
 const SINGLE_KANJI_MAX_YOMI_CHARS: usize = 4;
+const SINGLE_KANJI_TAIL_LIMIT: usize = 8;
 
 // O(N) 2-state Katakana OOV chain costs.
+const MAX_KATA_OOV_RUN_CHARS: u16 = 16;
 const KATA_OOV_OPEN_COST: i64 = 5200;
 const KATA_OOV_PLAIN_CHAR_COST: i64 = 2200;
-const KATA_OOV_STRONG_DISCOUNT: i64 = 3200;
+const KATA_OOV_STRONG_DISCOUNT: i64 = 4200;
 const KATA_OOV_STRONG_CHAR_COST: i64 = 650;
+const KATA_OOV_NEAR_CUE_CHAR_COST: i64 = 1500;
 const KATA_OOV_SINGLE_CHAR_EXIT_PENALTY: i64 = 4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +247,7 @@ struct LatticeNode {
     kata_oov_kind: KataOovKind,
     is_strong_cue: bool,
     oov_run_chars: u16,
+    oov_since_cue: u8,
 }
 
 fn is_kata_oov_char(ch: char) -> bool {
@@ -440,8 +445,8 @@ impl ViterbiKkcEngine {
                 candidate_meta,
             };
             prev_context = Some(clause.current_surface().to_string());
+            prev_rid = clause.effective_last_rid();
             result.push(clause);
-            prev_rid = last_rid;
         }
         result
     }
@@ -607,6 +612,7 @@ impl ViterbiKkcEngine {
             kata_oov_kind: KataOovKind::None,
             is_strong_cue: false,
             oov_run_chars: 0,
+            oov_since_cue: 0,
         });
         ends_at[0].push(0);
 
@@ -685,6 +691,7 @@ impl ViterbiKkcEngine {
                         kata_oov_kind: KataOovKind::None,
                         is_strong_cue: false,
                         oov_run_chars: 0,
+                        oov_since_cue: 0,
                     });
                     starts_here.push(idx);
                 }
@@ -711,6 +718,7 @@ impl ViterbiKkcEngine {
                     kata_oov_kind: KataOovKind::None,
                     is_strong_cue: false,
                     oov_run_chars: 0,
+                    oov_since_cue: 0,
                 });
                 starts_here.push(idx);
             }
@@ -743,6 +751,7 @@ impl ViterbiKkcEngine {
                         kata_oov_kind: KataOovKind::Plain,
                         is_strong_cue: false,
                         oov_run_chars: 1,
+                        oov_since_cue: 0,
                     });
                     starts_here.push(idx);
                 }
@@ -767,6 +776,7 @@ impl ViterbiKkcEngine {
                         kata_oov_kind: KataOovKind::Strong,
                         is_strong_cue: is_strong_single,
                         oov_run_chars: 1,
+                        oov_since_cue: 0,
                     });
                     starts_here.push(idx);
                 }
@@ -794,6 +804,7 @@ impl ViterbiKkcEngine {
                             kata_oov_kind: KataOovKind::Strong,
                             is_strong_cue: true,
                             oov_run_chars: 2,
+                            oov_since_cue: 0,
                         });
                         starts_here.push(idx);
                     }
@@ -832,13 +843,14 @@ impl ViterbiKkcEngine {
                 .collect();
 
             for &prev_idx in &ends_at[i] {
-                let (prev_rid, prev_cost, prev_kind, prev_run_chars) = {
+                let (prev_rid, prev_cost, prev_kind, prev_run_chars, prev_since_cue) = {
                     let prev_node = &nodes[prev_idx];
                     (
                         prev_node.token.rid,
                         prev_node.best_total_cost,
                         prev_node.kata_oov_kind,
                         prev_node.oov_run_chars,
+                        prev_node.oov_since_cue,
                     )
                 };
                 let prev_exit_pen = if prev_kind != KataOovKind::None && prev_run_chars < 2 {
@@ -847,7 +859,18 @@ impl ViterbiKkcEngine {
                     0
                 };
                 for meta in &start_metas {
-                    let (total, run_len) = match meta.kind {
+                    let run_len = if prev_kind == KataOovKind::None {
+                        meta.run_chars
+                    } else {
+                        prev_run_chars.saturating_add(meta.run_chars)
+                    };
+                    if meta.kind != KataOovKind::None
+                        && prev_kind != KataOovKind::None
+                        && run_len > MAX_KATA_OOV_RUN_CHARS
+                    {
+                        continue;
+                    }
+                    let (total, since_cue) = match meta.kind {
                         KataOovKind::None => {
                             let conn = if prev_idx == 0 && meta.lid == 0 && meta.rid == 0 {
                                 0i64
@@ -863,10 +886,9 @@ impl ViterbiKkcEngine {
                             )
                         }
                         KataOovKind::Plain => match prev_kind {
-                            KataOovKind::Plain => (
-                                prev_cost.saturating_add(KATA_OOV_PLAIN_CHAR_COST),
-                                prev_run_chars.saturating_add(meta.run_chars),
-                            ),
+                            KataOovKind::Plain => {
+                                (prev_cost.saturating_add(KATA_OOV_PLAIN_CHAR_COST), 0)
+                            }
                             KataOovKind::Strong => continue,
                             KataOovKind::None => {
                                 let conn = self
@@ -878,17 +900,29 @@ impl ViterbiKkcEngine {
                                         .saturating_add(conn)
                                         .saturating_add(KATA_OOV_OPEN_COST)
                                         .saturating_add(KATA_OOV_PLAIN_CHAR_COST),
-                                    meta.run_chars,
+                                    0,
                                 )
                             }
                         },
                         KataOovKind::Strong => {
-                            let step_cost = KATA_OOV_STRONG_CHAR_COST * (meta.run_chars as i64);
+                            let since_cue = if meta.is_strong_cue {
+                                0
+                            } else {
+                                prev_since_cue
+                                    .saturating_add(meta.run_chars.min(u8::MAX as u16) as u8)
+                            };
+                            let char_cost = if meta.is_strong_cue {
+                                KATA_OOV_STRONG_CHAR_COST
+                            } else if prev_kind == KataOovKind::Strong && prev_since_cue < 2 {
+                                KATA_OOV_NEAR_CUE_CHAR_COST
+                            } else {
+                                KATA_OOV_PLAIN_CHAR_COST
+                            };
+                            let step_cost = char_cost * i64::from(meta.run_chars);
                             match prev_kind {
-                                KataOovKind::Strong => (
-                                    prev_cost.saturating_add(step_cost),
-                                    prev_run_chars.saturating_add(meta.run_chars),
-                                ),
+                                KataOovKind::Strong => {
+                                    (prev_cost.saturating_add(step_cost), since_cue)
+                                }
                                 KataOovKind::Plain => {
                                     if !meta.is_strong_cue {
                                         continue;
@@ -897,7 +931,7 @@ impl ViterbiKkcEngine {
                                         prev_cost
                                             .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
                                             .saturating_add(step_cost),
-                                        prev_run_chars.saturating_add(meta.run_chars),
+                                        since_cue,
                                     )
                                 }
                                 KataOovKind::None => {
@@ -914,7 +948,7 @@ impl ViterbiKkcEngine {
                                             .saturating_add(KATA_OOV_OPEN_COST)
                                             .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
                                             .saturating_add(step_cost),
-                                        meta.run_chars,
+                                        since_cue,
                                     )
                                 }
                             }
@@ -925,6 +959,7 @@ impl ViterbiKkcEngine {
                         next_node.best_total_cost = total;
                         next_node.prev_idx = Some(prev_idx);
                         next_node.oov_run_chars = run_len;
+                        next_node.oov_since_cue = since_cue;
                     }
                 }
             }
@@ -1004,20 +1039,21 @@ impl ViterbiKkcEngine {
                 kata_oov_kind: KataOovKind::None,
                 is_strong_cue: false,
                 oov_run_chars: 0,
+                oov_since_cue: 0,
             });
         }
         merged
     }
 
     /// Single-clause Forward Viterbi + Backward A* N-best path generator.
-    /// Returns `(surface, total_cost, first_content_comment, meta)`.
+    /// Returns `(surface, total_cost, first_content_comment, meta, path_boost_applied)`.
     fn clause_nbest_paths(
         &self,
         clause_yomi: &str,
         prev_rid: usize,
         next_lid: usize,
         prev_context: Option<&str>,
-    ) -> Vec<(String, i64, Option<String>, CandidateMeta)> {
+    ) -> Vec<(String, i64, Option<String>, CandidateMeta, i64)> {
         let len = clause_yomi.len();
         if len == 0 {
             return Vec::new();
@@ -1043,6 +1079,7 @@ impl ViterbiKkcEngine {
             kata_oov_kind: KataOovKind::None,
             is_strong_cue: false,
             oov_run_chars: 0,
+            oov_since_cue: 0,
         });
         ends_at[0].push(0);
 
@@ -1126,6 +1163,7 @@ impl ViterbiKkcEngine {
                         kata_oov_kind: KataOovKind::None,
                         is_strong_cue: false,
                         oov_run_chars: 0,
+                        oov_since_cue: 0,
                     });
                     starts_here.push(idx);
                 }
@@ -1152,6 +1190,7 @@ impl ViterbiKkcEngine {
                     kata_oov_kind: KataOovKind::None,
                     is_strong_cue: false,
                     oov_run_chars: 0,
+                    oov_since_cue: 0,
                 });
                 starts_here.push(idx);
             }
@@ -1212,15 +1251,16 @@ impl ViterbiKkcEngine {
             });
         }
 
+        let best_root_f = heap.iter().map(|state| state.f_cost).min().unwrap_or(0);
         let mut results = Vec::new();
         let mut seen_surfaces: HashSet<String> = HashSet::new();
         let mut pops = 0usize;
 
-        while let Some(state) = heap.pop() {
-            pops += 1;
-            if pops > MAX_ASTAR_POPS {
+        while pops < MAX_ASTAR_POPS {
+            let Some(state) = heap.pop() else {
                 break;
-            }
+            };
+            pops += 1;
             if state.node_idx == 0 {
                 let mut surface = String::new();
                 let mut morphemes = Vec::new();
@@ -1244,6 +1284,21 @@ impl ViterbiKkcEngine {
                     cur_link = next_link;
                 }
                 if !surface.is_empty() && seen_surfaces.insert(surface.clone()) {
+                    let path_boost_applied =
+                        morphemes.iter().enumerate().fold(0i64, |acc, (i, m)| {
+                            let learning =
+                                i64::from(self.user_store.learning_cost_delta(&m.yomi, &m.surface));
+                            let bigram = if i == 0 {
+                                prev_context.map_or(0, |ctx| {
+                                    i64::from(
+                                        self.user_store.bigram_cost_delta(ctx, &m.yomi, &m.surface),
+                                    )
+                                })
+                            } else {
+                                0
+                            };
+                            acc.saturating_add(learning).saturating_add(bigram)
+                        });
                     results.push((
                         surface,
                         state.g_back,
@@ -1252,6 +1307,7 @@ impl ViterbiKkcEngine {
                             morphemes,
                             last_rid,
                         },
+                        path_boost_applied,
                     ));
                     if seen_surfaces.len() >= MAX_CANDIDATES_PER_CLAUSE * 2 {
                         break;
@@ -1262,10 +1318,8 @@ impl ViterbiKkcEngine {
 
             let cur_node = &nodes[state.node_idx];
             let incoming = &ends_at[cur_node.start_byte];
+            let mut predecessors = Vec::with_capacity(incoming.len());
             for &prev_idx in incoming {
-                if heap.len() >= MAX_ASTAR_HEAP_SIZE {
-                    break;
-                }
                 let prev_node = &nodes[prev_idx];
                 let conn = if prev_idx == 0 && cur_node.token.lid == 0 && cur_node.token.rid == 0 {
                     0i64
@@ -1279,6 +1333,17 @@ impl ViterbiKkcEngine {
                     .saturating_add(cur_node.word_cost)
                     .saturating_add(conn);
                 let new_f = prev_node.best_total_cost.saturating_add(new_g_back);
+                if new_f <= best_root_f.saturating_add(ASTAR_BEAM_MARGIN) {
+                    predecessors.push((new_f, new_g_back, prev_idx));
+                }
+            }
+            predecessors.sort_unstable_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            let remaining = MAX_ASTAR_HEAP_SIZE.saturating_sub(heap.len());
+            for (new_f, new_g_back, prev_idx) in predecessors.into_iter().take(remaining) {
                 let path_idx = parent_links.len();
                 parent_links.push((prev_idx, Some(state.path_idx)));
                 heap.push(AStarState {
@@ -1317,7 +1382,8 @@ impl ViterbiKkcEngine {
                           raw_score: i32,
                           custom_comment: Option<String>,
                           meta: CandidateMeta,
-                          apply_clause_delta: bool| {
+                          apply_clause_delta: bool,
+                          path_boost_applied: i64| {
             if surface.is_empty() {
                 return;
             }
@@ -1326,9 +1392,11 @@ impl ViterbiKkcEngine {
                 let bigram_delta = prev_context.map_or(0, |ctx| {
                     user_store.bigram_cost_delta(ctx, clause_yomi, &surface)
                 });
-                raw_score
-                    .saturating_add(learned_delta)
-                    .saturating_add(bigram_delta)
+                let clause_boost = i64::from(learned_delta).saturating_add(i64::from(bigram_delta));
+                let extra_delta = clause_boost.saturating_sub(path_boost_applied).min(0);
+                i64::from(raw_score)
+                    .saturating_add(extra_delta)
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
             } else {
                 raw_score
             };
@@ -1383,8 +1451,16 @@ impl ViterbiKkcEngine {
                 ut.comment,
                 meta,
                 true,
+                0,
             );
         }
+
+        let kata = hiragana_to_katakana(clause_yomi);
+        let half_kata = hiragana_to_half_katakana(clause_yomi);
+        let is_learned_kana_fallback = |surface: &str| {
+            (surface == clause_yomi || surface == kata.as_str() || surface == half_kata.as_str())
+                && self.user_store.is_learned(clause_yomi, surface)
+        };
 
         // 2. Single-clause Forward Viterbi + Backward A* N-best (replaces exact + old Step 3)
         let t_inner = inner_viterbi_us.as_ref().map(|_| Instant::now());
@@ -1392,8 +1468,14 @@ impl ViterbiKkcEngine {
         if let (Some(t), Some(acc)) = (t_inner, inner_viterbi_us) {
             *acc = acc.saturating_add(duration_us(t.elapsed()));
         }
-        for (surface, total_cost, comment, meta) in nbest {
-            // Single-morpheme paths already include learning_cost_delta + bigram_cost_delta.
+        for (surface, total_cost, comment, meta, path_boost_applied) in nbest {
+            // Step 4 owns learned kana fallback promotion; excluding it here avoids
+            // both a duplicate pool entry and any overwrite of an existing A* score.
+            if is_learned_kana_fallback(&surface) {
+                continue;
+            }
+            // A* already applied its path-level boosts. For a whole-clause boost, add only
+            // the difference so the stronger of the two applies exactly once.
             let apply_clause_delta = meta.morphemes.len() >= 2;
             let score = total_cost.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
             offer_into(
@@ -1404,6 +1486,7 @@ impl ViterbiKkcEngine {
                 comment,
                 meta,
                 apply_clause_delta,
+                path_boost_applied,
             );
         }
 
@@ -1425,12 +1508,23 @@ impl ViterbiKkcEngine {
                 None,
                 meta,
                 true,
+                0,
             );
         }
 
-        // 2c. Literary/jinmeiyo single-kanji supplement (high baseline so normal top-30 stay stable)
+        let is_any_learned = |surface: &str| -> bool {
+            self.user_store.is_learned(clause_yomi, surface)
+                || prev_context
+                    .is_some_and(|ctx| self.user_store.is_bigram_learned(ctx, clause_yomi, surface))
+        };
+
+        // 2c. Learned literary single kanji stay in the main ranking pool so they can
+        // float to rank #1. Unlearned supplements are appended after truncation below.
         if clause_yomi.chars().count() <= SINGLE_KANJI_MAX_YOMI_CHARS {
             for &kanji in single_kanji::lookup(clause_yomi) {
+                if !is_any_learned(kanji) {
+                    continue;
+                }
                 let meta = CandidateMeta {
                     morphemes: vec![LearnedMorpheme {
                         yomi: clause_yomi.to_string(),
@@ -1447,18 +1541,15 @@ impl ViterbiKkcEngine {
                     None,
                     meta,
                     true,
+                    0,
                 );
             }
         }
 
-        // 3. Learned exact full-clause matches (ensures OOV / full-clause overrides enter pool).
+        // 3. Learned exact full-clause matches supplement OOV paths only. Never flatten
+        // an A* candidate's grammar-sensitive score or replace its CandidateMeta.
         // Base against the best UNLEARNED score so a 1-hit learned override doesn't stack its
         // learning delta on top of another learned entry's already-discounted score.
-        let is_any_learned = |surface: &str| -> bool {
-            self.user_store.is_learned(clause_yomi, surface)
-                || prev_context
-                    .is_some_and(|ctx| self.user_store.is_bigram_learned(ctx, clause_yomi, surface))
-        };
         let unlearned_min = best_by_surface
             .values()
             .filter(|s| !is_any_learned(&s.surface))
@@ -1466,7 +1557,23 @@ impl ViterbiKkcEngine {
             .min()
             .unwrap_or(LEARNED_OOV_BASE_COST);
         let learned_base = unlearned_min.min(LEARNED_OOV_BASE_COST);
-        for lt in self.user_store.lookup_learned_exact(clause_yomi) {
+        let learned_exact = self.user_store.lookup_learned_exact(clause_yomi);
+        let dictionary_surfaces: HashSet<String> = if learned_exact.is_empty() {
+            HashSet::new()
+        } else {
+            self.dictionary
+                .lookup_exact(clause_yomi, CLAUSE_SYS_PER_READING_LIMIT)
+                .into_iter()
+                .map(|t| t.surface)
+                .collect()
+        };
+        for lt in learned_exact {
+            if is_learned_kana_fallback(&lt.surface)
+                || best_by_surface.contains_key(&lt.surface)
+                || dictionary_surfaces.contains(&lt.surface)
+            {
+                continue;
+            }
             let meta = CandidateMeta {
                 morphemes: vec![LearnedMorpheme {
                     yomi: clause_yomi.to_string(),
@@ -1483,14 +1590,16 @@ impl ViterbiKkcEngine {
                 None,
                 meta,
                 true,
+                0,
             );
         }
 
         // 4. Promote any learned Kana fallbacks BEFORE sorting so they float to rank #1
-        let kata = hiragana_to_katakana(clause_yomi);
-        let half_kata = hiragana_to_half_katakana(clause_yomi);
         for fb in [clause_yomi.to_string(), kata.clone(), half_kata.clone()] {
             if !fb.is_empty() && self.user_store.is_learned(clause_yomi, &fb) {
+                if best_by_surface.contains_key(&fb) {
+                    continue;
+                }
                 let meta = CandidateMeta {
                     morphemes: vec![LearnedMorpheme {
                         yomi: clause_yomi.to_string(),
@@ -1507,6 +1616,7 @@ impl ViterbiKkcEngine {
                     None,
                     meta,
                     true,
+                    0,
                 );
             }
         }
@@ -1537,6 +1647,7 @@ impl ViterbiKkcEngine {
                     None,
                     pref_meta,
                     true,
+                    0,
                 );
             }
         }
@@ -1554,9 +1665,9 @@ impl ViterbiKkcEngine {
         });
         sorted.truncate(MAX_CANDIDATES_PER_CLAUSE);
 
-        let mut result = Vec::with_capacity(sorted.len() + 3);
-        let mut metas = Vec::with_capacity(sorted.len() + 3);
-        let mut seen = HashSet::with_capacity(sorted.len() + 4);
+        let mut result = Vec::with_capacity(sorted.len() + SINGLE_KANJI_TAIL_LIMIT + 3);
+        let mut metas = Vec::with_capacity(sorted.len() + SINGLE_KANJI_TAIL_LIMIT + 3);
+        let mut seen = HashSet::with_capacity(sorted.len() + SINGLE_KANJI_TAIL_LIMIT + 4);
 
         for item in sorted {
             if seen.insert(item.surface.clone()) {
@@ -1576,7 +1687,38 @@ impl ViterbiKkcEngine {
             }
         }
 
-        // 6. Guaranteed unlearned Kana fallbacks at tail
+        // 6. Supplement short-reading single kanji after the normal top-30 cut.
+        // This keeps rare literary choices reachable without displacing Mozc candidates.
+        if clause_yomi.chars().count() <= SINGLE_KANJI_MAX_YOMI_CHARS {
+            let mut appended = 0usize;
+            for &kanji in single_kanji::lookup(clause_yomi) {
+                if appended >= SINGLE_KANJI_TAIL_LIMIT {
+                    break;
+                }
+                let surface = kanji.to_string();
+                if !seen.insert(surface.clone()) {
+                    continue;
+                }
+                let note = homophone_notes::lookup(clause_yomi, &surface, None);
+                result.push(KkcCandidate {
+                    surface: surface.clone(),
+                    yomi: clause_yomi.to_string(),
+                    note,
+                    is_learned: self.user_store.is_learned(clause_yomi, &surface),
+                });
+                metas.push(CandidateMeta {
+                    morphemes: vec![LearnedMorpheme {
+                        yomi: clause_yomi.to_string(),
+                        surface,
+                        role: PosRole::Content,
+                    }],
+                    last_rid: Some(MOZC_POS_GENERAL_NOUN),
+                });
+                appended += 1;
+            }
+        }
+
+        // 7. Guaranteed unlearned Kana fallbacks at tail
         for fb in [clause_yomi.to_string(), kata, half_kata] {
             if !fb.is_empty() && seen.insert(fb.clone()) {
                 let note = homophone_notes::lookup(clause_yomi, &fb, None);

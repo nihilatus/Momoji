@@ -402,15 +402,35 @@ impl JapaneseImeController {
                         last_committed_romaji_unit(&self.raw_romaji_buf)
                     {
                         self.raw_romaji_buf.truncate(start);
-                        if replaced_chars > 0 {
-                            let (hiragana, pending) = replay_pre_edit_romaji(&self.raw_romaji_buf);
-                            self.hiragana_buf = hiragana;
-                            self.pending_romaji = pending;
-                        } else {
+                        let (mut hiragana, mut pending) =
+                            replay_pre_edit_romaji(&self.raw_romaji_buf);
+                        if replaced_chars == 0 && !pending.is_empty() {
+                            let mut remaining = self.hiragana_buf.clone();
                             for _ in 0..committed_chars {
-                                self.hiragana_buf.pop();
+                                remaining.pop();
+                            }
+                            // A trailing doubled consonant or `n` represented an
+                            // already-visible っ/ん before this deletion. Canonicalize
+                            // that residue so replay(raw) still exactly reproduces it.
+                            let canonical =
+                                if pending == "n" && remaining == format!("{}ん", hiragana) {
+                                    Some("n'")
+                                } else if pending.chars().count() == 1
+                                    && remaining == format!("{}っ", hiragana)
+                                {
+                                    Some("xtu")
+                                } else {
+                                    None
+                                };
+                            if let Some(replacement) = canonical {
+                                let new_len = self.raw_romaji_buf.len() - pending.len();
+                                self.raw_romaji_buf.truncate(new_len);
+                                self.raw_romaji_buf.push_str(replacement);
+                                (hiragana, pending) = replay_pre_edit_romaji(&self.raw_romaji_buf);
                             }
                         }
+                        self.hiragana_buf = hiragana;
+                        self.pending_romaji = pending;
                     } else {
                         self.hiragana_buf.pop();
                         self.raw_romaji_buf.pop();
@@ -591,7 +611,16 @@ impl JapaneseImeController {
         // Next-character auto-commit
         let auto_committed = self.commit_converted_clauses();
         let combined_preceding = format!("{}{}", preceding_doc_text, auto_committed);
-        match self.handle_idle_key(stroke, prefs, &combined_preceding) {
+        // A converted foreign word's final ー is part of that word, not a
+        // punctuation shortcut to replace. The first fresh '-' therefore adds
+        // another ー; a later '-' in Idle can still form ――.
+        let preserve_converted_long_vowel = ch == '-' && auto_committed.ends_with('ー');
+        let idle_preceding = if preserve_converted_long_vowel {
+            ""
+        } else {
+            combined_preceding.as_str()
+        };
+        match self.handle_idle_key(stroke, prefs, idle_preceding) {
             ImeKeyOutcome::Consumed {
                 commit_text,
                 delete_before_chars,
@@ -674,7 +703,16 @@ impl JapaneseImeController {
                     }
                 }
             }
-            prev_surface = Some(surf.to_string());
+            prev_surface = if surf.chars().last().is_some_and(|ch| {
+                matches!(
+                    ch,
+                    '。' | '、' | '！' | '？' | '「' | '」' | '『' | '』' | '…' | '―'
+                )
+            }) {
+                None
+            } else {
+                Some(surf.to_string())
+            };
         }
         self.reset_buffers();
         out

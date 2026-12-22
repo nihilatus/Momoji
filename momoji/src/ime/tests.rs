@@ -5,6 +5,29 @@ struct MockDict {
     entries: Vec<DictToken>,
 }
 
+fn real_mozc_engine_or_skip() -> Option<ViterbiKkcEngine> {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let assets_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
+    let dict_path = assets_root.join("ime/momoji_mozc.bin");
+    let conn_path = assets_root.join("ime/momoji_conn.bin");
+    if !(dict_path.is_file() && conn_path.is_file()) {
+        if require_real_assets {
+            panic!(
+                "required real assets are missing: {} and/or {}",
+                dict_path.display(),
+                conn_path.display()
+            );
+        }
+        return None;
+    }
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
+    Some(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ))
+}
+
 impl KkcDictionary for MockDict {
     fn pos_count(&self) -> usize {
         10
@@ -119,6 +142,44 @@ fn preedit_backspace_preserves_sokuon_before_the_last_syllable() {
     );
 
     assert_eq!(ime.render_state().inline_text, "っ");
+}
+
+#[test]
+fn preedit_backspace_replays_sokuon_and_n_without_detaching_raw_romaji() {
+    for keys in [
+        vec![KeyCode::A, KeyCode::K, KeyCode::K, KeyCode::A],
+        vec![KeyCode::A, KeyCode::N, KeyCode::K, KeyCode::A],
+    ] {
+        let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+        let mut prefs = ImePrefs::default();
+        for key in keys {
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+        }
+        for _ in 0..2 {
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::Backspace),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+        }
+        assert_eq!(ime.render_state().inline_text, "あ");
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::F9),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert_eq!(ime.render_state().inline_text, "a");
+    }
 }
 
 #[test]
@@ -271,7 +332,7 @@ fn next_character_autocommit_replaces_converted_suffix() {
             "コーヒー",
             HardwareKeyStroke::simple(KeyCode::Minus),
             "私は",
-            "コーヒ――",
+            "コーヒーー",
             0,
         ),
         (
@@ -366,6 +427,22 @@ fn next_character_autocommit_replaces_converted_suffix() {
             },
             "converted suffix should be replaced inside the auto-committed text: {surface}"
         );
+        if surface == "コーヒー" {
+            let second_dash = ime.handle_key(
+                trigger,
+                &mut prefs,
+                WritingDirection::Horizontal,
+                expected_commit,
+                None,
+            );
+            assert_eq!(
+                second_dash,
+                ImeKeyOutcome::Consumed {
+                    commit_text: "――".into(),
+                    delete_before_chars: 1,
+                }
+            );
+        }
     }
 }
 
@@ -1400,12 +1477,158 @@ fn context_bigram_disambiguates_same_reading_by_previous_clause() {
 }
 
 #[test]
+fn multi_morpheme_learning_and_bigram_boosts_are_not_counted_twice() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "まえ".into(),
+                surface: "前".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "あを".into(),
+                surface: "八回".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "あ".into(),
+                surface: "語".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "を".into(),
+                surface: "を".into(),
+                lid: 2,
+                rid: 2,
+                cost: 100,
+                role: PosRole::Functional,
+                comment: None,
+            },
+        ],
+    };
+    let mut engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+    for _ in 0..8 {
+        engine.user_store.record_selection("あを", "八回");
+        engine
+            .user_store
+            .record_bigram_selection("前", "あを", "八回");
+    }
+    // Committing the two-morpheme candidate records both its whole clause and stem.
+    // That single selection must not overpower the eight-hit one-morpheme candidate.
+    engine.user_store.record_selection("あを", "語を");
+    engine.user_store.record_selection("あ", "語");
+    engine
+        .user_store
+        .record_bigram_selection("前", "あを", "語を");
+    engine.user_store.record_bigram_selection("前", "あ", "語");
+
+    let clauses = engine.convert_sentence("まえあを");
+    assert_eq!(clauses.len(), 2);
+    let candidates = &clauses[1].candidates;
+    assert_eq!(
+        candidates[0].surface,
+        "八回",
+        "one two-morpheme selection must not beat eight one-morpheme selections: {:?}",
+        candidates.iter().map(|c| &c.surface).collect::<Vec<_>>()
+    );
+    let multi_index = candidates
+        .iter()
+        .position(|c| c.surface == "語を")
+        .expect("two-morpheme candidate");
+    let multi_meta = &clauses[1].candidate_meta[multi_index];
+    assert_eq!(multi_meta.morphemes.len(), 2);
+    assert_eq!(multi_meta.last_rid, Some(2));
+    assert_eq!(clauses[1].candidate_meta[0].last_rid, Some(1));
+}
+
+#[test]
+fn commit_learning_does_not_link_bigram_across_punctuation() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "あ".into(),
+                surface: "甲".into(),
+                lid: 1,
+                rid: 1,
+                cost: 100,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "。".into(),
+                surface: "。".into(),
+                lid: 2,
+                rid: 2,
+                cost: 100,
+                role: PosRole::Functional,
+                comment: None,
+            },
+            DictToken {
+                yomi: "い".into(),
+                surface: "乙".into(),
+                lid: 1,
+                rid: 1,
+                cost: 100,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+    for key in [KeyCode::A, KeyCode::Period, KeyCode::I] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Space),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Enter),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(!ime
+        .kkc_engine
+        .user_store
+        .is_bigram_learned("甲。", "い", "乙"));
+}
+
+#[test]
 fn static_fiction_tables_single_kanji_and_homophones() {
     assert!(single_kanji::lookup("りん").contains(&"凜"));
     assert!(single_kanji::lookup("ほむら").contains(&"焔"));
     assert!(single_kanji::lookup("おぼろ").contains(&"朧"));
     assert!(single_kanji::lookup("みお").contains(&"澪"));
     assert!(single_kanji::lookup("からす").contains(&"鴉"));
+    assert!(!single_kanji::lookup("すい").contains(&"凪"));
+    assert!(!single_kanji::lookup("せき").contains(&"刹"));
 
     // Expanded literary homophones
     assert!(homophone_notes::lookup("おもう", "想う", None).is_some());
@@ -1428,7 +1651,8 @@ fn static_fiction_tables_single_kanji_and_homophones() {
 #[test]
 fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
     use crate::ime::number_rewriter::{
-        digits_to_fullwidth, digits_to_positional_kanji, number_to_kanji_reading, parse_kana_number,
+        digits_to_fullwidth, digits_to_positional_kanji, kana_number_prefix_tokens,
+        number_to_kanji_reading, parse_kana_number, parse_kana_number_for_lattice,
     };
 
     assert_eq!(parse_kana_number("ぜろ"), Some(0));
@@ -1442,6 +1666,25 @@ fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
     assert_eq!(parse_kana_number("じゅうじゅう"), None);
     assert_eq!(parse_kana_number("いちいち"), None);
     assert_eq!(parse_kana_number("きょう"), None);
+    assert_eq!(parse_kana_number("しせん"), None);
+    assert_eq!(parse_kana_number("くせん"), None);
+    assert_eq!(parse_kana_number("しひゃく"), None);
+    assert_eq!(parse_kana_number("くひゃく"), None);
+    assert_eq!(parse_kana_number("よんせん"), Some(4000));
+    assert_eq!(parse_kana_number("きゅうせん"), Some(9000));
+    assert_eq!(parse_kana_number("よんひゃく"), Some(400));
+    assert_eq!(parse_kana_number("きゅうひゃく"), Some(900));
+
+    for fake_number_word in ["せんし", "せんく", "じゅうし", "じゅうく", "しじゅう"]
+    {
+        assert_eq!(parse_kana_number_for_lattice(fake_number_word), None);
+        assert!(kana_number_prefix_tokens(fake_number_word, 0).is_empty());
+    }
+    assert_eq!(parse_kana_number_for_lattice("しちじゅう"), Some(70));
+    let year_tokens = kana_number_prefix_tokens("にせんにじゅうろく", 0);
+    assert_eq!(year_tokens.len(), 1);
+    assert_eq!(year_tokens[0].surface, "二千二十六");
+    assert!((4800..=5200).contains(&year_tokens[0].cost));
 
     assert_eq!(digits_to_fullwidth("2026"), "２０２６");
     assert_eq!(digits_to_positional_kanji("2026"), "二〇二六");
@@ -1550,4 +1793,138 @@ fn real_mozc_phase2_bigram_suffix_and_numbers() {
         yd_surfaces.contains(&"2026年") && yd_surfaces.contains(&"二〇二六年"),
         "expected 2026年 & 二〇二六年 in {yd_surfaces:?}"
     );
+}
+
+#[test]
+fn real_mozc_katakana_oov_stops_at_grammar_boundaries() {
+    let Some(engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    let check = |yomi: &str, expected: &[&str], forbidden: &[&str]| {
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        for needle in expected {
+            assert!(
+                converted.contains(needle),
+                "{yomi}: missing {needle} in {converted}; clauses={:?}",
+                clauses
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.yomi.as_str(),
+                            c.candidates
+                                .iter()
+                                .take(8)
+                                .map(|k| k.surface.as_str())
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+        for needle in forbidden {
+            assert!(
+                !converted.contains(needle),
+                "{yomi}: forbidden {needle} in {converted}"
+            );
+        }
+    };
+
+    check(
+        "えーときょうはいいてんきですね",
+        &["今日", "天気"],
+        &["キョウハ", "テンキ"],
+    );
+    check("こーひーがのみたい", &["コーヒー"], &["コーヒーガノミタイ"]);
+    let coffee = engine.convert_sentence("こーひーがのみたい");
+    let coffee_text: String = coffee.iter().map(|c| c.current_surface()).collect();
+    assert!(
+        coffee_text.contains("飲みたい") || coffee_text.contains("飲み"),
+        "coffee sentence lost its verb: {coffee_text}"
+    );
+    check(
+        "かれはえーてるゔぁーすとがすきだ",
+        &["エーテルヴァーストが", "好き"],
+        &["エーテルヴァーストガスキダ"],
+    );
+    check("つかれた", &["疲れ"], &["アーツカレタ"]);
+    check("あーつかれた", &["疲れ"], &["アーツカレタ"]);
+    check(
+        "かれはえーてるゔぁーすとをとなえた",
+        &["エーテルヴァーストを"],
+        &[],
+    );
+}
+
+#[test]
+fn real_mozc_number_rewriter_does_not_hijack_fiction_words() {
+    let Some(engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    for (yomi, expected, forbidden) in [
+        ("しせんをそらした", "視線", "四千"),
+        ("くせんした", "苦戦", "九千"),
+        ("せんしがたたかう", "戦士", "千四"),
+        ("せんごのせかい", "戦後", "千五"),
+        ("じゅうしする", "重視", "十四"),
+    ] {
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        assert!(converted.contains(expected), "{yomi}: got {converted}");
+        assert!(!converted.contains(forbidden), "{yomi}: got {converted}");
+    }
+    let clauses = engine.convert_sentence("しじゅうわらっていた");
+    let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+    assert!(
+        !converted.contains("四十"),
+        "始終 was hijacked: {converted}"
+    );
+}
+
+#[test]
+fn real_mozc_single_kanji_survives_candidate_truncation() {
+    let Some(engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    for (yomi, expected) in [
+        ("こう", &["煌", "琥"][..]),
+        ("そう", &["蒼"][..]),
+        ("し", &["屍"][..]),
+    ] {
+        let clauses = engine.convert_sentence(yomi);
+        let candidates: Vec<&str> = clauses
+            .iter()
+            .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+            .collect();
+        for kanji in expected {
+            assert!(
+                candidates.contains(kanji),
+                "{yomi}: missing {kanji} in {candidates:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn real_mozc_suffix_supplement_prefers_grammar_over_similar_nouns() {
+    let Some(mut engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    for (yomi, expected) in [
+        ("ちずじょうのてん", "地図上の点"),
+        ("げんじつじょう", "現実上"),
+    ] {
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        assert_eq!(
+            converted, expected,
+            "unexpected honorific-suffix conversion for {yomi}"
+        );
+    }
+    engine
+        .user_store
+        .import_user_tsv("あおい\t葵\t人名\t主人公\n", true);
+    let clauses = engine.convert_sentence("あおいでんか");
+    let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+    assert_eq!(converted, "葵殿下");
 }
