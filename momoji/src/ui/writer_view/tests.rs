@@ -1,4 +1,4 @@
-use super::viewport::resolve_cached_start_unit;
+use super::viewport::{max_carry_units_for_page, resolve_cached_start_unit, AutoFollowTarget};
 use super::*;
 use crate::render::font::ResolvedGlyph;
 use crate::writer::{place_horizontal, place_vertical, ParagraphTree, PhantomLayoutView};
@@ -413,8 +413,17 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
         pending_manual_unit: Some(target_start),
         ..WriterViewport::default()
     };
-    let initial_start =
-        resolve_cached_start_unit(&mut viewport, &cache, None, cache.total_units(), 7, 0);
+    let initial_start = resolve_cached_start_unit(
+        &mut viewport,
+        &cache,
+        None,
+        cache.total_units(),
+        AutoFollowTarget {
+            cursor_para_start_unit: 0,
+            cursor_unit: 0,
+            units_per_page: 7,
+        },
+    );
     assert_eq!(initial_start, target_start);
     assert_eq!(viewport.manual_anchor.unwrap().para_id, target_id);
 
@@ -427,7 +436,17 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
             11,
             Duration::from_secs(60)
         ));
-        resolve_cached_start_unit(&mut viewport, &cache, None, cache.total_units(), 7, 0);
+        resolve_cached_start_unit(
+            &mut viewport,
+            &cache,
+            None,
+            cache.total_units(),
+            AutoFollowTarget {
+                cursor_para_start_unit: 0,
+                cursor_unit: 0,
+                units_per_page: 7,
+            },
+        );
         let anchor = viewport.manual_anchor.unwrap();
         assert_eq!(anchor.para_id, target_id);
         assert_eq!(
@@ -1612,4 +1631,638 @@ fn vertical_rows_per_col_reserves_a_row_only_at_large_font_sizes() {
     assert_eq!(vertical_rows_per_col(950.8, 60.0), legacy(950.8, 60.0) - 1);
     assert_eq!(vertical_rows_per_col(1000.0, 60.0), legacy(1000.0, 60.0));
     assert_eq!(vertical_rows_per_col(10.0, 72.0), 1, "never below one row");
+}
+
+#[allow(clippy::too_many_arguments)] // test helper forwards render_writer_body_cached inputs plus direction/font size
+fn render_body_at(
+    canvas: &mut GrayCanvas,
+    body_rect: RectF,
+    fonts: &mut SwashFontEngine,
+    viewport: &mut WriterViewport,
+    cache: &mut PaneLayoutCache,
+    direction: WritingDirection,
+    font_size_px: f32,
+    buf: &WriterDocumentBuffer,
+    ime: &ImeRenderState,
+) {
+    render_writer_body_cached(
+        canvas,
+        body_rect,
+        fonts,
+        viewport,
+        cache,
+        &WriterBodyInput {
+            typography: WriterTypography {
+                direction,
+                family: WriterFontFamily::Mincho,
+                font_size_px,
+                weight_level: 0,
+            },
+            buf,
+            ime,
+            phantom_gap: None,
+            diff: None,
+        },
+    );
+}
+
+#[test]
+fn max_carry_units_for_page_uses_one_fifth_floor() {
+    assert_eq!(max_carry_units_for_page(1), 0);
+    assert_eq!(max_carry_units_for_page(4), 0);
+    assert_eq!(max_carry_units_for_page(5), 1);
+    assert_eq!(max_carry_units_for_page(7), 1);
+    assert_eq!(max_carry_units_for_page(12), 2);
+    assert_eq!(max_carry_units_for_page(13), 2);
+    assert_eq!(max_carry_units_for_page(17), 3);
+    assert_eq!(max_carry_units_for_page(18), 3);
+    assert_eq!(max_carry_units_for_page(20), 4);
+}
+
+#[test]
+fn auto_follow_is_page_stable_intra_page_and_flips_cleanly_on_new_paragraph() {
+    let idle = idle_ime();
+    for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+        // VerticalRl (44px): body 1072x1372 -> bounds 928x1260 -> cols_per_page = 12.
+        // Horizontal (44px): body 1448x996 -> bounds 1304x884 -> lines_per_page = 13.
+        let body_rect = match direction {
+            WritingDirection::VerticalRl => RectF::new(0.0, 0.0, 1072.0, 1372.0),
+            WritingDirection::Horizontal => RectF::new(0.0, 0.0, 1448.0, 996.0),
+        };
+        let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+        let mut fonts = SwashFontEngine::empty();
+        let mut viewport = WriterViewport::default();
+        let mut cache = PaneLayoutCache::new();
+        let mut buf = WriterDocumentBuffer::new("あ");
+
+        render_body_at(
+            &mut canvas,
+            body_rect,
+            &mut fonts,
+            &mut viewport,
+            &mut cache,
+            direction,
+            44.0,
+            &buf,
+            &idle,
+        );
+        let per_page = viewport.last_units_per_page;
+        assert_eq!(viewport.last_displayed_start_unit, 0);
+
+        // Fill the first page line by line: start stays pinned at 0.
+        for _ in 1..per_page {
+            buf.insert("\nあ");
+            render_body_at(
+                &mut canvas,
+                body_rect,
+                &mut fonts,
+                &mut viewport,
+                &mut cache,
+                direction,
+                44.0,
+                &buf,
+                &idle,
+            );
+            assert_eq!(
+                viewport.last_displayed_start_unit, 0,
+                "intra-page typing shifted viewport in {direction:?}"
+            );
+        }
+
+        // Pressing Enter at the bottom starts a new paragraph on a clean blank page.
+        buf.insert("\n");
+        render_body_at(
+            &mut canvas,
+            body_rect,
+            &mut fonts,
+            &mut viewport,
+            &mut cache,
+            direction,
+            44.0,
+            &buf,
+            &idle,
+        );
+        assert_eq!(
+            viewport.last_displayed_start_unit, per_page,
+            "new paragraph should start at top of fresh page in {direction:?}"
+        );
+
+        // Continuing to type on the new page keeps start pinned at `per_page`.
+        buf.insert("い\nう");
+        render_body_at(
+            &mut canvas,
+            body_rect,
+            &mut fonts,
+            &mut viewport,
+            &mut cache,
+            direction,
+            44.0,
+            &buf,
+            &idle,
+        );
+        assert_eq!(viewport.last_displayed_start_unit, per_page);
+    }
+}
+
+#[test]
+fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
+    let idle = idle_ime();
+    for (direction, body_rect, expected_per_page, expected_carry) in [
+        // Portrait VerticalRl (44px): 12 cols/page -> max carry 2.
+        (
+            WritingDirection::VerticalRl,
+            RectF::new(0.0, 0.0, 1072.0, 1372.0),
+            12usize,
+            2usize,
+        ),
+        // Landscape VerticalRl (44px): 17 cols/page -> max carry 3.
+        (
+            WritingDirection::VerticalRl,
+            RectF::new(0.0, 0.0, 1448.0, 996.0),
+            17usize,
+            3usize,
+        ),
+        // Landscape Horizontal (44px): 13 lines/page -> max carry 2.
+        (
+            WritingDirection::Horizontal,
+            RectF::new(0.0, 0.0, 1448.0, 996.0),
+            13usize,
+            2usize,
+        ),
+        // Portrait Horizontal (44px): 18 lines/page -> max carry 3.
+        (
+            WritingDirection::Horizontal,
+            RectF::new(0.0, 0.0, 1072.0, 1372.0),
+            18usize,
+            3usize,
+        ),
+    ] {
+        // 1) Short paragraph (2 lines total across page break) is carried in full.
+        {
+            let mut canvas =
+                GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+            let mut fonts = SwashFontEngine::empty();
+            let mut viewport = WriterViewport::default();
+            let mut cache = PaneLayoutCache::new();
+            let short_para_start_unit = expected_per_page - 1;
+            let text = (0..short_para_start_unit)
+                .map(|_| "あ\n")
+                .collect::<String>();
+            let mut buf = WriterDocumentBuffer::new(&text);
+            render_body_at(
+                &mut canvas,
+                body_rect,
+                &mut fonts,
+                &mut viewport,
+                &mut cache,
+                direction,
+                44.0,
+                &buf,
+                &idle,
+            );
+            assert_eq!(viewport.last_units_per_page, expected_per_page);
+            assert_eq!(viewport.last_displayed_start_unit, 0);
+
+            // Grow the trailing paragraph until it spans 2 visual units (crossing page break).
+            let mut wrapped = String::new();
+            while {
+                let probe_buf = WriterDocumentBuffer::new(format!("{text}{wrapped}"));
+                let mut probe_cache = PaneLayoutCache::new();
+                let mut probe_vp = WriterViewport::default();
+                let mut probe_canvas =
+                    GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+                render_body_at(
+                    &mut probe_canvas,
+                    body_rect,
+                    &mut fonts,
+                    &mut probe_vp,
+                    &mut probe_cache,
+                    direction,
+                    44.0,
+                    &probe_buf,
+                    &idle,
+                );
+                probe_vp.last_total_units <= expected_per_page
+            } {
+                wrapped.push('あ');
+                assert!(wrapped.chars().count() < 400);
+            }
+            buf.insert(&wrapped);
+            render_body_at(
+                &mut canvas,
+                body_rect,
+                &mut fonts,
+                &mut viewport,
+                &mut cache,
+                direction,
+                44.0,
+                &buf,
+                &idle,
+            );
+            assert_eq!(
+                viewport.last_displayed_start_unit, short_para_start_unit,
+                "short paragraph crossing page break must carry in full for {direction:?}"
+            );
+        }
+
+        // 2) Long single paragraph wrapping across two consecutive page breaks carries exactly `expected_carry`.
+        {
+            let mut canvas =
+                GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+            let mut fonts = SwashFontEngine::empty();
+            let mut viewport = WriterViewport::default();
+            let mut cache = PaneLayoutCache::new();
+            let mut buf = WriterDocumentBuffer::new("あ");
+            render_body_at(
+                &mut canvas,
+                body_rect,
+                &mut fonts,
+                &mut viewport,
+                &mut cache,
+                direction,
+                44.0,
+                &buf,
+                &idle,
+            );
+            assert_eq!(viewport.last_units_per_page, expected_per_page);
+
+            let first_turn_expected = expected_per_page - expected_carry;
+            let second_turn_expected = first_turn_expected + expected_per_page - expected_carry;
+            let mut first_turn = None;
+            let mut second_turn = None;
+            for _ in 0..1000 {
+                buf.insert("あ");
+                render_body_at(
+                    &mut canvas,
+                    body_rect,
+                    &mut fonts,
+                    &mut viewport,
+                    &mut cache,
+                    direction,
+                    44.0,
+                    &buf,
+                    &idle,
+                );
+                let start = viewport.last_displayed_start_unit;
+                if start > 0 && first_turn.is_none() {
+                    first_turn = Some(start);
+                } else if let Some(first) = first_turn {
+                    if start > first {
+                        second_turn = Some(start);
+                        break;
+                    }
+                }
+            }
+            assert_eq!(
+                first_turn,
+                Some(first_turn_expected),
+                "first long-para carry mismatch for {direction:?} per_page={expected_per_page}"
+            );
+            assert_eq!(
+                second_turn,
+                Some(second_turn_expected),
+                "second long-para carry mismatch for {direction:?} per_page={expected_per_page}"
+            );
+        }
+    }
+}
+
+#[test]
+fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
+    use crate::ime::ImePhase;
+
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 12 cols/page
+    let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+    let mut fonts = SwashFontEngine::empty();
+    let mut viewport = WriterViewport::default();
+    let mut cache = PaneLayoutCache::new();
+    let idle = idle_ime();
+
+    let rows_per_col =
+        vertical_rows_per_col(body_rect.height() - MARGIN_TOP - MARGIN_BOTTOM_BASE, 44.0);
+    let mut text = (0..11).map(|_| "あ\n").collect::<String>();
+    text.push_str(&"あ".repeat(rows_per_col - 1));
+    let buf = WriterDocumentBuffer::new(text);
+
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_units_per_page, 12);
+    assert_eq!(viewport.last_displayed_start_unit, 0);
+
+    // PreEdit wraps onto column 12 -> flips to new page starting at col 11 (only 1 prior col in this para).
+    let composing = ImeRenderState {
+        phase: ImePhase::PreEdit,
+        inline_text: "あいう".into(),
+        inline_cursor_byte: "あいう".len(),
+        clause_spans: Vec::new(),
+        active_candidates: Vec::new(),
+        selected_candidate_index: 0,
+    };
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &composing,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 11);
+
+    // Shortening back to idle (cursor returns to col 11, still inside [11, 22]) must NOT bounce back.
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 11);
+}
+
+#[test]
+fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_last_page() {
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 12 cols/page
+    let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+    let mut fonts = SwashFontEngine::empty();
+    let mut viewport = WriterViewport::default();
+    let mut cache = PaneLayoutCache::new();
+    let idle = idle_ime();
+
+    // 15 lines of "あ\n" + trailing empty para at col 15 -> total 16 cols; initial open shows cols 4..=15.
+    let text = (0..15).map(|_| "あ\n").collect::<String>();
+    let mut buf = WriterDocumentBuffer::new(text);
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_units_per_page, 12);
+    assert_eq!(viewport.last_displayed_start_unit, 4);
+
+    // Typing within col 15 stays pinned at 4.
+    buf.insert("い");
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 4);
+
+    // New paragraph on col 16 flips to a fresh page starting at 16.
+    buf.insert("\nう");
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 16);
+
+    // Moving cursor backward across start (16 -> 15) flips a full page back so cursor is at end: 15 - 11 = 4.
+    let back_target = buf.prev_cluster_before(buf.cursor()).unwrap().0;
+    buf.move_cursor(back_target, false);
+    let back_target = buf.prev_cluster_before(buf.cursor()).unwrap().0;
+    buf.move_cursor(back_target, false);
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 4);
+
+    // Moving further back inside [4, 15] stays pinned at 4.
+    let prev = buf.prev_cluster_before(buf.cursor()).unwrap().0;
+    buf.move_cursor(prev, false);
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 4);
+}
+
+#[test]
+fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 12 cols/page
+    let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
+    let mut fonts = SwashFontEngine::empty();
+    let mut viewport = WriterViewport::default();
+    let mut cache = PaneLayoutCache::new();
+    let idle = idle_ime();
+
+    let text = (0..12).map(|_| "あ\n").collect::<String>();
+    let mut buf = WriterDocumentBuffer::new(text);
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    buf.move_cursor(buf.byte_len(), false);
+    buf.insert("\n新段");
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 13);
+
+    // PageDown on a freshly turned page past max_start is a no-op (must not jump backward).
+    assert!(!viewport.page_next());
+    assert!(viewport.manual_start_unit.is_none());
+
+    // PageUp steps back relative to last_displayed_start_unit (13 - 11 = 2).
+    assert!(viewport.page_prev());
+    assert_eq!(viewport.manual_start_unit, Some(2));
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 2);
+
+    // Exiting browse mode restores the anchored freshly turned page (13), not last_cursor_start_unit.
+    assert!(viewport.reset_to_cursor());
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_displayed_start_unit, 13);
+}
+
+#[test]
+fn auto_follow_geometry_change_reanchors_without_false_forward_flip() {
+    let wide_rect = RectF::new(0.0, 0.0, 1448.0, 996.0); // VerticalRl 44px: 17 cols/page
+    let narrow_rect = RectF::new(0.0, 0.0, 720.0, 996.0); // VerticalRl 44px: 7 cols/page
+    let mut canvas = GrayCanvas::new(1448, 996);
+    let mut fonts = SwashFontEngine::empty();
+    let mut viewport = WriterViewport::default();
+    let mut cache = PaneLayoutCache::new();
+    let idle = idle_ime();
+
+    // 14 cols, cursor on col 13: fits inside wide_rect (0..=16).
+    let text = (0..13).map(|_| "あ\n").collect::<String>() + "終";
+    let buf = WriterDocumentBuffer::new(text);
+    render_body_at(
+        &mut canvas,
+        wide_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    assert_eq!(viewport.last_units_per_page, 17);
+    assert_eq!(viewport.last_displayed_start_unit, 0);
+
+    // Shrinking the pane so cursor falls past the new window re-anchors to full page ending at cursor.
+    render_body_at(
+        &mut canvas,
+        narrow_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    let narrow_per_page = viewport.last_units_per_page;
+    assert!(narrow_per_page < 14);
+    assert_eq!(
+        viewport.last_displayed_start_unit,
+        13usize.saturating_sub(narrow_per_page - 1)
+    );
+}
+
+#[test]
+fn refresh_after_layout_refinement_preserves_follow_anchor_and_epoch_change_invalidates_it() {
+    use std::time::Duration;
+
+    let mut text = (0..520)
+        .map(|idx| format!("第{idx}段落 あいうえおかきくけこ\n"))
+        .collect::<String>();
+    text.push_str("末尾");
+    let mut buf = WriterDocumentBuffer::new(text);
+    let mut cache = PaneLayoutCache::new();
+    let mut fonts = SwashFontEngine::empty();
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0);
+    let mut canvas = GrayCanvas::new(1072, 1372);
+    let mut viewport = WriterViewport::default();
+    let idle = idle_ime();
+
+    render_body_at(
+        &mut canvas,
+        body_rect,
+        &mut fonts,
+        &mut viewport,
+        &mut cache,
+        WritingDirection::VerticalRl,
+        44.0,
+        &buf,
+        &idle,
+    );
+    let initial_epoch = cache.index_epoch();
+    let anchor_before = viewport.follow_anchor.expect("follow_anchor must be set");
+    assert_eq!(anchor_before.index_epoch, initial_epoch);
+    let anchor_para_id = anchor_before.anchor.para_id;
+
+    // Refine earlier paragraphs; follow_anchor must stay locked to the exact same paragraph id.
+    while cache.has_unmeasured() {
+        cache.refine_batch_buf(
+            &buf,
+            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
+                fonts.measure_text(s, fam, sz, wt)
+            },
+            32,
+            Duration::from_secs(60),
+        );
+        viewport.refresh_after_layout_refinement(&cache);
+        let anchor_now = viewport.follow_anchor.expect("follow_anchor kept");
+        assert_eq!(anchor_now.anchor.para_id, anchor_para_id);
+        let para_idx = cache
+            .locate_para_id(anchor_para_id, anchor_now.anchor.para_idx_hint)
+            .expect("anchored para still present");
+        let expected_start =
+            cache.paragraph_info(para_idx).unwrap().para_start_unit + anchor_now.anchor.local_unit;
+        assert_eq!(viewport.last_displayed_start_unit, expected_start);
+    }
+
+    // Replacing the whole document bumps index_epoch and invalidates the stale follow_anchor.
+    buf.set_text("新しい原稿", None, true);
+    cache.sync_with_buffer(&buf);
+    assert_ne!(cache.index_epoch(), initial_epoch);
+    viewport.refresh_after_layout_refinement(&cache);
+    assert!(viewport.follow_anchor.is_none());
 }

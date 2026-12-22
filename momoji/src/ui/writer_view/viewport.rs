@@ -3,10 +3,29 @@ use crate::render::SwashFontEngine;
 use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::{
     page_step_next, page_step_prev, place_horizontal_paragraph, place_vertical_paragraph,
-    AbsoluteClauseSpan, PaneLayoutCache, ParagraphLayout, TextMeasurer, UnitParaLocation,
-    ViewportAnchor, WriterDocumentBuffer,
+    AbsoluteClauseSpan, LayoutKey, PaneLayoutCache, ParagraphLayout, TextMeasurer,
+    UnitParaLocation, ViewportAnchor, WriterDocumentBuffer,
 };
 use std::ops::Range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FollowAnchor {
+    pub(crate) index_epoch: u64,
+    pub(crate) layout_key: Option<LayoutKey>,
+    pub(crate) units_per_page: usize,
+    pub(crate) anchor: ViewportAnchor,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AutoFollowTarget {
+    pub(super) cursor_para_start_unit: usize,
+    pub(super) cursor_unit: usize,
+    pub(super) units_per_page: usize,
+}
+
+pub(super) fn max_carry_units_for_page(units_per_page: usize) -> usize {
+    units_per_page / 5
+}
 
 pub struct WriterViewport {
     pub manual_start_unit: Option<usize>,
@@ -18,6 +37,7 @@ pub struct WriterViewport {
     pub last_horizontal_max_width: f32,
     pub(crate) manual_anchor: Option<ViewportAnchor>,
     pub(crate) pending_manual_unit: Option<usize>,
+    pub(crate) follow_anchor: Option<FollowAnchor>,
 }
 
 impl Default for WriterViewport {
@@ -32,6 +52,7 @@ impl Default for WriterViewport {
             last_horizontal_max_width: 900.0,
             manual_anchor: None,
             pending_manual_unit: None,
+            follow_anchor: None,
         }
     }
 }
@@ -44,7 +65,7 @@ impl WriterViewport {
     pub fn page_prev(&mut self) -> bool {
         let cur = self
             .manual_start_unit
-            .unwrap_or(self.last_cursor_start_unit);
+            .unwrap_or(self.last_displayed_start_unit);
         let next = page_step_prev(cur, self.last_units_per_page);
         if next == cur && self.manual_start_unit.is_some() {
             return false;
@@ -57,7 +78,13 @@ impl WriterViewport {
     pub fn page_next(&mut self) -> bool {
         let cur = self
             .manual_start_unit
-            .unwrap_or(self.last_cursor_start_unit);
+            .unwrap_or(self.last_displayed_start_unit);
+        let max_start = self
+            .last_total_units
+            .saturating_sub(self.last_units_per_page);
+        if cur > max_start {
+            return false;
+        }
         let next = page_step_next(cur, self.last_units_per_page, self.last_total_units);
         if next == cur && self.manual_start_unit.is_some() {
             return false;
@@ -73,6 +100,10 @@ impl WriterViewport {
         self.manual_start_unit.take().is_some()
     }
 
+    pub fn clear_follow_anchor(&mut self) {
+        self.follow_anchor = None;
+    }
+
     pub fn set_manual_start_unit(&mut self, unit: usize) {
         self.manual_start_unit = Some(unit);
         self.pending_manual_unit = Some(unit);
@@ -82,15 +113,27 @@ impl WriterViewport {
     pub(crate) fn refresh_after_layout_refinement(&mut self, cache: &PaneLayoutCache) {
         let total_units = cache.total_units();
         self.last_total_units = total_units;
-        let start = resolve_cached_start_unit(
-            self,
-            cache,
-            None,
-            total_units,
-            self.last_units_per_page,
-            self.last_cursor_start_unit,
-        );
-        self.last_displayed_start_unit = start;
+        let max_start = total_units.saturating_sub(self.last_units_per_page.max(1));
+        if has_manual_mode(self) {
+            if let Some(start) =
+                resolve_manual_start_unit(self, cache, None, total_units, self.last_units_per_page)
+            {
+                self.last_displayed_start_unit = start;
+                return;
+            }
+        }
+        if let Some(mut saved) = self.follow_anchor {
+            if saved.index_epoch == cache.index_epoch() {
+                if let Some((start, resolved_anchor)) = cache.resolve_anchor(saved.anchor) {
+                    saved.anchor = resolved_anchor;
+                    self.follow_anchor = Some(saved);
+                    self.last_displayed_start_unit = start.min(total_units.saturating_sub(1));
+                    return;
+                }
+            }
+            self.follow_anchor = None;
+        }
+        self.last_displayed_start_unit = self.last_cursor_start_unit.min(max_start);
     }
 }
 
@@ -528,50 +571,177 @@ pub(super) fn virtual_unit_to_para(
     location
 }
 
-pub(super) fn peek_cached_start_unit(
+fn has_manual_mode(viewport: &WriterViewport) -> bool {
+    viewport.pending_manual_unit.is_some()
+        || viewport.manual_anchor.is_some()
+        || viewport.manual_start_unit.is_some()
+}
+
+fn resolve_anchor_virtual(
+    anchor: ViewportAnchor,
+    cache: &PaneLayoutCache,
+    overlay: Option<&TransientOverlay>,
+) -> Option<(usize, ViewportAnchor)> {
+    let patch_anchor = overlay.and_then(|overlay| {
+        overlay
+            .patches
+            .iter()
+            .find(|patch| patch.para_id == anchor.para_id)
+            .map(|patch| (patch.para_idx, patch.total_visual_units))
+    });
+    if let Some((para_idx, patch_units)) = patch_anchor {
+        let local_unit = anchor.local_unit.min(patch_units.saturating_sub(1));
+        let start = virtual_para_start_unit(cache, overlay, para_idx) + local_unit;
+        Some((
+            start,
+            ViewportAnchor {
+                para_id: anchor.para_id,
+                para_idx_hint: para_idx,
+                local_unit,
+            },
+        ))
+    } else {
+        cache.resolve_anchor(anchor).map(|(committed, resolved)| {
+            let start = add_unit_delta(
+                committed,
+                overlay.map_or(0, |o| o.delta_before_para(resolved.para_idx_hint)),
+            );
+            (start, resolved)
+        })
+    }
+}
+
+fn peek_manual_start_unit(
     viewport: &WriterViewport,
     cache: &PaneLayoutCache,
     overlay: Option<&TransientOverlay>,
     total_units: usize,
     units_per_page: usize,
-    cursor_start_unit: usize,
-) -> usize {
-    let max_start = total_units.saturating_sub(units_per_page);
+) -> Option<usize> {
+    let max_start = total_units.saturating_sub(units_per_page.max(1));
     if let Some(pending) = viewport.pending_manual_unit {
-        return pending.min(max_start);
+        return Some(pending.min(max_start));
     }
     if let Some(anchor) = viewport.manual_anchor {
-        let patch_anchor = overlay.and_then(|overlay| {
-            overlay
-                .patches
-                .iter()
-                .find(|patch| patch.para_id == anchor.para_id)
-                .map(|patch| (patch.para_idx, patch.total_visual_units))
+        return resolve_anchor_virtual(anchor, cache, overlay)
+            .map(|(start, _)| start.min(max_start));
+    }
+    viewport
+        .manual_start_unit
+        .map(|manual| manual.min(max_start))
+}
+
+fn resolve_manual_start_unit(
+    viewport: &mut WriterViewport,
+    cache: &PaneLayoutCache,
+    overlay: Option<&TransientOverlay>,
+    total_units: usize,
+    units_per_page: usize,
+) -> Option<usize> {
+    let max_start = total_units.saturating_sub(units_per_page.max(1));
+    if let Some(pending) = viewport.pending_manual_unit.take() {
+        let start = pending.min(max_start);
+        let location = virtual_unit_to_para(cache, overlay, start);
+        let para_id = cache.paragraph_info(location.para_idx).unwrap().para_id;
+        viewport.manual_start_unit = Some(start);
+        viewport.manual_anchor = Some(ViewportAnchor {
+            para_id,
+            para_idx_hint: location.para_idx,
+            local_unit: location.local_unit,
         });
-        let resolved = if let Some((para_idx, patch_units)) = patch_anchor {
-            let local_unit = anchor.local_unit.min(patch_units.saturating_sub(1));
-            Some(virtual_para_start_unit(cache, overlay, para_idx) + local_unit)
-        } else {
-            cache.resolve_anchor(anchor).map(|(committed, resolved)| {
-                add_unit_delta(
-                    committed,
-                    overlay.map_or(0, |o| o.delta_before_para(resolved.para_idx_hint)),
-                )
-            })
-        };
-        if let Some(start) = resolved {
-            return start.min(max_start);
+        return Some(start);
+    }
+    if let Some(anchor) = viewport.manual_anchor {
+        if let Some((resolved_start, resolved_anchor)) =
+            resolve_anchor_virtual(anchor, cache, overlay)
+        {
+            let start = resolved_start.min(max_start);
+            viewport.manual_anchor = Some(resolved_anchor);
+            viewport.manual_start_unit = Some(start);
+            return Some(start);
         }
-        return cursor_start_unit.min(max_start);
+        viewport.manual_anchor = None;
+        viewport.manual_start_unit = None;
+        return None;
     }
     if let Some(manual) = viewport.manual_start_unit {
-        return manual.min(max_start);
+        let start = manual.min(max_start);
+        let location = virtual_unit_to_para(cache, overlay, start);
+        let para_id = cache.paragraph_info(location.para_idx).unwrap().para_id;
+        viewport.manual_anchor = Some(ViewportAnchor {
+            para_id,
+            para_idx_hint: location.para_idx,
+            local_unit: location.local_unit,
+        });
+        viewport.manual_start_unit = Some(start);
+        return Some(start);
     }
-    cursor_start_unit.min(max_start)
+    None
+}
+
+fn compute_auto_follow_start(
+    follow_anchor: Option<FollowAnchor>,
+    cache: &PaneLayoutCache,
+    overlay: Option<&TransientOverlay>,
+    target: AutoFollowTarget,
+) -> (usize, Option<ViewportAnchor>) {
+    let per_page = target.units_per_page.max(1);
+    if let Some(saved) = follow_anchor {
+        if saved.index_epoch == cache.index_epoch() {
+            if let Some((cur_start, resolved_anchor)) =
+                resolve_anchor_virtual(saved.anchor, cache, overlay)
+            {
+                let page_end_exclusive = cur_start.saturating_add(per_page);
+                if target.cursor_unit >= cur_start && target.cursor_unit < page_end_exclusive {
+                    return (cur_start, Some(resolved_anchor));
+                }
+                let same_geometry =
+                    saved.layout_key == cache.layout_key() && saved.units_per_page == per_page;
+                if same_geometry && target.cursor_unit >= page_end_exclusive {
+                    let max_carry = max_carry_units_for_page(per_page);
+                    let carry_start = target.cursor_unit.saturating_sub(max_carry);
+                    let start = target.cursor_para_start_unit.max(carry_start);
+                    return (start, None);
+                }
+                return (
+                    target
+                        .cursor_unit
+                        .saturating_sub(per_page.saturating_sub(1)),
+                    None,
+                );
+            }
+        }
+    }
+    (
+        target
+            .cursor_unit
+            .saturating_sub(per_page.saturating_sub(1)),
+        None,
+    )
+}
+
+pub(super) fn peek_cached_start_unit(
+    viewport: &WriterViewport,
+    cache: &PaneLayoutCache,
+    overlay: Option<&TransientOverlay>,
+    total_units: usize,
+    target: AutoFollowTarget,
+) -> usize {
+    if has_manual_mode(viewport) {
+        if let Some(start) =
+            peek_manual_start_unit(viewport, cache, overlay, total_units, target.units_per_page)
+        {
+            return start;
+        }
+    }
+    compute_auto_follow_start(viewport.follow_anchor, cache, overlay, target)
+        .0
+        .min(total_units.saturating_sub(1))
 }
 
 pub(super) struct VisibleWindowRequest {
     pub(super) cursor_para: usize,
+    pub(super) cursor_sub_start_unit: usize,
     pub(super) cursor_local_unit: usize,
     pub(super) units_per_page: usize,
 }
@@ -584,21 +754,24 @@ pub(super) fn pre_materialize_visible_window<M: TextMeasurer + ?Sized>(
     measurer: &mut M,
     request: VisibleWindowRequest,
 ) {
+    let units_per_page = request.units_per_page.max(1);
     loop {
-        let cursor_unit = virtual_para_start_unit(cache, overlay, request.cursor_para)
-            + request.cursor_local_unit;
+        let para_base = virtual_para_start_unit(cache, overlay, request.cursor_para);
+        let cursor_para_start_unit = para_base + request.cursor_sub_start_unit;
+        let cursor_unit = para_base + request.cursor_local_unit;
         let total_units = virtual_total_units(cache, overlay).max(cursor_unit + 1);
-        let cursor_start_unit =
-            cursor_unit.saturating_sub(request.units_per_page.saturating_sub(1));
         let start_unit = peek_cached_start_unit(
             viewport,
             cache,
             overlay,
             total_units,
-            request.units_per_page,
-            cursor_start_unit,
+            AutoFollowTarget {
+                cursor_para_start_unit,
+                cursor_unit,
+                units_per_page,
+            },
         );
-        let end_unit = start_unit + request.units_per_page - 1;
+        let end_unit = start_unit + units_per_page - 1;
         let first = virtual_unit_to_para(cache, overlay, start_unit);
         let mut para_idx = first.para_idx;
         let mut changed = false;
@@ -631,70 +804,33 @@ pub(super) fn resolve_cached_start_unit(
     cache: &PaneLayoutCache,
     overlay: Option<&TransientOverlay>,
     total_units: usize,
-    units_per_page: usize,
-    cursor_start_unit: usize,
+    target: AutoFollowTarget,
 ) -> usize {
-    let max_start = total_units.saturating_sub(units_per_page);
-    if let Some(pending) = viewport.pending_manual_unit.take() {
-        let start = pending.min(max_start);
-        let location = virtual_unit_to_para(cache, overlay, start);
-        let para_id = cache.paragraph_info(location.para_idx).unwrap().para_id;
-        viewport.manual_start_unit = Some(start);
-        viewport.manual_anchor = Some(ViewportAnchor {
-            para_id,
-            para_idx_hint: location.para_idx,
-            local_unit: location.local_unit,
-        });
-        return start;
-    }
-    if let Some(anchor) = viewport.manual_anchor {
-        let patch_anchor = overlay.and_then(|overlay| {
-            overlay
-                .patches
-                .iter()
-                .find(|patch| patch.para_id == anchor.para_id)
-                .map(|patch| (patch.para_idx, patch.total_visual_units))
-        });
-        let resolved = if let Some((para_idx, patch_units)) = patch_anchor {
-            let local_unit = anchor.local_unit.min(patch_units.saturating_sub(1));
-            let start = virtual_para_start_unit(cache, overlay, para_idx) + local_unit;
-            Some((
-                start,
-                ViewportAnchor {
-                    para_id: anchor.para_id,
-                    para_idx_hint: para_idx,
-                    local_unit,
-                },
-            ))
-        } else {
-            cache.resolve_anchor(anchor).map(|(committed, resolved)| {
-                let start = add_unit_delta(
-                    committed,
-                    overlay.map_or(0, |o| o.delta_before_para(resolved.para_idx_hint)),
-                );
-                (start, resolved)
-            })
-        };
-        if let Some((resolved_start, resolved_anchor)) = resolved {
-            let start = resolved_start.min(max_start);
-            viewport.manual_anchor = Some(resolved_anchor);
-            viewport.manual_start_unit = Some(start);
+    let per_page = target.units_per_page.max(1);
+    if has_manual_mode(viewport) {
+        if let Some(start) =
+            resolve_manual_start_unit(viewport, cache, overlay, total_units, per_page)
+        {
             return start;
         }
-        viewport.manual_anchor = None;
-        viewport.manual_start_unit = None;
     }
-    if let Some(manual) = viewport.manual_start_unit {
-        let start = manual.min(max_start);
+    let (raw_start, kept_anchor) =
+        compute_auto_follow_start(viewport.follow_anchor, cache, overlay, target);
+    let start = raw_start.min(total_units.saturating_sub(1));
+    let anchor = kept_anchor.unwrap_or_else(|| {
         let location = virtual_unit_to_para(cache, overlay, start);
         let para_id = cache.paragraph_info(location.para_idx).unwrap().para_id;
-        viewport.manual_anchor = Some(ViewportAnchor {
+        ViewportAnchor {
             para_id,
             para_idx_hint: location.para_idx,
             local_unit: location.local_unit,
-        });
-        viewport.manual_start_unit = Some(start);
-        return start;
-    }
-    cursor_start_unit.min(max_start)
+        }
+    });
+    viewport.follow_anchor = Some(FollowAnchor {
+        index_epoch: cache.index_epoch(),
+        layout_key: cache.layout_key(),
+        units_per_page: per_page,
+        anchor,
+    });
+    start
 }

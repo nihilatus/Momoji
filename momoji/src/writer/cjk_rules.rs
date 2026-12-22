@@ -835,7 +835,11 @@ pub fn compute_page_numbers(
     let safe_per_page = units_per_page.max(1);
     let safe_total = total_units.max(1);
     let total_pages = safe_total.div_ceil(safe_per_page).max(1);
-    let current_page = ((start_unit / safe_per_page) + 1).clamp(1, total_pages);
+    let current_page = if start_unit.saturating_add(safe_per_page) >= safe_total {
+        total_pages
+    } else {
+        ((start_unit / safe_per_page) + 1).clamp(1, total_pages)
+    };
     (current_page, total_pages)
 }
 

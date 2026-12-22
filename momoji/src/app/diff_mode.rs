@@ -454,6 +454,7 @@ impl WriterApp {
             pane.seen_edit_version = version;
             pane.clear_phantom();
             pane.viewport.reset_to_cursor();
+            pane.viewport.clear_follow_anchor();
         }
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.sync_inactive_pane_with_document();

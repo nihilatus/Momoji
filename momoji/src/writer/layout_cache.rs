@@ -857,6 +857,7 @@ pub struct PaneLayoutCache {
     synced_edit_version: u64,
     lru: ParagraphLru,
     refine_cursor: usize,
+    index_epoch: u64,
     #[cfg(test)]
     layout_computations: usize,
 }
@@ -876,9 +877,14 @@ impl PaneLayoutCache {
             synced_edit_version: 0,
             lru: ParagraphLru::default(),
             refine_cursor: 0,
+            index_epoch: 0,
             #[cfg(test)]
             layout_computations: 0,
         }
+    }
+
+    pub fn index_epoch(&self) -> u64 {
+        self.index_epoch
     }
 
     pub fn layout_key(&self) -> Option<LayoutKey> {
@@ -917,6 +923,7 @@ impl PaneLayoutCache {
             self.synced_edit_version = buf.edit_version();
             self.lru.clear();
             self.refine_cursor = 0;
+            self.index_epoch = self.index_epoch.wrapping_add(1);
             return;
         }
         if self.synced_edit_version == buf.edit_version() {
@@ -962,6 +969,7 @@ impl PaneLayoutCache {
                 self.synced_edit_version = buf.edit_version();
                 self.lru.clear();
                 self.refine_cursor = 0;
+                self.index_epoch = self.index_epoch.wrapping_add(1);
             }
         }
     }

@@ -172,3 +172,13 @@ fn detect_heading_level_covers_all_atx_boundaries() {
         assert_eq!(detect_heading_level(body), expected, "body={body:?}");
     }
 }
+
+#[test]
+fn compute_page_numbers_reports_last_page_for_carried_over_tail_window() {
+    assert_eq!(compute_page_numbers(12, 14, 15), (2, 2));
+    assert_eq!(compute_page_numbers(14, 14, 15), (2, 2));
+    assert_eq!(compute_page_numbers(0, 14, 15), (1, 2));
+    assert_eq!(compute_page_numbers(100, 2, 250), (51, 125));
+    assert_eq!(compute_page_numbers(0, 14, 1), (1, 1));
+    assert_eq!(compute_page_numbers(0, 14, 14), (1, 1));
+}

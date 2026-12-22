@@ -1,7 +1,7 @@
 use super::diff_marks::para_diff_mark;
 use super::viewport::{
     pre_materialize_visible_window, resolve_cached_start_unit, virtual_para_start_unit,
-    virtual_total_units, virtual_unit_to_para, VisibleWindowRequest,
+    virtual_total_units, virtual_unit_to_para, AutoFollowTarget, VisibleWindowRequest,
 };
 use super::{CachedRenderCtx, ParagraphDrawCtx, ParagraphSlice};
 use crate::render::{GrayCanvas, RectF, SwashFontEngine};
@@ -71,14 +71,18 @@ pub(super) fn render_horizontal_cached(
 
     let safe_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
     let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
-    let (cursor_local_line, cursor_x) =
+    let (cursor_sub_start_unit, cursor_local_line, cursor_x) =
         if let Some(patch) = overlay.and_then(|o| o.patch_for_para(cursor_para)) {
             let (sub, rel_in_sub) = patch.sub_for_rel(patch.cursor_rel_byte);
             let ParagraphPlaced::Horizontal { stops, .. } = &sub.layout.data else {
                 unreachable!()
             };
             let stop = horizontal_stop_at(stops, rel_in_sub);
-            (sub.sub_start_unit + stop.local_line as usize, stop.x)
+            (
+                sub.sub_start_unit,
+                sub.sub_start_unit + stop.local_line as usize,
+                stop.x,
+            )
         } else {
             let layout = cache.ensure_paragraph_layout_buf(
                 buf,
@@ -91,7 +95,7 @@ pub(super) fn render_horizontal_cached(
                 unreachable!()
             };
             let stop = horizontal_stop_at(stops, safe_cursor - cursor_para_start);
-            (stop.local_line as usize, stop.x)
+            (0, stop.local_line as usize, stop.x)
         };
     pre_materialize_visible_window(
         viewport,
@@ -103,19 +107,17 @@ pub(super) fn render_horizontal_cached(
         },
         VisibleWindowRequest {
             cursor_para,
+            cursor_sub_start_unit,
             cursor_local_unit: cursor_local_line,
             units_per_page: lines_per_page,
         },
     );
-    let cursor_line = virtual_para_start_unit(cache, overlay, cursor_para) + cursor_local_line;
+    let para_base = virtual_para_start_unit(cache, overlay, cursor_para);
+    let cursor_para_start_unit = para_base + cursor_sub_start_unit;
+    let cursor_line = para_base + cursor_local_line;
 
     let total_lines = virtual_total_units(cache, overlay).max(cursor_line + 1);
-    let max_start_line = total_lines.saturating_sub(lines_per_page);
-    let cursor_start_line = if cursor_line >= lines_per_page {
-        cursor_line - lines_per_page + 1
-    } else {
-        0
-    };
+    let cursor_start_line = cursor_line.saturating_sub(lines_per_page.saturating_sub(1));
     viewport.last_total_units = total_lines;
     viewport.last_units_per_page = lines_per_page;
     viewport.last_cursor_start_unit = cursor_start_line;
@@ -124,10 +126,12 @@ pub(super) fn render_horizontal_cached(
         cache,
         overlay,
         total_lines,
-        lines_per_page,
-        cursor_start_line,
-    )
-    .min(max_start_line);
+        AutoFollowTarget {
+            cursor_para_start_unit,
+            cursor_unit: cursor_line,
+            units_per_page: lines_per_page,
+        },
+    );
     viewport.last_displayed_start_unit = start_line;
     let end_line = start_line + lines_per_page - 1;
 
