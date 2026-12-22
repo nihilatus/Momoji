@@ -9,6 +9,9 @@ const DIGIT_POS_KANJI_COST: i32 = 2150;
 const DIGIT_READING_KANJI_COST: i32 = 2250;
 const DIGIT_FULLWIDTH_COST: i32 = 2400;
 const KANA_NUMBER_LATTICE_COST: i32 = 4800;
+const KANA_NUMBER_ARABIC_COST: i32 = 4850;
+const KANA_NUMBER_POS_KANJI_COST: i32 = 4900;
+const KANA_NUMBER_FULLWIDTH_COST: i32 = 4950;
 
 /// Converts ASCII digits `'0'..='9'` to full-width `'０'..='９'`.
 pub(crate) fn digits_to_fullwidth(digits: &str) -> String {
@@ -383,7 +386,11 @@ fn parse_kana_number_impl(yomi: &str, strict_lattice: bool) -> Option<u64> {
 /// `start_byte` so sentence-level Viterbi keeps readings like
 /// `にせんにじゅうろく` together as one bunsetsu (`二千二十六`) instead of
 /// splitting `六` into a separate clause.
-pub(crate) fn kana_number_prefix_tokens(text: &str, start_byte: usize) -> Vec<DictToken> {
+pub(crate) fn kana_number_prefix_tokens(
+    text: &str,
+    start_byte: usize,
+    multi_format: bool,
+) -> Vec<DictToken> {
     if start_byte >= text.len() || !text.is_char_boundary(start_byte) {
         return Vec::new();
     }
@@ -433,24 +440,59 @@ pub(crate) fn kana_number_prefix_tokens(text: &str, start_byte: usize) -> Vec<Di
         return Vec::new();
     }
     // Do not stop just before a non-standard し/く digit and thereby turn
-    // せんし/じゅうく into a shorter but still misleading numeric token.
-    // Common post-number particles (`くらい`, `しか`) remain allowed.
+    // せんし/じゅうし/しじゅう into a shorter misleading numeric token.
+    // Common post-number particles and fiction counters remain allowed.
     let remainder = &tail[end..];
-    if remainder.starts_with(['し', 'く'])
+    if n.is_multiple_of(10)
+        && remainder.starts_with(['し', 'く'])
         && !remainder.starts_with("くらい")
         && !remainder.starts_with("しか")
+        && !remainder.starts_with("しゃ")
+        && !remainder.starts_with("しゅ")
+        && !remainder.starts_with("しょ")
+        && !remainder.starts_with("くみ")
     {
         return Vec::new();
     }
-    vec![DictToken {
-        yomi: yomi.to_string(),
-        surface: number_to_kanji_reading(n),
-        lid: MOZC_POS_NUMBER_KANJI,
-        rid: MOZC_POS_NUMBER_KANJI,
-        cost: KANA_NUMBER_LATTICE_COST,
-        role: PosRole::Content,
-        comment: None,
-    }]
+    let reading_kanji = number_to_kanji_reading(n);
+    if !multi_format {
+        return vec![DictToken {
+            yomi: yomi.to_string(),
+            surface: reading_kanji,
+            lid: MOZC_POS_NUMBER_KANJI,
+            rid: MOZC_POS_NUMBER_KANJI,
+            cost: KANA_NUMBER_LATTICE_COST,
+            role: PosRole::Content,
+            comment: None,
+        }];
+    }
+    let arabic = n.to_string();
+    let pos_kanji = digits_to_positional_kanji(&arabic);
+    let fullwidth = digits_to_fullwidth(&arabic);
+    // Keep all 4 kana-numeral variants on MOZC_POS_NUMBER_KANJI (2046) so
+    // `momoji_conn.bin`'s cheaper BOS/particle transitions for 2044 cannot let
+    // Arabic digits outrank `reading_kanji` despite the +50 cost step.
+    let candidates = [
+        (reading_kanji, KANA_NUMBER_LATTICE_COST),
+        (arabic, KANA_NUMBER_ARABIC_COST),
+        (pos_kanji, KANA_NUMBER_POS_KANJI_COST),
+        (fullwidth, KANA_NUMBER_FULLWIDTH_COST),
+    ];
+    let mut out = Vec::with_capacity(4);
+    for (surface, cost) in candidates {
+        if !out.iter().any(|tok: &DictToken| tok.surface == surface) {
+            out.push(DictToken {
+                yomi: yomi.to_string(),
+                surface,
+                lid: MOZC_POS_NUMBER_KANJI,
+                rid: MOZC_POS_NUMBER_KANJI,
+                cost,
+                role: PosRole::Content,
+                comment: None,
+            });
+        }
+    }
+    out
 }
 
 /// Generates vertical-friendly numeric candidates for a kana numeral clause.

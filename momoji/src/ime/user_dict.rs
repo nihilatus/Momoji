@@ -879,19 +879,21 @@ impl Drop for UserDictionaryStore {
     }
 }
 
+fn is_japanese_boundary_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '、' | '！' | '？' | '…' | '―' | '「' | '」' | '『' | '』' | '（' | '）'
+    )
+}
+
 fn is_injectable_learned_oov_surface(surface: &str) -> bool {
     let Some(last) = surface.chars().next_back() else {
         return false;
     };
-    if ('\u{3041}'..='\u{3096}').contains(&last) {
+    if ('\u{3041}'..='\u{3096}').contains(&last) || is_japanese_boundary_punct(last) {
         return false;
     }
-    surface.chars().any(|ch| {
-        !matches!(
-            ch,
-            '。' | '、' | '！' | '？' | '…' | '―' | '「' | '」' | '（' | '）'
-        )
-    })
+    surface.chars().any(|ch| !is_japanese_boundary_punct(ch))
 }
 
 fn learned_entry_to_dict_token(yomi: &str, surface: &str) -> DictToken {

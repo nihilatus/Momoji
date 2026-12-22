@@ -1678,7 +1678,7 @@ fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
     for fake_number_word in ["せんし", "せんく", "じゅうし", "じゅうく", "しじゅう"]
     {
         assert_eq!(parse_kana_number_for_lattice(fake_number_word), None);
-        assert!(kana_number_prefix_tokens(fake_number_word, 0).is_empty());
+        assert!(kana_number_prefix_tokens(fake_number_word, 0, false).is_empty());
     }
     assert_eq!(parse_kana_number_for_lattice("しちじゅう"), Some(70));
     assert_eq!(
@@ -1692,7 +1692,7 @@ fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
     );
     assert_eq!(parse_kana_number_for_lattice("いちおく"), Some(100_000_000));
     assert_eq!(parse_kana_number_for_lattice("にひゃくごじゅう"), Some(250));
-    let year_tokens = kana_number_prefix_tokens("にせんにじゅうろく", 0);
+    let year_tokens = kana_number_prefix_tokens("にせんにじゅうろく", 0, false);
     assert_eq!(year_tokens.len(), 1);
     assert_eq!(year_tokens[0].surface, "二千二十六");
     assert!((4800..=5200).contains(&year_tokens[0].cost));
@@ -2810,4 +2810,107 @@ fn stale_one_hit_oov_does_not_beat_eight_hit_formal_word_under_negative_conn() {
     }
     let warm_formal = engine.convert_sentence("ひめごと");
     assert_eq!(warm_formal[0].candidates[0].surface, "秘事");
+}
+
+#[test]
+fn kata_oov_six_state_dp_preserves_optimal_substructure() {
+    // With MockDict transition_cost=100:
+    //   "亜"(1100) + PlainLen1("い")(+7500) = 8600, exits at +4000 penalty (12700 EOS / 13300 before "宇").
+    //   PlainLen1("あ")(7500) + PlainLen2Plus("い")(+2200) = 9700, exits free (9800 EOS / 10400 before "宇").
+    //   "亜"(1100) + unknown("い")(+9600) = 10700 (10800 EOS / 11400 before "宇").
+    // The old 2-state DP collapsed PlainLen1 & PlainLen2Plus into one node, kept 8600 (len=1),
+    // paid the 4000 penalty on exit, and wrongly fell back to "亜い" / "亜い宇".
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "あ".into(),
+                surface: "亜".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "う".into(),
+                surface: "宇".into(),
+                lid: 1,
+                rid: 1,
+                cost: 500,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+
+    let ai = engine.convert_sentence("あい");
+    let ai_surface: String = ai.iter().map(|c| c.current_surface()).collect();
+    assert_eq!(ai_surface, "アイ", "expected アイ, got {ai_surface}");
+
+    let aiu = engine.convert_sentence("あいう");
+    let aiu_surface: String = aiu.iter().map(|c| c.current_surface()).collect();
+    assert_eq!(aiu_surface, "アイ宇", "expected アイ宇, got {aiu_surface}");
+}
+
+#[test]
+fn real_mozc_kana_numeral_counters_expand_formats_and_keep_kanji_first() {
+    let Some(engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+
+    let year = engine.convert_sentence("にせんにじゅうろくねん");
+    assert_eq!(year.len(), 1);
+    assert_eq!(year[0].current_surface(), "二千二十六年");
+    let year_cands: Vec<&str> = year[0]
+        .candidates
+        .iter()
+        .map(|c| c.surface.as_str())
+        .collect();
+    for expected in ["二千二十六年", "2026年", "二〇二六年", "２０２６年"] {
+        assert!(
+            year_cands.contains(&expected),
+            "missing {expected} in {year_cands:?}"
+        );
+    }
+
+    for (yomi, expected_top, expected_arabic) in [
+        ("じゅうにしょう", "十二章", "12章"),
+        ("にじゅうしゅうねん", "二十周年", "20周年"),
+        ("にじゅうくみ", "二十組", "20組"),
+    ] {
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        assert_eq!(converted, expected_top, "{yomi}: got {converted}");
+        let all_cands: Vec<&str> = clauses
+            .iter()
+            .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+            .collect();
+        assert!(
+            all_cands.contains(&expected_top) && all_cands.contains(&expected_arabic),
+            "{yomi}: expected {expected_top} & {expected_arabic} in {all_cands:?}"
+        );
+    }
+
+    // Bare にじゅうしょう natively scores に重症 (7961) ahead of Mozc's own 二十章 (9091);
+    // verify the counter guard allows both 二十/20 prefixes and 二十章/20章 Stage-2 paths.
+    let sho_tokens = number_rewriter::kana_number_prefix_tokens("にじゅうしょう", 0, true);
+    let sho_surfaces: Vec<&str> = sho_tokens.iter().map(|t| t.surface.as_str()).collect();
+    assert!(
+        sho_surfaces.contains(&"二十") && sho_surfaces.contains(&"20"),
+        "expected 二十 & 20 for にじゅうしょう, got {sho_surfaces:?}"
+    );
+    let sho_paths = engine.clause_nbest_paths("にじゅうしょう", 0, 0, None);
+    let sho_path_surfaces: Vec<&str> = sho_paths.iter().map(|p| p.0.as_str()).collect();
+    assert!(
+        sho_path_surfaces.contains(&"二十章") && sho_path_surfaces.contains(&"20章"),
+        "expected 二十章 & 20章 in Stage-2 paths for にじゅうしょう, got {sho_path_surfaces:?}"
+    );
+
+    let sha_tokens = number_rewriter::kana_number_prefix_tokens("にじゅうしゃ", 0, true);
+    let sha_surfaces: Vec<&str> = sha_tokens.iter().map(|t| t.surface.as_str()).collect();
+    assert!(
+        sha_surfaces.contains(&"二十") && sha_surfaces.contains(&"20"),
+        "expected 二十 & 20 for にじゅうしゃ, got {sha_surfaces:?}"
+    );
 }

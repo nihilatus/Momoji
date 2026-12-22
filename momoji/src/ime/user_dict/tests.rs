@@ -436,6 +436,33 @@ fn bigram_record_flush_reload_and_snapshot() {
 }
 
 #[test]
+fn learned_prefixes_skip_trailing_hiragana_and_japanese_punctuation() {
+    let mut store = UserDictionaryStore::in_memory();
+    store.record_selection("てんき", "天気。");
+    store.record_selection("あおい", "葵」");
+    store.record_selection("あおい", "葵』");
+    store.record_selection("あおい", "あおい");
+    store.record_selection("あおい", "葵");
+
+    let tenki_surfaces: Vec<String> = store
+        .lookup_learned_prefixes("てんき", 0, 16)
+        .into_iter()
+        .map(|t| t.surface)
+        .collect();
+    assert!(
+        tenki_surfaces.is_empty(),
+        "expected 天気。 to be rejected, got {tenki_surfaces:?}"
+    );
+
+    let aoi_surfaces: Vec<String> = store
+        .lookup_learned_prefixes("あおい", 0, 16)
+        .into_iter()
+        .map(|t| t.surface)
+        .collect();
+    assert_eq!(aoi_surfaces, vec!["葵"]);
+}
+
+#[test]
 fn bigram_evicts_oldest_ten_percent_at_capacity() {
     let mut store = UserDictionaryStore::in_memory();
     for i in 0..super::MAX_BIGRAM_ENTRIES + 1 {

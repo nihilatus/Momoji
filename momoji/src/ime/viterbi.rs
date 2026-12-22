@@ -226,7 +226,7 @@ const SINGLE_KANJI_TAIL_LIMIT: usize = 8;
 const STAGE1_SYS_LEARNING_DIVISOR: i64 = 4;
 const STAGE1_SYS_LEARNING_MIN_DELTA: i64 = -1000;
 
-// O(N) 2-state Katakana OOV chain costs.
+// O(N) 6-state Katakana OOV chain costs.
 const MAX_KATA_OOV_RUN_CHARS: u16 = 16;
 const KATA_OOV_OPEN_COST: i64 = 5200;
 const KATA_OOV_PLAIN_CHAR_COST: i64 = 2200;
@@ -236,10 +236,24 @@ const KATA_OOV_NEAR_CUE_CHAR_COST: i64 = 1750;
 const KATA_OOV_SINGLE_CHAR_EXIT_PENALTY: i64 = 4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KataOovKind {
+enum KataOovState {
     None,
-    Plain,
-    Strong,
+    PlainLen1,
+    PlainLen2Plus,
+    StrongLen1,
+    StrongCue0,
+    StrongCue1,
+    StrongFar,
+}
+
+impl KataOovState {
+    fn is_oov(self) -> bool {
+        self != Self::None
+    }
+
+    fn is_len1(self) -> bool {
+        matches!(self, Self::PlainLen1 | Self::StrongLen1)
+    }
 }
 
 #[derive(Clone)]
@@ -250,10 +264,8 @@ struct LatticeNode {
     word_cost: i64,
     best_total_cost: i64,
     prev_idx: Option<usize>,
-    kata_oov_kind: KataOovKind,
-    is_strong_cue: bool,
+    kata_oov_state: KataOovState,
     oov_run_chars: u16,
-    oov_since_cue: u8,
 }
 
 fn is_kata_oov_char(ch: char) -> bool {
@@ -592,9 +604,7 @@ impl ViterbiKkcEngine {
             .last()
             .map(|n| n.best_total_cost)
             .unwrap_or(UNKNOWN_CHAR_COST as i64);
-        let resized_has_stage1_oov = resized_morphemes
-            .iter()
-            .any(|n| n.kata_oov_kind != KataOovKind::None);
+        let resized_has_stage1_oov = resized_morphemes.iter().any(|n| n.kata_oov_state.is_oov());
         let resized_meta = CandidateMeta {
             morphemes: resized_morphemes
                 .iter()
@@ -727,10 +737,8 @@ impl ViterbiKkcEngine {
             word_cost: 0,
             best_total_cost: 0,
             prev_idx: None,
-            kata_oov_kind: KataOovKind::None,
-            is_strong_cue: false,
+            kata_oov_state: KataOovState::None,
             oov_run_chars: 0,
-            oov_since_cue: 0,
         });
         ends_at[0].push(0);
 
@@ -752,7 +760,7 @@ impl ViterbiKkcEngine {
                 self.user_store
                     .lookup_learned_prefixes(text, i, USER_LEARNED_MAX_CHARS);
             let num_tokens = number_rewriter::digit_run_tokens(text, i);
-            let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(text, i);
+            let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(text, i, false);
             let supp_suffixes = suffix_supp::lookup_suffix_prefixes(text, i);
 
             let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
@@ -817,10 +825,8 @@ impl ViterbiKkcEngine {
                         word_cost,
                         best_total_cost: INF_COST,
                         prev_idx: None,
-                        kata_oov_kind: KataOovKind::None,
-                        is_strong_cue: false,
+                        kata_oov_state: KataOovState::None,
                         oov_run_chars: 0,
-                        oov_since_cue: 0,
                     });
                     starts_here.push(idx);
                 }
@@ -844,98 +850,86 @@ impl ViterbiKkcEngine {
                     word_cost: UNKNOWN_CHAR_COST as i64,
                     best_total_cost: INF_COST,
                     prev_idx: None,
-                    kata_oov_kind: KataOovKind::None,
-                    is_strong_cue: false,
+                    kata_oov_state: KataOovState::None,
                     oov_run_chars: 0,
-                    oov_since_cue: 0,
                 });
                 starts_here.push(idx);
             }
 
-            // O(N) 2-state Katakana OOV chain nodes
+            // O(N) 6-state Katakana OOV chain nodes (memoryless per state so
+            // PlainLen1/StrongLen1 single-char exit penalties preserve optimal substructure).
             if is_kata_oov_char(ch) {
-                let has_strong_incoming = ends_at[i]
-                    .iter()
-                    .any(|&p| nodes[p].kata_oov_kind == KataOovKind::Strong);
+                let mut has_none_in = false;
+                let mut has_plain_in = false;
+                let mut has_strong_cue0_or_len1_in = false;
+                let mut has_strong_cue1_in = false;
+                let mut has_strong_far_in = false;
+                for &p in &ends_at[i] {
+                    match nodes[p].kata_oov_state {
+                        KataOovState::None => has_none_in = true,
+                        KataOovState::PlainLen1 | KataOovState::PlainLen2Plus => {
+                            has_plain_in = true;
+                        }
+                        KataOovState::StrongLen1 | KataOovState::StrongCue0 => {
+                            has_strong_cue0_or_len1_in = true;
+                        }
+                        KataOovState::StrongCue1 => has_strong_cue1_in = true,
+                        KataOovState::StrongFar => has_strong_far_in = true,
+                    }
+                }
+                let has_strong_in =
+                    has_strong_cue0_or_len1_in || has_strong_cue1_in || has_strong_far_in;
                 let is_strong_single = is_strong_kata_single_char(ch);
-                let ch_str = &text[i..single_end];
+                let mut push_oov = |state: KataOovState, end_byte: usize, run_chars: u16| {
+                    let s_str = &text[i..end_byte];
+                    let idx = nodes.len();
+                    nodes.push(LatticeNode {
+                        start_byte: i,
+                        end_byte,
+                        token: DictToken {
+                            yomi: s_str.to_string(),
+                            surface: s_str.to_string(),
+                            lid: MOZC_POS_GENERAL_NOUN,
+                            rid: MOZC_POS_GENERAL_NOUN,
+                            cost: 0,
+                            role: PosRole::Content,
+                            comment: None,
+                        },
+                        word_cost: 0,
+                        best_total_cost: INF_COST,
+                        prev_idx: None,
+                        kata_oov_state: state,
+                        oov_run_chars: run_chars,
+                    });
+                    starts_here.push(idx);
+                };
 
                 if !is_strong_single {
-                    let idx = nodes.len();
-                    nodes.push(LatticeNode {
-                        start_byte: i,
-                        end_byte: single_end,
-                        token: DictToken {
-                            yomi: ch_str.to_string(),
-                            surface: ch_str.to_string(),
-                            lid: MOZC_POS_GENERAL_NOUN,
-                            rid: MOZC_POS_GENERAL_NOUN,
-                            cost: 0,
-                            role: PosRole::Content,
-                            comment: None,
-                        },
-                        word_cost: 0,
-                        best_total_cost: INF_COST,
-                        prev_idx: None,
-                        kata_oov_kind: KataOovKind::Plain,
-                        is_strong_cue: false,
-                        oov_run_chars: 1,
-                        oov_since_cue: 0,
-                    });
-                    starts_here.push(idx);
-                }
-
-                if is_strong_single || has_strong_incoming {
-                    let idx = nodes.len();
-                    nodes.push(LatticeNode {
-                        start_byte: i,
-                        end_byte: single_end,
-                        token: DictToken {
-                            yomi: ch_str.to_string(),
-                            surface: ch_str.to_string(),
-                            lid: MOZC_POS_GENERAL_NOUN,
-                            rid: MOZC_POS_GENERAL_NOUN,
-                            cost: 0,
-                            role: PosRole::Content,
-                            comment: None,
-                        },
-                        word_cost: 0,
-                        best_total_cost: INF_COST,
-                        prev_idx: None,
-                        kata_oov_kind: KataOovKind::Strong,
-                        is_strong_cue: is_strong_single,
-                        oov_run_chars: 1,
-                        oov_since_cue: 0,
-                    });
-                    starts_here.push(idx);
+                    if has_none_in {
+                        push_oov(KataOovState::PlainLen1, single_end, 1);
+                    }
+                    if has_plain_in {
+                        push_oov(KataOovState::PlainLen2Plus, single_end, 1);
+                    }
+                    if has_strong_cue0_or_len1_in {
+                        push_oov(KataOovState::StrongCue1, single_end, 1);
+                    }
+                    if has_strong_cue1_in || has_strong_far_in {
+                        push_oov(KataOovState::StrongFar, single_end, 1);
+                    }
+                } else {
+                    if has_none_in {
+                        push_oov(KataOovState::StrongLen1, single_end, 1);
+                    }
+                    if has_plain_in || has_strong_in {
+                        push_oov(KataOovState::StrongCue0, single_end, 1);
+                    }
                 }
 
                 if let Some(digraph_len) = strong_kata_digraph_bytes(&text[i..]) {
                     let digraph_end = i + digraph_len;
                     if digraph_end <= len {
-                        let d_str = &text[i..digraph_end];
-                        let idx = nodes.len();
-                        nodes.push(LatticeNode {
-                            start_byte: i,
-                            end_byte: digraph_end,
-                            token: DictToken {
-                                yomi: d_str.to_string(),
-                                surface: d_str.to_string(),
-                                lid: MOZC_POS_GENERAL_NOUN,
-                                rid: MOZC_POS_GENERAL_NOUN,
-                                cost: 0,
-                                role: PosRole::Content,
-                                comment: None,
-                            },
-                            word_cost: 0,
-                            best_total_cost: INF_COST,
-                            prev_idx: None,
-                            kata_oov_kind: KataOovKind::Strong,
-                            is_strong_cue: true,
-                            oov_run_chars: 2,
-                            oov_since_cue: 0,
-                        });
-                        starts_here.push(idx);
+                        push_oov(KataOovState::StrongCue0, digraph_end, 2);
                     }
                 }
             }
@@ -948,8 +942,7 @@ impl ViterbiKkcEngine {
             // ascending `prev_idx` tie-breaking with strict `<`.
             struct StartMeta {
                 idx: usize,
-                kind: KataOovKind,
-                is_strong_cue: bool,
+                state: KataOovState,
                 is_particle: bool,
                 run_chars: u16,
                 lid: usize,
@@ -960,18 +953,18 @@ impl ViterbiKkcEngine {
                 .iter()
                 .map(|&next_idx| {
                     let n = &nodes[next_idx];
-                    let is_particle = n.kata_oov_kind != KataOovKind::None
-                        && !n.is_strong_cue
-                        && n.oov_run_chars == 1
-                        && n.token
-                            .yomi
-                            .chars()
-                            .next()
-                            .is_some_and(is_kata_oov_common_particle);
+                    let is_particle = matches!(
+                        n.kata_oov_state,
+                        KataOovState::StrongCue1 | KataOovState::StrongFar
+                    ) && n
+                        .token
+                        .yomi
+                        .chars()
+                        .next()
+                        .is_some_and(is_kata_oov_common_particle);
                     StartMeta {
                         idx: next_idx,
-                        kind: n.kata_oov_kind,
-                        is_strong_cue: n.is_strong_cue,
+                        state: n.kata_oov_state,
                         is_particle,
                         run_chars: n.oov_run_chars,
                         lid: n.token.lid,
@@ -982,126 +975,134 @@ impl ViterbiKkcEngine {
                 .collect();
 
             for &prev_idx in &ends_at[i] {
-                let (prev_rid, prev_cost, prev_kind, prev_run_chars, prev_since_cue) = {
+                let (prev_rid, prev_cost, prev_state, prev_run_chars) = {
                     let prev_node = &nodes[prev_idx];
                     (
                         prev_node.token.rid,
                         prev_node.best_total_cost,
-                        prev_node.kata_oov_kind,
+                        prev_node.kata_oov_state,
                         prev_node.oov_run_chars,
-                        prev_node.oov_since_cue,
                     )
                 };
-                let prev_exit_pen = if prev_kind != KataOovKind::None && prev_run_chars < 2 {
+                let prev_exit_pen = if prev_state.is_len1() {
                     KATA_OOV_SINGLE_CHAR_EXIT_PENALTY
                 } else {
                     0
                 };
                 for meta in &start_metas {
-                    let run_len = if prev_kind == KataOovKind::None {
+                    let run_len = if prev_state == KataOovState::None {
                         meta.run_chars
                     } else {
                         prev_run_chars.saturating_add(meta.run_chars)
                     };
-                    if meta.kind != KataOovKind::None
-                        && prev_kind != KataOovKind::None
+                    if meta.state.is_oov()
+                        && prev_state.is_oov()
                         && run_len > MAX_KATA_OOV_RUN_CHARS
                     {
                         continue;
                     }
-                    let (total, since_cue) = match meta.kind {
-                        KataOovKind::None => {
+                    let total = match meta.state {
+                        KataOovState::None => {
                             let conn = if prev_idx == 0 && meta.lid == 0 && meta.rid == 0 {
                                 0i64
                             } else {
                                 self.dictionary.transition_cost(prev_rid, meta.lid) as i64
                             };
-                            (
-                                prev_cost
-                                    .saturating_add(conn)
-                                    .saturating_add(prev_exit_pen)
-                                    .saturating_add(meta.word_cost),
-                                0,
-                            )
+                            prev_cost
+                                .saturating_add(conn)
+                                .saturating_add(prev_exit_pen)
+                                .saturating_add(meta.word_cost)
                         }
-                        KataOovKind::Plain => match prev_kind {
-                            KataOovKind::Plain => {
-                                (prev_cost.saturating_add(KATA_OOV_PLAIN_CHAR_COST), 0)
+                        KataOovState::PlainLen1 => {
+                            if prev_state != KataOovState::None {
+                                continue;
                             }
-                            KataOovKind::Strong => continue,
-                            KataOovKind::None => {
-                                let conn = self
-                                    .dictionary
-                                    .transition_cost(prev_rid, MOZC_POS_GENERAL_NOUN)
-                                    as i64;
-                                (
-                                    prev_cost
-                                        .saturating_add(conn)
-                                        .saturating_add(KATA_OOV_OPEN_COST)
-                                        .saturating_add(KATA_OOV_PLAIN_CHAR_COST),
-                                    0,
-                                )
+                            let conn = self
+                                .dictionary
+                                .transition_cost(prev_rid, MOZC_POS_GENERAL_NOUN)
+                                as i64;
+                            prev_cost
+                                .saturating_add(conn)
+                                .saturating_add(KATA_OOV_OPEN_COST)
+                                .saturating_add(KATA_OOV_PLAIN_CHAR_COST)
+                        }
+                        KataOovState::PlainLen2Plus => match prev_state {
+                            KataOovState::PlainLen1 | KataOovState::PlainLen2Plus => {
+                                prev_cost.saturating_add(KATA_OOV_PLAIN_CHAR_COST)
                             }
+                            _ => continue,
                         },
-                        KataOovKind::Strong => {
-                            let since_cue = if meta.is_strong_cue {
-                                0
-                            } else {
-                                prev_since_cue
-                                    .saturating_add(meta.run_chars.min(u8::MAX as u16) as u8)
-                            };
-                            let char_cost = if meta.is_strong_cue {
-                                KATA_OOV_STRONG_CHAR_COST
-                            } else if prev_kind == KataOovKind::Strong
-                                && prev_since_cue < 2
-                                && !meta.is_particle
-                            {
-                                KATA_OOV_NEAR_CUE_CHAR_COST
-                            } else {
-                                KATA_OOV_PLAIN_CHAR_COST
-                            };
-                            let step_cost = char_cost * i64::from(meta.run_chars);
-                            match prev_kind {
-                                KataOovKind::Strong => {
-                                    (prev_cost.saturating_add(step_cost), since_cue)
-                                }
-                                KataOovKind::Plain => {
-                                    if !meta.is_strong_cue {
-                                        continue;
-                                    }
-                                    (
-                                        prev_cost
-                                            .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
-                                            .saturating_add(step_cost),
-                                        since_cue,
-                                    )
-                                }
-                                KataOovKind::None => {
-                                    if !meta.is_strong_cue {
+                        KataOovState::StrongLen1 => {
+                            if prev_state != KataOovState::None {
+                                continue;
+                            }
+                            let conn = self
+                                .dictionary
+                                .transition_cost(prev_rid, MOZC_POS_GENERAL_NOUN)
+                                as i64;
+                            prev_cost
+                                .saturating_add(conn)
+                                .saturating_add(KATA_OOV_OPEN_COST)
+                                .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
+                                .saturating_add(KATA_OOV_STRONG_CHAR_COST)
+                        }
+                        KataOovState::StrongCue0 => {
+                            let step_cost = KATA_OOV_STRONG_CHAR_COST * i64::from(meta.run_chars);
+                            match prev_state {
+                                KataOovState::None => {
+                                    if meta.run_chars < 2 {
                                         continue;
                                     }
                                     let conn = self
                                         .dictionary
                                         .transition_cost(prev_rid, MOZC_POS_GENERAL_NOUN)
                                         as i64;
-                                    (
-                                        prev_cost
-                                            .saturating_add(conn)
-                                            .saturating_add(KATA_OOV_OPEN_COST)
-                                            .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
-                                            .saturating_add(step_cost),
-                                        since_cue,
-                                    )
+                                    prev_cost
+                                        .saturating_add(conn)
+                                        .saturating_add(KATA_OOV_OPEN_COST)
+                                        .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
+                                        .saturating_add(step_cost)
                                 }
+                                KataOovState::PlainLen1 | KataOovState::PlainLen2Plus => prev_cost
+                                    .saturating_sub(KATA_OOV_STRONG_DISCOUNT)
+                                    .saturating_add(step_cost),
+                                KataOovState::StrongLen1
+                                | KataOovState::StrongCue0
+                                | KataOovState::StrongCue1
+                                | KataOovState::StrongFar => prev_cost.saturating_add(step_cost),
                             }
                         }
+                        KataOovState::StrongCue1 => match prev_state {
+                            KataOovState::StrongLen1 | KataOovState::StrongCue0 => {
+                                let char_cost = if meta.is_particle {
+                                    KATA_OOV_PLAIN_CHAR_COST
+                                } else {
+                                    KATA_OOV_NEAR_CUE_CHAR_COST
+                                };
+                                prev_cost.saturating_add(char_cost)
+                            }
+                            _ => continue,
+                        },
+                        KataOovState::StrongFar => match prev_state {
+                            KataOovState::StrongCue1 => {
+                                let char_cost = if meta.is_particle {
+                                    KATA_OOV_PLAIN_CHAR_COST
+                                } else {
+                                    KATA_OOV_NEAR_CUE_CHAR_COST
+                                };
+                                prev_cost.saturating_add(char_cost)
+                            }
+                            KataOovState::StrongFar => {
+                                prev_cost.saturating_add(KATA_OOV_PLAIN_CHAR_COST)
+                            }
+                            _ => continue,
+                        },
                     };
                     let next_node = &mut nodes[meta.idx];
                     if total < next_node.best_total_cost {
                         next_node.best_total_cost = total;
                         next_node.prev_idx = Some(prev_idx);
                         next_node.oov_run_chars = run_len;
-                        next_node.oov_since_cue = since_cue;
                     }
                 }
             }
@@ -1118,7 +1119,7 @@ impl ViterbiKkcEngine {
         for &last_idx in &ends_at[len] {
             let last = &nodes[last_idx];
             let eos_conn = self.dictionary.transition_cost(last.token.rid, BOS_EOS_ID) as i64;
-            let exit_pen = if last.kata_oov_kind != KataOovKind::None && last.oov_run_chars < 2 {
+            let exit_pen = if last.kata_oov_state.is_len1() {
                 KATA_OOV_SINGLE_CHAR_EXIT_PENALTY
             } else {
                 0
@@ -1148,7 +1149,7 @@ impl ViterbiKkcEngine {
         let mut merged = Vec::with_capacity(raw_path.len());
         let mut pos = 0;
         while pos < raw_path.len() {
-            if raw_path[pos].kata_oov_kind == KataOovKind::None {
+            if !raw_path[pos].kata_oov_state.is_oov() {
                 merged.push(raw_path[pos].clone());
                 pos += 1;
                 continue;
@@ -1157,7 +1158,7 @@ impl ViterbiKkcEngine {
             let start_byte = raw_path[start_idx].start_byte;
             let mut end_byte = raw_path[start_idx].end_byte;
             pos += 1;
-            while pos < raw_path.len() && raw_path[pos].kata_oov_kind != KataOovKind::None {
+            while pos < raw_path.len() && raw_path[pos].kata_oov_state.is_oov() {
                 end_byte = raw_path[pos].end_byte;
                 pos += 1;
             }
@@ -1178,10 +1179,8 @@ impl ViterbiKkcEngine {
                 word_cost: raw_path[pos - 1].best_total_cost,
                 best_total_cost: raw_path[pos - 1].best_total_cost,
                 prev_idx: raw_path[start_idx].prev_idx,
-                kata_oov_kind: raw_path[pos - 1].kata_oov_kind,
-                is_strong_cue: false,
+                kata_oov_state: raw_path[pos - 1].kata_oov_state,
                 oov_run_chars: 0,
-                oov_since_cue: 0,
             });
         }
         merged
@@ -1226,10 +1225,8 @@ impl ViterbiKkcEngine {
             word_cost: 0,
             best_total_cost: 0,
             prev_idx: None,
-            kata_oov_kind: KataOovKind::None,
-            is_strong_cue: false,
+            kata_oov_state: KataOovState::None,
             oov_run_chars: 0,
-            oov_since_cue: 0,
         });
         node_boosts.push(ClauseNodeBoost {
             is_sys: false,
@@ -1256,7 +1253,7 @@ impl ViterbiKkcEngine {
                 self.user_store
                     .lookup_learned_prefixes(clause_yomi, i, USER_LEARNED_MAX_CHARS);
             let num_tokens = number_rewriter::digit_run_tokens(clause_yomi, i);
-            let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(clause_yomi, i);
+            let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(clause_yomi, i, true);
             let supp_suffixes = suffix_supp::lookup_suffix_prefixes(clause_yomi, i);
 
             let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
@@ -1322,10 +1319,8 @@ impl ViterbiKkcEngine {
                         word_cost,
                         best_total_cost: INF_COST,
                         prev_idx: None,
-                        kata_oov_kind: KataOovKind::None,
-                        is_strong_cue: false,
+                        kata_oov_state: KataOovState::None,
                         oov_run_chars: 0,
-                        oov_since_cue: 0,
                     });
                     node_boosts.push(ClauseNodeBoost {
                         is_sys,
@@ -1354,10 +1349,8 @@ impl ViterbiKkcEngine {
                     word_cost: UNKNOWN_CHAR_COST as i64,
                     best_total_cost: INF_COST,
                     prev_idx: None,
-                    kata_oov_kind: KataOovKind::None,
-                    is_strong_cue: false,
+                    kata_oov_state: KataOovState::None,
                     oov_run_chars: 0,
-                    oov_since_cue: 0,
                 });
                 node_boosts.push(ClauseNodeBoost {
                     is_sys: false,
@@ -2032,7 +2025,7 @@ fn group_morphemes_into_bunsetsu(
     let mut cur_span_prev_cost = 0i64;
     let mut cur_last_total_cost = first.best_total_cost;
     let mut cur_stage1_prev_rid = start_prev_rid;
-    let mut cur_has_stage1_oov = first.kata_oov_kind != KataOovKind::None;
+    let mut cur_has_stage1_oov = first.kata_oov_state.is_oov();
     let mut attach_next_to_prefix = first.token.role == PosRole::Prefix;
     let mut cur_tokens = vec![first.token];
 
@@ -2042,7 +2035,7 @@ fn group_morphemes_into_bunsetsu(
         if should_attach {
             cur_end = node.end_byte;
             cur_last_total_cost = node.best_total_cost;
-            cur_has_stage1_oov |= node.kata_oov_kind != KataOovKind::None;
+            cur_has_stage1_oov |= node.kata_oov_state.is_oov();
             cur_tokens.push(node.token);
             attach_next_to_prefix = role == PosRole::Prefix;
         } else {
@@ -2060,7 +2053,7 @@ fn group_morphemes_into_bunsetsu(
             cur_start = node.start_byte;
             cur_end = node.end_byte;
             cur_last_total_cost = node.best_total_cost;
-            cur_has_stage1_oov = node.kata_oov_kind != KataOovKind::None;
+            cur_has_stage1_oov = node.kata_oov_state.is_oov();
             cur_tokens = vec![node.token];
             attach_next_to_prefix = role == PosRole::Prefix;
         }
