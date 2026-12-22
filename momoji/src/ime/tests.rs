@@ -1705,6 +1705,20 @@ fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
     assert_eq!(number_to_kanji_reading(2026), "二千二十六");
     assert_eq!(number_to_kanji_reading(12_000), "一万二千");
     assert_eq!(number_to_kanji_reading(100_000_000), "一億");
+
+    let year_cands: Vec<String> = number_rewriter::kana_number_candidates("にせんにじゅうろく")
+        .into_iter()
+        .map(|(s, _, _)| s)
+        .collect();
+    assert_eq!(
+        year_cands,
+        vec!["二千二十六", "二〇二六", "2026", "２０２６"]
+    );
+    let num_cands: Vec<String> = number_rewriter::kana_number_candidates("にひゃくごじゅう")
+        .into_iter()
+        .map(|(s, _, _)| s)
+        .collect();
+    assert_eq!(num_cands, vec!["二百五十", "二五〇", "250", "２５０"]);
 }
 
 #[test]
@@ -2488,4 +2502,312 @@ fn lazy_astar_high_fanout_tail_does_not_starve_low_cost_stems() {
             "wrong candidate surface at rank {i}"
         );
     }
+}
+
+#[test]
+fn user_dict_minus_1200_beats_cheaper_system_word_without_learning() {
+    let dict = MockDict {
+        entries: vec![DictToken {
+            yomi: "あおい".into(),
+            surface: "青い".into(),
+            lid: 1,
+            rid: 1,
+            cost: 2000,
+            role: PosRole::Content,
+            comment: None,
+        }],
+    };
+    let mut user_store = UserDictionaryStore::in_memory();
+    user_store.import_user_tsv("あおい\t葵\t人名\t主人公\n", true);
+    let engine = ViterbiKkcEngine::new(Box::new(dict), user_store);
+
+    let clauses = engine.convert_sentence("あおい");
+    assert_eq!(clauses.len(), 1);
+    assert_eq!(clauses[0].candidates[0].surface, "葵");
+    assert!(!clauses[0].candidates[0].is_learned);
+}
+
+#[test]
+fn resize_clause_respects_right_context_and_propagates_effective_last_rid() {
+    struct RightContextDict {
+        entries: Vec<DictToken>,
+    }
+    impl KkcDictionary for RightContextDict {
+        fn pos_count(&self) -> usize {
+            10
+        }
+        fn lookup_exact(&self, yomi: &str, max_results: usize) -> Vec<DictToken> {
+            self.entries
+                .iter()
+                .filter(|t| t.yomi == yomi)
+                .take(max_results)
+                .cloned()
+                .collect()
+        }
+        fn lookup_common_prefixes(
+            &self,
+            text: &str,
+            start_byte: usize,
+            _max_chars: usize,
+            _per_reading_limit: usize,
+        ) -> Vec<DictToken> {
+            let tail = &text[start_byte..];
+            self.entries
+                .iter()
+                .filter(|t| tail.starts_with(&t.yomi))
+                .cloned()
+                .collect()
+        }
+        fn transition_cost(&self, prev_rid: usize, next_lid: usize) -> i32 {
+            match (prev_rid, next_lid) {
+                (3, 0) => 0,    // A preferred at EOS
+                (4, 0) => 500,  // B penalized at EOS
+                (3, 5) => 1000, // A penalized before いい (lid=5)
+                (4, 5) => 0,    // B preferred before いい (lid=5)
+                _ => 100,
+            }
+        }
+        fn pos_role(&self, _lid: usize) -> PosRole {
+            PosRole::Content
+        }
+    }
+
+    let dict = RightContextDict {
+        entries: vec![
+            DictToken {
+                yomi: "ああ".into(),
+                surface: "Ａ".into(),
+                lid: 1,
+                rid: 3,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "ああ".into(),
+                surface: "Ｂ".into(),
+                lid: 1,
+                rid: 4,
+                cost: 1200,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "いい".into(),
+                surface: "Ｃ".into(),
+                lid: 5,
+                rid: 5,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "ああいい".into(),
+                surface: "全".into(),
+                lid: 1,
+                rid: 1,
+                cost: 500,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+    let initial = engine.convert_sentence("ああいい");
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].current_surface(), "全");
+
+    let resized = engine.resize_clause(&initial, 0, -2);
+    assert_eq!(resized.len(), 2);
+    assert_eq!(resized[0].current_surface(), "Ｂ");
+    assert_eq!(resized[0].effective_last_rid(), 4);
+    assert_eq!(resized[1].prev_rid, 4);
+}
+
+#[test]
+fn learned_functional_particles_do_not_split_single_morpheme_words() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "みた".into(),
+                surface: "見た".into(),
+                lid: 1,
+                rid: 1,
+                cost: 2000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "み".into(),
+                surface: "見".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1800,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "た".into(),
+                surface: "た".into(),
+                lid: 2,
+                rid: 2,
+                cost: 500,
+                role: PosRole::Functional,
+                comment: None,
+            },
+            DictToken {
+                yomi: "または".into(),
+                surface: "または".into(),
+                lid: 1,
+                rid: 1,
+                cost: 2000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "また".into(),
+                surface: "また".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1800,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "は".into(),
+                surface: "は".into(),
+                lid: 2,
+                rid: 2,
+                cost: 500,
+                role: PosRole::Functional,
+                comment: None,
+            },
+        ],
+    };
+    let mut engine = ViterbiKkcEngine::new(Box::new(dict), UserDictionaryStore::in_memory());
+    for _ in 0..8 {
+        engine.user_store.record_selection("は", "は");
+        engine.user_store.record_selection("た", "た");
+    }
+
+    let mita = engine.convert_sentence("みた");
+    assert_eq!(mita.len(), 1);
+    assert_eq!(mita[0].current_surface(), "見た");
+    assert_eq!(mita[0].current_meta().expect("meta").morphemes.len(), 1);
+
+    let mataha = engine.convert_sentence("または");
+    assert_eq!(mataha.len(), 1);
+    assert_eq!(mataha[0].current_surface(), "または");
+    assert_eq!(mataha[0].current_meta().expect("meta").morphemes.len(), 1);
+
+    if let Some(mut real_engine) = real_mozc_engine_or_skip() {
+        let base_mita = real_engine.convert_sentence("みた");
+        let base_mita_surf = base_mita[0].current_surface().to_string();
+        let base_mita_len = base_mita[0].current_meta().expect("meta").morphemes.len();
+        let base_mataha = real_engine.convert_sentence("または");
+        let base_mataha_surf = base_mataha[0].current_surface().to_string();
+        let base_mataha_len = base_mataha[0].current_meta().expect("meta").morphemes.len();
+
+        for _ in 0..8 {
+            real_engine.user_store.record_selection("は", "は");
+            real_engine.user_store.record_selection("た", "た");
+        }
+        let real_mita = real_engine.convert_sentence("みた");
+        assert_eq!(real_mita[0].current_surface(), base_mita_surf);
+        assert_eq!(
+            real_mita[0].current_meta().expect("meta").morphemes.len(),
+            base_mita_len
+        );
+        let real_mataha = real_engine.convert_sentence("または");
+        assert_eq!(real_mataha[0].current_surface(), base_mataha_surf);
+        assert_eq!(
+            real_mataha[0].current_meta().expect("meta").morphemes.len(),
+            base_mataha_len
+        );
+    }
+}
+
+#[test]
+fn stale_one_hit_oov_does_not_beat_eight_hit_formal_word_under_negative_conn() {
+    struct NegConnDict {
+        entries: Vec<DictToken>,
+    }
+    impl KkcDictionary for NegConnDict {
+        fn pos_count(&self) -> usize {
+            10
+        }
+        fn lookup_exact(&self, yomi: &str, max_results: usize) -> Vec<DictToken> {
+            self.entries
+                .iter()
+                .filter(|t| t.yomi == yomi)
+                .take(max_results)
+                .cloned()
+                .collect()
+        }
+        fn lookup_common_prefixes(
+            &self,
+            text: &str,
+            start_byte: usize,
+            _max_chars: usize,
+            _per_reading_limit: usize,
+        ) -> Vec<DictToken> {
+            let tail = &text[start_byte..];
+            self.entries
+                .iter()
+                .filter(|t| tail.starts_with(&t.yomi))
+                .cloned()
+                .collect()
+        }
+        fn transition_cost(&self, _prev_rid: usize, _next_lid: usize) -> i32 {
+            -1000
+        }
+        fn pos_role(&self, _lid: usize) -> PosRole {
+            PosRole::Content
+        }
+    }
+
+    let dict_entries = vec![
+        DictToken {
+            yomi: "ひめごと".into(),
+            surface: "安物".into(),
+            lid: 1,
+            rid: 1,
+            cost: 1000, // Stage 2 score = -1000
+            role: PosRole::Content,
+            comment: None,
+        },
+        DictToken {
+            yomi: "ひめごと".into(),
+            surface: "秘事".into(),
+            lid: 1,
+            rid: 1,
+            cost: 5500, // Stage 2 score = 3500
+            role: PosRole::Content,
+            comment: None,
+        },
+    ];
+
+    let mut engine = ViterbiKkcEngine::new(
+        Box::new(NegConnDict {
+            entries: dict_entries,
+        }),
+        UserDictionaryStore::in_memory(),
+    );
+    // 1-hit learned OOV while formal word is unlearned must still rank #1.
+    engine.user_store.record_selection("ひめごと", "秘めごと");
+    let unlearned_formal = engine.convert_sentence("ひめごと");
+    assert_eq!(unlearned_formal[0].candidates[0].surface, "秘めごと");
+
+    // Advance sequence counter past the recency window (20) so the 1-hit OOV is stale.
+    for i in 0..25 {
+        engine
+            .user_store
+            .record_selection(&format!("だみー{i}"), "仮");
+    }
+    // Learn the formal dictionary word 8 times.
+    for _ in 0..8 {
+        engine.user_store.record_selection("ひめごと", "秘事");
+    }
+    let warm_formal = engine.convert_sentence("ひめごと");
+    assert_eq!(warm_formal[0].candidates[0].surface, "秘事");
 }

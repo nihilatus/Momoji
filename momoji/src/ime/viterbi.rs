@@ -205,6 +205,7 @@ impl BunsetsuClause {
 
 const BOS_EOS_ID: usize = 0;
 const UNKNOWN_CHAR_COST: i32 = 9500;
+const LEARNED_OOV_MIN_BASE_COST: i32 = 1500;
 const MAX_CANDIDATES_PER_CLAUSE: usize = 30;
 const INF_COST: i64 = i64::MAX / 4;
 
@@ -325,6 +326,9 @@ struct BunsetsuSpan {
     start_byte: usize,
     end_byte: usize,
     tokens: Vec<DictToken>,
+    stage1_span_cost: i64,
+    stage1_prev_rid: usize,
+    has_stage1_oov: bool,
 }
 
 #[derive(Default)]
@@ -417,7 +421,24 @@ impl ViterbiKkcEngine {
             st.viterbi_us = st.viterbi_us.saturating_add(duration_us(t.elapsed()));
             st.morphemes = st.morphemes.saturating_add(morphemes.len());
         }
-        let grouped = group_morphemes_into_bunsetsu(full_yomi, morphemes);
+        self.build_clauses_from_morphemes(
+            full_yomi,
+            morphemes,
+            start_prev_rid,
+            start_prev_context,
+            stats,
+        )
+    }
+
+    fn build_clauses_from_morphemes(
+        &self,
+        full_yomi: &str,
+        morphemes: Vec<LatticeNode>,
+        start_prev_rid: usize,
+        start_prev_context: Option<&str>,
+        mut stats: Option<&mut ConvertPerfStats>,
+    ) -> Vec<BunsetsuClause> {
+        let grouped = group_morphemes_into_bunsetsu(full_yomi, start_prev_rid, morphemes);
 
         let mut result = Vec::with_capacity(grouped.len());
         let mut prev_rid = start_prev_rid;
@@ -425,6 +446,7 @@ impl ViterbiKkcEngine {
         for (idx, span) in grouped.iter().enumerate() {
             let clause_yomi = &full_yomi[span.start_byte..span.end_byte];
             let primary_surface: String = span.tokens.iter().map(|t| t.surface.as_str()).collect();
+            let first_lid = span.tokens.first().map(|t| t.lid).unwrap_or(BOS_EOS_ID);
             let last_rid = span.tokens.last().map(|t| t.rid).unwrap_or(BOS_EOS_ID);
             let primary_meta = CandidateMeta {
                 morphemes: span
@@ -443,6 +465,22 @@ impl ViterbiKkcEngine {
                 .and_then(|s| s.tokens.first())
                 .map(|t| t.lid)
                 .unwrap_or(BOS_EOS_ID);
+            let left_adj = if prev_rid != span.stage1_prev_rid {
+                let old_conn = self
+                    .dictionary
+                    .transition_cost(span.stage1_prev_rid, first_lid)
+                    as i64;
+                let new_conn = self.dictionary.transition_cost(prev_rid, first_lid) as i64;
+                new_conn.saturating_sub(old_conn)
+            } else {
+                0
+            };
+            let right_conn = self.dictionary.transition_cost(last_rid, next_lid) as i64;
+            let primary_cost =
+                span.stage1_span_cost
+                    .saturating_add(left_adj)
+                    .saturating_add(right_conn)
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             let t_clause = stats.as_ref().map(|_| Instant::now());
             let mut inner_us = 0u64;
             let (candidates, candidate_meta) = self.build_clause_candidates(
@@ -450,7 +488,12 @@ impl ViterbiKkcEngine {
                 prev_rid,
                 next_lid,
                 prev_context.as_deref(),
-                Some((primary_surface.as_str(), primary_meta)),
+                Some((
+                    primary_surface.as_str(),
+                    primary_cost,
+                    span.has_stage1_oov,
+                    primary_meta,
+                )),
                 stats.as_ref().map(|_| &mut inner_us),
             );
             if let (Some(t), Some(st)) = (t_clause, stats.as_deref_mut()) {
@@ -545,6 +588,13 @@ impl ViterbiKkcEngine {
             .last()
             .map(|n| n.token.rid)
             .unwrap_or(BOS_EOS_ID);
+        let resized_stage1_span_cost = resized_morphemes
+            .last()
+            .map(|n| n.best_total_cost)
+            .unwrap_or(UNKNOWN_CHAR_COST as i64);
+        let resized_has_stage1_oov = resized_morphemes
+            .iter()
+            .any(|n| n.kata_oov_kind != KataOovKind::None);
         let resized_meta = CandidateMeta {
             morphemes: resized_morphemes
                 .iter()
@@ -557,12 +607,25 @@ impl ViterbiKkcEngine {
             last_rid: Some(resized_last_rid),
         };
 
-        let rest_first_lid = if rest_yomi.is_empty() {
-            BOS_EOS_ID
+        let (rest_first_lid, rest_morphemes_opt) = if rest_yomi.is_empty() {
+            (BOS_EOS_ID, None)
         } else {
+            let t_rest = perf_stats.as_ref().map(|_| Instant::now());
             let rest_best = self.viterbi_best_morphemes(rest_yomi, resized_last_rid);
-            rest_best.first().map(|n| n.token.lid).unwrap_or(BOS_EOS_ID)
+            if let (Some(t), Some(st)) = (t_rest, perf_stats.as_mut()) {
+                st.viterbi_us = st.viterbi_us.saturating_add(duration_us(t.elapsed()));
+                st.morphemes = st.morphemes.saturating_add(rest_best.len());
+            }
+            let first_lid = rest_best.first().map(|n| n.token.lid).unwrap_or(BOS_EOS_ID);
+            (first_lid, Some(rest_best))
         };
+        let resized_primary_cost = resized_stage1_span_cost
+            .saturating_add(
+                self.dictionary
+                    .transition_cost(resized_last_rid, rest_first_lid) as i64,
+            )
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+            as i32;
 
         let t_clause = perf_stats.as_ref().map(|_| Instant::now());
         let mut inner_us = 0u64;
@@ -571,7 +634,12 @@ impl ViterbiKkcEngine {
             prev_rid,
             rest_first_lid,
             prev_context,
-            Some((&resized_primary, resized_meta)),
+            Some((
+                &resized_primary,
+                resized_primary_cost,
+                resized_has_stage1_oov,
+                resized_meta,
+            )),
             perf_stats.as_ref().map(|_| &mut inner_us),
         );
         if let (Some(t), Some(st)) = (t_clause, perf_stats.as_mut()) {
@@ -591,22 +659,33 @@ impl ViterbiKkcEngine {
             candidate_meta: resized_candidate_meta,
         };
         let resized_surface = resized_clause.current_surface().to_string();
+        let effective_resized_rid = resized_clause.effective_last_rid();
 
         let mut out = Vec::with_capacity(clauses.len() + 1);
         out.extend_from_slice(&clauses[..clause_index]);
         out.push(resized_clause);
-        if !rest_yomi.is_empty() {
+        if let Some(rest_morphemes) = rest_morphemes_opt {
             let rest_prev_context = if ends_with_bigram_boundary_punct(&resized_surface) {
                 None
             } else {
                 Some(resized_surface.as_str())
             };
-            out.extend(self.convert_sentence_inner_from(
-                rest_yomi,
-                resized_last_rid,
-                rest_prev_context,
-                perf_stats.as_mut(),
-            ));
+            if effective_resized_rid == resized_last_rid {
+                out.extend(self.build_clauses_from_morphemes(
+                    rest_yomi,
+                    rest_morphemes,
+                    effective_resized_rid,
+                    rest_prev_context,
+                    perf_stats.as_mut(),
+                ));
+            } else {
+                out.extend(self.convert_sentence_inner_from(
+                    rest_yomi,
+                    effective_resized_rid,
+                    rest_prev_context,
+                    perf_stats.as_mut(),
+                ));
+            }
         }
         if let (Some(t0), Some(st)) = (perf_t0, perf_stats) {
             let seq = self.perf_convert_seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -718,8 +797,11 @@ impl ViterbiKkcEngine {
                     if end == single_end {
                         has_single_char = true;
                     }
-                    let raw_learning =
-                        self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64;
+                    let raw_learning = if t.role != PosRole::Functional {
+                        self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64
+                    } else {
+                        0
+                    };
                     let learning_delta = if is_sys {
                         (raw_learning / STAGE1_SYS_LEARNING_DIVISOR)
                             .max(STAGE1_SYS_LEARNING_MIN_DELTA)
@@ -1096,7 +1178,7 @@ impl ViterbiKkcEngine {
                 word_cost: raw_path[pos - 1].best_total_cost,
                 best_total_cost: raw_path[pos - 1].best_total_cost,
                 prev_idx: raw_path[start_idx].prev_idx,
-                kata_oov_kind: KataOovKind::None,
+                kata_oov_kind: raw_path[pos - 1].kata_oov_kind,
                 is_strong_cue: false,
                 oov_run_chars: 0,
                 oov_since_cue: 0,
@@ -1118,7 +1200,15 @@ impl ViterbiKkcEngine {
         if len == 0 {
             return Vec::new();
         }
+        #[derive(Clone, Copy)]
+        struct ClauseNodeBoost {
+            is_sys: bool,
+            unigram: i64,
+            bigram: i64,
+        }
+
         let mut nodes: Vec<LatticeNode> = Vec::with_capacity(64);
+        let mut node_boosts: Vec<ClauseNodeBoost> = Vec::with_capacity(64);
         let mut ends_at: Vec<Vec<usize>> = vec![Vec::new(); len + 1];
 
         nodes.push(LatticeNode {
@@ -1141,6 +1231,11 @@ impl ViterbiKkcEngine {
             oov_run_chars: 0,
             oov_since_cue: 0,
         });
+        node_boosts.push(ClauseNodeBoost {
+            is_sys: false,
+            unigram: 0,
+            bigram: 0,
+        });
         ends_at[0].push(0);
 
         for (i, ch) in clause_yomi.char_indices() {
@@ -1161,6 +1256,7 @@ impl ViterbiKkcEngine {
                 self.user_store
                     .lookup_learned_prefixes(clause_yomi, i, USER_LEARNED_MAX_CHARS);
             let num_tokens = number_rewriter::digit_run_tokens(clause_yomi, i);
+            let kana_num_tokens = number_rewriter::kana_number_prefix_tokens(clause_yomi, i);
             let supp_suffixes = suffix_supp::lookup_suffix_prefixes(clause_yomi, i);
 
             let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
@@ -1185,23 +1281,31 @@ impl ViterbiKkcEngine {
                     + usr_tokens.len()
                     + dedup_learned.len()
                     + num_tokens.len()
+                    + kana_num_tokens.len()
                     + dedup_suffixes.len()
                     + 1,
             );
             let mut has_single_char = false;
 
-            for t in usr_tokens
+            for (is_sys, t) in usr_tokens
                 .into_iter()
                 .chain(dedup_learned)
                 .chain(num_tokens)
+                .chain(kana_num_tokens)
                 .chain(dedup_suffixes)
-                .chain(sys_tokens)
+                .map(|t| (false, t))
+                .chain(sys_tokens.into_iter().map(|t| (true, t)))
             {
                 let end = i + t.yomi.len();
                 if end <= len {
                     if end == single_end {
                         has_single_char = true;
                     }
+                    let unigram_delta = if t.role != PosRole::Functional {
+                        self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64
+                    } else {
+                        0
+                    };
                     let bigram_delta = if i == 0 {
                         prev_context.map_or(0, |ctx| {
                             self.user_store.bigram_cost_delta(ctx, &t.yomi, &t.surface) as i64
@@ -1209,9 +1313,7 @@ impl ViterbiKkcEngine {
                     } else {
                         0
                     };
-                    let word_cost = t.cost as i64
-                        + self.user_store.learning_cost_delta(&t.yomi, &t.surface) as i64
-                        + bigram_delta;
+                    let word_cost = t.cost as i64 + unigram_delta + bigram_delta;
                     let idx = nodes.len();
                     nodes.push(LatticeNode {
                         start_byte: i,
@@ -1224,6 +1326,11 @@ impl ViterbiKkcEngine {
                         is_strong_cue: false,
                         oov_run_chars: 0,
                         oov_since_cue: 0,
+                    });
+                    node_boosts.push(ClauseNodeBoost {
+                        is_sys,
+                        unigram: unigram_delta,
+                        bigram: bigram_delta,
                     });
                     starts_here.push(idx);
                 }
@@ -1251,6 +1358,11 @@ impl ViterbiKkcEngine {
                     is_strong_cue: false,
                     oov_run_chars: 0,
                     oov_since_cue: 0,
+                });
+                node_boosts.push(ClauseNodeBoost {
+                    is_sys: false,
+                    unigram: 0,
+                    bigram: 0,
                 });
                 starts_here.push(idx);
             }
@@ -1323,8 +1435,8 @@ impl ViterbiKkcEngine {
             parent_path_idx: None,
         });
 
-        let mut results = Vec::new();
-        let mut seen_surfaces: HashSet<String> = HashSet::new();
+        let mut results: Vec<(String, i64, Option<String>, CandidateMeta, i64)> = Vec::new();
+        let mut seen_surfaces: HashMap<String, (i64, usize)> = HashMap::new();
         let mut pops = 0usize;
 
         while pops < MAX_ASTAR_POPS {
@@ -1363,15 +1475,29 @@ impl ViterbiKkcEngine {
                 let mut morphemes = Vec::new();
                 let mut comment = None;
                 let mut last_rid = None;
+                let mut sys_unigram_boost = 0i64;
+                let mut non_sys_unigram_boost = 0i64;
+                let mut bigram_boost = 0i64;
+                let mut content_count = 0usize;
                 let mut cur_link = state.parent_path_idx;
                 while let Some(link_idx) = cur_link {
                     let (n_idx, next_link) = parent_links[link_idx];
                     let tok = &nodes[n_idx].token;
+                    let boost = node_boosts[n_idx];
                     surface.push_str(&tok.surface);
                     if comment.is_none() && tok.role != PosRole::Functional && tok.comment.is_some()
                     {
                         comment = tok.comment.clone();
                     }
+                    if tok.role == PosRole::Content {
+                        content_count += 1;
+                    }
+                    if boost.is_sys {
+                        sys_unigram_boost = sys_unigram_boost.saturating_add(boost.unigram);
+                    } else {
+                        non_sys_unigram_boost = non_sys_unigram_boost.saturating_add(boost.unigram);
+                    }
+                    bigram_boost = bigram_boost.saturating_add(boost.bigram);
                     morphemes.push(LearnedMorpheme {
                         yomi: tok.yomi.clone(),
                         surface: tok.surface.clone(),
@@ -1380,34 +1506,58 @@ impl ViterbiKkcEngine {
                     last_rid = Some(tok.rid);
                     cur_link = next_link;
                 }
-                if !surface.is_empty() && seen_surfaces.insert(surface.clone()) {
-                    let path_boost_applied =
-                        morphemes.iter().enumerate().fold(0i64, |acc, (i, m)| {
-                            let learning =
-                                i64::from(self.user_store.learning_cost_delta(&m.yomi, &m.surface));
-                            let bigram = if i == 0 {
-                                prev_context.map_or(0, |ctx| {
-                                    i64::from(
-                                        self.user_store.bigram_cost_delta(ctx, &m.yomi, &m.surface),
-                                    )
-                                })
-                            } else {
-                                0
-                            };
-                            acc.saturating_add(learning).saturating_add(bigram)
-                        });
-                    results.push((
-                        surface,
-                        state.g_back,
-                        comment,
-                        CandidateMeta {
-                            morphemes,
-                            last_rid,
-                        },
-                        path_boost_applied,
-                    ));
-                    if seen_surfaces.len() >= MAX_CANDIDATES_PER_CLAUSE * 2 {
-                        break;
+                if !surface.is_empty() {
+                    let (adjusted_cost, path_boost_applied) =
+                        if content_count >= 2 && sys_unigram_boost < 0 {
+                            let damped = (sys_unigram_boost / STAGE1_SYS_LEARNING_DIVISOR)
+                                .max(STAGE1_SYS_LEARNING_MIN_DELTA);
+                            let adjusted = state
+                                .g_back
+                                .saturating_sub(sys_unigram_boost)
+                                .saturating_add(damped);
+                            let applied = damped
+                                .saturating_add(non_sys_unigram_boost)
+                                .saturating_add(bigram_boost);
+                            (adjusted, applied)
+                        } else {
+                            let applied = sys_unigram_boost
+                                .saturating_add(non_sys_unigram_boost)
+                                .saturating_add(bigram_boost);
+                            (state.g_back, applied)
+                        };
+                    match seen_surfaces.get_mut(&surface) {
+                        Some((prev_cost, result_idx)) => {
+                            if adjusted_cost < *prev_cost {
+                                *prev_cost = adjusted_cost;
+                                results[*result_idx] = (
+                                    surface,
+                                    adjusted_cost,
+                                    comment,
+                                    CandidateMeta {
+                                        morphemes,
+                                        last_rid,
+                                    },
+                                    path_boost_applied,
+                                );
+                            }
+                        }
+                        None => {
+                            let idx = results.len();
+                            seen_surfaces.insert(surface.clone(), (adjusted_cost, idx));
+                            results.push((
+                                surface,
+                                adjusted_cost,
+                                comment,
+                                CandidateMeta {
+                                    morphemes,
+                                    last_rid,
+                                },
+                                path_boost_applied,
+                            ));
+                            if seen_surfaces.len() >= MAX_CANDIDATES_PER_CLAUSE * 2 {
+                                break;
+                            }
+                        }
                     }
                 }
                 continue;
@@ -1468,7 +1618,7 @@ impl ViterbiKkcEngine {
         prev_rid: usize,
         next_lid: usize,
         prev_context: Option<&str>,
-        preferred_first: Option<(&str, CandidateMeta)>,
+        preferred_first: Option<(&str, i32, bool, CandidateMeta)>,
         inner_viterbi_us: Option<&mut u64>,
     ) -> (Vec<KkcCandidate>, Vec<CandidateMeta>) {
         struct Scored {
@@ -1627,7 +1777,14 @@ impl ViterbiKkcEngine {
             .map(|s| s.score)
             .min()
             .unwrap_or(LEARNED_OOV_BASE_COST);
-        let learned_base = unlearned_min.min(LEARNED_OOV_BASE_COST);
+        let any_non_kana_learned_before_oov = best_by_surface.keys().any(|k| {
+            k != clause_yomi && k != kata.as_str() && k != half_kata.as_str() && is_any_learned(k)
+        });
+        let oov_learned_base = if any_non_kana_learned_before_oov {
+            LEARNED_OOV_BASE_COST
+        } else {
+            unlearned_min.clamp(LEARNED_OOV_MIN_BASE_COST, LEARNED_OOV_BASE_COST)
+        };
         let learned_exact = self.user_store.lookup_learned_exact(clause_yomi);
         let dictionary_surfaces: HashSet<String> = if learned_exact.is_empty() {
             HashSet::new()
@@ -1657,7 +1814,7 @@ impl ViterbiKkcEngine {
                 &mut best_by_surface,
                 &self.user_store,
                 lt.surface,
-                learned_base,
+                oov_learned_base,
                 None,
                 meta,
                 true,
@@ -1671,8 +1828,27 @@ impl ViterbiKkcEngine {
         let any_non_kana_learned = best_by_surface.keys().any(|k| {
             k != clause_yomi && k != kata.as_str() && k != half_kata.as_str() && is_any_learned(k)
         });
+        let max_non_kana_learned_seq = best_by_surface
+            .keys()
+            .filter(|k| {
+                k.as_str() != clause_yomi
+                    && k.as_str() != kata.as_str()
+                    && k.as_str() != half_kata.as_str()
+                    && is_any_learned(k)
+            })
+            .map(|k| self.user_store.learning_last_seq(clause_yomi, k))
+            .max()
+            .unwrap_or(0);
         for fb in [clause_yomi.to_string(), kata.clone(), half_kata.clone()] {
             if !fb.is_empty() && self.user_store.is_learned(clause_yomi, &fb) {
+                let fb_is_newer_oov_override = !dictionary_surfaces.contains(&fb)
+                    && self.user_store.learning_last_seq(clause_yomi, &fb)
+                        > max_non_kana_learned_seq;
+                let kana_learned_base = if !any_non_kana_learned || fb_is_newer_oov_override {
+                    unlearned_min.clamp(LEARNED_OOV_MIN_BASE_COST, LEARNED_OOV_BASE_COST)
+                } else {
+                    LEARNED_OOV_BASE_COST
+                };
                 if let Some(existing) = best_by_surface.get_mut(&fb) {
                     // Promote only if no competing non-kana candidate is learned, or if `fb`
                     // is an OOV entry (not in the dictionary) whose cost is a synthetic placeholder.
@@ -1681,7 +1857,7 @@ impl ViterbiKkcEngine {
                         let bigram_delta = prev_context.map_or(0, |ctx| {
                             self.user_store.bigram_cost_delta(ctx, clause_yomi, &fb)
                         });
-                        let target = learned_base
+                        let target = kana_learned_base
                             .saturating_add(learned_delta)
                             .saturating_add(bigram_delta);
                         existing.score = existing.score.min(target);
@@ -1700,7 +1876,7 @@ impl ViterbiKkcEngine {
                     &mut best_by_surface,
                     &self.user_store,
                     fb,
-                    learned_base,
+                    kana_learned_base,
                     None,
                     meta,
                     true,
@@ -1709,59 +1885,19 @@ impl ViterbiKkcEngine {
             }
         }
 
-        // 5. Ensure Viterbi's contextual 1st choice is present
-        if let Some((pref, pref_meta)) = preferred_first.filter(|(s, _)| !s.is_empty()) {
-            let is_clause_or_sole_stem_learned = |s: &Scored| -> bool {
-                if is_any_learned(&s.surface) {
-                    return true;
-                }
-                let mut content_morphemes = s
-                    .meta
-                    .morphemes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.role == PosRole::Content);
-                let Some((idx, sole_content)) = content_morphemes.next() else {
-                    return false;
-                };
-                if content_morphemes.next().is_some() {
-                    return false;
-                }
-                self.user_store
-                    .is_learned(&sole_content.yomi, &sole_content.surface)
-                    || (idx == 0
-                        && prev_context.is_some_and(|ctx| {
-                            self.user_store.is_bigram_learned(
-                                ctx,
-                                &sole_content.yomi,
-                                &sole_content.surface,
-                            )
-                        }))
-            };
-            let any_other_learned = best_by_surface
-                .values()
-                .any(|s| s.surface != pref && is_clause_or_sole_stem_learned(s));
-            let already_present = best_by_surface.contains_key(pref);
-            if !(already_present && any_other_learned) {
-                let current_min = best_by_surface
-                    .values()
-                    .map(|s| s.score)
-                    .min()
-                    .unwrap_or(5000);
-                let pref_learned = best_by_surface
-                    .get(pref)
-                    .is_some_and(is_clause_or_sole_stem_learned)
-                    || is_any_learned(pref);
-                let target_score = if any_other_learned && !pref_learned {
-                    current_min.saturating_add(1500)
-                } else {
-                    current_min.saturating_sub(1).min(0)
-                };
+        // 5. Preserve Stage-1-only paths (such as Katakana OOV chains or compound
+        // kana numerals) using their actual Stage-1 sub-path cost. For Stage-1
+        // Katakana OOV spans, offer the honest cost so Stage 2 fragmentation
+        // cannot outrank it; non-OOV spans never overwrite Stage-2 candidates.
+        if let Some((pref, pref_cost, is_stage1_oov, pref_meta)) =
+            preferred_first.filter(|(s, _, _, _)| !s.is_empty())
+        {
+            if is_stage1_oov || !best_by_surface.contains_key(pref) {
                 offer_into(
                     &mut best_by_surface,
                     &self.user_store,
                     pref.to_string(),
-                    target_score,
+                    pref_cost,
                     None,
                     pref_meta,
                     true,
@@ -1862,7 +1998,11 @@ impl ViterbiKkcEngine {
     }
 }
 
-fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: Vec<LatticeNode>) -> Vec<BunsetsuSpan> {
+fn group_morphemes_into_bunsetsu(
+    full_yomi: &str,
+    start_prev_rid: usize,
+    nodes: Vec<LatticeNode>,
+) -> Vec<BunsetsuSpan> {
     if nodes.is_empty() {
         return vec![BunsetsuSpan {
             start_byte: 0,
@@ -1876,6 +2016,9 @@ fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: Vec<LatticeNode>) -> Ve
                 role: PosRole::Content,
                 comment: None,
             }],
+            stage1_span_cost: UNKNOWN_CHAR_COST as i64,
+            stage1_prev_rid: start_prev_rid,
+            has_stage1_oov: false,
         }];
     }
 
@@ -1886,6 +2029,10 @@ fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: Vec<LatticeNode>) -> Ve
     let mut spans = Vec::new();
     let mut cur_start = first.start_byte;
     let mut cur_end = first.end_byte;
+    let mut cur_span_prev_cost = 0i64;
+    let mut cur_last_total_cost = first.best_total_cost;
+    let mut cur_stage1_prev_rid = start_prev_rid;
+    let mut cur_has_stage1_oov = first.kata_oov_kind != KataOovKind::None;
     let mut attach_next_to_prefix = first.token.role == PosRole::Prefix;
     let mut cur_tokens = vec![first.token];
 
@@ -1894,16 +2041,26 @@ fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: Vec<LatticeNode>) -> Ve
         let should_attach = role == PosRole::Functional || attach_next_to_prefix;
         if should_attach {
             cur_end = node.end_byte;
+            cur_last_total_cost = node.best_total_cost;
+            cur_has_stage1_oov |= node.kata_oov_kind != KataOovKind::None;
             cur_tokens.push(node.token);
             attach_next_to_prefix = role == PosRole::Prefix;
         } else {
+            let prev_span_last_rid = cur_tokens.last().map(|t| t.rid).unwrap_or(BOS_EOS_ID);
             spans.push(BunsetsuSpan {
                 start_byte: cur_start,
                 end_byte: cur_end,
                 tokens: cur_tokens,
+                stage1_span_cost: cur_last_total_cost.saturating_sub(cur_span_prev_cost),
+                stage1_prev_rid: cur_stage1_prev_rid,
+                has_stage1_oov: cur_has_stage1_oov,
             });
+            cur_span_prev_cost = cur_last_total_cost;
+            cur_stage1_prev_rid = prev_span_last_rid;
             cur_start = node.start_byte;
             cur_end = node.end_byte;
+            cur_last_total_cost = node.best_total_cost;
+            cur_has_stage1_oov = node.kata_oov_kind != KataOovKind::None;
             cur_tokens = vec![node.token];
             attach_next_to_prefix = role == PosRole::Prefix;
         }
@@ -1912,6 +2069,9 @@ fn group_morphemes_into_bunsetsu(full_yomi: &str, nodes: Vec<LatticeNode>) -> Ve
         start_byte: cur_start,
         end_byte: cur_end,
         tokens: cur_tokens,
+        stage1_span_cost: cur_last_total_cost.saturating_sub(cur_span_prev_cost),
+        stage1_prev_rid: cur_stage1_prev_rid,
+        has_stage1_oov: cur_has_stage1_oov,
     });
     spans
 }

@@ -463,17 +463,18 @@ pub(crate) fn kana_number_candidates(clause_yomi: &str) -> Vec<(String, i32, usi
     let reading_kanji = number_to_kanji_reading(n);
     let fullwidth = digits_to_fullwidth(&arabic);
 
-    let is_compound = n >= 10 || clause_yomi.chars().count() >= 4;
-    let scores = if is_compound {
+    let is_strict_compound = parse_kana_number_for_lattice(clause_yomi).is_some_and(|v| v >= 10)
+        && !matches!(clause_yomi, "じゅう" | "ひゃく" | "せん");
+    let scores = if is_strict_compound {
         [3600, 3650, 3700, 3800]
     } else {
-        [6800, 6900, 7000, 7100]
+        [14_000, 14_100, 14_200, 14_300]
     };
 
     let candidates = [
-        (arabic, scores[0], MOZC_POS_NUMBER_ARABIC),
+        (reading_kanji, scores[0], MOZC_POS_NUMBER_KANJI),
         (pos_kanji, scores[1], MOZC_POS_NUMBER_KANJI),
-        (reading_kanji, scores[2], MOZC_POS_NUMBER_KANJI),
+        (arabic, scores[2], MOZC_POS_NUMBER_ARABIC),
         (fullwidth, scores[3], MOZC_POS_NUMBER_ARABIC),
     ];
 
