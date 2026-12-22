@@ -53,6 +53,12 @@ strings byte-for-byte without adding extra trailing newlines.
 | `input/watcher/sysfs_snapshots.tsv` | All steps | synthetic | Attach / steady / replace / vanish snapshot sequence for `diff_sysfs_snapshot` |
 | `input/watcher/registry_sequences.tsv` | `same_path_replacement`, `lifecycle_transitions` | synthetic | Attach / replace / generation-guarded detach sequences for `ActiveKeyboardRegistry`, retaining `"Momoji JIS KB"`, `"KB1"`, and `"KB2"` test names |
 
+## IME evaluation corpus
+
+| Fixture | Provenance | Note |
+| --- | --- | --- |
+| `ime/eval_corpus.tsv` | synthetic | Hand-written fiction-oriented golden sentences with `id`, `yomi`, expected and forbidden substrings, and notes. `candidate-list` rows explicitly test homophone presence in the candidate list; all other rows test selected conversion output. The real-Mozc test requires 80–120 unique cases. |
+
 ## Hardware LM3630A frontlight
 
 All hardware fixtures are plain-text LF TSV files derived from the on-device

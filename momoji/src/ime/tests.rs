@@ -1697,6 +1697,29 @@ fn number_rewriter_parses_kana_and_formats_vertical_kanji() {
 }
 
 #[test]
+fn idle_number_keys_keep_direct_ascii_commit_behavior() {
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs = ImePrefs::default();
+    for (key, digit) in [(KeyCode::Num2, "2"), (KeyCode::Num0, "0")] {
+        let outcome = ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert_eq!(
+            outcome,
+            ImeKeyOutcome::Consumed {
+                commit_text: digit.into(),
+                delete_before_chars: 0,
+            }
+        );
+        assert_eq!(ime.phase(), ImePhase::Idle);
+    }
+}
+
+#[test]
 fn real_mozc_phase2_bigram_suffix_and_numbers() {
     let require_real_assets = crate::sys_util::real_assets_required_for_tests();
     let assets_root =
@@ -1927,4 +1950,280 @@ fn real_mozc_suffix_supplement_prefers_grammar_over_similar_nouns() {
     let clauses = engine.convert_sentence("あおいでんか");
     let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
     assert_eq!(converted, "葵殿下");
+}
+
+#[test]
+fn real_mozc_eval_corpus_golden_sentences() {
+    let Some(engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    let corpus = momoji_test_support::fixture_text("ime/eval_corpus.tsv");
+    let mut case_count = 0usize;
+    let mut ids = std::collections::HashSet::new();
+    let mut failures = Vec::new();
+    for (line_index, line) in corpus.lines().enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let columns: Vec<&str> = line.split('\t').collect();
+        assert_eq!(
+            columns.len(),
+            5,
+            "eval_corpus.tsv:{} must have five TSV columns",
+            line_index + 1
+        );
+        let id = columns[0];
+        let yomi = columns[1];
+        assert!(
+            !id.is_empty() && !yomi.is_empty(),
+            "empty id/yomi at line {}",
+            line_index + 1
+        );
+        assert!(ids.insert(id), "duplicate eval id: {id}");
+        case_count += 1;
+
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        let evaluated = if columns[4].starts_with("candidate-list") {
+            clauses
+                .iter()
+                .flat_map(|c| c.candidates.iter().map(|k| k.surface.as_str()))
+                .collect::<Vec<_>>()
+                .join("|")
+        } else {
+            converted
+        };
+        for expected in columns[2].split('|').filter(|s| !s.is_empty()) {
+            if !evaluated.contains(expected) {
+                failures.push(format!(
+                    "{id} ({yomi}): missing {expected}; got {evaluated}"
+                ));
+            }
+        }
+        for forbidden in columns[3].split('|').filter(|s| !s.is_empty()) {
+            if evaluated.contains(forbidden) {
+                failures.push(format!(
+                    "{id} ({yomi}): forbidden {forbidden}; got {evaluated}"
+                ));
+            }
+        }
+    }
+    assert!(
+        (80..=120).contains(&case_count),
+        "eval corpus size: {case_count}"
+    );
+    assert!(
+        failures.is_empty(),
+        "{}/{} eval cases failed:\n{}",
+        failures.len(),
+        case_count,
+        failures.join("\n")
+    );
+    eprintln!("[ime-eval] cases={case_count} passed={case_count}");
+}
+
+#[test]
+fn real_mozc_warm_learning_preserves_grammar_and_candidate_meta() {
+    let Some(mut engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    let competing_homophones = [
+        ("きく", "聞く"),
+        ("きく", "聴く"),
+        ("きく", "菊"),
+        ("はし", "橋"),
+        ("はし", "箸"),
+        ("はかる", "測る"),
+        ("はかる", "計る"),
+        ("はかる", "量る"),
+        ("あつい", "熱い"),
+        ("あつい", "暑い"),
+        ("あつい", "厚い"),
+        ("きかい", "機会"),
+        ("きかい", "機械"),
+        ("かみ", "紙"),
+        ("かみ", "髪"),
+        ("かみ", "神"),
+        ("いし", "意思"),
+        ("いし", "意志"),
+        ("かえる", "帰る"),
+        ("かえる", "変える"),
+        ("はやい", "早い"),
+        ("はやい", "速い"),
+        ("あたたかい", "暖かい"),
+        ("あたたかい", "温かい"),
+        ("かたい", "硬い"),
+        ("かたい", "固い"),
+        ("やさしい", "優しい"),
+        ("やさしい", "易しい"),
+        ("とける", "解ける"),
+        ("とける", "溶ける"),
+        ("みる", "見る"),
+        ("みる", "観る"),
+        ("あう", "会う"),
+        ("あう", "合う"),
+        ("つくる", "作る"),
+        ("つくる", "造る"),
+        ("きる", "着る"),
+        ("きる", "切る"),
+        ("かく", "書く"),
+        ("かく", "描く"),
+    ];
+    for &(yomi, surface) in &competing_homophones {
+        engine.user_store.record_selection(yomi, surface);
+    }
+    // The simulated first chapter used chopsticks three more times; repeated
+    // frequency and grammar costs must compose without flattening either one.
+    for _ in 0..3 {
+        engine.user_store.record_selection("はし", "箸");
+        engine.user_store.record_selection("あつい", "熱い");
+    }
+    assert_eq!(engine.user_store.learned_count(), 40);
+    for &(context, yomi, surface) in &[
+        ("話を", "きく", "聞く"),
+        ("音楽を", "きく", "聴く"),
+        ("深さを", "はかる", "測る"),
+        ("時間を", "はかる", "計る"),
+    ] {
+        engine
+            .user_store
+            .record_bigram_selection(context, yomi, surface);
+    }
+
+    for (yomi, expected) in [
+        ("はなしをきく", "話を聞く"),
+        ("おんがくをきく", "音楽を聴く"),
+        ("はしでたべる", "箸で食べる"),
+        ("みずのふかさをはかる", "水の深さを測る"),
+        ("じかんをはかる", "時間を計る"),
+        ("あついおちゃ", "熱いお茶"),
+        ("きかいをまつ", "機会を待つ"),
+        ("こわれたきかいをなおす", "壊れた機械を直す"),
+    ] {
+        let clauses = engine.convert_sentence(yomi);
+        let converted: String = clauses.iter().map(|c| c.current_surface()).collect();
+        assert_eq!(
+            converted, expected,
+            "warm-learning conversion failed for {yomi}"
+        );
+        assert!(clauses.iter().all(|c| c.current_meta().is_some()));
+    }
+
+    let chopsticks = engine.convert_sentence("はしでたべる");
+    let first_meta = chopsticks[0].current_meta().expect("chopstick clause meta");
+    assert!(first_meta.morphemes.len() >= 2);
+    assert_ne!(first_meta.last_rid, Some(1851));
+    let listen = engine.convert_sentence("はなしをきく");
+    let listen_meta = listen
+        .last()
+        .and_then(|c| c.current_meta())
+        .expect("listen meta");
+    assert_ne!(listen_meta.last_rid, Some(1851));
+    assert!(listen_meta.morphemes.iter().any(|m| m.surface == "聞く"));
+}
+
+#[test]
+fn real_mozc_conversion_and_resize_preserve_structural_invariants() {
+    fn assert_invariants(clauses: &[viterbi::BunsetsuClause], original: &str) {
+        assert!(!clauses.is_empty(), "no clauses for {original}");
+        let joined_yomi: String = clauses.iter().map(|c| c.yomi.as_str()).collect();
+        assert_eq!(joined_yomi, original, "reading was not conserved");
+        for clause in clauses {
+            assert_eq!(clause.candidates.len(), clause.candidate_meta.len());
+            assert!(!clause.candidates.is_empty());
+            let mut surfaces = std::collections::HashSet::new();
+            for candidate in &clause.candidates {
+                assert!(candidate.yomi == clause.yomi);
+                assert!(
+                    surfaces.insert(&candidate.surface),
+                    "duplicate {} for {}",
+                    candidate.surface,
+                    clause.yomi
+                );
+            }
+            assert!(
+                surfaces.contains(&clause.yomi),
+                "missing hiragana fallback for {}",
+                clause.yomi
+            );
+            let katakana = viterbi::hiragana_to_katakana(&clause.yomi);
+            assert!(
+                surfaces.contains(&katakana),
+                "missing katakana fallback for {}",
+                clause.yomi
+            );
+        }
+    }
+
+    let Some(engine) = real_mozc_engine_or_skip() else {
+        return;
+    };
+    let inputs = vec![
+        "きょうはいいてんきですね".to_string(),
+        "かれはえーてるゔぁーすとがすきだ".to_string(),
+        "にせんにじゅうろく".to_string(),
+        "しせんをそらした".to_string(),
+        "あめあがりのほそいみちをあるいているととおくでだれかがぼくのなまえをよばれた".to_string(),
+        "こう".repeat(30),
+    ];
+    for input in inputs {
+        let initial = engine.convert_sentence(&input);
+        assert_invariants(&initial, &input);
+        let mut resized = initial;
+        for round in 0..4 {
+            let clause_index = round % resized.len();
+            let delta = if round % 2 == 0 { 1 } else { -1 };
+            resized = engine.resize_clause(&resized, clause_index, delta);
+            assert_invariants(&resized, &input);
+        }
+    }
+}
+
+#[test]
+fn romaji_backspace_property_keeps_raw_and_display_buffers_aligned() {
+    for input in ["akka", "anka", "matcha", "kya", "nn", "--", "..."] {
+        let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+        let mut prefs = ImePrefs::default();
+        for ch in input.chars() {
+            let key = match ch {
+                'a' => KeyCode::A,
+                'c' => KeyCode::C,
+                'h' => KeyCode::H,
+                'k' => KeyCode::K,
+                'm' => KeyCode::M,
+                'n' => KeyCode::N,
+                't' => KeyCode::T,
+                'y' => KeyCode::Y,
+                '-' => KeyCode::Minus,
+                '.' => KeyCode::Period,
+                _ => panic!("unsupported property input: {ch}"),
+            };
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+            assert!(
+                ime.preedit_romaji_is_aligned_for_test(),
+                "unaligned after {ch} in {input}"
+            );
+        }
+        for step in 0..=input.len() {
+            ime.handle_key(
+                HardwareKeyStroke::simple(KeyCode::Backspace),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+            assert!(
+                ime.preedit_romaji_is_aligned_for_test(),
+                "unaligned after backspace {step} in {input}"
+            );
+        }
+        assert_eq!(ime.phase(), ImePhase::Idle, "did not drain {input}");
+        assert!(ime.render_state().inline_text.is_empty());
+    }
 }

@@ -20,4 +20,11 @@ fn src_unit_and_integration_tests_can_share_the_fixture_loader() {
         momoji_test_support::lm3630a_retained_channel("off_retained_mixed").leda,
         177
     );
+
+    let eval_corpus = momoji_test_support::fixture_text("ime/eval_corpus.tsv");
+    let eval_cases = eval_corpus
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .count();
+    assert!((80..=120).contains(&eval_cases));
 }

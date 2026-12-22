@@ -170,6 +170,12 @@ impl JapaneseImeController {
         self.phase
     }
 
+    #[cfg(test)]
+    pub(crate) fn preedit_romaji_is_aligned_for_test(&self) -> bool {
+        let (hiragana, pending) = replay_pre_edit_romaji(&self.raw_romaji_buf);
+        hiragana == self.hiragana_buf && pending == self.pending_romaji
+    }
+
     pub fn render_state(&self) -> ImeRenderState {
         match self.phase {
             ImePhase::Idle => ImeRenderState {
