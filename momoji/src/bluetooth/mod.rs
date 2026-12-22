@@ -61,6 +61,20 @@ type PairingResponder = Arc<dyn Fn(PairingUiAction) + Send + Sync>;
 
 pub const BT_STATUS_IDLE: &str = "Bluetooth 待機中";
 
+fn bt_power_off_on_suspend_from_env(parsed: Option<bool>) -> bool {
+    parsed.unwrap_or(true)
+}
+
+/// `[HARDWARE]` Returns whether Bluetooth should be powered off before kernel `mem` suspend.
+/// Defaults to `true` because leaving MTK Bluedroid `Powered=true` across `mem` suspend wedges
+/// post-wake RF/reconnection on Kobo Clara BW; set `MOMOJI_BT_POWER_OFF_ON_SUSPEND=0` only for
+/// diagnostics.
+pub fn bt_power_off_on_suspend_enabled() -> bool {
+    bt_power_off_on_suspend_from_env(crate::sys_util::env_bool(
+        crate::sys_util::ENV_BT_POWER_OFF_ON_SUSPEND,
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BtDeviceRow {
     pub mac: String,

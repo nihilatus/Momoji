@@ -4,7 +4,7 @@ use momoji::app::perf::{
 };
 use momoji::app::{ExitReason, RefreshMode, WriterApp};
 use momoji::bluetooth::mtk::MtkBluedroidBackend;
-use momoji::bluetooth::{BluetoothService, BtCommand, SuspendAck};
+use momoji::bluetooth::{bt_power_off_on_suspend_enabled, BluetoothService, BtCommand, SuspendAck};
 use momoji::config::AppConfig;
 use momoji::display::{EinkDisplay, Waveform};
 use momoji::hardware::{self, KoboHardware};
@@ -37,12 +37,16 @@ const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(4);
 const BT_SUSPEND_POWER_OFF_ACK_TIMEOUT: Duration = Duration::from_secs(6);
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-fn bt_suspend_ack_timeout() -> Duration {
-    if sys_util::env_flag_enabled(sys_util::ENV_BT_POWER_OFF_ON_SUSPEND) {
+fn bt_suspend_ack_timeout_for(power_off_on_suspend: bool) -> Duration {
+    if power_off_on_suspend {
         BT_SUSPEND_POWER_OFF_ACK_TIMEOUT
     } else {
         BT_SUSPEND_ACK_TIMEOUT
     }
+}
+
+fn bt_suspend_ack_timeout() -> Duration {
+    bt_suspend_ack_timeout_for(bt_power_off_on_suspend_enabled())
 }
 
 fn trim_tmp_log_if_needed(path: &Path, max_bytes: u64, keep_lines: usize) -> std::io::Result<()> {

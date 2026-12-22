@@ -14,7 +14,7 @@
 | `MOMOJI_MANAGED_LAUNCHER` | bool；`false` | 表示由受管 launcher 啟動；目前控制 suspend 前的 `/tmp/momoji.log` 修剪。 |
 | `MOMOJI_PERF_DEBUG` | bool；`false` | 啟用主迴圈與 display performance diagnostics。 |
 | `MOMOJI_BT_DEBUG` | bool；`false` | 啟用 MTK Bluetooth 詳細診斷與 introspection dump。 |
-| `MOMOJI_BT_POWER_OFF_ON_SUSPEND` | bool；`false` | suspend 時關閉 Bluetooth 電源，並選用較長的 suspend ACK timeout。 |
+| `MOMOJI_BT_POWER_OFF_ON_SUSPEND` | bool；`true` | suspend 時預設關閉 Bluetooth 電源（選用 6 s suspend ACK timeout），避免 MTK `connsys`／Bluedroid 跨 `mem` 休眠後射頻卡死；設為 `0`／`false` 僅供除錯 opt-out（4 s timeout）。 |
 | `MOMOJI_INPUT_DEBUG` | bool；`false` | 記錄 input press／touch diagnostics，不輸出正文。 |
 | `MOMOJI_TOUCH_DEV` | path；自動探測 | 將符合的 `/dev/input/eventN` 強制視為觸控裝置。 |
 | `MOMOJI_TOUCH_SWAP_XY` | bool；依面板與 ABS range 自動判斷 | 覆寫觸控 X/Y 交換。 |

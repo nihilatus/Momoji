@@ -284,12 +284,23 @@ impl BluetoothBackend for MtkBluedroidBackend {
             eprintln!("[bt-suspend] Timed out waiting for evdev keyboard removal");
         }
 
-        if !self.is_cancelled()
-            && remaining_budget_ms(Some(deadline), 1_000).is_some()
-            && crate::sys_util::env_flag_enabled(crate::sys_util::ENV_BT_POWER_OFF_ON_SUSPEND)
-        {
-            if let Err(e) = self.set_powered_off_until(Some(deadline)) {
-                eprintln!("[bt-suspend] Strategy B Bluetooth power-off failed: {}", e);
+        if !self.is_cancelled() && crate::bluetooth::bt_power_off_on_suspend_enabled() {
+            if remaining_budget_ms(Some(deadline), 1_000).is_some() {
+                match self.set_powered_off_until(Some(deadline)) {
+                    Ok(()) => {
+                        if !self.is_cancelled() {
+                            eprintln!("[bt-suspend] Powered off Bluetooth before suspend");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[bt-suspend] Bluetooth power-off before suspend failed: {}",
+                            e
+                        );
+                    }
+                }
+            } else {
+                eprintln!("[bt-suspend] Insufficient suspend budget left to power off Bluetooth");
             }
         }
     }

@@ -231,6 +231,20 @@ this list records the device behavior each rule depends on.
    expecting infinite discoverability). Setting `DiscoverableTimeout = 3600`
    was accepted without clamping and kept `Discoverable = true` at +3 s
    (full 3600 s expiry was not waited out).
+10. **[HARDWARE] Leaving MTK Bluedroid `Powered = true` across kernel `mem`
+    suspend wedges post-wake Bluetooth:** entering `mem` suspend while
+    `/dev/stpbt` remains open (`Powered = true`, `Discoverable = false`,
+    `Disconnect()` only) leaves post-resume RF/reconnection unresponsive
+    (`Device1.Connect()` times out in ~14.5–14.8 s and peripheral-initiated
+    Classic HID reconnect fails) even though D-Bus still reports
+    `Powered = true`, `Discoverable = true`, and `Pairable = true`; subsequent
+    suspend attempts can also fail soft-sleep retries with `EPERM`. Powering
+    Bluetooth off before suspend (`unregister_agent` → `Set(Powered=false)` →
+    `BluedroidManager1.Off()`, triggering `BT_close: WMT turn off BT OK!` in
+    ~32–41 ms with no `NoReply` or daemon restart) and powering it back on upon
+    wake (`BluedroidManager1.On` ~0.08 s, `BT_open` ~58 ms,
+    `Discoverable = true`) keeps repeated `mem` suspend cycles and ~1.3 s
+    Classic HID reconnection working cleanly.
 
 *Evidence: [CLI log](logs/2026-12-20_kobo-bluetooth-cli-log-cleaned.md),
 [agent capabilities](logs/2026-12-20_ssh-bluetooth-agent-capabilities.md),
@@ -241,7 +255,8 @@ this list records the device behavior each rule depends on.
 [daemon lifecycle across power toggle](logs/2026-12-21_root-shell_btservice-daemon-lifecycle-across-power-toggle.md),
 [launcher process tree & activation](logs/2026-12-21_root-shell_mtkbtd-launcher-process-tree-and-dbus-activation.md),
 [bond storage A/B & Trusted reconnect](logs/2026-12-21_root-shell_bt-bond-storage-ab-and-trusted-reconnect-test.md),
-[cold on, direct connect & Discoverable reconnect](logs/2026-12-22_root-shell_bt-cold-on-direct-connect-and-discoverable-reconnect.md).*
+[cold on, direct connect & Discoverable reconnect](logs/2026-12-22_root-shell_bt-cold-on-direct-connect-and-discoverable-reconnect.md),
+[BT suspend power-off A/B](logs/2026-12-22_debug-momoji_bt-suspend-power-off-ab.md).*
 
 ---
 
@@ -353,6 +368,10 @@ this list records the device behavior each rule depends on.
   with **`EBUSY`** (`active wakeup source: hwtcon_wakelock`) or **`EPERM`**
   (`hwtcon_fb_suspend xon off timer pending`) and succeed on the ~15 s
   soft-sleep retry. Do not write `1` outside an actual suspend cycle.
+- **Power indicator LED (`/sys/class/leds/LED`):** reads `brightness=1` with
+  `trigger=[none] ...` while awake, turns off when deep `mem` suspend engages,
+  and visibly blinks 3× on each failed 3-attempt `suspend_to_ram` cycle (e.g.
+  `EPERM`).
 - **Wakeup sources & no Bluetooth wake:** enabled `power/wakeup` nodes are
   `gpio-keys` (`gpio-426` Hall sensor, `in hi IRQ`), `bd71828-pwrkey`,
   `bd70528-rtc`, `11211000.usb`, `bd71827_ac`, `bd71827_bat` (and parent
@@ -374,7 +393,8 @@ this list records the device behavior each rule depends on.
 [WMT/PMIC review](logs/2026-12-21_ssh-bluetooth-wmt-pmic-usb-otg-dbus-full-interface-review.md),
 [state-extended check](logs/2026-12-21_root-shell_power-state-extended.md),
 [crash-repro sleep cycles](logs/2026-12-21_debug-momoji_crash-repro-sleep-cycle.md),
-[wakeup sources & GPIO](logs/2026-12-22_root-shell_wakeup-sources-and-gpio.md).*
+[wakeup sources & GPIO](logs/2026-12-22_root-shell_wakeup-sources-and-gpio.md),
+[BT suspend power-off A/B](logs/2026-12-22_debug-momoji_bt-suspend-power-off-ab.md).*
 
 ---
 

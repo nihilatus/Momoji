@@ -368,3 +368,12 @@ fn startup_bluetooth_auto_reconnects_when_no_uhid_keyboard_is_present() {
         bt.shutdown(Duration::from_secs(2));
     }
 }
+
+#[test]
+fn bt_suspend_ack_timeout_matches_power_off_policy() {
+    assert_eq!(
+        bt_suspend_ack_timeout_for(true),
+        BT_SUSPEND_POWER_OFF_ACK_TIMEOUT
+    );
+    assert_eq!(bt_suspend_ack_timeout_for(false), BT_SUSPEND_ACK_TIMEOUT);
+}

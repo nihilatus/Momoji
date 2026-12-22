@@ -34,3 +34,10 @@ fn has_mac_like_name_rejects_normal_device_names() {
     assert!(!row("AA:BB:CC:DD:EE:FF", "").has_mac_like_name());
     assert!(!row("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:FE").has_mac_like_name());
 }
+
+#[test]
+fn bt_power_off_on_suspend_defaults_to_true_and_honors_explicit_override() {
+    assert!(bt_power_off_on_suspend_from_env(None));
+    assert!(bt_power_off_on_suspend_from_env(Some(true)));
+    assert!(!bt_power_off_on_suspend_from_env(Some(false)));
+}
