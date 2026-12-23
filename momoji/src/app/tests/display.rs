@@ -1008,3 +1008,43 @@ fn outline_render_all_screen_shapes_directions_and_empty_state() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn sleep_screen_is_invariant_across_orientations_and_directions() {
+    use crate::config::{ScreenOrientation, WriterFontFamily};
+    use crate::ime::WritingDirection;
+
+    let (mut app, root) = test_app("sleep_screen_invariant");
+    let baseline = app.render_sleep_screen();
+    let (native_w, native_h) = app.native_size();
+    assert_eq!(baseline.len(), native_w * native_h);
+
+    let fonts = [
+        WriterFontFamily::Mincho,
+        WriterFontFamily::Gothic,
+        WriterFontFamily::Kyokasho,
+    ];
+    let weights = [-2i8, 0, 4];
+    let mut variant_idx = 0usize;
+    for orientation in ScreenOrientation::ALL {
+        for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+            let font_family = fonts[variant_idx % fonts.len()];
+            let font_weight = weights[variant_idx % weights.len()];
+            variant_idx += 1;
+            app.update_config(|cfg| {
+                cfg.orientation = orientation;
+                cfg.direction = direction;
+                cfg.font_family = font_family;
+                cfg.font_weight = font_weight;
+            });
+
+            let rendered = app.render_sleep_screen();
+            assert_eq!(
+                rendered, baseline,
+                "sleep screen changed for orientation={orientation:?}, direction={direction:?}"
+            );
+        }
+    }
+
+    stop_test_app(app, root);
+}

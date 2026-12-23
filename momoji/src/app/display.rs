@@ -1027,17 +1027,9 @@ impl WriterApp {
     }
 
     pub fn render_sleep_screen(&mut self) -> Vec<u8> {
-        let orientation = self.config().orientation;
-        let direction = self.config().direction;
-        let font_family = self.config().font_family;
-        let font_weight = self.config().font_weight;
         render_sleep_screen_native(
             self.display.native_w,
             self.display.native_h,
-            orientation,
-            direction,
-            font_family,
-            font_weight,
             &mut self.fonts,
         )
     }

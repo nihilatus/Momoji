@@ -172,8 +172,8 @@ pub fn char_roles_for_cluster(cluster: &str) -> CharRoles {
 }
 
 /// Centralized typesetting geometry ratios/offsets. Every former
-/// scattered literal (layout, vertical/horizontal rendering, sleep
-/// screen glyph offsets) reads from [`DEFAULT_TYPESET_METRICS`].
+/// scattered literal (layout and vertical/horizontal rendering) reads
+/// from [`DEFAULT_TYPESET_METRICS`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TypesetMetrics {
     pub vertical_cell_step_ratio: f32,
