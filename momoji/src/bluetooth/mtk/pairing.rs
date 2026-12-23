@@ -22,8 +22,15 @@ pub(super) struct PairOutcome {
     pub(super) resolved_mac: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectConnectOutcome {
+    Skipped,
+    Connected,
+    FallBackToPair,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum PairCompletion {
+pub(super) enum PairCompletion {
     OriginalDevice,
     Resolved(String),
     Pending,
@@ -205,7 +212,7 @@ impl MtkBluedroidBackend {
         eprintln!("[bt-mtk] post-pair managed: [{}]", summary.join(", "));
     }
 
-    fn inspect_pair_completion(
+    pub(super) fn inspect_pair_completion(
         &self,
         original_mac: &str,
         pre_pair_paired: &HashSet<String>,
@@ -248,14 +255,14 @@ impl MtkBluedroidBackend {
         dev_path: &str,
         info: &DeviceConnectInfo,
         connect_timeout_ms: u32,
-    ) -> Result<bool, ConnectError> {
+    ) -> Result<DirectConnectOutcome, ConnectError> {
         let is_ble_hid = info.is_ble_hid();
         let is_classic_hid = info.is_classic_hid_direct_connect();
         if (!is_ble_hid && !is_classic_hid)
             || info.paired
             || self.get_device_bool(dev_path, "Paired")
         {
-            return Ok(false);
+            return Ok(DirectConnectOutcome::Skipped);
         }
         let label = if is_ble_hid {
             eprintln!(
@@ -338,10 +345,10 @@ impl MtkBluedroidBackend {
                         "[bt-mtk] {}({}) dropped during pairing; falling back to Pair -> Connect",
                         label, mac
                     );
-                    return Ok(false);
+                    return Ok(DirectConnectOutcome::FallBackToPair);
                 }
             }
-            return Ok(true);
+            return Ok(DirectConnectOutcome::Connected);
         }
         if !self.is_cancelled() {
             if direct_timed_out {
@@ -352,7 +359,7 @@ impl MtkBluedroidBackend {
                 label, mac
             );
         }
-        Ok(false)
+        Ok(DirectConnectOutcome::FallBackToPair)
     }
 
     /// Pairs the device if not yet bonded. MTK Bluedroid never reliably exposes ServicesResolved.

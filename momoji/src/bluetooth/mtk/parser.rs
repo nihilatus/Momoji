@@ -188,7 +188,6 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
     let mut cur_connected = false;
     let mut cur_is_hid_candidate = false;
     let mut cur_is_keyboard_hint = false;
-    let mut cur_class: Option<u32> = None;
     let mut in_device1 = false;
     let mut in_uuids = false;
     let mut expecting_prop: Option<&str> = None;
@@ -201,8 +200,7 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                  paired: &mut bool,
                  connected: &mut bool,
                  is_hid_candidate: &mut bool,
-                 is_keyboard_hint: &mut bool,
-                 class: &mut Option<u32>| {
+                 is_keyboard_hint: &mut bool| {
         if let Some(m) = mac.take() {
             let display_name = alias
                 .take()
@@ -225,12 +223,10 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
             *connected = false;
             *is_hid_candidate = false;
             *is_keyboard_hint = false;
-            *class = None;
         }
         alias.take();
         name.take();
         address.take();
-        *class = None;
     };
 
     for raw_line in dbus_output.lines() {
@@ -246,7 +242,6 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                 &mut cur_connected,
                 &mut cur_is_hid_candidate,
                 &mut cur_is_keyboard_hint,
-                &mut cur_class,
             );
             in_device1 = false;
             in_uuids = false;
@@ -362,7 +357,6 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
                         .last()
                         .and_then(|s| s.parse::<u32>().ok())
                     {
-                        cur_class = Some(num);
                         if (num & 0x1F00) == 0x0500 {
                             cur_is_hid_candidate = true;
                         }
@@ -396,7 +390,6 @@ pub fn parse_managed_objects(dbus_output: &str) -> Vec<BtDeviceRow> {
         &mut cur_connected,
         &mut cur_is_hid_candidate,
         &mut cur_is_keyboard_hint,
-        &mut cur_class,
     );
 
     sort_managed_devices(&mut devices);

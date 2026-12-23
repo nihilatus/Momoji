@@ -549,12 +549,6 @@ fn run_power_off_sequence<O: PowerOffOps>(ops: &mut O) -> bool {
     if ops.is_cancelled() || !ops.is_bus_running() {
         return false;
     }
-    if !ops.is_cancelled() {
-        ops.unregister_agent();
-    }
-    if ops.is_cancelled() {
-        return false;
-    }
     match ops.query_powered_state() {
         Ok(false) => {
             eprintln!("[bt-mtk] Adapter already Powered=false; skipping redundant power-off calls");
@@ -570,6 +564,10 @@ fn run_power_off_sequence<O: PowerOffOps>(ops: &mut O) -> bool {
         }
         Ok(true) => {}
     }
+    if ops.is_cancelled() {
+        return false;
+    }
+    ops.unregister_agent();
     if !ops.is_cancelled() {
         ops.disable_discoverable_and_discovery();
     }
@@ -608,7 +606,7 @@ impl PowerOffOps for MtkPowerOffOps<'_> {
     }
 
     fn unregister_agent(&mut self) {
-        if self.backend.agent_registered {
+        if self.backend.agent_registered && remaining_budget_ms(self.deadline, 1_500).is_some() {
             if let Some(agent) = self.backend.agent.as_ref() {
                 agent.unregister(MTK_DBUS_DEST);
             }

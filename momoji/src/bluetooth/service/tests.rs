@@ -989,3 +989,57 @@ fn unexpected_evdev_disconnect_re_enables_discoverable_for_reconnect() {
     assert_eq!(disc_calls.load(Ordering::SeqCst), 1);
     svc.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn scan_poll_publishes_external_power_off_even_with_empty_device_list() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
+    // Empty device list throughout: only powered/scanning change on the scan poll.
+    backend.refresh_gate_skip = 1;
+    backend.gated_refresh_snapshot = Some(BtStatusSnapshot {
+        powered: false,
+        scanning: false,
+        devices: Vec::new(),
+        ..BtStatusSnapshot::default()
+    });
+    backend.refresh_gate = Some(Gate {
+        entered_tx: Some(entered_tx),
+        release_rx: Some(release_rx),
+    });
+
+    let mut svc = BluetoothService::spawn_with_scan_poll_interval_for_test(
+        Box::new(backend),
+        Duration::from_millis(10),
+    );
+    svc.send(BtCommand::ToggleScan);
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker entered scan-poll refresh");
+    // Drain the initial ToggleScan StatusUpdated so we only assert on the poll update.
+    let _ = svc.poll_events();
+    assert!(svc.latest().powered);
+    assert!(svc.latest().scanning);
+
+    release_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_power_off_update = false;
+    while Instant::now() < deadline && !saw_power_off_update {
+        for ev in svc.poll_events() {
+            if matches!(
+                ev,
+                BtEvent::StatusUpdated(ref snap)
+                    if !snap.powered && !snap.scanning && snap.devices.is_empty()
+            ) {
+                saw_power_off_update = true;
+            }
+        }
+        if !saw_power_off_update {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(saw_power_off_update);
+    assert!(!svc.latest().powered);
+    assert!(!svc.latest().scanning);
+    svc.shutdown(Duration::from_secs(2));
+}

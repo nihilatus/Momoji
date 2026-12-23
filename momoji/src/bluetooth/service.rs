@@ -397,7 +397,11 @@ impl BtWorker {
                         if !self.scanning {
                             self.scan_started = None;
                         }
-                        if expired || snap.devices != self.last_devices {
+                        if expired
+                            || !snap.scanning
+                            || !snap.powered
+                            || snap.devices != self.last_devices
+                        {
                             self.last_devices = snap.devices.clone();
                             let _ = self.evt_tx.send(BtEvent::StatusUpdated(snap));
                         }

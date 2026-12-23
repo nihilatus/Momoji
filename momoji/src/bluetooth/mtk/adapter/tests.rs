@@ -451,7 +451,7 @@ fn power_off_sequence_skips_redundant_off_calls_when_already_powered_false() {
         ..FakePowerOffOps::active_ok()
     };
     assert!(!run_power_off_sequence(&mut ops));
-    assert_eq!(ops.calls, ["unregister_agent", "query_powered_state"]);
+    assert_eq!(ops.calls, ["query_powered_state"]);
 }
 
 #[test]
@@ -461,8 +461,8 @@ fn power_off_sequence_runs_full_shutdown_when_powered_true() {
     assert_eq!(
         ops.calls,
         [
-            "unregister_agent",
             "query_powered_state",
+            "unregister_agent",
             "disable_discoverable_and_discovery",
             "set_powered_false",
             "call_bluedroid_off",
@@ -483,10 +483,7 @@ fn power_off_sequence_escalates_on_off_timeout_or_query_error() {
         ..FakePowerOffOps::active_ok()
     };
     assert!(run_power_off_sequence(&mut query_timeout));
-    assert_eq!(
-        query_timeout.calls,
-        ["unregister_agent", "query_powered_state"]
-    );
+    assert_eq!(query_timeout.calls, ["query_powered_state"]);
 }
 
 #[test]

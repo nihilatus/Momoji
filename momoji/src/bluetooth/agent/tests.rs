@@ -396,3 +396,86 @@ fn register_agent_falls_back_to_broadcast_when_agent_manager_fails() {
     assert_eq!(register_agent_with_ops(&mut ops), Ok("DisplayYesNo"));
     assert_eq!(ops.calls, ["agent_manager", "broadcast"]);
 }
+
+#[test]
+fn zbus_timeout_error_matches_client_and_dbus_timeouts_only() {
+    use std::io;
+
+    assert!(super::is_zbus_timeout_error(&zbus::Error::InputOutput(
+        Arc::new(io::Error::new(io::ErrorKind::TimedOut, "timed out")),
+    )));
+    assert!(super::is_zbus_timeout_error(&zbus::Error::FDO(Box::new(
+        zbus::fdo::Error::NoReply("did not receive a reply".to_string()),
+    ))));
+    assert!(super::is_zbus_timeout_error(&zbus::Error::FDO(Box::new(
+        zbus::fdo::Error::Timeout("timeout".to_string()),
+    ))));
+    assert!(super::is_zbus_timeout_error(&zbus::Error::FDO(Box::new(
+        zbus::fdo::Error::TimedOut("timed out".to_string()),
+    ))));
+
+    assert!(!super::is_zbus_timeout_error(&zbus::Error::InputOutput(
+        Arc::new(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe")),
+    )));
+    assert!(!super::is_zbus_timeout_error(&zbus::Error::FDO(Box::new(
+        zbus::fdo::Error::Failed("DoesNotExist".to_string()),
+    ))));
+}
+
+#[test]
+fn unregister_agent_paths_continues_on_non_timeout_and_aborts_on_timeout() {
+    let mut visited = Vec::new();
+    let completed = super::unregister_agent_paths(
+        &[KOBO_AGENT_PATH],
+        super::UNREGISTER_IFACES,
+        |path, iface| {
+            visited.push((path, iface));
+            super::UnregisterCallResult::Error { timed_out: false }
+        },
+    );
+    assert!(completed);
+    assert_eq!(
+        visited,
+        [
+            (KOBO_AGENT_PATH, super::UNREGISTER_IFACES[0]),
+            (KOBO_AGENT_PATH, super::UNREGISTER_IFACES[1]),
+        ]
+    );
+
+    let mut aborted_single = Vec::new();
+    let completed = super::unregister_agent_paths(
+        &[KOBO_AGENT_PATH],
+        super::UNREGISTER_IFACES,
+        |path, iface| {
+            aborted_single.push((path, iface));
+            super::UnregisterCallResult::Error { timed_out: true }
+        },
+    );
+    assert!(!completed);
+    assert_eq!(
+        aborted_single,
+        [(KOBO_AGENT_PATH, super::UNREGISTER_IFACES[0])]
+    );
+
+    let mut aborted_stale = Vec::new();
+    let completed = super::unregister_agent_paths(
+        STALE_AGENT_PATHS,
+        super::STALE_UNREGISTER_IFACES,
+        |path, iface| {
+            aborted_stale.push((path, iface));
+            if aborted_stale.len() == 2 {
+                super::UnregisterCallResult::Error { timed_out: true }
+            } else {
+                super::UnregisterCallResult::Error { timed_out: false }
+            }
+        },
+    );
+    assert!(!completed);
+    assert_eq!(
+        aborted_stale,
+        [
+            (STALE_AGENT_PATHS[0], super::STALE_UNREGISTER_IFACES[0]),
+            (STALE_AGENT_PATHS[0], super::STALE_UNREGISTER_IFACES[1]),
+        ]
+    );
+}

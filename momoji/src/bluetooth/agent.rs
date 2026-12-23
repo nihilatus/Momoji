@@ -35,7 +35,18 @@ pub const KOBO_AGENT_PATH: &str = "/com/kobo/bluetooth/Agent";
 /// Kobo MTK Bluedroid only accepts `"DisplayYesNo"`.
 const AGENT_CAPABILITIES: &[&str] = &["DisplayYesNo"];
 const AGENT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+/// [DEFAULT] Bounds blocking `zbus` control calls on the pairing-agent connection so a wedged
+/// `mtkbtd` cannot bypass suspend/power-off deadlines behind D-Bus's 25 s default timeout.
+const AGENT_METHOD_TIMEOUT: Duration = Duration::from_millis(1_500);
 const DEFAULT_DISPLAY_PIN_FALLBACK_DELAY: Duration = Duration::from_millis(1_500);
+const UNREGISTER_IFACES: &[&str] = &[
+    "com.kobo.bluetooth.BroadcastAgentManager1",
+    "org.bluez.AgentManager1",
+];
+const STALE_UNREGISTER_IFACES: &[&str] = &[
+    "org.bluez.AgentManager1",
+    "com.kobo.bluetooth.BroadcastAgentManager1",
+];
 const STALE_AGENT_PATHS: &[&str] = &[
     AGENT_PATH,
     "/com/kobo/bluetooth/Agent",
@@ -808,6 +819,7 @@ impl PairingAgent {
 
         let conn_res = connection::Builder::system()
             .map_err(|e| format!("system bus: {}", e))
+            .map(|b| b.method_timeout(AGENT_METHOD_TIMEOUT))
             .and_then(|b| {
                 b.serve_at(
                     KOBO_AGENT_PATH,
@@ -1197,31 +1209,37 @@ impl PairingAgent {
     }
 
     fn try_unregister_stale(&self, dest: &str) {
-        for &p in STALE_AGENT_PATHS {
+        let _ = unregister_agent_paths(STALE_AGENT_PATHS, STALE_UNREGISTER_IFACES, |p, iface| {
             let Ok(obj) = ObjectPath::try_from(p) else {
-                continue;
+                return UnregisterCallResult::Ok;
             };
-            for iface in [
-                "org.bluez.AgentManager1",
-                "com.kobo.bluetooth.BroadcastAgentManager1",
-            ] {
-                match self.conn.call_method(
-                    Some(dest),
-                    "/org/bluez",
-                    Some(iface),
-                    "UnregisterAgent",
-                    &obj,
-                ) {
-                    Ok(_) => eprintln!("[bt-agent] Cleared stale agent {} via {}", p, iface),
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if !msg.contains("DoesNotExist") && !msg.contains("NotFound") {
-                            eprintln!("[bt-agent] UnregisterAgent({}, {}) -> {}", p, iface, msg);
-                        }
+            match self.conn.call_method(
+                Some(dest),
+                "/org/bluez",
+                Some(iface),
+                "UnregisterAgent",
+                &obj,
+            ) {
+                Ok(_) => {
+                    eprintln!("[bt-agent] Cleared stale agent {} via {}", p, iface);
+                    UnregisterCallResult::Ok
+                }
+                Err(e) => {
+                    let timed_out = is_zbus_timeout_error(&e);
+                    let msg = e.to_string();
+                    if !msg.contains("DoesNotExist") && !msg.contains("NotFound") {
+                        eprintln!("[bt-agent] UnregisterAgent({}, {}) -> {}", p, iface, msg);
                     }
+                    if timed_out {
+                        eprintln!(
+                            "[bt-agent] Aborting stale-agent cleanup after timeout on {} ({})",
+                            iface, p
+                        );
+                    }
+                    UnregisterCallResult::Error { timed_out }
                 }
             }
-        }
+        });
     }
 
     pub fn register(&self, dest: &str) -> Result<&'static str, String> {
@@ -1240,25 +1258,71 @@ impl PairingAgent {
     }
 
     pub fn unregister(&self, dest: &str) {
-        for agent_path in [KOBO_AGENT_PATH, AGENT_PATH] {
-            if let Ok(path) = ObjectPath::try_from(agent_path) {
-                let _ = self.conn.call_method(
-                    Some(dest),
-                    "/org/bluez",
-                    Some("com.kobo.bluetooth.BroadcastAgentManager1"),
-                    "UnregisterAgent",
-                    &path,
-                );
-                let _ = self.conn.call_method(
-                    Some(dest),
-                    "/org/bluez",
-                    Some("org.bluez.AgentManager1"),
-                    "UnregisterAgent",
-                    &path,
-                );
+        let _ = unregister_agent_paths(&[KOBO_AGENT_PATH], UNREGISTER_IFACES, |p, iface| {
+            let Ok(path) = ObjectPath::try_from(p) else {
+                return UnregisterCallResult::Ok;
+            };
+            match self.conn.call_method(
+                Some(dest),
+                "/org/bluez",
+                Some(iface),
+                "UnregisterAgent",
+                &path,
+            ) {
+                Ok(_) => UnregisterCallResult::Ok,
+                Err(e) => {
+                    let timed_out = is_zbus_timeout_error(&e);
+                    if timed_out {
+                        eprintln!(
+                            "[bt-agent] UnregisterAgent({}, {}) timed out; aborting remaining unregister calls",
+                            p, iface
+                        );
+                    }
+                    UnregisterCallResult::Error { timed_out }
+                }
+            }
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnregisterCallResult {
+    Ok,
+    Error { timed_out: bool },
+}
+
+fn is_zbus_timeout_error(err: &zbus::Error) -> bool {
+    match err {
+        zbus::Error::InputOutput(io_err) => io_err.kind() == std::io::ErrorKind::TimedOut,
+        zbus::Error::FDO(fdo_err) => matches!(
+            fdo_err.as_ref(),
+            zbus::fdo::Error::NoReply(_)
+                | zbus::fdo::Error::Timeout(_)
+                | zbus::fdo::Error::TimedOut(_)
+        ),
+        zbus::Error::MethodError(name, ..) => {
+            let name = name.as_str();
+            name.ends_with(".NoReply") || name.ends_with(".Timeout") || name.ends_with(".TimedOut")
+        }
+        _ => false,
+    }
+}
+
+fn unregister_agent_paths<'a, F>(paths: &[&'a str], ifaces: &[&'a str], mut call: F) -> bool
+where
+    F: FnMut(&'a str, &'a str) -> UnregisterCallResult,
+{
+    for &path in paths {
+        for &iface in ifaces {
+            if matches!(
+                call(path, iface),
+                UnregisterCallResult::Error { timed_out: true }
+            ) {
+                return false;
             }
         }
     }
+    true
 }
 
 fn emit_broadcast_confirmation(

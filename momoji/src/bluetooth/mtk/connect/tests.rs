@@ -476,3 +476,192 @@ fn bt_config_restored_name_flows_to_connect_outcome_rpa_match_and_adoption() {
     assert_eq!(reconnect.want_mac.as_deref(), Some("D1:23:45:67:89:72"));
     assert_eq!(reconnect.want_name.as_deref(), Some("MOBO K2TF83J"));
 }
+
+struct FakeUnpairedConnectFlowOps {
+    cancelled: bool,
+    snapshot_macs: HashSet<String>,
+    direct_outcome: Result<DirectConnectOutcome, ConnectError>,
+    fallback_completion: PairCompletion,
+    ensure_paired_outcome: Result<PairOutcome, ConnectError>,
+    calls: Vec<&'static str>,
+    received_pre_pair: Option<HashSet<String>>,
+}
+
+impl UnpairedConnectFlowOps for FakeUnpairedConnectFlowOps {
+    fn is_cancelled(&mut self) -> bool {
+        self.cancelled
+    }
+
+    fn snapshot_paired_macs(&mut self) -> HashSet<String> {
+        self.calls.push("snapshot_paired_macs");
+        self.snapshot_macs.clone()
+    }
+
+    fn try_direct_unpaired_connect(&mut self) -> Result<DirectConnectOutcome, ConnectError> {
+        self.calls.push("try_direct_unpaired_connect");
+        self.direct_outcome.clone()
+    }
+
+    fn inspect_pair_completion(&mut self, pre_pair_paired: &HashSet<String>) -> PairCompletion {
+        self.calls.push("inspect_pair_completion");
+        self.received_pre_pair = Some(pre_pair_paired.clone());
+        self.fallback_completion.clone()
+    }
+
+    fn clear_pairing_prompt(&mut self) {
+        self.calls.push("clear_pairing_prompt");
+    }
+
+    fn ensure_paired(
+        &mut self,
+        pre_pair_paired: &HashSet<String>,
+    ) -> Result<PairOutcome, ConnectError> {
+        self.calls.push("ensure_paired");
+        self.received_pre_pair = Some(pre_pair_paired.clone());
+        self.ensure_paired_outcome.clone()
+    }
+}
+
+#[test]
+fn unpaired_ble_rpa_snapshots_before_direct_connect_and_skips_redundant_pair() {
+    let pre_existing = HashSet::from(["00:11:22:33:44:55".to_string()]);
+    let mut ops = FakeUnpairedConnectFlowOps {
+        cancelled: false,
+        snapshot_macs: pre_existing.clone(),
+        direct_outcome: Ok(DirectConnectOutcome::FallBackToPair),
+        fallback_completion: PairCompletion::Resolved("A1:B2:C3:D4:E5:F6".to_string()),
+        ensure_paired_outcome: Ok(PairOutcome {
+            just_paired: false,
+            resolved_mac: None,
+        }),
+        calls: Vec::new(),
+        received_pre_pair: None,
+    };
+
+    let step = run_unpaired_connect_step(&mut ops, false, "53:43:4E:1F:39:49").unwrap();
+    assert_eq!(
+        ops.calls,
+        [
+            "snapshot_paired_macs",
+            "try_direct_unpaired_connect",
+            "inspect_pair_completion",
+            "clear_pairing_prompt",
+        ]
+    );
+    assert_eq!(ops.received_pre_pair, Some(pre_existing.clone()));
+    match step {
+        UnpairedConnectStep::NeedsDbusConnect {
+            pre_pair_paired,
+            pair_outcome,
+        } => {
+            assert_eq!(pre_pair_paired, pre_existing);
+            assert_eq!(
+                pair_outcome,
+                PairOutcome {
+                    just_paired: true,
+                    resolved_mac: Some("A1:B2:C3:D4:E5:F6".to_string()),
+                }
+            );
+        }
+        UnpairedConnectStep::ConnectedDirectly => panic!("expected NeedsDbusConnect"),
+    }
+}
+
+#[test]
+fn unpaired_fallback_pending_passes_pre_direct_snapshot_to_ensure_paired() {
+    let pre_existing = HashSet::from(["00:11:22:33:44:55".to_string()]);
+    let mut ops = FakeUnpairedConnectFlowOps {
+        cancelled: false,
+        snapshot_macs: pre_existing.clone(),
+        direct_outcome: Ok(DirectConnectOutcome::FallBackToPair),
+        fallback_completion: PairCompletion::Pending,
+        ensure_paired_outcome: Ok(PairOutcome {
+            just_paired: true,
+            resolved_mac: None,
+        }),
+        calls: Vec::new(),
+        received_pre_pair: None,
+    };
+
+    let step = run_unpaired_connect_step(&mut ops, false, "53:43:4E:1F:39:49").unwrap();
+    assert_eq!(
+        ops.calls,
+        [
+            "snapshot_paired_macs",
+            "try_direct_unpaired_connect",
+            "inspect_pair_completion",
+            "ensure_paired",
+        ]
+    );
+    assert_eq!(ops.received_pre_pair, Some(pre_existing.clone()));
+    assert!(matches!(
+        step,
+        UnpairedConnectStep::NeedsDbusConnect {
+            pre_pair_paired,
+            pair_outcome: PairOutcome {
+                just_paired: true,
+                resolved_mac: None,
+            },
+        } if pre_pair_paired == pre_existing
+    ));
+}
+
+#[test]
+fn already_paired_device_skips_pre_direct_snapshot_and_fallback_inspection() {
+    let pre_existing = HashSet::from(["AA:BB:CC:DD:EE:FF".to_string()]);
+    let mut ops = FakeUnpairedConnectFlowOps {
+        cancelled: false,
+        snapshot_macs: pre_existing,
+        direct_outcome: Ok(DirectConnectOutcome::Skipped),
+        fallback_completion: PairCompletion::Pending,
+        ensure_paired_outcome: Ok(PairOutcome {
+            just_paired: false,
+            resolved_mac: None,
+        }),
+        calls: Vec::new(),
+        received_pre_pair: None,
+    };
+
+    let step = run_unpaired_connect_step(&mut ops, true, "AA:BB:CC:DD:EE:FF").unwrap();
+    assert_eq!(
+        ops.calls,
+        [
+            "try_direct_unpaired_connect",
+            "snapshot_paired_macs",
+            "ensure_paired",
+        ]
+    );
+    assert!(matches!(
+        step,
+        UnpairedConnectStep::NeedsDbusConnect {
+            pair_outcome: PairOutcome {
+                just_paired: false,
+                resolved_mac: None,
+            },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn direct_connect_success_skips_pair_inspection_and_ensure_paired() {
+    let mut ops = FakeUnpairedConnectFlowOps {
+        cancelled: false,
+        snapshot_macs: HashSet::new(),
+        direct_outcome: Ok(DirectConnectOutcome::Connected),
+        fallback_completion: PairCompletion::Pending,
+        ensure_paired_outcome: Ok(PairOutcome {
+            just_paired: false,
+            resolved_mac: None,
+        }),
+        calls: Vec::new(),
+        received_pre_pair: None,
+    };
+
+    let step = run_unpaired_connect_step(&mut ops, false, "AA:BB:CC:DD:EE:FF").unwrap();
+    assert_eq!(
+        ops.calls,
+        ["snapshot_paired_macs", "try_direct_unpaired_connect"]
+    );
+    assert!(matches!(step, UnpairedConnectStep::ConnectedDirectly));
+}

@@ -3,6 +3,7 @@ use super::diag::{
     bt_debug_enabled, log_adapter_connect_diagnostics, log_bt_kernel_tail, log_device_props,
     log_input_devices,
 };
+use super::pairing::{DirectConnectOutcome, PairCompletion, PairOutcome};
 use super::parser::{
     find_reconnect_candidate, parse_connect_info, short_err, DeviceConnectInfo, UUID_BLE_HOGP,
     UUID_CLASSIC_HID,
@@ -15,6 +16,7 @@ use super::{
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, BtDeviceRow, ConnectOutcome};
 use crate::input::{has_uhid_keyboard, uhid_keyboard_nodes};
+use std::collections::HashSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -259,6 +261,133 @@ impl PostPairAclRetryOps for MtkPostPairAclRetry<'_> {
     }
 }
 
+trait UnpairedConnectFlowOps {
+    fn is_cancelled(&mut self) -> bool;
+    fn snapshot_paired_macs(&mut self) -> HashSet<String>;
+    fn try_direct_unpaired_connect(&mut self) -> Result<DirectConnectOutcome, ConnectError>;
+    fn inspect_pair_completion(&mut self, pre_pair_paired: &HashSet<String>) -> PairCompletion;
+    fn clear_pairing_prompt(&mut self);
+    fn ensure_paired(
+        &mut self,
+        pre_pair_paired: &HashSet<String>,
+    ) -> Result<PairOutcome, ConnectError>;
+}
+
+enum UnpairedConnectStep {
+    ConnectedDirectly,
+    NeedsDbusConnect {
+        pre_pair_paired: HashSet<String>,
+        pair_outcome: PairOutcome,
+    },
+}
+
+fn run_unpaired_connect_step<O: UnpairedConnectFlowOps>(
+    ops: &mut O,
+    initially_paired: bool,
+    mac: &str,
+) -> Result<UnpairedConnectStep, ConnectError> {
+    let pre_pair_paired = (!initially_paired).then(|| ops.snapshot_paired_macs());
+    let direct_outcome = ops.try_direct_unpaired_connect()?;
+    if ops.is_cancelled() {
+        return Err(ConnectError::Cancelled);
+    }
+    match direct_outcome {
+        DirectConnectOutcome::Connected => Ok(UnpairedConnectStep::ConnectedDirectly),
+        DirectConnectOutcome::FallBackToPair => {
+            let pre_pair_paired = pre_pair_paired.unwrap_or_else(|| ops.snapshot_paired_macs());
+            match ops.inspect_pair_completion(&pre_pair_paired) {
+                PairCompletion::Resolved(resolved_mac) => {
+                    eprintln!(
+                        "[bt-mtk] Direct connect already resolved BLE RPA bond: {} -> {}; skipping redundant Pair()",
+                        mac, resolved_mac
+                    );
+                    ops.clear_pairing_prompt();
+                    Ok(UnpairedConnectStep::NeedsDbusConnect {
+                        pre_pair_paired,
+                        pair_outcome: PairOutcome {
+                            just_paired: true,
+                            resolved_mac: Some(resolved_mac),
+                        },
+                    })
+                }
+                PairCompletion::OriginalDevice => {
+                    eprintln!(
+                        "[bt-mtk] Direct connect already paired {}; skipping redundant Pair()",
+                        mac
+                    );
+                    ops.clear_pairing_prompt();
+                    Ok(UnpairedConnectStep::NeedsDbusConnect {
+                        pre_pair_paired,
+                        pair_outcome: PairOutcome {
+                            just_paired: true,
+                            resolved_mac: None,
+                        },
+                    })
+                }
+                PairCompletion::Pending => {
+                    let pair_outcome = ops.ensure_paired(&pre_pair_paired)?;
+                    Ok(UnpairedConnectStep::NeedsDbusConnect {
+                        pre_pair_paired,
+                        pair_outcome,
+                    })
+                }
+            }
+        }
+        DirectConnectOutcome::Skipped => {
+            let pre_pair_paired = pre_pair_paired.unwrap_or_else(|| ops.snapshot_paired_macs());
+            let pair_outcome = ops.ensure_paired(&pre_pair_paired)?;
+            Ok(UnpairedConnectStep::NeedsDbusConnect {
+                pre_pair_paired,
+                pair_outcome,
+            })
+        }
+    }
+}
+
+struct MtkUnpairedConnectFlow<'a> {
+    backend: &'a mut MtkBluedroidBackend,
+    mac: &'a str,
+    dev_path: &'a str,
+    connect_info: &'a DeviceConnectInfo,
+    ble_connect_timeout_ms: u32,
+}
+
+impl UnpairedConnectFlowOps for MtkUnpairedConnectFlow<'_> {
+    fn is_cancelled(&mut self) -> bool {
+        self.backend.is_cancelled()
+    }
+
+    fn snapshot_paired_macs(&mut self) -> HashSet<String> {
+        self.backend.snapshot_paired_macs()
+    }
+
+    fn try_direct_unpaired_connect(&mut self) -> Result<DirectConnectOutcome, ConnectError> {
+        self.backend.try_direct_unpaired_connect(
+            self.mac,
+            self.dev_path,
+            self.connect_info,
+            self.ble_connect_timeout_ms,
+        )
+    }
+
+    fn inspect_pair_completion(&mut self, pre_pair_paired: &HashSet<String>) -> PairCompletion {
+        self.backend
+            .inspect_pair_completion(self.mac, pre_pair_paired)
+    }
+
+    fn clear_pairing_prompt(&mut self) {
+        self.backend.clear_pairing_prompt();
+    }
+
+    fn ensure_paired(
+        &mut self,
+        pre_pair_paired: &HashSet<String>,
+    ) -> Result<PairOutcome, ConnectError> {
+        self.backend
+            .ensure_paired(self.mac, self.dev_path, pre_pair_paired)
+    }
+}
+
 impl MtkBluedroidBackend {
     pub(super) fn connect_device_inner(
         &mut self,
@@ -317,52 +446,63 @@ impl MtkBluedroidBackend {
             return Err(ConnectError::Cancelled);
         }
 
-        let connected_directly = self.try_direct_unpaired_connect(
-            mac,
-            &dev_path,
-            &connect_info,
-            ble_connect_timeout_ms,
-        )?;
-
-        if self.is_cancelled() {
-            self.clear_pairing_prompt();
-            self.status_text = "接続を中止しました".to_string();
-            return Err(ConnectError::Cancelled);
-        }
+        let unpaired_step = {
+            let mut flow = MtkUnpairedConnectFlow {
+                backend: self,
+                mac,
+                dev_path: &dev_path,
+                connect_info: &connect_info,
+                ble_connect_timeout_ms,
+            };
+            run_unpaired_connect_step(&mut flow, connect_info.paired, mac)
+        };
+        let unpaired_step = match unpaired_step {
+            Ok(step) => step,
+            Err(ConnectError::Cancelled) => {
+                self.clear_pairing_prompt();
+                self.status_text = "接続を中止しました".to_string();
+                return Err(ConnectError::Cancelled);
+            }
+            Err(err) => return Err(err),
+        };
 
         let mut target_mac = mac.to_string();
         let mut target_path = dev_path;
-        let just_paired = if connected_directly {
-            !connect_info.paired && self.get_device_bool(&target_path, "Paired")
-        } else {
-            let pre_pair_paired = self.snapshot_paired_macs();
-            let pair_outcome = self.ensure_paired(&target_mac, &target_path, &pre_pair_paired)?;
-            let resolved_mac = pair_outcome.resolved_mac.or_else(|| {
-                (pair_outcome.just_paired && !self.get_device_bool(&target_path, "Connected"))
-                    .then(|| self.resolve_post_pair_mac(&target_mac, &pre_pair_paired))
-                    .flatten()
-            });
-            if let Some(resolved_mac) = resolved_mac {
-                if !self.get_device_bool(&target_path, "Connected") {
-                    eprintln!(
-                        "[bt-mtk] Post-pair BLE RPA resolved: {} -> {}",
-                        target_mac, resolved_mac
-                    );
-                    if let Some(name) = self
-                        .known_names
-                        .get(&target_mac.to_ascii_uppercase())
-                        .cloned()
-                    {
-                        self.known_names
-                            .entry(resolved_mac.to_ascii_uppercase())
-                            .or_insert(name);
-                    }
-                    target_mac = resolved_mac;
-                    target_path = device_path(&target_mac);
-                }
+        let just_paired = match unpaired_step {
+            UnpairedConnectStep::ConnectedDirectly => {
+                !connect_info.paired && self.get_device_bool(&target_path, "Paired")
             }
-            self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
-            pair_outcome.just_paired
+            UnpairedConnectStep::NeedsDbusConnect {
+                pre_pair_paired,
+                pair_outcome,
+            } => {
+                let resolved_mac = pair_outcome.resolved_mac.or_else(|| {
+                    (pair_outcome.just_paired && !self.get_device_bool(&target_path, "Connected"))
+                        .then(|| self.resolve_post_pair_mac(&target_mac, &pre_pair_paired))
+                        .flatten()
+                });
+                if let Some(resolved_mac) = resolved_mac {
+                    if !self.get_device_bool(&target_path, "Connected") {
+                        eprintln!(
+                            "[bt-mtk] Post-pair BLE RPA resolved: {} -> {}",
+                            target_mac, resolved_mac
+                        );
+                        if let Some(name) = self
+                            .known_names
+                            .get(&target_mac.to_ascii_uppercase())
+                            .cloned()
+                        {
+                            self.known_names
+                                .entry(resolved_mac.to_ascii_uppercase())
+                                .or_insert(name);
+                        }
+                        target_mac = resolved_mac;
+                        target_path = device_path(&target_mac);
+                    }
+                }
+                self.establish_dbus_connection(&target_mac, &target_path, connect_timeout_ms)?;
+                pair_outcome.just_paired
+            }
         };
 
         if self.has_active_pairing_prompt() {
@@ -435,7 +575,7 @@ impl MtkBluedroidBackend {
         } else {
             eprintln!(
                 "[bt-mtk] WARNING: {} connected on D-Bus, but no associated HID keyboard evdev appeared",
-                mac
+                target_mac
             );
             self.clear_pairing_prompt();
             if self.is_cancelled() {
