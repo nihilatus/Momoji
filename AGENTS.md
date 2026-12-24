@@ -27,17 +27,17 @@ L1+ changes update `docs/developer-map.md` in the same change (see its maintenan
 
 ## 2. Verify & Report
 
-- [POLICY] Single entry point `cargo xtask verify`. Inner loop (mid-edit only): `--fast`, touches no assets; do not download assets there.
-- [POLICY] **Final test / handoff / "done" (including cloud AI): run `cargo run --release -p xtask -- prepare-assets` (network download is authorized for this), then `cargo xtask verify --host`.** `--fast` alone never counts as finished. `--ci` is for GitHub Actions only; the cloud AI runs `--host`, the same real-assets gate. ARMv7 cross-compiling stays out unless asked.
-- [POLICY] Report exactly which tier ran. A `--fast` pass is not the workspace test suite; runs with `MOMOJI_REQUIRE_REAL_ASSETS=0` are partial and must be reported as partial. If `--host` could not run, say so and why; do not call the work verified.
-- Before reporting real assets as missing, check the gitignored default `target/momoji-assets/` (or run `cargo xtask verify --host`); do not infer absence from tracked files or a top-level `assets/` directory.
-- [POLICY] Out-of-scope warnings or issues: report them, do not modify unrelated code. Every pinpoint `#[allow(...)]` carries a one-line reason comment.
-- Do not `cargo run -p momoji` on a desktop host: it opens the real `/dev/fb0`. Use `cargo xtask sim`.
+- [POLICY] Single entry point `cargo xtask verify`. Use `--fast` for mid-edit inner loops only (no asset downloads; never counts as finished or full suite).
+- [POLICY] **Final test / handoff / "done" (including cloud AI): run `cargo run --release -p xtask -- prepare-assets` (network download authorized), then `cargo xtask verify --host`.** (`--ci` is GitHub Actions only; skip ARMv7 cross-compiling unless asked.)
+- [POLICY] Report the exact tier run; runs with `MOMOJI_REQUIRE_REAL_ASSETS=0` are partial and must be reported as partial. If `--host` could not run, state why and do not call the work verified.
+- Before claiming real assets are missing, check gitignored `target/momoji-assets/` (or run `cargo xtask verify --host`), not tracked files or a top-level `assets/` dir.
+- [POLICY] Report out-of-scope warnings/issues instead of editing unrelated code. Every pinpoint `#[allow(...)]` needs a one-line reason comment.
+- Never `cargo run -p momoji` on desktop (opens real `/dev/fb0`); use `cargo xtask sim`.
 
 ## 3. Global Invariants (not fully test-enforced — read these)
 
 - [HARDWARE] 32-bit target: `usize`/`c_ulong` = 4 bytes; `libc::c_char` is `u8` on ARMv7, `i8` on x86_64 (keep `as u8` casts). `mmap` lengths, file sizes, offsets: `usize::try_from` (check `isize::MAX`) + `checked_add`/`checked_mul`. Keep 32/64-bit `size_of`/`offset_of!` asserts on `#[repr(C)]` UAPI structs. FFI uses `OwnedFd`/`BorrowedFd`/`AsFd`/`NonNull`.
-- [HARDWARE] Frontlight (LM3630A): **`leda <= 251`, `ledb <= 254`, combined relative current `<= 1.08`; never write `255` to both channels.** Read SSOT §4 for the blending curve, write ordering, and wake retry before touching `hardware.rs`.
+- [HARDWARE] Frontlight (LM3630A): **`leda <= 251`, `ledb <= 254`, combined relative current `<= 1.08`; never write `255` to both channels.** (Details: SSOT §4.)
 - [POLICY] Grapheme clusters: cursor movement, selection, Backspace/Delete, and character/grid counting go through `unicode-segmentation` (`writer/cjk_rules.rs`); never `.chars()` or raw byte offsets.
 - [POLICY] Layout, rendering, and hit-testing happen in logical coordinates; convert only via `GrayCanvas::project_to_native` / `native_touch_to_logical`, which stay strict inverses.
 - [DEFAULT] The main thread never blocks: slow I/O (D-Bus, `evdev`) runs on background threads over `mpsc`; the main loop coalesces queued events into one `render_and_flush` (developer-map §2.1, §2.3).
@@ -46,6 +46,7 @@ L1+ changes update `docs/developer-map.md` in the same change (see its maintenan
 - [POLICY] Config: runtime `AppConfig::load_file` may fall back only with a path-and-line diagnostic; simulator/test fixtures use `load_file_strict`. Unknown values become explicit variants, never an arbitrary valid one.
 - [POLICY] Diagnostics go through `eprintln!("[module-tag] ...")`; config and TSV parsers stay hand-written.
 - [POLICY] Host tools/tests/fixtures build paths with `Path`/`PathBuf`/`std::env::temp_dir()`; target runtime keeps POSIX paths. Linux-only: no platform shims.
+- [POLICY] File growth cap: before adding a new phase/feature to a non-test source file over ~800 lines with 2+ distinct responsibilities, propose a submodule split first instead of stacking onto it.
 
 ## 4. System Handoff Contract
 
@@ -66,8 +67,6 @@ As binding as §2–§4; listed briefly only because `cargo xtask verify --fast`
 | Direct persistent writes in `momoji/src/` (`fs::write`/`File::create`/`OpenOptions`/`rename`/`sync_all`) only in allowlisted `sys_util`, WAL, sole-draft-write, recovery-adoption, and device-node paths | `runtime_src_direct_writes_stay_in_allowlisted_paths` |
 | Env names go through `ENV_*`, `ENV_VAR_REGISTRY`, and `docs/environment.md` | `env_names_use_registry_and_are_documented` |
 | NickelMenu/launcher chains run asset preflight before takeover | `kobo_launch_chains_gate_takeover_on_required_assets` |
-| Every `unsafe` block has `// SAFETY:`; `println!` only in `--probe-hw` | Clippy `undocumented_unsafe_blocks`, `print_stdout` (deny) |
-| Relative Markdown links and fragments resolve | `markdown_links_fragments_and_paths_resolve` |
 
 ## 6. Maintaining This File
 
