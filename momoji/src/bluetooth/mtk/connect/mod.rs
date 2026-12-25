@@ -34,12 +34,12 @@ use std::time::{Duration, Instant};
 /// driven by matching Japanese UI text or re-scanning already-formatted,
 /// already-truncated error strings. Converted to `String` only at the
 /// `BluetoothBackend` boundary via [`ConnectError::to_user_message`], which
-/// preserves the legacy outward wording.
+/// preserves the user-facing Japanese wording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::bluetooth::mtk) enum ConnectError {
     Cancelled,
     HidNotEstablished,
-    /// `context` is the legacy manual-connect prefix (`"ペアリング失敗"` or
+    /// `context` is the manual-connect prefix (`"ペアリング失敗"` or
     /// `"接続できません"`); `raw_reason` is the complete, untruncated
     /// `DbusError::AuthFailed` payload. Auto-reconnect uses `raw_reason`
     /// directly (one `short_err`).

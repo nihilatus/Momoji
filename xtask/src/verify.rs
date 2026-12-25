@@ -1,19 +1,25 @@
 //! Single verification entry point: `cargo xtask verify`.
 //!
 //! Modes:
-//! - `--fast` (default): formatting, type check, clippy with
-//!   `-D warnings` (zero-warning hard gate) on the host plus, for
+//! - `--fast` (default for bare `cargo xtask verify`): formatting, type check,
+//!   clippy with `-D warnings` (zero-warning hard gate) on the host plus, for
 //!   `momoji`, cross-target Clippy (`-D warnings`) for
 //!   `x86_64-unknown-linux-gnu` and `armv7-unknown-linux-musleabihf`
 //!   (skipping whichever target is the current host), the
-//!   `arch_deps` / `repo_hygiene` guard tests, and a
-//!   normal-dependency tree ban check.
+//!   `arch_deps` / `repo_hygiene` guard tests, and a normal-dependency tree
+//!   ban check. It does **not** run general workspace/unit tests, packer
+//!   tests, or the simulator.
 //! - `--host`: `--fast` plus the workspace tests with real assets required
 //!   (`MOMOJI_REQUIRE_REAL_ASSETS=1`), the Python LLM context packer tests,
-//!   and the real-assets simulator. Assets must be prepared beforehand
+//!   and the real-assets simulator. Requires preparing assets beforehand
 //!   (`cargo run --release -p xtask -- prepare-assets`); `--fast` remains
 //!   the asset-free inner loop.
 //! - `--ci`: the same real-assets-required gate as `--host`, run by GitHub CI.
+//!
+//! Direct `cargo test --workspace` also requires preparing assets beforehand
+//! (`cargo run --release -p xtask -- prepare-assets`); otherwise real-asset
+//! tests panic by design (unless `MOMOJI_REQUIRE_REAL_ASSETS=0` is explicitly
+//! set for partial tests).
 //!
 //! Successful runs end with an explicit coverage report. In particular, `--fast`
 //! marks general workspace tests, real assets, packer tests, and the simulator
@@ -152,13 +158,23 @@ pub fn run_cli(args: &[String]) {
 
 fn print_verify_help() {
     eprintln!("Usage:");
-    eprintln!("  cargo xtask verify [--fast]   Formatting, checks, guard tests, tree ban check");
+    eprintln!(
+        "  cargo xtask verify [--fast]   Default mode: formatting, Clippy, arch_deps/repo_hygiene guards, tree ban only"
+    );
+    eprintln!(
+        "                                (does NOT run general workspace/unit tests, packer tests, or the simulator)"
+    );
     eprintln!(
         "  cargo xtask verify --host     --fast + real-asset workspace/packer tests + real-asset simulator"
     );
     eprintln!(
         "  cargo xtask verify --ci       --fast + real-asset workspace/packer tests + real-asset simulator"
     );
+    eprintln!();
+    eprintln!("Prerequisites:");
+    eprintln!("  Run `cargo run --release -p xtask -- prepare-assets` before `--host`, `--ci`,");
+    eprintln!("  or direct `cargo test --workspace`; otherwise real-asset tests panic by design");
+    eprintln!("  (unless `{ENV_REQUIRE_REAL_ASSETS}=0` is explicitly set for partial tests).");
     eprintln!();
     eprintln!("Options:");
     eprintln!("  -h, --help                    Show this help");

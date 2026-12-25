@@ -32,7 +32,10 @@ pub struct LayoutKey {
     pub font_weight: i8,
     /// Vertical: rows per column. Horizontal: exact `f32::to_bits()` max width.
     pub constraint_bits: u32,
-    /// Reserved Ruby font-size scale in permille (`0` = disabled / Plain mode).
+    /// Reserved Ruby font-size scale in permille (pre-wiring seam only).
+    /// Production paths always emit `Plain` only (`ruby_scale_permille` is
+    /// always `0`, `ParagraphLayout::annotations` is always `None`); Ruby
+    /// syntax parsing and side-annotation rendering are not yet active.
     pub ruby_scale_permille: u16,
 }
 
@@ -276,6 +279,8 @@ pub struct PlacedHorizontalItem {
 
 /// Reserved placement entry for a future Ruby / side-note annotation attached
 /// to a single column (vertical) or line (horizontal).
+/// Pre-wiring seam only: Ruby syntax parsing and side-annotation rendering are
+/// not yet active in production.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedRubyAnnotation {
     pub local_unit: u32,
@@ -289,7 +294,10 @@ pub struct PlacedRubyAnnotation {
 }
 
 /// Optional side-annotation track attached to [`ParagraphLayout`].
-/// Stays `None` in Plain mode for zero heap allocation and zero per-item bloat.
+/// Pre-wiring seam only: production paths always emit `Plain` only
+/// (`annotations` is always `None`, `LayoutKey::ruby_scale_permille` is always
+/// `0`) for zero heap allocation and zero per-item bloat; Ruby syntax parsing
+/// and side-annotation rendering are not yet active.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnnotationTrack {
     pub font_scale: f32,
@@ -316,7 +324,10 @@ pub enum ParagraphPlaced {
 pub struct ParagraphLayout {
     pub visual_units: u32,
     pub data: ParagraphPlaced,
-    /// Optional Ruby / side-annotation track (`None` in Phase 3A Plain mode).
+    /// Optional Ruby / side-annotation track. Pre-wiring seam only:
+    /// production paths always emit `Plain` only (`annotations` is always
+    /// `None`, `LayoutKey::ruby_scale_permille` is always `0`); Ruby syntax
+    /// parsing and side-annotation rendering are not yet active.
     pub annotations: Option<Box<AnnotationTrack>>,
 }
 

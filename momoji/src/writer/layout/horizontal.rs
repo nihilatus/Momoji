@@ -27,8 +27,8 @@ impl<M: TextMeasurer + ?Sized> TextMeasurer for DynMeasurer<'_, M> {
 }
 
 /// Whole-text horizontal placement derived from the shared paragraph core
-/// (`place_horizontal_paragraph`); the paragraph stops are expanded into the
-/// legacy per-byte arrays, exactly like `place_vertical`.
+/// (`place_horizontal_paragraph`), expanding compact paragraph stops into
+/// per-byte `stop_lines` / `stop_x` arrays, matching `place_vertical`.
 pub fn place_horizontal<F>(
     content: &str,
     max_width: f32,

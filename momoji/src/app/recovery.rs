@@ -61,8 +61,8 @@ impl WriterApp {
                 );
                 let active = self.workspace.active_pane_id();
                 self.workspace.assign_document_to_pane(active, document_id);
-                // assign resets cursor from buffer (end of recovered text),
-                // matching the legacy set_text(None) behaviour.
+                // `assign_document_to_pane` initializes the pane cursor from
+                // the buffer (end of the recovered text).
                 self.viewport_mut().reset_to_cursor();
                 self.workspace.close_unreferenced_documents();
                 self.clear_exit_save_failure_if_no_errors();

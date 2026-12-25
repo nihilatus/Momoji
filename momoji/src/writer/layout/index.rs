@@ -59,9 +59,9 @@ pub(super) struct BlockedParagraphIndex {
 
 impl BlockedParagraphIndex {
     /// Builds the index by linearly scanning snapshot leaf chunks (never
-    /// assembling the full text). Lone `\r` still terminates a layout
-    /// paragraph here, exactly like the legacy full-text scan — this is
-    /// intentionally independent of `ParagraphTree`'s `\n`-only splitting.
+    /// assembling the full text). Lone `\r` terminates a layout paragraph
+    /// here, intentionally independent of `ParagraphTree`'s `\n`-only
+    /// splitting.
     pub(super) fn new_from_chunks<'a>(
         chunks: impl Iterator<Item = &'a str>,
         total_bytes: usize,

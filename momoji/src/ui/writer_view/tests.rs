@@ -249,10 +249,9 @@ fn display_snapshot_borrows_when_idle_and_owns_when_composing() {
     assert_eq!(comp_snap.selection_end_byte, None);
 }
 
-/// Direct invariants replacing the former legacy pixel comparison: the
-/// composed display text (IME snapshot + phantom view, still provided by
-/// `writer/layout.rs`) determines the exact total units and cursor page
-/// start that the cached renderer must reproduce, and its body must
+/// Direct invariants: the composed display text (IME snapshot + phantom view,
+/// from `writer/layout/model.rs`) determines the exact total units and cursor
+/// page start that the cached renderer must reproduce, and its body must
 /// actually paint the cursor / clause marks.
 fn assert_cached_transient_matches_composed_layout(
     direction: WritingDirection,
@@ -1159,9 +1158,10 @@ fn transient_phantom_line_endings_match_composed_layout() {
 
 #[test]
 fn transient_combined_ime_and_phantom_match_composed_layout() {
-    // Clause spans are intentionally empty in the combined cases: the
-    // legacy renderer compares layout bytes against pre-phantom display
-    // coordinates, while patches deliberately use patch-local coordinates.
+    // Clause spans are intentionally empty in the combined cases: this test
+    // checks total-unit and cursor-position parity against the flat
+    // composed-text helper, while patch-local clause spans are tested
+    // separately.
     let text = "あいう。\nえおかっ、！？\n末尾行です";
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
         // Same paragraph, cursor == gap anchor (the realistic backspace path).
@@ -1672,7 +1672,7 @@ fn vertical_rows_per_col_reserves_a_row_only_at_large_font_sizes() {
             .floor()
             .max(1.0)) as usize
     };
-    // 48px and below always keep the legacy row count, even with
+    // 48px and below always keep the unadjusted geometric row count, even with
     // almost no slack below the last row.
     for font_size_px in [22.0, 36.0, 44.0, 48.0] {
         assert_eq!(

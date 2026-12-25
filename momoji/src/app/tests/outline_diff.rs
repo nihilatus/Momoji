@@ -539,9 +539,8 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     let alt_page_down = alt_stroke(KeyCode::PageDown);
     let alt_page_up = alt_stroke(KeyCode::PageUp);
 
-    // Outside split-diff, Alt+PageDown keeps its legacy meaning
-    // (plain paging): the cursor does not move and no diff jump
-    // state is created.
+    // Outside split-diff, Alt+PageDown performs plain paging: the cursor does
+    // not move and no diff jump state is created.
     app.handle_key_stroke(alt_page_down);
     assert_eq!(app.doc_buffer().cursor(), 0);
     assert!(app

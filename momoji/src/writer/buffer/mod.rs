@@ -531,7 +531,7 @@ impl WriterDocumentBuffer {
     }
 
     /// `(para_start, body_end)` where `body_end` is the position of the `\n`
-    /// terminator (a preceding `\r` is included), matching legacy semantics.
+    /// terminator, so any preceding `\r` remains inside `para_start..body_end`.
     pub(crate) fn paragraph_bounds_at(&self, at: usize) -> (usize, usize) {
         let at = at.min(self.byte_len());
         let para_idx = self.tree.para_idx_at_byte(at);

@@ -22,6 +22,10 @@ reject absolute/parent path components, and never trim or normalize payloads.
 
 Run the workspace gate instead of relying on per-suite counts here:
 
+- `cargo xtask verify` (default `--fast`) — formatting, zero-warning Clippy
+  (host + both Linux targets), `arch_deps` / `repo_hygiene` guard tests, and
+  tree-ban check only; does **not** run general workspace/unit tests, packer
+  tests, or the simulator.
 - `cargo xtask verify --host`/`--ci` — formatting, zero-warning Clippy
   (host + both Linux targets), architecture/hygiene guards, the full
   workspace test suite with real assets required, and the real-assets
@@ -34,7 +38,7 @@ Run the workspace gate instead of relying on per-suite counts here:
   `verify --host`/`--ci` always set the variable to `1` and run the simulator
   without `--allow-empty-assets`, so they fail when assets are missing. Build
   real assets with `cargo run --release -p xtask -- prepare-assets` (see the
-  root `AGENTS.md` §1).
+  root `AGENTS.md` §2).
 
 Production startup is different from the explicit host-only asset-free simulator:
 Kobo requires all three fonts and both Mozc binary assets, and strict loader /

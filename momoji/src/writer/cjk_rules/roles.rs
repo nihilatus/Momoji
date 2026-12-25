@@ -1,11 +1,10 @@
 use crate::sys_util::is_variation_selector;
 use std::borrow::Cow;
 
-/// Zero-dependency per-character typesetting roles. One
-/// classification ([`char_roles`]) drives line-start/line-end
-/// kinsoku, hanging punctuation, inseparable pairs, small-kana and
-/// upper-right shifts, and vertical rotation, so the legacy
-/// duplicated character lists in this file cannot drift apart.
+/// Zero-dependency per-character typesetting roles. [`char_roles`] is the
+/// single source of truth driving line-start/line-end kinsoku, hanging
+/// punctuation, inseparable pairs, small-kana and upper-right shifts, and
+/// vertical rotation so those rules cannot drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CharRoles(pub(super) u8);
 
@@ -47,10 +46,9 @@ pub const SMALL_KANA: CharRoles = CharRoles::SMALL_KANA;
 pub const UPPER_RIGHT_PUNCT: CharRoles = CharRoles::UPPER_RIGHT_PUNCT;
 pub const ROTATE_VERTICAL: CharRoles = CharRoles::ROTATE_VERTICAL;
 
-/// Classifies one character's typesetting roles. `SMALL_KANA`
-/// includes the obsolete small `ヵ`/`ヶ` kept from both legacy
-/// lists (line-start prohibition and small-kana shift), so the
-/// consolidation is behavior-preserving.
+/// Classifies one character's typesetting roles. `SMALL_KANA` includes
+/// small `ヵ`/`ヶ` consistently for both line-start prohibition and
+/// small-kana shift.
 pub const fn char_roles(ch: char) -> CharRoles {
     let mut bits = 0u8;
     // Subsets of NO_LINE_START are classified once and unioned in,
@@ -148,9 +146,8 @@ pub const fn char_roles(ch: char) -> CharRoles {
     CharRoles(bits)
 }
 
-/// Roles for a whole grapheme cluster: the base character's roles
-/// when the rest of the cluster is only variation selectors
-/// (mirrors the legacy `is_line_start_prohibited` shape), else empty.
+/// Roles for a whole grapheme cluster: returns the base character's roles
+/// when any trailing code points are variation selectors, else empty.
 pub fn char_roles_for_cluster(cluster: &str) -> CharRoles {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else {

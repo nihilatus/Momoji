@@ -53,8 +53,9 @@ It is built for writers who want to draft long-form prose on E-Ink without distr
 - The toolchain is pinned by `rust-toolchain.toml` (rustup automatically selects it and installs required components/targets). Cross-compiling for ARMv7 requires `arm-linux-musleabihf-gcc` as the linker (auto-detected inside CI's cross container).
 
 ```bash
-cargo xtask verify          # default --fast: fmt / Clippy / architecture gates (skips general workspace tests / simulator)
-cargo run --release -p xtask -- prepare-assets   # fonts + Mozc dictionary (requires network)
+cargo xtask verify                               # default --fast ONLY: fmt / Clippy / arch_deps & repo_hygiene / tree ban (does NOT run unit/workspace tests or simulator)
+cargo run --release -p xtask -- prepare-assets   # fonts + Mozc dictionary (requires network; run before verify --host or cargo test --workspace, or real-asset tests panic by design)
+cargo xtask verify --host                        # full host gate: --fast + real-asset workspace tests + packer tests + real-asset simulator
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
   cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
 ```

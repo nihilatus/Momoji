@@ -108,7 +108,7 @@ fn char_roles_cover_kinsoku_hanging_small_kana_and_rotation() {
     for &(ch, expected) in cases {
         assert_eq!(char_roles(ch), expected, "ch={ch:?}");
     }
-    // Legacy predicates are now pure projections of char_roles.
+    // Helper predicates delegate directly to char_roles.
     assert!(is_line_start_prohibited("。"));
     assert_eq!(
         is_line_start_prohibited("。"),

@@ -53,8 +53,9 @@ Momoji は Kobo 本体上で直接動作するスタンドアロン型の日本�
 - ツールチェーンは `rust-toolchain.toml` で固定されています（rustup 使用時は自動で切り替わり、必要な components/targets がインストールされます）。ARMv7 クロスビルドには linker として `arm-linux-musleabihf-gcc` が必要です（CI の cross コンテナでは自動検出されます）。
 
 ```bash
-cargo xtask verify          # 既定 --fast：書式／Clippy／アーキテクチャ検査（一般の workspace tests／simulator は実行しない）
-cargo run --release -p xtask -- prepare-assets   # フォント＋Mozc 辞書（要ネットワーク）
+cargo xtask verify                               # 既定は --fast のみ：書式／Clippy／arch_deps・repo_hygiene／tree ban（一般のユニット／workspace tests とシミュレータは実行しない）
+cargo run --release -p xtask -- prepare-assets   # フォント＋Mozc 辞書（要ネットワーク；verify --host や直接 cargo test --workspace の実行前に必須、未準備時はアセットテストが仕様通り panic）
+cargo xtask verify --host                        # 完全なホスト検証：--fast＋実アセット workspace tests＋packer tests＋実アセットシミュレータ
 CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
   cargo build --release -p momoji --target armv7-unknown-linux-musleabihf
 ```

@@ -43,9 +43,9 @@ pub struct SubParagraph {
 }
 
 /// Transient text for one committed paragraph: IME inline text and/or a
-/// phantom deletion gap, in the exact order the legacy two-step composition
-/// (`build_display_snapshot` then `PhantomLayoutView::build`) produced.
-/// `clause_spans` and `hidden_range` are patch-local byte offsets.
+/// phantom deletion gap, composed in two steps (IME inline text first, then
+/// phantom deletion gap). `clause_spans` and `hidden_range` are patch-local
+/// byte offsets.
 pub struct ParagraphPatch {
     pub para_idx: usize,
     pub para_id: u64,
@@ -165,8 +165,7 @@ impl TransientOverlay {
             return None;
         }
 
-        // Step 1 (legacy `build_display_snapshot`): IME inline text inserted
-        // at the (snapped) buffer cursor.
+        // Step 1: IME inline text inserted at the (snapped) buffer cursor.
         let ime_insert = if inline.is_some() {
             let cursor_global = buf.snap_to_editable_position_at(buf.cursor().min(buf.byte_len()));
             let (para_idx, _) = cache.byte_to_para(cursor_global);
@@ -179,10 +178,10 @@ impl TransientOverlay {
             None
         };
 
-        // Step 2 (legacy `PhantomLayoutView::build`): the gap anchor byte is
-        // interpreted in display-text coordinates (after the IME insertion),
-        // snapped there, and the hidden text is inserted at that point. Map
-        // that display position back to (paragraph, step-1-relative offset).
+        // Step 2: the gap anchor byte is interpreted in display-text
+        // coordinates (after the IME insertion), snapped there, and the hidden
+        // text is inserted at that point. Map that display position back to
+        // (paragraph, step-1-relative offset).
         let phantom_insert = gap.map(|gap| {
             let ime_len = inline.map_or(0, |input| input.text.len());
             let display_len = buf.byte_len().saturating_add(ime_len);

@@ -9,9 +9,10 @@ use crate::writer::cjk_rules::{
 use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
 
 /// Whole-text vertical placement derived from the shared paragraph core
-/// (`place_vertical_paragraph`); the paragraph stops are expanded into the
-/// legacy per-byte arrays. Keeping this as a thin adapter guarantees the
-/// kinsoku / Western-word rules can never diverge from the cached path.
+/// (`place_vertical_paragraph`), expanding compact paragraph stops into
+/// per-byte `stop_cols` / `stop_rows` arrays. Keeping this as a thin adapter
+/// guarantees the kinsoku / Western-word rules can never diverge from the
+/// cached path.
 pub fn place_vertical(content: &str, rows_per_col: usize) -> VerticalPlacement {
     place_vertical_with_policy(content, rows_per_col, &DEFAULT_TYPESET_POLICY)
 }

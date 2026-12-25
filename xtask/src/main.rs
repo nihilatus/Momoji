@@ -158,7 +158,7 @@ fn main() {
             );
             eprintln!("  cargo xtask sim [options]            (pass --help for simulator options)");
             eprintln!(
-                "  cargo xtask verify [--fast|--host|--ci]  (pass --help for verifier options)"
+                "  cargo xtask verify [--fast|--host|--ci]  (default: --fast; pass --help for details)"
             );
             eprintln!(
                 "  cargo xtask ime-eval [options]       (pass --help for IME open-set eval options)"

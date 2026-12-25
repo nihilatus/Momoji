@@ -190,7 +190,7 @@ fn map_connect_error_hid_cancelled_and_other_do_not_depend_on_japanese_text() {
         AutoReconnectOutcome::Cancelled
     ));
 
-    // Cancellation flag takes precedence, mirroring the legacy guard order.
+    // Cancellation flag takes precedence over any underlying connect error.
     assert!(matches!(
         map_connect_error_to_auto_reconnect(
             "AA:BB:CC:DD:EE:FF",

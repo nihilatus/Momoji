@@ -118,8 +118,8 @@ impl WriterApp {
     }
 
     /// Maps a real-clock instant (user-store timestamps are recorded
-    /// with `Instant::now`) into `now()` coordinates. Unfrozen this is
-    /// `real + sim_time_offset` (unchanged legacy behavior). With a
+    /// with `Instant::now`) into `now()` coordinates. When the clock is
+    /// unfrozen this is simply `real + sim_time_offset`. With a
     /// frozen clock base the real elapsed since `real` is subtracted
     /// from the frozen now, so the result never lands ahead of the
     /// frozen clock (which would break `duration_since` gates).

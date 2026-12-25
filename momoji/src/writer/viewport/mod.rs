@@ -49,7 +49,7 @@ impl BodyInsets {
     /// one row is reserved so a hanging punctuation mark (placed one
     /// row past the last in-bounds row) stays inside the body bounds
     /// instead of being clipped. Font sizes up to 48px always keep the
-    /// legacy row count.
+    /// unadjusted geometric row count (`floor(bounds_height / cell_step_y).max(1)`).
     pub fn vertical_rows_per_col(self, bounds_height: f32, font_size_px: f32) -> usize {
         let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
         let rows = ((bounds_height / cell_step_y).floor().max(1.0)) as usize;

@@ -1,5 +1,14 @@
 //! Per-paragraph inline-annotation projection layer (Phase 3A Ruby seam).
 //!
+//! # Status: Pre-wiring Seam Only (Not Yet Active)
+//! **現況僅為前置接縫：生產路徑一律僅產生 [`InlineRun::Plain`]（`ParagraphLayout::annotations`
+//! 恆為 `None`、`LayoutKey::ruby_scale_permille` 恆為 `0`），Ruby 語法解析與旁註繪製尚未上線。**
+//!
+//! All production paths currently emit `Plain` only. Ruby syntax parsing and
+//! side-annotation rendering are not yet active/shipped; [`InlineRun::Ruby`]
+//! and its snapping/stepping/deletion helpers are exercised only in synthetic
+//! unit tests via [`ProjectedParagraph::from_runs`].
+//!
 //! # Architecture Red Lines
 //! - `DocHash`, `byte_len`, and `\n` paragraph splitting MUST always operate on
 //!   normalized raw manuscript bytes and MUST NEVER pass through this module.
