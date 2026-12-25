@@ -72,6 +72,8 @@ app 各 handler 回傳 RefreshMode → runtime/event_loop.rs: RefreshMode::merge
   → momoji/src/display/fbdev/linux.rs 寫入 framebuffer ＋ momoji/src/display/hwtcon.rs 的 ioctl（僅配對 modal 渲染後呼叫 wait_for_complete，其餘非同步送出）
 ```
 
+模態渲染序（`Recovery → OverlayMenu → Pairing`）即 §2.1 焦點優先序之反序（由 `momoji/src/app/surfaces/mod.rs` 單一定義衍生）。
+
 ### 2.4 存檔
 
 ```text

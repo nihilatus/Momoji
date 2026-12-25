@@ -36,15 +36,17 @@ impl WriterApp {
         let perf = perf_debug_enabled();
         let t_total = perf.then(Instant::now);
         let now = self.now();
-        // Apply any completed background save first (non-blocking poll).
+        // 1. Apply any completed background save first (non-blocking poll).
         let mut refresh = RefreshMode::None;
         let done = self.persistence.try_recv_done();
         if let Some(done) = done {
             refresh = refresh.merge(self.apply_async_save_done(done));
         }
+
+        // 2. Poll Bluetooth events.
         refresh = refresh.merge(self.poll_bt_events());
 
-        // 2. Phantom deletion deferred reflow (active pane only)
+        // 3. Phantom deletion deferred reflow (active pane only).
         if let Some(deadline) = self.active_pane().phantom_deadline {
             if now >= deadline {
                 self.clear_phantom_gap();
@@ -52,7 +54,7 @@ impl WriterApp {
             }
         }
 
-        // 3. Expire transient status notice
+        // 4. Expire transient status notice.
         if let Some((_, expires)) = &self.status_notice {
             if now >= *expires {
                 self.status_notice = None;
@@ -62,12 +64,12 @@ impl WriterApp {
             }
         }
 
-        // 4. Retry pending display update after bounded backoff
+        // 5. Retry pending display update after bounded backoff.
         if let Some(retry_mode) = self.display.poll_due_retry(now) {
             refresh = refresh.merge(retry_mode);
         }
 
-        // Refine estimated paragraph units in small idle batches. Intermediate
+        // 6. Refine estimated paragraph units in small idle batches. Intermediate
         // batches never repaint; only the final converged page-number change
         // requests one non-flashing GC16 update. In split mode both visible
         // panes refine (the inactive pane's cursor is its saved position).
@@ -87,6 +89,7 @@ impl WriterApp {
             }
         }
 
+        // 7. Schedule debounced autosave (always after save-completion handling).
         refresh = refresh.merge(self.tick_autosave(now));
         if let Some(t0) = t_total {
             self.last_tick_perf = Some(TickPerfBreakdown {
