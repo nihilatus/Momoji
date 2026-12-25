@@ -1,6 +1,6 @@
 use super::MenuTab;
 use crate::kernel::{RectF, WriterFontFamily};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 
 pub struct MenuLayout {
     pub card: RectF,
@@ -99,10 +99,12 @@ pub(super) fn draw_button(
         canvas,
         label,
         rect,
-        WriterFontFamily::Gothic,
-        font_size,
-        if selected { 2 } else { 0 },
-        if selected { 0xFF } else { 0x00 },
+        TextStyle::new(
+            WriterFontFamily::Gothic,
+            font_size,
+            if selected { 2 } else { 0 },
+            if selected { 0xFF } else { 0x00 },
+        ),
     );
 }
 

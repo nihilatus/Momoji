@@ -19,7 +19,7 @@ use momoji_test_support::rust_lex::strip_comments_and_strings;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-const TOP_LEVEL_MODULES: [&str; 14] = [
+const TOP_LEVEL_MODULES: [&str; 15] = [
     "app",
     "assets",
     "bluetooth",
@@ -31,6 +31,7 @@ const TOP_LEVEL_MODULES: [&str; 14] = [
     "kernel",
     "lexicon",
     "render",
+    "runtime",
     "sys_util",
     "ui",
     "writer",
@@ -71,6 +72,20 @@ fn dep_rule(source: &str) -> &'static [&'static str] {
             "writer",
             "bluetooth",
             "ui",
+        ],
+        "runtime" => &[
+            "kernel",
+            "sys_util",
+            "assets",
+            "display",
+            "hardware",
+            "input",
+            "bluetooth",
+            "config",
+            "render",
+            "writer",
+            "ime",
+            "app",
         ],
         other => panic!(
             "no explicit dep_rule branch for module `{other}`; \
@@ -861,6 +876,41 @@ mod parser_tests {
         assert!(!is_forbidden_edge("config", "kernel"));
         assert!(!is_forbidden_edge("app", "ui"));
         assert!(!is_forbidden_edge("app", "lexicon"));
+        assert!(is_forbidden_edge("app", "runtime"));
+        assert_eq!(
+            dep_rule("runtime"),
+            &[
+                "kernel",
+                "sys_util",
+                "assets",
+                "display",
+                "hardware",
+                "input",
+                "bluetooth",
+                "config",
+                "render",
+                "writer",
+                "ime",
+                "app",
+            ]
+        );
+        for lower in [
+            "kernel",
+            "sys_util",
+            "assets",
+            "display",
+            "hardware",
+            "input",
+            "bluetooth",
+            "config",
+            "render",
+            "writer",
+            "ime",
+            "lexicon",
+            "ui",
+        ] {
+            assert!(is_forbidden_edge(lower, "runtime"), "{lower} -> runtime");
+        }
     }
 
     #[test]

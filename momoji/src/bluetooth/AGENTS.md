@@ -4,7 +4,7 @@
 
 ## 1. Intentional Dual-Track D-Bus Design (Do Not Unify)
 
-- `agent.rs`: Uses pure-Rust `zbus` to persistently export the Pairing Agent and listen for / emit D-Bus signals.
+- `agent/` (`mod`, `coordinator`, `dbus_iface`, `broadcast`, `registration`): Uses pure-Rust `zbus` to persistently export the Pairing Agent and listen for / emit D-Bus signals.
 - `mtk/`: Control commands intentionally invoke the external `dbus-send` subprocess via `mtk/dbus_cli.rs` so hung MTK Bluedroid calls can be hard-timed-out and cooperatively canceled with `child.kill()`. **Strictly forbid rewriting `mtk/` control calls into blocking `zbus` calls that cannot be forcibly interrupted mid-flight.**
 
 ## 2. MTK Bluedroid Guardrails
@@ -30,4 +30,4 @@
 - **Takeover & export path**: While Nickel is terminated, Momoji owns `com.kobo.bluetooth.Agent` at object path **`/com/kobo/bluetooth/Agent`** (capital `A` required), exporting both `org.bluez.Agent1` and `com.kobo.bluetooth.BroadcastAgent1` (on `RequestConfirmation` / `DisplayPinCode` from `BroadcastAgentManager1` — the only signals it emits; there is no `DisplayPasskey`/`Cancel` — reply with `RequestConfirmed(o,b)` / `DisplayedPinCode(o,b)` on `BroadcastAgent1` after UI confirmation/rendering to resume Bluedroid). Register `org.bluez.AgentManager1` before `BroadcastAgentManager1` so the shared slot does not trigger spurious stale-agent cleanup on every power-on.
 - **Hard capability restriction**: `RegisterAgent` accepts **only `"DisplayYesNo"`** on hardware (details: [SSOT §2](../../../docs/hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus)).
 - **No Nickel deadlocks**: Never invoke the Nickel-owned Agent from synchronous NickelMenu `cmd_output` scripts.
-- **Non-blocking main thread**: Isolate all slow D-Bus calls and bounded reconnection state machines in background workers (`service.rs` / `reconnect.rs`), communicating with the main thread over `mpsc`.
+- **Non-blocking main thread**: Isolate all slow D-Bus calls and bounded reconnection state machines in background workers (`service/` / `reconnect.rs`), communicating with the main thread over `mpsc`.

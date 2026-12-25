@@ -1,6 +1,8 @@
 mod index;
 mod recovery;
 
+pub(crate) use recovery::AppendSnapshotToWalArgs;
+
 #[cfg(test)]
 mod tests;
 

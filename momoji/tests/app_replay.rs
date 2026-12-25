@@ -3,7 +3,7 @@ use momoji::bluetooth::{
     BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome, PairingUiAction,
 };
 use momoji::config::AppConfig;
-use momoji::display::{DisplayBackend, DisplayError, Waveform};
+use momoji::display::{DisplayBackend, DisplayError, DrawGrayRequest, Waveform};
 use momoji::hardware::{DeviceState, HardwareBackend};
 use momoji::ime::{
     EmptyKkcDictionary, JapaneseImeController, UserDictionaryStore, ViterbiKkcEngine,
@@ -79,16 +79,24 @@ impl RecordingDisplay {
 }
 
 impl DisplayBackend for RecordingDisplay {
-    fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError> {
+    fn width(&self) -> u16 {
+        self.width as u16
+    }
+
+    fn height(&self) -> u16 {
+        self.height as u16
+    }
+
+    fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
+        let DrawGrayRequest {
+            data,
+            width,
+            height,
+            x,
+            y,
+            waveform,
+            is_flashing,
+        } = req;
         self.calls.borrow_mut().push(RecordedDrawCall {
             x,
             y,

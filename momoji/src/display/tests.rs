@@ -1,4 +1,6 @@
-use super::{validate_gray_buffer, DisplayBackend, DisplayError, NullDisplay, Waveform};
+use super::{
+    validate_gray_buffer, DisplayBackend, DisplayError, DrawGrayRequest, NullDisplay, Waveform,
+};
 
 #[test]
 fn draw_gray_rejects_a_buffer_shorter_than_its_dimensions() {
@@ -8,11 +10,23 @@ fn draw_gray_rejects_a_buffer_shorter_than_its_dimensions() {
     );
     let display = NullDisplay;
     assert_eq!(
-        display.draw_gray(&[0; 3], 2, 2, 0, 0, Waveform::Gc16, false),
+        display.draw_gray(DrawGrayRequest::full_screen(
+            &[0; 3],
+            2,
+            2,
+            Waveform::Gc16,
+            false
+        )),
         Err(DisplayError::InvalidBuffer)
     );
     assert_eq!(
-        display.draw_gray(&[0; 4], 2, 2, 0, 0, Waveform::Gc16, false),
+        display.draw_gray(DrawGrayRequest::full_screen(
+            &[0; 4],
+            2,
+            2,
+            Waveform::Gc16,
+            false
+        )),
         Ok(())
     );
     assert_eq!(display.wait_for_complete(), Ok(()));

@@ -96,8 +96,24 @@ fn with_clip_bounds_all_drawing_primitives_and_restores_on_exit() {
         canvas.blend_pixel(10, 10, 0x00, 255);
         canvas.draw_hline(0.0, 20.0, 2.0, 2.0, 0x00);
         canvas.draw_vline(2.0, 0.0, 20.0, 2.0, 0x00);
-        canvas.blit_alpha_bitmap(&[255u8; 16], 4, 4, 13, 13, 0x00, None);
-        canvas.blit_alpha_bitmap(&[255u8; 16], 4, 4, 0, 0, 0x00, None);
+        canvas.blit_alpha_bitmap(super::AlphaBitmapBlit {
+            bitmap: &[255u8; 16],
+            width: 4,
+            height: 4,
+            dst_x: 13,
+            dst_y: 13,
+            fg_gray: 0x00,
+            clip: None,
+        });
+        canvas.blit_alpha_bitmap(super::AlphaBitmapBlit {
+            bitmap: &[255u8; 16],
+            width: 4,
+            height: 4,
+            dst_x: 0,
+            dst_y: 0,
+            fg_gray: 0x00,
+            clip: None,
+        });
 
         // Nested clip intersects with the enclosing clip.
         canvas.with_clip(RectF::new(10.0, 10.0, 20.0, 20.0), |canvas| {

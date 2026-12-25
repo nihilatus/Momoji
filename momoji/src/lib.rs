@@ -12,6 +12,7 @@ pub mod input;
 pub mod kernel;
 pub mod lexicon;
 pub mod render;
+pub mod runtime;
 pub mod sys_util;
 pub mod ui;
 pub mod writer;

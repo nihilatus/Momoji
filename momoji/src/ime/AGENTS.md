@@ -23,7 +23,7 @@
 ## 4. 32-bit `mmap` Safety & Hand-Written Parsing Boundaries
 
 - `mmap` and binary offset arithmetic in `mozc_dict.rs` follow the root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) 32-bit rules; dictionary offsets come from untrusted files, so every offset/length is bounds-checked before slicing.
-- Keep user dictionary and learned word-frequency parsing hand-written in TSV without pulling in external frameworks such as `serde` or `rusqlite`; route all persistent writes through `sys_util.rs` for FAT32 atomic writes.
+- Keep user dictionary and learned word-frequency parsing hand-written in TSV without pulling in external frameworks such as `serde` or `rusqlite`; route all persistent writes through `sys_util/` for FAT32 atomic writes.
 
 ## 5. Evaluation Requirement and Scope Stop Line
 

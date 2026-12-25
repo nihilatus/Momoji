@@ -2,7 +2,7 @@ use super::{
     for_each_visible_para, ParagraphDrawCtx, ParagraphSlice, PreparedPaneFrame, VisibleParaEvent,
 };
 use crate::kernel::RectF;
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, VerticalGlyphSpec};
 use crate::writer::{
     map_for_vertical, vertical_glyph_offset, DiffKind, ParagraphPlaced, PreparedCursor,
     DEFAULT_TYPESET_METRICS,
@@ -194,14 +194,18 @@ pub(super) fn draw_vertical_paragraph_cached(
             let (gx, gy) = (center_x + offset_x, center_y + offset_y);
             fonts.draw_vertical_glyph_centered(
                 canvas,
-                &glyph.text,
-                gx,
-                gy,
-                family,
-                font_size_px,
-                weight_level,
-                glyph.rotate90,
-                fg_gray,
+                VerticalGlyphSpec {
+                    cluster: &glyph.text,
+                    center_x: gx,
+                    center_y: gy,
+                    style: crate::render::TextStyle::new(
+                        family,
+                        font_size_px,
+                        weight_level,
+                        fg_gray,
+                    ),
+                    rotate90: glyph.rotate90,
+                },
             );
         }
         // Clause spans are patch-local (empty for committed slices), so

@@ -2,7 +2,7 @@ use super::super::*;
 use super::*;
 use crate::app::DISPLAY_RETRY_BACKOFFS_MS;
 use crate::bluetooth::PairingUiAction;
-use crate::display::{DisplayBackend, DisplayError, Waveform};
+use crate::display::{DisplayBackend, DisplayError, DrawGrayRequest, Waveform};
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::kernel::{PairingPrompt, PairingPromptKind};
 use crate::render::dirty_rect::NativeDirtyRect;
@@ -63,16 +63,24 @@ impl RecordingDisplay {
 }
 
 impl DisplayBackend for RecordingDisplay {
-    fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError> {
+    fn width(&self) -> u16 {
+        self.width as u16
+    }
+
+    fn height(&self) -> u16 {
+        self.height as u16
+    }
+
+    fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
+        let DrawGrayRequest {
+            data,
+            width,
+            height,
+            x,
+            y,
+            waveform,
+            is_flashing,
+        } = req;
         let call = DrawCall {
             x,
             y,

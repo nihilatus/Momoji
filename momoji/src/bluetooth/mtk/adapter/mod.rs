@@ -1,0 +1,293 @@
+mod power;
+
+use super::bt_config::load_bt_config_names;
+use super::dbus_cli::{
+    dbus_call, is_mtk_bus_running_bounded, DbusError, ADAPTER_PATH, MTK_DBUS_DEST,
+};
+use super::diag::{bt_debug_enabled, log_introspection};
+use super::parser::{parse_managed_objects, sort_managed_devices};
+use super::radio::is_wmt_ready;
+use super::{remaining_budget_ms, MtkBluedroidBackend};
+use crate::bluetooth::{agent::PairingAgent, BtStatusSnapshot, WakeHealthReport};
+use crate::kernel::BtDeviceRow;
+#[cfg(test)]
+use power::{
+    run_power_off_sequence, run_power_on_with_recovery, PowerOffOps, PowerOnError,
+    PowerOnRecoveryOps,
+};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
+
+impl MtkBluedroidBackend {
+    /// Exports + registers our `org.bluez.Agent1` as default agent on the MTK stack.
+    /// Momoji owns the foreground while Nickel is stopped, so register our own agent for SSP.
+    pub(super) fn ensure_agent(&mut self) {
+        if self.agent_registered {
+            return;
+        }
+        if self.agent.is_none() {
+            let Some(sink) = self.sink.clone() else {
+                return;
+            };
+            match PairingAgent::start(sink) {
+                Ok(a) => self.agent = Some(a),
+                Err(e) => {
+                    eprintln!("[bt-mtk] Pairing agent start failed: {}", e);
+                    self.agent_error = Some(e);
+                    return;
+                }
+            }
+        }
+        if let Some(agent) = self.agent.as_ref() {
+            match agent.register(MTK_DBUS_DEST) {
+                Ok(_) => {
+                    self.agent_registered = true;
+                    self.agent_error = None;
+                }
+                Err(e) => {
+                    eprintln!("[bt-mtk] Pairing agent registration failed: {}", e);
+                    self.agent_error = Some(e);
+                }
+            }
+        }
+    }
+
+    /// One-shot diagnostic dump of the interfaces the MTK daemon exposes (goes to momoji.log).
+    /// Heavy dumps are gated behind `MOMOJI_BT_DEBUG=1` to keep normal logs concise.
+    pub(super) fn log_introspection_once(&mut self) {
+        if self.introspected {
+            return;
+        }
+        self.introspected = true;
+        if !bt_debug_enabled() {
+            return;
+        }
+        log_introspection();
+    }
+
+    pub(in crate::bluetooth::mtk) fn is_mtk_bus_running_until(
+        &self,
+        deadline: Option<Instant>,
+    ) -> bool {
+        if self.is_cancelled() {
+            return false;
+        }
+        let Some(timeout_ms) = remaining_budget_ms(deadline, 1_500) else {
+            return false;
+        };
+        is_mtk_bus_running_bounded(timeout_ms, self.cancel.as_deref())
+    }
+
+    pub(in crate::bluetooth::mtk) fn query_powered(&self) -> bool {
+        self.query_powered_until(None)
+    }
+
+    pub(super) fn query_powered_state_until(
+        &self,
+        deadline: Option<Instant>,
+    ) -> Result<bool, DbusError> {
+        if !is_wmt_ready() || !self.is_mtk_bus_running_until(deadline) {
+            return Ok(false);
+        }
+        self.dbus_call_bounded(
+            ADAPTER_PATH,
+            "org.freedesktop.DBus.Properties.Get",
+            &["string:org.bluez.Adapter1", "string:Powered"],
+            1_500,
+            deadline,
+        )
+        .map(|out| out.contains("boolean true"))
+    }
+
+    pub(in crate::bluetooth::mtk) fn query_powered_until(&self, deadline: Option<Instant>) -> bool {
+        self.query_powered_state_until(deadline).unwrap_or(false)
+    }
+
+    fn query_discovering_default(&self, default: bool, deadline: Option<Instant>) -> bool {
+        self.dbus_call_bounded(
+            ADAPTER_PATH,
+            "org.freedesktop.DBus.Properties.Get",
+            &["string:org.bluez.Adapter1", "string:Discovering"],
+            1_500,
+            deadline,
+        )
+        .map(|out| out.contains("boolean true"))
+        .unwrap_or(default)
+    }
+
+    /// Stops any active discovery loop — including one left behind by another process —
+    /// without waking `mtkbtd` if the bus is not running. Keeps `Discoverable` untouched so
+    /// Classic BR/EDR HID keyboards can reconnect immediately after scanning stops.
+    pub(in crate::bluetooth::mtk) fn settle_discovery(&mut self) {
+        self.settle_discovery_until(None);
+    }
+
+    pub(in crate::bluetooth::mtk) fn settle_discovery_until(&mut self, deadline: Option<Instant>) {
+        if self.is_cancelled() {
+            self.scanning = false;
+            return;
+        }
+        let should_stop = self.scanning
+            || (self.is_mtk_bus_running_until(deadline)
+                && self.query_discovering_default(false, deadline));
+        if should_stop && !self.is_cancelled() {
+            let _ = self.dbus_call_bounded(
+                ADAPTER_PATH,
+                "org.bluez.Adapter1.StopDiscovery",
+                &[],
+                1_500,
+                deadline,
+            );
+        }
+        self.scanning = false;
+    }
+
+    pub(in crate::bluetooth::mtk) fn set_adapter_bool(&self, prop: &str, val: bool) {
+        let prop_arg = format!("string:{}", prop);
+        let val_arg = format!("variant:boolean:{}", if val { "true" } else { "false" });
+        if let Err(e) = dbus_call(
+            ADAPTER_PATH,
+            "org.freedesktop.DBus.Properties.Set",
+            &["string:org.bluez.Adapter1", &prop_arg, &val_arg],
+        ) {
+            eprintln!("[bt-mtk] Adapter1.Set({}={}) failed: {}", prop, val, e);
+        }
+    }
+
+    pub(in crate::bluetooth::mtk) fn resolve_managed_devices(
+        &mut self,
+        dbus_output: &str,
+    ) -> Vec<BtDeviceRow> {
+        let mut devices = parse_managed_objects(dbus_output);
+        let mut bt_config_names: Option<HashMap<String, String>> = None;
+        for d in &mut devices {
+            let key = d.mac.trim().to_ascii_uppercase();
+            if !d.has_mac_like_name() && !d.name.trim().is_empty() {
+                self.known_names.insert(key, d.name.clone());
+            } else if let Some(cached) = self.known_names.get(&key) {
+                d.name = cached.clone();
+            } else {
+                let config_names = bt_config_names
+                    .get_or_insert_with(|| load_bt_config_names(&self.bt_config_path));
+                if let Some(config_name) = config_names.get(&key) {
+                    d.name = config_name.clone();
+                }
+            }
+        }
+        devices.retain(|d| d.paired || d.connected || d.is_hid_candidate || !d.has_mac_like_name());
+        sort_managed_devices(&mut devices);
+        devices
+    }
+
+    pub(in crate::bluetooth::mtk) fn query_devices(&mut self) -> Vec<BtDeviceRow> {
+        self.query_devices_until(None)
+    }
+
+    pub(in crate::bluetooth::mtk) fn query_devices_until(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Vec<BtDeviceRow> {
+        if !self.powered || self.is_cancelled() {
+            return Vec::new();
+        }
+        match self.dbus_call_bounded(
+            "/",
+            "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+            &[],
+            2_500,
+            deadline,
+        ) {
+            Ok(out) => self.resolve_managed_devices(&out),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub(in crate::bluetooth::mtk) fn refresh_status_inner(&mut self) -> BtStatusSnapshot {
+        self.powered = self.query_powered();
+        if !self.powered {
+            self.scanning = false;
+            self.devices.clear();
+            self.agent_registered = false;
+        } else {
+            self.was_activated = true;
+            self.log_introspection_once();
+            if self.scanning && !self.query_discovering_default(true, None) {
+                // Bluedroid inquiry ends by itself after ~10-12s; keep it alive while scanning.
+                let _ = dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StartDiscovery", &[]);
+            }
+            self.devices = self.query_devices();
+        }
+        BtStatusSnapshot {
+            powered: self.powered,
+            scanning: self.scanning,
+            status_text: self.status_text.clone(),
+            pairing_prompt: None,
+            connecting_mac: None,
+            devices: self.devices.clone(),
+            was_activated: self.was_activated,
+        }
+    }
+
+    pub(in crate::bluetooth::mtk) fn set_scanning_inner(
+        &mut self,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if enabled {
+            if !self.powered {
+                self.set_powered_inner(true)?;
+            }
+            self.ensure_agent();
+            self.set_adapter_bool("Pairable", true);
+            self.set_adapter_bool("Discoverable", true);
+            dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StartDiscovery", &[])
+                .map_err(|e| e.to_user_message())?;
+            self.scanning = true;
+            self.status_text = "周辺キーボードを検索中（検出可能）...".to_string();
+        } else {
+            let _ = dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StopDiscovery", &[]);
+            self.scanning = false;
+            self.status_text = "スキャン停止".to_string();
+        }
+        Ok(())
+    }
+
+    pub(in crate::bluetooth::mtk) fn on_wake_health_check_inner(&mut self) -> WakeHealthReport {
+        // Force re-registration after suspend: mtkbtd/btservice may have reset or dropped
+        // our agent registration while the SoC was suspended.
+        self.agent_registered = false;
+        let powered = is_wmt_ready() && self.query_powered();
+        self.powered = powered;
+        if !powered {
+            self.scanning = false;
+            self.devices.clear();
+            eprintln!("[bt-wake] powered=false any_connected=false agent_re_registered=false");
+            return WakeHealthReport {
+                powered: false,
+                any_connected: false,
+                agent_re_registered: false,
+            };
+        }
+        self.was_activated = true;
+        self.ensure_agent();
+        self.devices = self.query_devices();
+        let any_connected = self.devices.iter().any(|d| d.connected);
+        if !any_connected {
+            self.set_adapter_bool("Pairable", true);
+            self.set_adapter_bool("Discoverable", true);
+        }
+        eprintln!(
+            "[bt-wake] powered=true any_connected={} agent_re_registered={}",
+            any_connected, self.agent_registered
+        );
+        WakeHealthReport {
+            powered: true,
+            any_connected,
+            agent_re_registered: self.agent_registered,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

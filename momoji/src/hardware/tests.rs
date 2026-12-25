@@ -162,15 +162,16 @@ fn lm3630a_write_order_avoids_white_flash_and_clears_channels_before_gate() {
         writes.push((path.to_string_lossy().into_owned(), value));
         Ok(())
     };
+    let paths = Lm3630aChannelPaths { led, leda, ledb };
     assert!(write_lm3630a_ordered(
-        led,
-        leda,
-        ledb,
-        20,
-        40,
-        100,
-        110,
-        false,
+        Lm3630aChannelPaths { ..paths },
+        Lm3630aWriteSpec {
+            current_led: 20,
+            target_led: 40,
+            target_leda: 100,
+            target_ledb: 110,
+            force_led: false,
+        },
         |path, value| record(path, value, &mut writes),
     ));
     assert_eq!(
@@ -184,28 +185,28 @@ fn lm3630a_write_order_avoids_white_flash_and_clears_channels_before_gate() {
 
     writes.clear();
     assert!(write_lm3630a_ordered(
-        led,
-        leda,
-        ledb,
-        40,
-        40,
-        120,
-        130,
-        false,
+        Lm3630aChannelPaths { ..paths },
+        Lm3630aWriteSpec {
+            current_led: 40,
+            target_led: 40,
+            target_leda: 120,
+            target_ledb: 130,
+            force_led: false,
+        },
         |path, value| record(path, value, &mut writes),
     ));
     assert_eq!(writes, [("leda".into(), 120), ("ledb".into(), 130)]);
 
     writes.clear();
     assert!(write_lm3630a_ordered(
-        led,
-        leda,
-        ledb,
-        40,
-        0,
-        0,
-        0,
-        true,
+        paths,
+        Lm3630aWriteSpec {
+            current_led: 40,
+            target_led: 0,
+            target_leda: 0,
+            target_ledb: 0,
+            force_led: true,
+        },
         |path, value| record(path, value, &mut writes),
     ));
     assert_eq!(

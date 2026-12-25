@@ -4,7 +4,7 @@ use crate::kernel::{
     font_weight_jp_label, RectF, WriterFontFamily, FONT_SIZE_DEFAULT_PX, FONT_SIZE_MAX_PX,
     FONT_SIZE_MIN_PX, FONT_SIZE_STEP_PX, FONT_WEIGHT_DEFAULT, FONT_WEIGHT_MAX, FONT_WEIGHT_MIN,
 };
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 
 const SIZE_ROW_OFFSET: f32 = 170.0;
 const WEIGHT_ROW_OFFSET: f32 = 286.0;
@@ -29,10 +29,7 @@ pub(super) fn render(
         "プレビュー",
         left,
         top + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     let preview_box = RectF::new(left, top + 34.0, right, top + 150.0);
@@ -42,10 +39,12 @@ pub(super) fn render(
         canvas,
         "面白き 事も無き世を 面白く",
         preview_box,
-        state.font_family,
-        (state.font_size_px as f32).min(54.0),
-        state.font_weight,
-        0x00,
+        TextStyle::new(
+            state.font_family,
+            (state.font_size_px as f32).min(54.0),
+            state.font_weight,
+            0x00,
+        ),
     );
 
     let y2 = top + SIZE_ROW_OFFSET;
@@ -55,10 +54,7 @@ pub(super) fn render(
         &s_label,
         left,
         y2 + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     let (s_rst, s_m, s_bar, s_p) = slider_row_rects(left, right, y2 + 36.0, 56.0);
@@ -83,10 +79,7 @@ pub(super) fn render(
         &w_label,
         left,
         y3 + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     let (w_rst, w_m, w_bar, w_p) = slider_row_rects(left, right, y3 + 36.0, 56.0);
@@ -110,10 +103,7 @@ pub(super) fn render(
         "書体",
         left,
         y4 + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     for (i, fam) in WriterFontFamily::ALL.iter().enumerate() {
@@ -129,10 +119,12 @@ pub(super) fn render(
             canvas,
             fam.jp_label(),
             r,
-            *fam,
-            26.0,
-            if selected { 2 } else { 0 },
-            if selected { 0xFF } else { 0x00 },
+            TextStyle::new(
+                *fam,
+                26.0,
+                if selected { 2 } else { 0 },
+                if selected { 0xFF } else { 0x00 },
+            ),
         );
     }
 }

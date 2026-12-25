@@ -18,7 +18,8 @@
 | `momoji/src/ime/`, `xtask` dictionary builder | [ime/AGENTS.md](momoji/src/ime/AGENTS.md) |
 | `momoji/src/writer/` | [writer/AGENTS.md](momoji/src/writer/AGENTS.md) |
 | `momoji/src/app/` | [app/AGENTS.md](momoji/src/app/AGENTS.md) |
-| `momoji/src/hardware.rs` (frontlight, battery, suspend) | [SSOT §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
+| `momoji/src/hardware/` (frontlight, battery, suspend) | [SSOT §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
+| `momoji/src/runtime/` (event loop, sleep, preflight) | [runtime/AGENTS.md](momoji/src/runtime/AGENTS.md) |
 | storage paths, launcher scripts, NickelMenu | SSOT §1, §6 |
 | environment variables | [docs/environment.md](docs/environment.md) |
 | verification tiers | [`xtask/src/verify.rs`](xtask/src/verify.rs) header (SSOT) |

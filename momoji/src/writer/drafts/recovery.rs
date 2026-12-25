@@ -53,6 +53,20 @@ pub(crate) fn validate_utf8_file(path: &Path) -> bool {
     }
 }
 
+pub(crate) struct AppendSnapshotToWalArgs<'a> {
+    pub id: &'a str,
+    pub prev_snapshot: &'a DocumentSnapshot,
+    pub snapshot: &'a DocumentSnapshot,
+    pub base_byte_len: u64,
+    pub base_doc_hash: DocHash,
+    pub lsn: u64,
+    pub metrics: TextMetrics,
+    pub wal_epoch: u64,
+    pub write_offset: u64,
+    pub slab_capacity: u64,
+    pub pending_swaps: &'a [crate::writer::buffer::PendingBlockSwap],
+}
+
 impl DraftRepository {
     fn wal_file_fingerprint(path: &Path) -> Option<(u64, DocHash)> {
         if !path.is_file() {
@@ -260,34 +274,23 @@ impl DraftRepository {
     /// slab. Returns `(active_epoch, new_write_offset, slab_capacity)`
     /// used, or `None` when the content is already exactly the last
     /// persisted state. `wal_epoch == 0` initializes a new slab.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn append_snapshot_to_wal(
         &self,
-        id: &str,
-        prev_snapshot: &DocumentSnapshot,
-        snapshot: &DocumentSnapshot,
-        base_byte_len: u64,
-        base_doc_hash: DocHash,
-        lsn: u64,
-        metrics: TextMetrics,
-        wal_epoch: u64,
-        write_offset: u64,
-        slab_capacity: u64,
-        pending_swaps: &[crate::writer::buffer::PendingBlockSwap],
+        args: &AppendSnapshotToWalArgs<'_>,
     ) -> io::Result<Option<(u64, u64, u64)>> {
-        let initialize_slab = wal_epoch == 0;
-        let active_epoch = if initialize_slab { 1 } else { wal_epoch };
-        let slab_capacity_used = if slab_capacity > 0 {
-            slab_capacity
+        let initialize_slab = args.wal_epoch == 0;
+        let active_epoch = if initialize_slab { 1 } else { args.wal_epoch };
+        let slab_capacity_used = if args.slab_capacity > 0 {
+            args.slab_capacity
         } else {
-            wal::wal_slab_capacity_for_base(base_byte_len)
+            wal::wal_slab_capacity_for_base(args.base_byte_len)
         };
-        let max_inserted =
-            usize::try_from(slab_capacity_used.saturating_sub(write_offset)).unwrap_or(usize::MAX);
+        let max_inserted = usize::try_from(slab_capacity_used.saturating_sub(args.write_offset))
+            .unwrap_or(usize::MAX);
         let ops = match crate::writer::save_worker::build_ops_with_swaps(
-            prev_snapshot,
-            snapshot,
-            pending_swaps,
+            args.prev_snapshot,
+            args.snapshot,
+            args.pending_swaps,
             max_inserted,
         ) {
             crate::writer::save_worker::BuildOpsResult::Identical => return Ok(None),
@@ -301,14 +304,15 @@ impl DraftRepository {
         };
         let encoded = wal::encode_wal_frame(
             active_epoch,
-            lsn,
+            args.lsn,
             &ops,
-            snapshot.byte_len() as u64,
-            snapshot.doc_hash(),
-            u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),
-            u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX),
+            args.snapshot.byte_len() as u64,
+            args.snapshot.doc_hash(),
+            u32::try_from(args.metrics.visible_grapheme_count).unwrap_or(u32::MAX),
+            u32::try_from(args.metrics.genko_cells).unwrap_or(u32::MAX),
         )?;
-        if !write_offset
+        if !args
+            .write_offset
             .checked_add(encoded.len() as u64)
             .is_some_and(|end| end <= slab_capacity_used)
         {
@@ -319,13 +323,13 @@ impl DraftRepository {
         }
         let new_write_offset = wal::write_slab_frame(&wal::WriteSlabFrameArgs {
             drafts_dir: &self.drafts_dir,
-            draft_id: id,
+            draft_id: args.id,
             wal_epoch: active_epoch,
             slab_capacity: slab_capacity_used,
-            base_byte_len,
-            base_doc_hash,
+            base_byte_len: args.base_byte_len,
+            base_doc_hash: args.base_doc_hash,
             encoded_frame: &encoded,
-            write_offset,
+            write_offset: args.write_offset,
             initialize_slab,
         })?;
         Ok(Some((active_epoch, new_write_offset, slab_capacity_used)))

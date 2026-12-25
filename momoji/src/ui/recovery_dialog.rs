@@ -1,5 +1,5 @@
 use crate::kernel::{RectF, WriterFontFamily};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::writer::{format_genko_sheets, RecoveryCandidate, RecoveryKind};
 use std::cmp::Ordering;
 
@@ -88,10 +88,12 @@ fn draw_dialog_button(
         canvas,
         label,
         rect,
-        WriterFontFamily::Gothic,
-        font_size,
-        if primary { 2 } else { 0 },
-        if primary { 0xFF } else { 0x00 },
+        TextStyle::new(
+            WriterFontFamily::Gothic,
+            font_size,
+            if primary { 2 } else { 0 },
+            if primary { 0xFF } else { 0x00 },
+        ),
     );
 }
 
@@ -116,10 +118,7 @@ pub fn render_recovery_dialog(
         "未保存・バックアップの復旧確認",
         inner_left,
         c.top + 46.0,
-        WriterFontFamily::Gothic,
-        26.0,
-        2,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 26.0, 2, 0x00),
         Some(text_clip),
     );
     if remaining_count > 1 {
@@ -130,10 +129,7 @@ pub fn render_recovery_dialog(
             &badge,
             inner_right - bw,
             c.top + 44.0,
-            WriterFontFamily::Gothic,
-            21.0,
-            0,
-            0x33,
+            TextStyle::new(WriterFontFamily::Gothic, 21.0, 0, 0x33),
             Some(text_clip),
         );
     }
@@ -154,10 +150,7 @@ pub fn render_recovery_dialog(
         &file_line,
         inner_left,
         layout.header_div_y + 40.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         Some(text_clip),
     );
 
@@ -182,10 +175,7 @@ pub fn render_recovery_dialog(
         desc_line,
         inner_left,
         layout.header_div_y + 76.0,
-        WriterFontFamily::Gothic,
-        20.0,
-        0,
-        0x22,
+        TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x22),
         Some(text_clip),
     );
 
@@ -245,10 +235,7 @@ pub fn render_recovery_dialog(
         &line1,
         info_box.left + 18.0,
         info_top + row_step * 0.72,
-        WriterFontFamily::Gothic,
-        22.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 22.0, 1, 0x00),
         Some(info_clip),
     );
     fonts.draw_text(
@@ -256,10 +243,7 @@ pub fn render_recovery_dialog(
         &line2,
         info_box.left + 18.0,
         info_top + row_step * 1.72,
-        WriterFontFamily::Gothic,
-        22.0,
-        0,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x00),
         Some(info_clip),
     );
     fonts.draw_text(
@@ -267,10 +251,7 @@ pub fn render_recovery_dialog(
         &line3,
         info_box.left + 18.0,
         info_top + row_step * 2.72,
-        WriterFontFamily::Gothic,
-        20.0,
-        0,
-        0x33,
+        TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x33),
         Some(info_clip),
     );
 
@@ -279,10 +260,7 @@ pub fn render_recovery_dialog(
         "キーボード操作: [Y] 復旧 / [N] 破棄 / [Esc] 保留",
         inner_left,
         hint_y,
-        WriterFontFamily::Gothic,
-        19.0,
-        0,
-        0x44,
+        TextStyle::new(WriterFontFamily::Gothic, 19.0, 0, 0x44),
         Some(text_clip),
     );
 

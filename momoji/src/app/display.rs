@@ -2,7 +2,7 @@ use super::frame_prep::{
     build_pane_diff_context, prepare_pane_window, single_pane_body_rect, PanePrepRequest,
 };
 use super::{PaneDrawStamp, PaneId, PaneState, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
-use crate::display::{DisplayBackend, Waveform};
+use crate::display::{DisplayBackend, DrawGrayRequest, Waveform};
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
 use crate::kernel::{PairingPrompt, RectF, ScreenOrientation, WriterFontFamily};
 use crate::render::{plan_dirty_rects, GrayCanvas};
@@ -230,15 +230,9 @@ impl DisplayState {
                 return None;
             };
             let t_draw = perf.then(Instant::now);
-            let draw_res = fb.draw_gray(
-                &self.rendered_native_gray,
-                native_w,
-                native_h,
-                0,
-                0,
-                Waveform::Gc16,
-                true, // flashing full refresh
-            );
+            let d = &self.rendered_native_gray;
+            let req = DrawGrayRequest::full_screen(d, native_w, native_h, Waveform::Gc16, true);
+            let draw_res = fb.draw_gray(req);
             if let Some(t) = t_draw {
                 draw_us = crate::sys_util::duration_us(t.elapsed());
                 if let Some(stats) = fb.last_draw_stats() {
@@ -283,7 +277,12 @@ impl DisplayState {
                         extract_us.saturating_add(crate::sys_util::duration_us(t.elapsed()));
                 }
                 let t_draw = perf.then(Instant::now);
-                let draw_res = fb.draw_gray(&slice, r.w, r.h, r.x, r.y, waveform, false);
+                let draw_res = fb.draw_gray(DrawGrayRequest::region(
+                    &slice,
+                    (r.x, r.y, r.w, r.h),
+                    waveform,
+                    false,
+                ));
                 if let Some(t) = t_draw {
                     draw_us = draw_us.saturating_add(crate::sys_util::duration_us(t.elapsed()));
                     if let Some(stats) = fb.last_draw_stats() {
@@ -1071,10 +1070,7 @@ impl WriterApp {
                     line,
                     (lw as f32 - width) * 0.5,
                     start_y + index as f32 * line_step,
-                    font_family,
-                    font_size,
-                    font_weight,
-                    0x00,
+                    crate::render::TextStyle::new(font_family, font_size, font_weight, 0x00),
                     None,
                 );
             }

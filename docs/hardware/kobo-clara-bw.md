@@ -445,7 +445,7 @@ only the device/OS facts it depends on are restated here:
   failure-help command, then `chain_success :cmd_spawn` for the launcher.
 - **Storage:** temporary files and live logs go to `/tmp`; persistent writes
   on `/mnt/onboard` (FAT32, §1) go through the atomic-write helpers in
-  [`sys_util.rs`](../../momoji/src/sys_util.rs) (`.tmp` + file `fsync` +
+  [`sys_util/atomic.rs`](../../momoji/src/sys_util/atomic.rs) (`.tmp` + file `fsync` +
   `rename`, tolerating directory-`fsync` errors), with `sync` before exit
   or USB mass-storage mode.
 - **`sickel` session-bus D-Bus activation:** although

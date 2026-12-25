@@ -1,5 +1,5 @@
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
 
 /// Phase 4A split-screen constants: title bar height and divider thickness.
@@ -115,10 +115,12 @@ pub fn render_split_title_bar(
         label,
         clip.left,
         baseline_y,
-        WriterFontFamily::Gothic,
-        20.0,
-        if active { 2 } else { 0 },
-        fg,
+        TextStyle::new(
+            WriterFontFamily::Gothic,
+            20.0,
+            if active { 2 } else { 0 },
+            fg,
+        ),
         Some(clip),
     );
 }

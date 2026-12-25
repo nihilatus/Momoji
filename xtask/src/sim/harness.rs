@@ -6,7 +6,7 @@ use crate::sim::image::{
 use momoji::app::{build_ime_controller, RefreshMode, WriterApp};
 use momoji::bluetooth::{BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome};
 use momoji::config::AppConfig;
-use momoji::display::{DisplayBackend, DisplayError, Waveform};
+use momoji::display::{DisplayBackend, DisplayError, DrawGrayRequest, Waveform};
 use momoji::hardware::{DeviceState, HardwareBackend};
 use momoji::ime::{ImePhase, KkcDictionary, UserDictionaryStore};
 use momoji::kernel::BtDeviceRow;
@@ -149,42 +149,39 @@ impl VirtualEinkDisplay {
 }
 
 impl DisplayBackend for VirtualEinkDisplay {
-    fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError> {
-        let w = usize::from(width);
-        let h = usize::from(height);
-        let x0 = usize::from(x);
-        let y0 = usize::from(y);
+    fn width(&self) -> u16 {
+        self.width as u16
+    }
+    fn height(&self) -> u16 {
+        self.height as u16
+    }
+    fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
+        let (w, h, x0, y0) = (
+            usize::from(req.width),
+            usize::from(req.height),
+            usize::from(req.x),
+            usize::from(req.y),
+        );
         let required = w.checked_mul(h).ok_or(DisplayError::InvalidBuffer)?;
-        if data.len() < required {
+        if req.data.len() < required {
             return Err(DisplayError::InvalidBuffer);
         }
         if x0.saturating_add(w) > self.width || y0.saturating_add(h) > self.height {
             return Err(DisplayError::InvalidLayout);
         }
-
         let mut panel = self.panel_pixels.borrow_mut();
         for row in 0..h {
             let dst_start = (y0 + row) * self.width + x0;
             let src_start = row * w;
-            panel[dst_start..dst_start + w].copy_from_slice(&data[src_start..src_start + w]);
+            panel[dst_start..dst_start + w].copy_from_slice(&req.data[src_start..src_start + w]);
         }
-
         self.pending_calls.borrow_mut().push(RecordedDrawCall {
-            x,
-            y,
-            w: width,
-            h: height,
-            waveform,
-            is_flashing,
+            x: req.x,
+            y: req.y,
+            w: req.width,
+            h: req.height,
+            waveform: req.waveform,
+            is_flashing: req.is_flashing,
         });
         Ok(())
     }
@@ -657,31 +654,29 @@ impl SimSession {
 
     pub fn render_sleep_to_display(&mut self) -> Result<(), String> {
         let pixels = self.app.render_sleep_screen();
+        let req = DrawGrayRequest::full_screen(
+            &pixels,
+            NATIVE_W as u16,
+            NATIVE_H as u16,
+            Waveform::Gc16,
+            true,
+        );
         self.display
-            .draw_gray(
-                &pixels,
-                NATIVE_W as u16,
-                NATIVE_H as u16,
-                0,
-                0,
-                Waveform::Gc16,
-                true,
-            )
+            .draw_gray(req)
             .map_err(|e| format!("sleep draw_gray failed: {}", e))
     }
 
     pub fn render_status_to_display(&mut self, message: &str) -> Result<(), String> {
         let pixels = self.app.render_status_screen(message);
+        let req = DrawGrayRequest::full_screen(
+            &pixels,
+            NATIVE_W as u16,
+            NATIVE_H as u16,
+            Waveform::Gc16,
+            true,
+        );
         self.display
-            .draw_gray(
-                &pixels,
-                NATIVE_W as u16,
-                NATIVE_H as u16,
-                0,
-                0,
-                Waveform::Gc16,
-                true,
-            )
+            .draw_gray(req)
             .map_err(|e| format!("status draw_gray failed: {}", e))
     }
 

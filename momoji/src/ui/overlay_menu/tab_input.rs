@@ -3,7 +3,7 @@ use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{
     PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily,
 };
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 
 const ROW_STRIDE: f32 = 102.0;
 
@@ -54,10 +54,7 @@ pub(super) fn render(
             title,
             left,
             ry + 22.0,
-            WriterFontFamily::Gothic,
-            22.0,
-            1,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, 22.0, 1, 0x00),
             None,
         );
         let (lbtn, rbtn) = pair_row_rects(left, right, ry + 32.0, 54.0);

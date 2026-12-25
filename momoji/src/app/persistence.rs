@@ -999,26 +999,26 @@ impl WriterApp {
         snapshot: &crate::writer::DocumentSnapshot,
         metrics: crate::writer::TextMetrics,
     ) {
-        let Some(ctx) = self.workspace.documents[doc_idx].emergency_wal_context() else {
+        let doc = &self.workspace.documents[doc_idx];
+        let Some(ctx) = doc.emergency_wal_context() else {
             return;
         };
-        let pending_swaps = self.workspace.documents[doc_idx]
-            .buffer
-            .pending_swaps_snapshot();
+        let pending_swaps = doc.buffer.pending_swaps_snapshot();
         let next_lsn = ctx.next_lsn;
-        match self.drafts.append_snapshot_to_wal(
-            draft_id,
-            &ctx.prev_snapshot,
+        let args = crate::writer::AppendSnapshotToWalArgs {
+            id: draft_id,
+            prev_snapshot: &ctx.prev_snapshot,
             snapshot,
-            ctx.base_len,
-            ctx.base_hash,
-            ctx.next_lsn,
+            base_byte_len: ctx.base_len,
+            base_doc_hash: ctx.base_hash,
+            lsn: next_lsn,
             metrics,
-            ctx.wal_epoch,
-            ctx.write_offset,
-            ctx.slab_capacity,
-            &pending_swaps,
-        ) {
+            wal_epoch: ctx.wal_epoch,
+            write_offset: ctx.write_offset,
+            slab_capacity: ctx.slab_capacity,
+            pending_swaps: &pending_swaps,
+        };
+        match self.drafts.append_snapshot_to_wal(&args) {
             Ok(Some((active_epoch, new_write_offset, slab_capacity_used))) => {
                 let doc = &mut self.workspace.documents[doc_idx];
                 doc.record_wal_append(

@@ -361,10 +361,12 @@ pub fn render_genko_sleep_canvas(canvas: &mut GrayCanvas, fonts: &mut SwashFontE
             IMPRINT_LEFT,
             layout.outer_frame.left as f32,
             layout.imprint_baseline_y,
-            WriterFontFamily::Mincho,
-            IMPRINT_FONT_SIZE,
-            0,
-            FRAME_GRAY,
+            crate::render::TextStyle::new(
+                WriterFontFamily::Mincho,
+                IMPRINT_FONT_SIZE,
+                0,
+                FRAME_GRAY,
+            ),
             None,
         );
         let right_w = fonts.measure_text(
@@ -378,10 +380,12 @@ pub fn render_genko_sleep_canvas(canvas: &mut GrayCanvas, fonts: &mut SwashFontE
             IMPRINT_RIGHT,
             layout.outer_frame.right as f32 - right_w,
             layout.imprint_baseline_y,
-            WriterFontFamily::Mincho,
-            IMPRINT_FONT_SIZE,
-            0,
-            FRAME_GRAY,
+            crate::render::TextStyle::new(
+                WriterFontFamily::Mincho,
+                IMPRINT_FONT_SIZE,
+                0,
+                FRAME_GRAY,
+            ),
             None,
         );
     }

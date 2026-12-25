@@ -252,10 +252,7 @@ fn measure_text_populates_advance_cache_without_rasterizing_bitmaps() {
         text,
         0.0,
         40.0,
-        WriterFontFamily::Mincho,
-        32.0,
-        0,
-        0,
+        TextStyle::new(WriterFontFamily::Mincho, 32.0, 0, 0),
         None,
     );
     assert_eq!(drawn.to_bits(), measured.to_bits());
@@ -389,14 +386,13 @@ fn vertical_glyph_cache_stores_composed_nfd_kana_and_ivs() {
     for cluster in ["か\u{3099}", "は\u{309A}", "ウ\u{3099}", "葛\u{E0100}"] {
         fonts.draw_vertical_glyph_centered(
             &mut canvas,
-            cluster,
-            64.0,
-            64.0,
-            WriterFontFamily::Mincho,
-            32.0,
-            0,
-            false,
-            0x00,
+            VerticalGlyphSpec {
+                cluster,
+                center_x: 64.0,
+                center_y: 64.0,
+                style: TextStyle::new(WriterFontFamily::Mincho, 32.0, 0, 0x00),
+                rotate90: false,
+            },
         );
     }
 
@@ -483,10 +479,7 @@ fn real_swash_font_variable_weight_integration() {
             "漢",
             16.0,
             96.0,
-            WriterFontFamily::Mincho,
-            64.0,
-            -2,
-            0x00,
+            TextStyle::new(WriterFontFamily::Mincho, 64.0, -2, 0x00),
             None,
         );
         fonts.draw_text(
@@ -494,10 +487,7 @@ fn real_swash_font_variable_weight_integration() {
             "漢",
             16.0,
             96.0,
-            WriterFontFamily::Mincho,
-            64.0,
-            4,
-            0x00,
+            TextStyle::new(WriterFontFamily::Mincho, 64.0, 4, 0x00),
             None,
         );
         let ink_thin: u64 = c_thin.pixels.iter().map(|&p| (255 - p) as u64).sum();

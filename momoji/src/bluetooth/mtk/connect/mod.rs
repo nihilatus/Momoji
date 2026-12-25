@@ -1,8 +1,11 @@
+mod flows;
+
 use super::dbus_cli::{dbus_call, dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use super::diag::{
     bt_debug_enabled, log_adapter_connect_diagnostics, log_bt_kernel_tail, log_device_props,
     log_input_devices,
 };
+#[cfg(test)]
 use super::pairing::{DirectConnectOutcome, PairCompletion, PairOutcome};
 use super::parser::{
     find_reconnect_candidate, parse_connect_info, short_err, DeviceConnectInfo, UUID_BLE_HOGP,
@@ -11,13 +14,21 @@ use super::parser::{
 use super::radio::is_wmt_ready;
 use super::{
     device_path, MtkBluedroidBackend, AUTO_RECONNECT_CONNECT_TIMEOUT_MS, COLD_BOOT_DISCOVERY_WAIT,
-    COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS, POST_DISCONNECT_SETTLE,
+    COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS,
 };
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
 use crate::kernel::BtDeviceRow;
+use flows::{
+    run_post_pair_acl_retry_once, run_unpaired_connect_step, MtkPostPairAclRetry,
+    MtkUnpairedConnectFlow, UnpairedConnectStep,
+};
+#[cfg(test)]
+use flows::{PostPairAclRetryOps, UnpairedConnectFlowOps};
+#[cfg(test)]
+use std::collections::HashSet;
+use std::thread;
 use std::time::{Duration, Instant};
-use std::{collections::HashSet, thread};
 
 /// Typed error for the Pair/Connect flow inside `mtk/`, replacing control flow
 /// driven by matching Japanese UI text or re-scanning already-formatted,
@@ -25,7 +36,7 @@ use std::{collections::HashSet, thread};
 /// `BluetoothBackend` boundary via [`ConnectError::to_user_message`], which
 /// preserves the legacy outward wording.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConnectError {
+pub(in crate::bluetooth::mtk) enum ConnectError {
     Cancelled,
     HidNotEstablished,
     /// `context` is the legacy manual-connect prefix (`"ペアリング失敗"` or
@@ -40,7 +51,7 @@ pub(super) enum ConnectError {
 }
 
 impl ConnectError {
-    pub(super) fn to_user_message(&self) -> String {
+    pub(in crate::bluetooth::mtk) fn to_user_message(&self) -> String {
         match self {
             ConnectError::Cancelled => "キャンセルされました".to_string(),
             ConnectError::HidNotEstablished => {
@@ -94,301 +105,8 @@ fn build_connect_outcome(
     }
 }
 
-trait PostPairAclRetryOps {
-    fn is_cancelled(&mut self) -> bool;
-    fn disconnect(&mut self);
-    fn wait_disconnected(&mut self) -> bool;
-    fn settle_after_disconnect(&mut self);
-    fn reconnect(&mut self) -> Result<(), ConnectError>;
-    fn wait_for_hid(&mut self) -> bool;
-}
-
-fn should_attempt_post_pair_acl_retry(
-    just_paired: bool,
-    kbd_ready: bool,
-    has_uhid_keyboard: bool,
-) -> bool {
-    just_paired && !kbd_ready && !has_uhid_keyboard
-}
-
-fn run_post_pair_acl_retry_once<O: PostPairAclRetryOps>(
-    ops: &mut O,
-    just_paired: bool,
-    kbd_ready: bool,
-    has_uhid_keyboard: bool,
-) -> Result<bool, ConnectError> {
-    if !should_attempt_post_pair_acl_retry(just_paired, kbd_ready, has_uhid_keyboard) {
-        return Ok(kbd_ready);
-    }
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-
-    ops.disconnect();
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-    if !ops.wait_disconnected() {
-        return if ops.is_cancelled() {
-            Err(ConnectError::Cancelled)
-        } else {
-            Err(ConnectError::HidNotEstablished)
-        };
-    }
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-
-    ops.settle_after_disconnect();
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-
-    ops.reconnect()?;
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-    let kbd_ready = ops.wait_for_hid();
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-    if kbd_ready {
-        Ok(true)
-    } else {
-        Err(ConnectError::HidNotEstablished)
-    }
-}
-
-struct MtkPostPairAclRetry<'a> {
-    backend: &'a mut MtkBluedroidBackend,
-    target_mac: &'a str,
-    target_path: &'a str,
-    connect_timeout_ms: u32,
-}
-
-impl PostPairAclRetryOps for MtkPostPairAclRetry<'_> {
-    fn is_cancelled(&mut self) -> bool {
-        self.backend.is_cancelled()
-    }
-
-    fn disconnect(&mut self) {
-        eprintln!(
-            "[bt-mtk] Post-pair link for {} had no HID keyboard; recycling ACL and retrying Connect once",
-            self.target_mac
-        );
-        let connected = if self.backend.is_cancelled() {
-            false
-        } else {
-            let deadline = Instant::now() + Duration::from_secs(1);
-            match self.backend.dbus_call_bounded(
-                self.target_path,
-                "org.freedesktop.DBus.Properties.Get",
-                &["string:org.bluez.Device1", "string:Connected"],
-                1_000,
-                Some(deadline),
-            ) {
-                Ok(out) => out.contains("boolean true"),
-                Err(DbusError::UnknownObject(_)) | Err(DbusError::Cancelled) => false,
-                Err(e) => {
-                    eprintln!(
-                        "[bt-mtk] Post-pair Connected check for {} failed: {}; leaving ACL unchanged",
-                        self.target_mac, e
-                    );
-                    false
-                }
-            }
-        };
-        if connected {
-            let disconnect = dbus_call_cancellable(
-                self.target_path,
-                "org.bluez.Device1.Disconnect",
-                &[],
-                2_000,
-                self.backend.cancel.as_deref(),
-            );
-            if let Err(e) = disconnect {
-                eprintln!(
-                    "[bt-mtk] Post-pair Disconnect({}) before retry failed: {}",
-                    self.target_mac, e
-                );
-            }
-        }
-    }
-
-    fn wait_disconnected(&mut self) -> bool {
-        // [DEFAULT] Three seconds allows the transient post-pair ACL to drop without
-        // stalling cancellation; the wait itself polls every 250 ms.
-        let disconnected = self
-            .backend
-            .wait_device_disconnected(self.target_path, Duration::from_secs(3));
-        if !disconnected && !self.backend.is_cancelled() {
-            eprintln!(
-                "[bt-mtk] WARNING: Post-pair link for {} stayed Connected after Disconnect; skipping Connect retry",
-                self.target_mac
-            );
-        }
-        disconnected
-    }
-
-    fn settle_after_disconnect(&mut self) {
-        let step = Duration::from_millis(200);
-        let deadline = Instant::now() + POST_DISCONNECT_SETTLE;
-        while Instant::now() < deadline && !self.backend.is_cancelled() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            thread::sleep(step.min(remaining));
-        }
-    }
-
-    fn reconnect(&mut self) -> Result<(), ConnectError> {
-        let _ = log_device_props("pre-connect-retry", self.target_path);
-        self.backend.establish_dbus_connection(
-            self.target_mac,
-            self.target_path,
-            self.connect_timeout_ms,
-        )?;
-        let _ = log_device_props("post-connect-retry", self.target_path);
-        log_input_devices("post-connect-retry", self.backend.hid_probe.as_ref());
-        Ok(())
-    }
-
-    fn wait_for_hid(&mut self) -> bool {
-        self.backend
-            .wait_for_live_hid_keyboard_for(self.target_mac, Duration::from_secs(4))
-    }
-}
-
-trait UnpairedConnectFlowOps {
-    fn is_cancelled(&mut self) -> bool;
-    fn snapshot_paired_macs(&mut self) -> HashSet<String>;
-    fn try_direct_unpaired_connect(&mut self) -> Result<DirectConnectOutcome, ConnectError>;
-    fn inspect_pair_completion(&mut self, pre_pair_paired: &HashSet<String>) -> PairCompletion;
-    fn clear_pairing_prompt(&mut self);
-    fn ensure_paired(
-        &mut self,
-        pre_pair_paired: &HashSet<String>,
-    ) -> Result<PairOutcome, ConnectError>;
-}
-
-enum UnpairedConnectStep {
-    ConnectedDirectly,
-    NeedsDbusConnect {
-        pre_pair_paired: HashSet<String>,
-        pair_outcome: PairOutcome,
-    },
-}
-
-fn run_unpaired_connect_step<O: UnpairedConnectFlowOps>(
-    ops: &mut O,
-    initially_paired: bool,
-    mac: &str,
-) -> Result<UnpairedConnectStep, ConnectError> {
-    let pre_pair_paired = (!initially_paired).then(|| ops.snapshot_paired_macs());
-    let direct_outcome = ops.try_direct_unpaired_connect()?;
-    if ops.is_cancelled() {
-        return Err(ConnectError::Cancelled);
-    }
-    match direct_outcome {
-        DirectConnectOutcome::Connected => Ok(UnpairedConnectStep::ConnectedDirectly),
-        DirectConnectOutcome::FallBackToPair => {
-            let pre_pair_paired = pre_pair_paired.unwrap_or_else(|| ops.snapshot_paired_macs());
-            match ops.inspect_pair_completion(&pre_pair_paired) {
-                PairCompletion::Resolved(resolved_mac) => {
-                    eprintln!(
-                        "[bt-mtk] Direct connect already resolved BLE RPA bond: {} -> {}; skipping redundant Pair()",
-                        mac, resolved_mac
-                    );
-                    ops.clear_pairing_prompt();
-                    Ok(UnpairedConnectStep::NeedsDbusConnect {
-                        pre_pair_paired,
-                        pair_outcome: PairOutcome {
-                            just_paired: true,
-                            resolved_mac: Some(resolved_mac),
-                        },
-                    })
-                }
-                PairCompletion::OriginalDevice => {
-                    eprintln!(
-                        "[bt-mtk] Direct connect already paired {}; skipping redundant Pair()",
-                        mac
-                    );
-                    ops.clear_pairing_prompt();
-                    Ok(UnpairedConnectStep::NeedsDbusConnect {
-                        pre_pair_paired,
-                        pair_outcome: PairOutcome {
-                            just_paired: true,
-                            resolved_mac: None,
-                        },
-                    })
-                }
-                PairCompletion::Pending => {
-                    let pair_outcome = ops.ensure_paired(&pre_pair_paired)?;
-                    Ok(UnpairedConnectStep::NeedsDbusConnect {
-                        pre_pair_paired,
-                        pair_outcome,
-                    })
-                }
-            }
-        }
-        DirectConnectOutcome::Skipped => {
-            let pre_pair_paired = pre_pair_paired.unwrap_or_else(|| ops.snapshot_paired_macs());
-            let pair_outcome = ops.ensure_paired(&pre_pair_paired)?;
-            Ok(UnpairedConnectStep::NeedsDbusConnect {
-                pre_pair_paired,
-                pair_outcome,
-            })
-        }
-    }
-}
-
-struct MtkUnpairedConnectFlow<'a> {
-    backend: &'a mut MtkBluedroidBackend,
-    mac: &'a str,
-    dev_path: &'a str,
-    connect_info: &'a DeviceConnectInfo,
-    ble_connect_timeout_ms: u32,
-}
-
-impl UnpairedConnectFlowOps for MtkUnpairedConnectFlow<'_> {
-    fn is_cancelled(&mut self) -> bool {
-        self.backend.is_cancelled()
-    }
-
-    fn snapshot_paired_macs(&mut self) -> HashSet<String> {
-        self.backend.snapshot_paired_macs()
-    }
-
-    fn try_direct_unpaired_connect(&mut self) -> Result<DirectConnectOutcome, ConnectError> {
-        self.backend.try_direct_unpaired_connect(
-            self.mac,
-            self.dev_path,
-            self.connect_info,
-            self.ble_connect_timeout_ms,
-        )
-    }
-
-    fn inspect_pair_completion(&mut self, pre_pair_paired: &HashSet<String>) -> PairCompletion {
-        self.backend
-            .inspect_pair_completion(self.mac, pre_pair_paired)
-    }
-
-    fn clear_pairing_prompt(&mut self) {
-        self.backend.clear_pairing_prompt();
-    }
-
-    fn ensure_paired(
-        &mut self,
-        pre_pair_paired: &HashSet<String>,
-    ) -> Result<PairOutcome, ConnectError> {
-        self.backend
-            .ensure_paired(self.mac, self.dev_path, pre_pair_paired)
-    }
-}
-
 impl MtkBluedroidBackend {
-    pub(super) fn connect_device_inner(
+    pub(in crate::bluetooth::mtk) fn connect_device_inner(
         &mut self,
         mac: &str,
         connect_timeout_ms: u32,
@@ -633,7 +351,7 @@ impl MtkBluedroidBackend {
         has_keyboard_for_device(mac, &connected_devices, &keyboard_nodes)
     }
 
-    fn wait_for_live_hid_keyboard_for(&mut self, mac: &str, total: Duration) -> bool {
+    pub(super) fn wait_for_live_hid_keyboard_for(&mut self, mac: &str, total: Duration) -> bool {
         let step = Duration::from_millis(300);
         let mut waited = Duration::ZERO;
         loop {
@@ -648,7 +366,7 @@ impl MtkBluedroidBackend {
         }
     }
 
-    pub(super) fn auto_reconnect_device_inner(
+    pub(in crate::bluetooth::mtk) fn auto_reconnect_device_inner(
         &mut self,
         mac: &str,
         fallback_name: Option<&str>,
@@ -738,7 +456,10 @@ impl MtkBluedroidBackend {
         }
     }
 
-    pub(super) fn disconnect_device_inner(&mut self, mac: &str) -> Result<(), String> {
+    pub(in crate::bluetooth::mtk) fn disconnect_device_inner(
+        &mut self,
+        mac: &str,
+    ) -> Result<(), String> {
         let dev_path = device_path(mac);
         self.ensure_device_introspected(&dev_path);
         dbus_call(&dev_path, "org.bluez.Device1.Disconnect", &[])
@@ -747,7 +468,10 @@ impl MtkBluedroidBackend {
         Ok(())
     }
 
-    pub(super) fn remove_device_inner(&mut self, mac: &str) -> Result<(), String> {
+    pub(in crate::bluetooth::mtk) fn remove_device_inner(
+        &mut self,
+        mac: &str,
+    ) -> Result<(), String> {
         if !self.powered {
             self.set_powered_inner(true)?;
         }

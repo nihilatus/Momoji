@@ -1,6 +1,6 @@
 use super::{WriterRenderModel, MENU_TRIGGER_W, STATUS_BAR_HEIGHT};
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::writer::{compute_page_numbers, format_genko_sheets, WriterViewport};
 
 pub fn menu_trigger_rect(logical_w: usize, logical_h: usize) -> RectF {
@@ -53,10 +53,7 @@ pub(crate) fn render_status_bar(
         label,
         start_x + icon_w + icon_text_gap,
         text_baseline_y,
-        WriterFontFamily::Gothic,
-        trig_font_size,
-        2,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, trig_font_size, 2, 0x00),
         Some(trig),
     );
 
@@ -76,14 +73,16 @@ pub(crate) fn render_status_bar(
         canvas,
         bt_label,
         bt_rect,
-        WriterFontFamily::Gothic,
-        21.0,
-        bt_weight,
-        if model.bt_keyboard_connected {
-            0x00
-        } else {
-            0x55
-        },
+        TextStyle::new(
+            WriterFontFamily::Gothic,
+            21.0,
+            bt_weight,
+            if model.bt_keyboard_connected {
+                0x00
+            } else {
+                0x55
+            },
+        ),
     );
 
     let baseline_y = bar_top + STATUS_BAR_HEIGHT * 0.64;
@@ -95,10 +94,7 @@ pub(crate) fn render_status_bar(
             notice,
             24.0,
             baseline_y,
-            WriterFontFamily::Gothic,
-            24.0,
-            2,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, 24.0, 2, 0x00),
             Some(clip),
         );
         return;
@@ -154,10 +150,7 @@ pub(crate) fn render_status_bar(
         &status_line,
         24.0,
         baseline_y,
-        WriterFontFamily::Gothic,
-        23.0,
-        0,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 0, 0x00),
         Some(clip),
     );
 }

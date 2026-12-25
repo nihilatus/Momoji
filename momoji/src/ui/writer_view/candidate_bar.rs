@@ -2,7 +2,7 @@ use super::status_bar::menu_trigger_rect;
 use super::STATUS_BAR_HEIGHT;
 use crate::ime::KkcCandidate;
 use crate::kernel::{RectF, WriterFontFamily};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use std::ops::RangeInclusive;
 
 #[derive(Debug, Clone)]
@@ -174,10 +174,12 @@ pub(crate) fn render_candidate_bar(
             canvas,
             &label,
             slot.rect,
-            WriterFontFamily::Gothic,
-            26.0,
-            if slot.selected { 2 } else { 0 },
-            if slot.selected { 0xFF } else { 0x00 },
+            TextStyle::new(
+                WriterFontFamily::Gothic,
+                26.0,
+                if slot.selected { 2 } else { 0 },
+                if slot.selected { 0xFF } else { 0x00 },
+            ),
         );
     }
 
@@ -187,10 +189,7 @@ pub(crate) fn render_candidate_bar(
         canvas,
         &layout.page_badge_label,
         layout.page_badge_rect,
-        WriterFontFamily::Gothic,
-        22.0,
-        0,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x00),
     );
 
     if let (Some(ref note), Some(rect)) = (&layout.note_text, layout.note_rect) {
@@ -202,10 +201,7 @@ pub(crate) fn render_candidate_bar(
             note,
             rect.left + 14.0,
             baseline_y,
-            WriterFontFamily::Gothic,
-            layout.note_text_size_px,
-            0,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, layout.note_text_size_px, 0, 0x00),
             Some(rect),
         );
     }

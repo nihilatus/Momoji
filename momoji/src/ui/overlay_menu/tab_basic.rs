@@ -1,7 +1,7 @@
 use super::layout::{draw_bar, draw_button, pair_row_rects, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily, WritingDirection};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 
 const WARMTH_ROW_OFFSET: f32 = 116.0;
 const DIRECTION_ROW_OFFSET: f32 = 232.0;
@@ -56,10 +56,7 @@ pub(super) fn render(
         &b_label,
         left,
         top + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     let (b_off, b_m, b_bar, b_p) = slider_row_rects(left, right, top + 36.0, 56.0);
@@ -79,10 +76,7 @@ pub(super) fn render(
         &w_label,
         left,
         y2 + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     let (w_rst, w_m, w_bar, w_p) = slider_row_rects(left, right, y2 + 36.0, 56.0);
@@ -97,10 +91,7 @@ pub(super) fn render(
         "書字方向",
         left,
         y3 + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     let (v_btn, h_btn) = pair_row_rects(left, right, y3 + 36.0, 58.0);
@@ -127,10 +118,7 @@ pub(super) fn render(
         "画面の向き",
         left,
         y4 + 24.0,
-        WriterFontFamily::Gothic,
-        23.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
         None,
     );
     for (i, orient) in ScreenOrientation::ALL.iter().enumerate() {

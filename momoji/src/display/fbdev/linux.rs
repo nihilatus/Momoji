@@ -3,7 +3,7 @@ use super::super::hwtcon::{
     HwtconUpdateMarkerData, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, HWTCON_SEND_UPDATE,
     HWTCON_WAIT_FOR_UPDATE_COMPLETE,
 };
-use super::super::{DisplayError, DrawGrayStats, Waveform};
+use super::super::{DisplayError, DrawGrayRequest, DrawGrayStats};
 use super::{blit_gray, BlitInfo, Channel, FbBitfield, FbFixScreenInfo, FbVarScreenInfo};
 use std::cell::Cell;
 use std::fs::OpenOptions;
@@ -119,17 +119,7 @@ impl FbDev {
         self.last_draw_stats.get()
     }
 
-    #[allow(clippy::too_many_arguments)] // mirrors the DisplayBackend::draw_gray signature
-    pub fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError> {
+    pub fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
         if self.perf_debug {
             self.last_draw_stats.set(None);
         }
@@ -141,11 +131,11 @@ impl FbDev {
         let blit_result = blit_gray(
             frame,
             blit_info(&self.finfo, &self.vinfo),
-            data,
-            usize::from(width),
-            usize::from(height),
-            usize::from(x),
-            usize::from(y),
+            req.data,
+            usize::from(req.width),
+            usize::from(req.height),
+            usize::from(req.x),
+            usize::from(req.y),
         );
         let blit_us = t_blit.map(|s| super::duration_us(s.elapsed())).unwrap_or(0);
         let Some(rect) = blit_result? else {
@@ -166,8 +156,8 @@ impl FbDev {
                 width: u32::try_from(rect.width).map_err(|_| DisplayError::InvalidLayout)?,
                 height: u32::try_from(rect.height).map_err(|_| DisplayError::InvalidLayout)?,
             },
-            waveform_mode: waveform_mode(waveform),
-            update_mode: update_mode(is_flashing),
+            waveform_mode: waveform_mode(req.waveform),
+            update_mode: update_mode(req.is_flashing),
             update_marker: marker,
             flags: 0,
             dither_mode: 0,

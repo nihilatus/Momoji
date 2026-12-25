@@ -2,7 +2,7 @@ use super::{
     for_each_visible_para, ParagraphDrawCtx, ParagraphSlice, PreparedPaneFrame, VisibleParaEvent,
 };
 use crate::kernel::RectF;
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::writer::{DiffKind, ParagraphPlaced, PreparedCursor, DEFAULT_TYPESET_METRICS};
 
 fn draw_horizontal_side_bar(
@@ -173,10 +173,7 @@ pub(super) fn draw_horizontal_paragraph_cached(
             &content[rel_start_byte..rel_end_byte],
             gx,
             baseline_y,
-            family,
-            font_size_px,
-            weight_level,
-            fg_gray,
+            TextStyle::new(family, font_size_px, weight_level, fg_gray),
             None,
         );
         // Clause spans are patch-local (empty for committed slices), so

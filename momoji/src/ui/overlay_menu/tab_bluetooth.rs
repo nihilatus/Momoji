@@ -1,7 +1,7 @@
 use super::layout::{draw_button, pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{BtDeviceRow, RectF, WriterFontFamily, BT_STATUS_IDLE};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use std::collections::HashMap;
 
 const DEVICES_PER_PAGE: usize = 4;
@@ -142,10 +142,7 @@ pub(super) fn render(
         &kb_info,
         left,
         top + 94.0,
-        WriterFontFamily::Gothic,
-        21.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 21.0, 1, 0x00),
         None,
     );
 
@@ -165,10 +162,7 @@ pub(super) fn render(
         &status_line,
         left,
         top + 124.0,
-        WriterFontFamily::Gothic,
-        20.0,
-        0,
-        0x33,
+        TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x33),
         None,
     );
 
@@ -184,10 +178,7 @@ pub(super) fn render(
             canvas,
             "見つかりません。スマホ/キーボードを検出可能にしてから「周辺をスキャン」",
             empty_r,
-            WriterFontFamily::Gothic,
-            21.0,
-            0,
-            0x44,
+            TextStyle::new(WriterFontFamily::Gothic, 21.0, 0, 0x44),
         );
     } else {
         let name_counts = duplicate_name_counts(&state.bt_devices);

@@ -13,7 +13,7 @@ use crate::kernel::{
     BtDeviceRow, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
     VerticalImeArrowMode, WriterFontFamily, WritingDirection,
 };
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::writer::DraftSummary;
 use layout::draw_button;
 
@@ -180,10 +180,7 @@ pub fn render_overlay_menu(
         "設定メニュー",
         c.left + 24.0,
         c.top + 48.0,
-        WriterFontFamily::Gothic,
-        28.0,
-        2,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 28.0, 2, 0x00),
         None,
     );
     if state.battery_pct <= 100 {
@@ -198,10 +195,7 @@ pub fn render_overlay_menu(
             &bat,
             layout.close_btn.left - bw - 18.0,
             c.top + 46.0,
-            WriterFontFamily::Gothic,
-            22.0,
-            0,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x00),
             None,
         );
     }

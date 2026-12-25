@@ -32,6 +32,7 @@ pub use diff::{
     map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind, DiffTreePerfStats,
     InlineDiffCache, InlineDiffKey, InlineDiffPerfStats, MAX_INLINE_DIFF_CLUSTERS,
 };
+pub(crate) use drafts::AppendSnapshotToWalArgs;
 pub use drafts::{
     DraftRepository, DraftSummary, DraftTreeRecord, RecoveryCandidate, RecoveryKind,
     WalReconcileEvent,

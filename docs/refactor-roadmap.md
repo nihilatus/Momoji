@@ -21,7 +21,7 @@
 
 4. **全域狀態、文件雜湊與 Modal 語意不變量**
    - **可變全域／執行緒區域狀態禁令**：`kernel/`、`sys_util/`、`ui/` 嚴禁 `thread_local!`、`static mut` 與具內部可變性的 `static`（含 `Cell`／`RefCell`／`UnsafeCell`／`Mutex`／`RwLock`／`Atomic*`）。放行純唯讀單次初始化 `OnceLock<T>`（`T` 不可含內部可變性）。
-     - `momoji/src/sys_util.rs` 的 `PERF_BODY_RENDER`（`thread_local!`）列為 **Phase 2 移除清單**。
+     - `sys_util/`（原 `sys_util.rs`）的 `PERF_BODY_RENDER`（`thread_local!`）列為 **Phase 2 移除清單**。
      - `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）列為 **Phase 3 移除清單**。
    - **原稿雜湊與索引相容性**：`DocHash` 與 `byte_len` 嚴格對應正規化原稿 raw bytes，`inline_text` 投影不可介入；`.index.tsv`（`# momoji-draft-index-v1`）維持不變，直至未來正式啟用 Ruby 語法改變字數／格數統計時才升版為 `v2`。
    - **Modal 焦點穿透語意**：Phase 5 `ModalSurface` 的按鍵回傳必須區分 `Consumed`、`CloseOnly`、`CloseAndForward`，完整保留 `OverlayMenu` 優先序高於 `RecoveryModal` 且首鍵穿透給底層 `OutlineList`／`Editor` 的既有語意。
@@ -58,7 +58,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | **Phase 3A：Ruby 前置投影層與拆解 `layout`／`layout_cache`** | `[x]` | 建立 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes，`.index.tsv` 維持 `v1`）；整併拆分 `writer/layout.rs` 與 `writer/layout_cache.rs` 為 `writer/layout/`（7 子模組，均 ≤ 600 產品行）並消除 `move_cursor_horizontal` 多參數 allow。 | `writer/layout.rs` 與 `writer/layout_cache.rs` 退出 `LEGACY_MAX_LINES_MOMOJI`；`TOO_MANY_ARGUMENTS` 14 → 13；模擬器 7/7（35 幀）全綠。 |
 | **Phase 3B：拆解 `writer/` 其餘巨檔並接線 `inline_text`** | `[x]` | 拆分 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/` 至 ≤ 600 產品行；移除 `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；接線 `cjk_rules`／`diff` 至 `inline_text`（`DocHash`／`byte_len` 維持 raw bytes）。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI` 且納入 Check 15；Check 14 13 → 11；編輯、禁則、WAL、diff 測試全綠。 |
 | **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[x]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
-| **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | 自 `momoji/src/main.rs` 抽離 `runtime/`（含 `runtime/preflight.rs`、事件迴圈與睡眠機）；拆分 `WriterApp` 子協調器與 `app/surfaces/`（`ModalSurface` 支援 `Consumed`/`CloseOnly`/`CloseAndForward`）；拆分 `bluetooth/agent.rs`、`bluetooth/service.rs`、`hardware.rs`、`input/watcher.rs`、`render/font.rs`；消滅 `too_many_arguments` 抑制。 | `momoji/src/main.rs` < 200 行；`runtime/` 睡眠流程具主機單元測試；全 `momoji/src/` 產品檔 ≤ 600 行。 |
+| **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | **5A `[x]`**：抽離 Layer 6 `runtime/`（含 `preflight.rs`、事件迴圈、睡眠機與關閉退出碼 `0`/`42`）、瘦身 `main.rs`（180 行）、拆解全部非 `app/` 歷史巨檔（`sys_util/`、`hardware/`、`render/font/`、`input/watcher/`、`bluetooth/{agent,service,mtk/adapter,mtk/connect}/`）並消除全部非 `app/` 的 `too_many_arguments`（11 → 1）。<br>**5B `[ ]`**：拆分 `WriterApp` 子協調器（剩餘 5 個 `app/` 巨檔）並消除 `app/mod.rs` (1) 的 `too_many_arguments`。<br>**5C `[ ]`**：建立 `app/surfaces/` 統一 `ModalSurface` 分派棧（支援 `Consumed`/`CloseOnly`/`CloseAndForward`）。 | `momoji/src/main.rs` < 250 行（達成 180 行）；`runtime/` 具主機生命週期單元測試；全 `momoji/src/` 產品檔 ≤ 600 行（5A 已完成全部非 `app/` 檔）。 |
 | **Phase 6：收緊門禁與精簡文件** | `[ ]` | 清空 `LEGACY_MAX_LINES_*` 與 `TOO_MANY_ARGUMENTS_ALLOWLIST`；關鍵分派 enum 啟用 `#[deny(clippy::wildcard_enum_match_arm)]`；精簡已自動化之規範文件，保留硬體與持久化鐵律。 | 完整 `prepare-assets` ＋ `cargo xtask verify --host`、模擬器 golden 與實機驗收全綠。 |
 
 ---
@@ -104,7 +104,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - 額外一併切斷：`writer -> config`、`render -> config`（`SwashFontEngine` 直接實作 `kernel::TextMeasurer`，`render/font.rs` 透過 `assets::font_file_name` 與 `kernel::clamp_font_weight`／`font_weight_variable_axis` 解除對 `config` 依賴）
 - **其餘關鍵接線**：
   - `momoji/src/input/sysfs.rs` 保留為 `/sys/class/input` 唯一 SSOT，新增 `SysfsHidProbe` 實作 `kernel::HidProbe`，於 `main.rs` 注入 `MtkBluedroidBackend` 與 `BluetoothService::spawn`。
-  - `momoji/src/render/font.rs` 新增 `SwashFontEngine::validate_font_file`（保留 `"required font "` 錯誤前綴）與 `impl TextMeasurer for SwashFontEngine`；`app/timers.rs`、`app/keyboard.rs` 與 `ui/writer_view/{mod,horizontal,vertical,viewport}.rs` 等處的 `TextMeasurer` 橋接閉包已移除並改傳 `&mut self.fonts`／`fonts`。
+  - `render/font/`（原 `render/font.rs`）新增 `SwashFontEngine::validate_font_file`（保留 `"required font "` 錯誤前綴）與 `impl TextMeasurer for SwashFontEngine`；`app/timers.rs`、`app/keyboard.rs` 與 `ui/writer_view/{mod,horizontal,vertical,viewport}.rs` 等處的 `TextMeasurer` 橋接閉包已移除並改傳 `&mut self.fonts`／`fonts`。
   - `momoji/src/main.rs::validate_required_assets` 與 `xtask/src/sim/mod.rs::find_missing_assets` 皆對 `AssetId::ALL` 迭代並檢查 `id.spec().required`；`validate_required_assets` 加上 `#[deny(clippy::wildcard_enum_match_arm)]`。
   - 所有搬移型別皆已移除舊模組路徑 re-export，呼叫端統一自 `kernel::*` 匯入。
 - **棘輪更新（`LEGACY_MAX_LINES_MOMOJI`／`LEGACY_MAX_LINES_XTASK`，無任一上限上調、無檔案跌破 600 行）**：
@@ -240,7 +240,50 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - `ime/` 與 `lexicon/` 已全數脫離 `LEGACY_MAX_LINES_MOMOJI` 且 `lexicon/` 已納入 Check 15；`LEGACY_MAX_LINES_MOMOJI` 剩餘 14 檔（`app/` 5、`bluetooth/` 4、`hardware.rs`、`input/watcher.rs`、`main.rs`、`render/font.rs`、`sys_util.rs`）。
   - 未來 Phase 5 抽離 `runtime/` 時，可將 `main.rs` 中 `validate_required_assets` 與 `build_ime_controller` 接線移至 `runtime/preflight.rs` 與 composition root，並於日後實作字典查詢 UI 時直接透過 `CompositeLexicon::new(LexiconStore::open_optional(base_dir)?)` 注入 `LexiconNoteAdapter`。
 
-### Phase 5 Handoff Notes（待執行）
+### Phase 5A Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（僅執行 Phase 5A；未提前拆解 `app/` 內部子協調器或建立 `ModalSurface`；未執行 `git commit`）。
+- **變動檔案與新子模組行數（總行數；全數 ≤ 600 產品行）**：
+  - **刪除舊單檔／舊測試目錄**：`main/tests.rs`（移除 `main/`）、`sys_util.rs`、`hardware.rs`、`render/font.rs`、`input/watcher.rs`、`bluetooth/agent.rs`、`bluetooth/service.rs`、`bluetooth/mtk/adapter.rs`、`bluetooth/mtk/connect.rs`
+  - **瘦身入口與新增 Layer 6 `momoji/src/runtime/`**（註冊於 `momoji/src/lib.rs` 與 `momoji/tests/arch_deps.rs`）：
+    - `momoji/src/main.rs`：**180** 行（原 949 產品行；僅餘 CLI 分派 `--check-assets`／`--probe-wal`／`--probe-hw` 與 Composition Root）
+    - `runtime/mod.rs` (200)、`preflight.rs` (143)、`event_loop.rs` (225)、`sleep.rs` (281)、`shutdown.rs` (111)、`probe.rs` (38)、`tests.rs`（遷入原 `main/tests.rs` 並新增 6 則主機生命週期測試：沖刷失敗中止休眠、正常休眠喚醒、低電量喚醒退碼 42、軟休眠喚醒／低電量、批次事件合併與低電量退碼 42、正常關閉退碼 0 與前光還原）、`runtime/AGENTS.md`（新增）
+  - **拆解全部非 `app/` 歷史巨檔**：
+    - `momoji/src/sys_util/`：`mod.rs` (54)、`atomic.rs` (70)、`env.rs` (112)、`lru.rs` (195)、`mmap.rs` (100)、`perf.rs` (26)、`time.rs` (404)
+    - `momoji/src/hardware/`：`mod.rs` (378)、`detect.rs` (232)、`frontlight.rs` (435)、`lm3630a.rs` (171)、`power.rs` (52)（保留 LM3630A 安全上限與寫入順序；擴充 `HardwareBackend` 預設方法供 `runtime` 注入；`app/perf.rs` 改收 `&impl HardwareBackend`）
+    - `momoji/src/render/font/`：`mod.rs` (282)、`cmap.rs` (175)、`kana.rs` (105)、`raster.rs` (251)
+    - `momoji/src/input/watcher/`：`mod.rs` (204)、`keyboard_reader.rs` (293)、`registry.rs` (218)
+    - `momoji/src/bluetooth/agent/`：`mod.rs` (202)、`broadcast.rs` (377)、`coordinator.rs` (514)、`dbus_iface.rs` (120)、`prompt.rs` (128)、`registration.rs` (183)
+    - `momoji/src/bluetooth/service/`：`mod.rs` (340)、`control.rs` (113)、`worker.rs` (363)、`worker_commands.rs` (257)
+    - `momoji/src/bluetooth/mtk/adapter/`：`mod.rs` (293)、`power.rs` (413)
+    - `momoji/src/bluetooth/mtk/connect/`：`mod.rs` (492)、`flows.rs` (302)
+  - **消除全部非 `app/` 之 `#[allow(clippy::too_many_arguments)]`**（改用明確參數結構）：
+    - `display/`：`DrawGrayRequest`（含 `full_screen`／`region`）＋ `DisplayBackend::{width, height}`（同步更新 `app/display.rs`、`app/tests/display.rs`、`momoji/tests/app_replay.rs`、`xtask/src/sim/harness.rs`）
+    - `render/canvas.rs`：`AlphaBitmapBlit`（更新 `render/canvas/tests.rs` 與 `render/font/mod.rs`）
+    - `render/font/`：`TextStyle`、`VerticalGlyphSpec`（同步更新 `ui/` 全部呼叫端、`app/display.rs` 與 `render/font/tests.rs`）
+    - `hardware/lm3630a.rs`：`Lm3630aChannelPaths`、`Lm3630aWriteSpec`
+    - `input/watcher/keyboard_reader.rs`：`KeyboardReaderArgs`
+    - `writer/drafts/recovery.rs`：`AppendSnapshotToWalArgs`（同步更新 `app/persistence.rs`）
+  - **文件與守衛同步**：`momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs`、`AGENTS.md` (7805 bytes ≤ 8192)、`momoji/src/{runtime,input,bluetooth,ime}/AGENTS.md`、`docs/hardware/kobo-clara-bw.md`、`docs/environment.md`、`docs/developer-map.md`、`docs/refactor-roadmap.md`。
+- **棘輪更新（`momoji/tests/repo_hygiene.rs`）與依賴邊界（`momoji/tests/arch_deps.rs`）**：
+  - `arch_deps.rs`：`TOP_LEVEL_MODULES` 14 → 15（註冊 `"runtime"` 頂層編排層，禁止所有下層模組反向依賴 `runtime`）。
+  - Check 6：`env_names_use_registry_and_are_documented` registry 路徑更新為 `momoji/src/sys_util/env.rs`。
+  - Check 12 `DIRECT_WRITE_ALLOWLIST`（維持 9 條）：`sys_util.rs` → `sys_util/atomic.rs`、`main.rs` → `runtime/sleep.rs`、`hardware.rs` → `hardware/power.rs`。
+  - Check 13 `LEGACY_MAX_LINES_MOMOJI`（14 → **5** 檔，移除 `main.rs` 與全部 8 個非 `app/` 巨檔；僅剩 `app/` 檔案）：
+    - `app/display.rs`: 總 1088 / cap **1083**
+    - `app/keyboard.rs`: 總 804 / cap **802**
+    - `app/menu.rs`: 總 762 / cap **762**
+    - `app/persistence.rs`: 總 1251 / cap **1247**
+    - `app/workspace.rs`: 總 1436 / cap **1427**
+  - Check 14 `MAX_TOO_MANY_ARGUMENTS_MOMOJI`（11 → **1**）：僅剩 `("app/mod.rs", 1)`。
+- **驗收結果**：
+  - `cargo xtask verify`（`--fast`）：PASS（fmt、host & ARMv7 Clippy `-D warnings`、14/14 `arch_deps`、42/42 `repo_hygiene`、tree-ban）。
+  - `cargo xtask verify --host`：PASS（45/45 Python packer tests、`momoji` lib **593 passed**、`app_replay` 3/3、`arch_deps` 14/14、`fixture_loading` 1/1、`replay_validation` 4/4、`repo_hygiene` 42/42、`momoji-test-support` 19/19、`xtask` 16/16、7/7 simulator 35/35 frames golden match）。
+- **交接注意事項（給 Phase 5B / 5C）**：
+  - 所有非 `app/` 模組皆已 ≤ 600 產品行且零 `too_many_arguments`；Phase 5B 只需專注拆解上方剩餘 5 個 `app/` 檔（`display.rs`、`keyboard.rs`、`menu.rs`、`persistence.rs`、`workspace.rs`）與消除 `app/mod.rs` (1) 的 `too_many_arguments`。
+  - `xtask/src/sim/harness.rs`（1109 行，cap 1114）與另外 2 個 `xtask` 巨檔依路線圖維持於 Phase 6 處理。
+  - Phase 5C 實作 `app/surfaces/` 的 `ModalSurface` 時，務必保留 `OverlayMenu` 優先序高於 `RecoveryModal` 且首鍵 `CloseAndForward` 穿透給底層 `OutlineList`／`Editor` 的既有語意。
+
+### Phase 5B / 5C Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始
 - **變動檔案**：（完成後填寫）
 - **棘輪更新**：（完成後填寫）

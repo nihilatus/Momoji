@@ -1,6 +1,6 @@
 # Environment Variable Interface
 
-`momoji/src/sys_util.rs` 的 `ENV_*` constants 與 `ENV_VAR_REGISTRY` 是 Rust／xtask process-environment 名稱的 SSOT。非測試 Rust code 不得直接寫 raw `MOMOJI_*` 字串；新增、改名或文件漏項會由 `repo_hygiene` 的 `env_names_use_registry_and_are_documented` 攔下。
+`momoji/src/sys_util/env.rs` 的 `ENV_*` constants 與 `ENV_VAR_REGISTRY` 是 Rust／xtask process-environment 名稱的 SSOT。非測試 Rust code 不得直接寫 raw `MOMOJI_*` 字串；新增、改名或文件漏項會由 `repo_hygiene` 的 `env_names_use_registry_and_are_documented` 攔下。
 
 ## Boolean parsing
 

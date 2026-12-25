@@ -5,7 +5,7 @@
 ## 1. Exclusive Grab & Power-Key Polling Fallback
 
 - Read the touchscreen and power key exclusively via `EVIOCGRAB` on background threads and report events to the main thread over `mpsc` (non-blocking main thread).
-- If `EVIOCGRAB` cannot be acquired on the power key, automatically fall back to `EVIOCGKEY` polling (see `watcher.rs`).
+- If `EVIOCGRAB` cannot be acquired on the power key, automatically fall back to `EVIOCGKEY` polling (see `watcher/`).
 
 ## 2. 32-bit ARMv7 vs. 64-bit `evdev` ABI & Safety Standards
 
@@ -21,7 +21,7 @@
 
 ## 4. Generation-Based Hotplug & Unified Event Protocol
 
-- `input/watcher.rs` uses generation IDs for race-free `uhid` keyboard hotplug takeover (when closing an old reader, release `EVIOCGRAB` and the FD before removing it from the registry).
+- `input/watcher/` (`mod`, `registry`, `keyboard_reader`) uses generation IDs for race-free `uhid` keyboard hotplug takeover (when closing an old reader, release `EVIOCGRAB` and the FD before removing it from the registry).
 - Emit keyboard lifecycle transitions **exclusively via `InputEvent::KeyboardLifecycleChanged { active_name, lifecycle }`** (covering `ReaderAttached`, `InputObserved`, and `Disconnected`):
   - The main loop handles state transitions, user prompts, and Bluetooth notifications centrally in `WriterApp::handle_keyboard_lifecycle_changed`.
   - The soft-suspend loop tracks `active_name` updates only and must not trigger Bluetooth commands or screen refreshes.

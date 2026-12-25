@@ -11,7 +11,7 @@
 //!   the editor below.
 
 use crate::kernel::{RectF, WriterFontFamily};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
 use crate::writer::OutlineEntry;
 use unicode_segmentation::UnicodeSegmentation;
@@ -241,20 +241,14 @@ pub fn render_outline_panel(
         "アウトライン",
         title.left + 12.0,
         title.center_y() + OUTLINE_FONT_SIZE * 0.34,
-        WriterFontFamily::Gothic,
-        OUTLINE_FONT_SIZE,
-        weight,
-        fg,
+        TextStyle::new(WriterFontFamily::Gothic, OUTLINE_FONT_SIZE, weight, fg),
         Some(title_clip),
     );
     fonts.draw_text_centered(
         canvas,
         "×",
         geometry.close_rect,
-        WriterFontFamily::Gothic,
-        28.0,
-        weight,
-        fg,
+        TextStyle::new(WriterFontFamily::Gothic, 28.0, weight, fg),
     );
 
     // Entry rows (or the empty-state message).
@@ -266,10 +260,7 @@ pub fn render_outline_panel(
             "見出しなし（行頭に # を入力）",
             list.left + 12.0,
             y,
-            WriterFontFamily::Gothic,
-            22.0,
-            0,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x00),
             Some(list),
         );
     } else {
@@ -306,10 +297,7 @@ pub fn render_outline_panel(
                 &display_title,
                 title_x,
                 baseline,
-                WriterFontFamily::Gothic,
-                OUTLINE_FONT_SIZE,
-                row_weight,
-                fg,
+                TextStyle::new(WriterFontFamily::Gothic, OUTLINE_FONT_SIZE, row_weight, fg),
                 Some(title_clip),
             );
             let count_clip = RectF::new(count_x, row.top, panel.right - 4.0, row.bottom);
@@ -318,10 +306,12 @@ pub fn render_outline_panel(
                 &count_text,
                 count_x,
                 row.center_y() + OUTLINE_COUNT_FONT_SIZE * 0.34,
-                WriterFontFamily::Gothic,
-                OUTLINE_COUNT_FONT_SIZE,
-                row_weight,
-                fg,
+                TextStyle::new(
+                    WriterFontFamily::Gothic,
+                    OUTLINE_COUNT_FONT_SIZE,
+                    row_weight,
+                    fg,
+                ),
                 Some(count_clip),
             );
         }
@@ -338,7 +328,12 @@ pub fn render_outline_panel(
         for (rect, text) in [(prev, "◀ 前へ"), (next, "次へ ▶")] {
             canvas.fill_rect(rect, 0xFF);
             canvas.stroke_rect(rect, 2.0, 0x00);
-            fonts.draw_text_centered(canvas, text, rect, WriterFontFamily::Gothic, 20.0, 0, 0x00);
+            fonts.draw_text_centered(
+                canvas,
+                text,
+                rect,
+                TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x00),
+            );
         }
         let page_text = format!(
             "{}/{}",
@@ -349,10 +344,7 @@ pub fn render_outline_panel(
             canvas,
             &page_text,
             label,
-            WriterFontFamily::Gothic,
-            20.0,
-            0,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x00),
         );
     }
 }

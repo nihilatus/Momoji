@@ -1,7 +1,7 @@
 use super::layout::{draw_button, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{RectF, WriterFontFamily};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::writer::format_genko_sheets;
 
 /// Phase 4C: four drafts per page (was five) so the workspace action row
@@ -114,10 +114,7 @@ pub(super) fn render(
         &header,
         left,
         header_baseline_y(top),
-        WriterFontFamily::Gothic,
-        21.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 21.0, 1, 0x00),
         None,
     );
 

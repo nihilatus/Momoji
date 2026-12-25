@@ -22,7 +22,7 @@
 //! 5. Non-test, non-comment string literals in `momoji/src/` never
 //!    reference `/var/log` or `/var/lib`.
 //! 6. Non-test Rust code uses the central `MOMOJI_*` env registry rather than
-//!    raw names outside `sys_util.rs`; registry entries are unique and documented.
+//!    raw names outside `sys_util/env.rs`; registry entries are unique and documented.
 //! 7. Non-test `momoji/src/` uses no blanket `allow`: no inner
 //!    `#![allow(...)]` attribute (whitespace-insensitive) and no
 //!    `allow(warnings)` / `allow(clippy::all)` anywhere in an
@@ -39,7 +39,7 @@
 //!     `fs::rename`, `.sync_all()`/`.sync_data()`) only in the allowlisted
 //!     designated paths: the `sys_util` atomic-write helpers, the WAL
 //!     append/slab contract, the sole draft write path and recovery
-//!     adoption in `writer/drafts/`, `/tmp` log trimming in `main.rs`, and
+//!     adoption in `writer/drafts/`, `/tmp` log trimming in `runtime/sleep.rs`, and
 //!     device-node writers (sysfs, `/proc`, `/dev/fb0`, `/dev/wmtWifi`).
 //!     Persistent data otherwise goes through `sys_util` atomic helpers
 //!     (FAT32 has no directory `fsync`; see SSOT §1/§6).
@@ -1389,7 +1389,11 @@ fn env_literal_violations(
 #[test]
 fn env_names_use_registry_and_are_documented() {
     let root = workspace_root();
-    let registry_path = root.join("momoji").join("src").join("sys_util.rs");
+    let registry_path = root
+        .join("momoji")
+        .join("src")
+        .join("sys_util")
+        .join("env.rs");
     let docs_path = root.join("docs").join("environment.md");
     let docs = read_text_file(&docs_path);
     let mut violations = Vec::new();
@@ -1575,7 +1579,7 @@ const DIRECT_WRITE_NEEDLES: [&str; 7] = [
 
 /// Designated direct-write sites, keyed by path relative to `momoji/src/`
 /// with the exact needles each file may use. Reasons:
-/// - `sys_util.rs`: the atomic-write helpers themselves (`File::create`
+/// - `sys_util/atomic.rs`: the atomic-write helpers themselves (`File::create`
 ///   staging + file `sync_all` + `rename` + tolerant `sync_dir`).
 /// - `writer/wal/storage.rs`: the append-only WAL / slab contract (in-place
 ///   frame writes with file sync, quarantine `rename`). Never route WAL
@@ -1586,9 +1590,9 @@ const DIRECT_WRITE_NEEDLES: [&str; 7] = [
 ///   write path (staging create + `sync_all` + `rename` + `sync_dir`).
 /// - `writer/drafts/recovery.rs`: recovery adoption (`sync_all` of the
 ///   existing candidate file + `rename` onto the target + `sync_dir`).
-/// - `main.rs`: `trim_tmp_log_if_needed` truncates the transient
+/// - `runtime/sleep.rs`: `trim_tmp_log_if_needed` truncates the transient
 ///   `/tmp/momoji.log` in place (never persistent user data).
-/// - `hardware.rs`: sysfs device writes only (frontlight registers,
+/// - `hardware/power.rs`: sysfs device writes only (frontlight registers,
 ///   `/sys/power/state`); `bluetooth/mtk/radio.rs`: `/dev/wmtWifi` and
 ///   `/proc/driver/wmt_dbg`; `display/fbdev/linux.rs`: `/dev/fb0`.
 ///
@@ -1596,7 +1600,7 @@ const DIRECT_WRITE_NEEDLES: [&str; 7] = [
 /// with its reason (root AGENTS.md §5) — never widen an entry silently.
 const DIRECT_WRITE_ALLOWLIST: [(&str, &[&str]); 9] = [
     (
-        "sys_util.rs",
+        "sys_util/atomic.rs",
         &["File::create(", "fs::rename(", ".sync_all("],
     ),
     (
@@ -1626,8 +1630,8 @@ const DIRECT_WRITE_ALLOWLIST: [(&str, &[&str]); 9] = [
         "writer/drafts/recovery.rs",
         &["OpenOptions::new(", "fs::rename(", ".sync_all("],
     ),
-    ("main.rs", &["fs::write("]),
-    ("hardware.rs", &["fs::write("]),
+    ("runtime/sleep.rs", &["fs::write("]),
+    ("hardware/power.rs", &["fs::write("]),
     ("bluetooth/mtk/radio.rs", &["fs::write("]),
     ("display/fbdev/linux.rs", &["OpenOptions::new("]),
 ];
@@ -1772,21 +1776,12 @@ const XTASK_MAX_PRODUCT_LINES: usize = 700;
 /// Legacy oversized production files under `momoji/src/` (path relative to
 /// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
 /// shrink and must be removed once a file drops to or below 600 product lines.
-const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 14] = [
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 5] = [
     ("app/display.rs", 1083),
     ("app/keyboard.rs", 802),
     ("app/menu.rs", 762),
     ("app/persistence.rs", 1247),
     ("app/workspace.rs", 1427),
-    ("bluetooth/agent.rs", 1451),
-    ("bluetooth/mtk/adapter.rs", 671),
-    ("bluetooth/mtk/connect.rs", 766),
-    ("bluetooth/service.rs", 1002),
-    ("hardware.rs", 1146),
-    ("input/watcher.rs", 661),
-    ("main.rs", 949),
-    ("render/font.rs", 755),
-    ("sys_util.rs", 869),
 ];
 
 /// Legacy oversized production files under `xtask/src/` (path relative to
@@ -1875,24 +1870,13 @@ fn product_file_line_counts_stay_within_ratchet() {
 // ---------------------------------------------------------------------------
 
 /// Non-test `momoji/src/` `clippy::too_many_arguments` allow/expect count.
-/// Note: `display/mod.rs:60` sits inside `#[cfg(test)] impl DisplayBackend for
-/// NullDisplay` and is excluded by item-level `mask_test_code`, leaving 11
-/// non-test production sites (down from 14 after Phase 3A replaced
-/// `move_cursor_horizontal`'s loose parameters with `HorizontalCursorMoveArgs`
-/// and Phase 3B replaced `wal::write_slab_frame` / `append_wal_frame` loose
-/// parameters with `*Args` structs).
-const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 11;
+/// Down from 14 -> 13 (Phase 3A) -> 11 (Phase 3B) -> 1 (Phase 5A: eliminated
+/// all non-`app/` suppressions via `DrawGrayRequest`, `AlphaBitmapBlit`,
+/// `TextStyle`, `VerticalGlyphSpec`, `Lm3630aChannelPaths`/`Lm3630aWriteSpec`,
+/// `KeyboardReaderArgs`, and `AppendSnapshotToWalArgs`).
+const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 1;
 
-const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 8] = [
-    ("app/mod.rs", 1),
-    ("display/fbdev/linux.rs", 1),
-    ("display/mod.rs", 2),
-    ("hardware.rs", 1),
-    ("input/watcher.rs", 1),
-    ("render/canvas.rs", 1),
-    ("render/font.rs", 3),
-    ("writer/drafts/recovery.rs", 1),
-];
+const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 1] = [("app/mod.rs", 1)];
 
 fn paren_list_has_lint(chars: &[char], open_paren: usize, target_compact: &str) -> bool {
     let is_target = |item: &str| {

@@ -1,5 +1,5 @@
 use super::{FramePerfBreakdown, TickPerfBreakdown};
-use crate::hardware::{BatteryTelemetry, DeviceState, KoboHardware};
+use crate::hardware::{BatteryTelemetry, DeviceState, HardwareBackend};
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::sys_util::{perf_us_display, PerfMs};
 use std::fmt::Write as _;
@@ -265,7 +265,7 @@ struct PerfIdleSample {
 }
 
 impl PerfIdleSample {
-    fn capture(hw: &KoboHardware) -> Self {
+    fn capture(hw: &impl HardwareBackend) -> Self {
         Self {
             irqs: read_proc_interrupts(),
             ctxt: read_process_ctxt_switches(),
@@ -287,7 +287,7 @@ pub struct PerfIdleMonitor {
 }
 
 impl PerfIdleMonitor {
-    pub fn new(hw: &KoboHardware, device_state: DeviceState) -> Self {
+    pub fn new(hw: &impl HardwareBackend, device_state: DeviceState) -> Self {
         let now = Instant::now();
         let initial = PerfIdleSample::capture(hw);
         let mut monitor = Self {
@@ -315,7 +315,7 @@ impl PerfIdleMonitor {
         self.last_input_at = now;
     }
 
-    pub fn maybe_sample(&mut self, hw: &KoboHardware, device_state: DeviceState) {
+    pub fn maybe_sample(&mut self, hw: &impl HardwareBackend, device_state: DeviceState) {
         let now = Instant::now();
         if now.duration_since(self.last_sample_at) >= PERF_IDLE_SAMPLE_INTERVAL {
             let cur = PerfIdleSample::capture(hw);
@@ -323,13 +323,18 @@ impl PerfIdleMonitor {
         }
     }
 
-    pub fn log_event(&mut self, reason: &str, hw: &KoboHardware, device_state: DeviceState) {
+    pub fn log_event(
+        &mut self,
+        reason: &str,
+        hw: &impl HardwareBackend,
+        device_state: DeviceState,
+    ) {
         let now = Instant::now();
         let cur = PerfIdleSample::capture(hw);
         self.emit_sample(reason, now, cur, device_state);
     }
 
-    pub fn reset_after_wake(&mut self, hw: &KoboHardware, device_state: DeviceState) {
+    pub fn reset_after_wake(&mut self, hw: &impl HardwareBackend, device_state: DeviceState) {
         let now = Instant::now();
         let cur = PerfIdleSample::capture(hw);
         self.prev = cur;

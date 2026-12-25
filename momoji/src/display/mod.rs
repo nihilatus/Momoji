@@ -52,23 +52,62 @@ pub(crate) fn validate_gray_buffer(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DrawGrayRequest<'a> {
+    pub data: &'a [u8],
+    pub width: u16,
+    pub height: u16,
+    pub x: u16,
+    pub y: u16,
+    pub waveform: Waveform,
+    pub is_flashing: bool,
+}
+
+impl<'a> DrawGrayRequest<'a> {
+    pub const fn full_screen(
+        data: &'a [u8],
+        width: u16,
+        height: u16,
+        waveform: Waveform,
+        is_flashing: bool,
+    ) -> Self {
+        Self::region(data, (0, 0, width, height), waveform, is_flashing)
+    }
+
+    pub const fn region(
+        data: &'a [u8],
+        rect: (u16, u16, u16, u16),
+        waveform: Waveform,
+        is_flashing: bool,
+    ) -> Self {
+        let (x, y, width, height) = rect;
+        Self {
+            data,
+            width,
+            height,
+            x,
+            y,
+            waveform,
+            is_flashing,
+        }
+    }
+}
+
 #[cfg(test)]
 pub struct NullDisplay;
 
 #[cfg(test)]
 impl DisplayBackend for NullDisplay {
-    #[allow(clippy::too_many_arguments)] // draw_gray shape mirrors the fbdev/hwtcon hardware call
-    fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        _x: u16,
-        _y: u16,
-        _waveform: Waveform,
-        _is_flashing: bool,
-    ) -> Result<(), DisplayError> {
-        validate_gray_buffer(data, width, height)
+    fn width(&self) -> u16 {
+        1072
+    }
+
+    fn height(&self) -> u16 {
+        1448
+    }
+
+    fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
+        validate_gray_buffer(req.data, req.width, req.height)
     }
 
     fn wait_for_complete(&self) -> Result<(), DisplayError> {
@@ -77,17 +116,11 @@ impl DisplayBackend for NullDisplay {
 }
 
 pub trait DisplayBackend {
-    #[allow(clippy::too_many_arguments)] // draw_gray shape mirrors the fbdev/hwtcon hardware call
-    fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError>;
+    fn width(&self) -> u16;
+
+    fn height(&self) -> u16;
+
+    fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError>;
 
     fn wait_for_complete(&self) -> Result<(), DisplayError>;
 
@@ -112,21 +145,10 @@ impl EinkDisplay {
         })
     }
 
-    #[allow(clippy::too_many_arguments)] // draw_gray shape mirrors the fbdev/hwtcon hardware call
-    pub fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError> {
-        validate_gray_buffer(data, width, height)?;
+    pub fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
+        validate_gray_buffer(req.data, req.width, req.height)?;
 
-        self.fb
-            .draw_gray(data, width, height, x, y, waveform, is_flashing)
+        self.fb.draw_gray(req)
     }
 
     pub fn wait_for_complete(&self) -> Result<(), DisplayError> {
@@ -143,17 +165,16 @@ impl EinkDisplay {
 }
 
 impl DisplayBackend for EinkDisplay {
-    fn draw_gray(
-        &self,
-        data: &[u8],
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        waveform: Waveform,
-        is_flashing: bool,
-    ) -> Result<(), DisplayError> {
-        EinkDisplay::draw_gray(self, data, width, height, x, y, waveform, is_flashing)
+    fn width(&self) -> u16 {
+        self.width
+    }
+
+    fn height(&self) -> u16 {
+        self.height
+    }
+
+    fn draw_gray(&self, req: DrawGrayRequest<'_>) -> Result<(), DisplayError> {
+        EinkDisplay::draw_gray(self, req)
     }
 
     fn wait_for_complete(&self) -> Result<(), DisplayError> {

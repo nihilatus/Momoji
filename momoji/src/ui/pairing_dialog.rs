@@ -1,5 +1,5 @@
 use crate::kernel::{PairingPrompt, PairingPromptKind, RectF, WriterFontFamily};
-use crate::render::{GrayCanvas, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingDialogAction {
@@ -87,10 +87,12 @@ fn draw_modal_button(
         canvas,
         label,
         rect,
-        WriterFontFamily::Gothic,
-        font_size,
-        if primary { 2 } else { 0 },
-        if primary { 0xFF } else { 0x00 },
+        TextStyle::new(
+            WriterFontFamily::Gothic,
+            font_size,
+            if primary { 2 } else { 0 },
+            if primary { 0xFF } else { 0x00 },
+        ),
     );
 }
 
@@ -118,10 +120,7 @@ pub fn render_pairing_dialog(
         title,
         inner_left,
         c.top + 46.0,
-        WriterFontFamily::Gothic,
-        26.0,
-        2,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 26.0, 2, 0x00),
         Some(text_clip),
     );
     canvas.draw_hline(
@@ -147,10 +146,7 @@ pub fn render_pairing_dialog(
         &device_line,
         inner_left,
         layout.header_div_y + 38.0,
-        WriterFontFamily::Gothic,
-        22.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 22.0, 1, 0x00),
         Some(text_clip),
     );
 
@@ -174,20 +170,14 @@ pub fn render_pairing_dialog(
             canvas,
             &code,
             layout.code_box,
-            WriterFontFamily::Gothic,
-            code_size,
-            2,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, code_size, 2, 0x00),
         );
     } else {
         fonts.draw_text_centered(
             canvas,
             "承認処理中...",
             layout.code_box,
-            WriterFontFamily::Gothic,
-            32.0,
-            1,
-            0x00,
+            TextStyle::new(WriterFontFamily::Gothic, 32.0, 1, 0x00),
         );
     }
 
@@ -218,10 +208,7 @@ pub fn render_pairing_dialog(
         &line1,
         inner_left,
         layout.code_box.bottom + 40.0,
-        WriterFontFamily::Gothic,
-        21.0,
-        1,
-        0x00,
+        TextStyle::new(WriterFontFamily::Gothic, 21.0, 1, 0x00),
         Some(text_clip),
     );
     fonts.draw_text(
@@ -229,10 +216,7 @@ pub fn render_pairing_dialog(
         line2,
         inner_left,
         layout.code_box.bottom + 74.0,
-        WriterFontFamily::Gothic,
-        19.0,
-        0,
-        0x33,
+        TextStyle::new(WriterFontFamily::Gothic, 19.0, 0, 0x33),
         Some(text_clip),
     );
 

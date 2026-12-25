@@ -1,5 +1,16 @@
 use crate::kernel::{RectF, ScreenOrientation};
 
+#[derive(Debug, Clone, Copy)]
+pub struct AlphaBitmapBlit<'a> {
+    pub bitmap: &'a [u8],
+    pub width: usize,
+    pub height: usize,
+    pub dst_x: i32,
+    pub dst_y: i32,
+    pub fg_gray: u8,
+    pub clip: Option<RectF>,
+}
+
 /// 8-bit grayscale logical framebuffer (`0x00` = pure black, `0xFF` = pure white).
 pub struct GrayCanvas {
     pub width: usize,
@@ -198,19 +209,16 @@ impl GrayCanvas {
     }
 
     /// Blits an 8-bit alpha glyph bitmap onto the canvas at `(dst_x, dst_y)` with optional clipping.
-    // Bitmap size, destination, foreground gray, and clip rect are
-    // independent blit parameters; bundling them would obscure call sites.
-    #[allow(clippy::too_many_arguments)]
-    pub fn blit_alpha_bitmap(
-        &mut self,
-        bitmap: &[u8],
-        bw: usize,
-        bh: usize,
-        dst_x: i32,
-        dst_y: i32,
-        fg_gray: u8,
-        clip: Option<RectF>,
-    ) {
+    pub fn blit_alpha_bitmap(&mut self, blit: AlphaBitmapBlit<'_>) {
+        let AlphaBitmapBlit {
+            bitmap,
+            width: bw,
+            height: bh,
+            dst_x,
+            dst_y,
+            fg_gray,
+            clip,
+        } = blit;
         if bw == 0 || bh == 0 || bitmap.len() < bw * bh {
             return;
         }
