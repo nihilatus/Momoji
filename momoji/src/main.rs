@@ -1,5 +1,5 @@
 use momoji::app::perf::{log_frame_perf, LoopPerfInput};
-use momoji::app::{build_ime_controller, RefreshMode, WriterApp};
+use momoji::app::{build_ime_controller, RefreshMode, WriterApp, WriterAppDeps};
 use momoji::assets::{ASSETS_SUBDIR, FONTS_SUBDIR};
 use momoji::bluetooth::mtk::MtkBluedroidBackend;
 use momoji::bluetooth::BluetoothService;
@@ -120,7 +120,7 @@ fn main() {
 
     let t_app_new = perf_enabled.then(Instant::now);
     let (w, h) = (fb.width as usize, fb.height as usize);
-    let mut app = WriterApp::new(
+    let mut app = WriterApp::new(WriterAppDeps {
         config,
         config_path,
         ime,
@@ -128,9 +128,9 @@ fn main() {
         fonts,
         bt,
         device_state,
-        w,
-        h,
-    );
+        native_w: w,
+        native_h: h,
+    });
     let app_new_us = t_app_new.map(|t| duration_us(t.elapsed())).unwrap_or(0);
     app.enable_async_autosave();
     app.set_active_keyboard_name(initial_kb_name);

@@ -371,13 +371,13 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("第一原稿の本文");
     app.mark_doc_dirty();
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(
         MenuTouchAction::SelectDraft("other.txt".to_string()),
         &mut hw,
     );
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu.open);
+    assert!(!app.menu_open());
     assert_eq!(app.current_draft_id(), "other.txt");
     assert_eq!(app.doc_buffer().text(), "別原稿");
     assert!(!app.doc_dirty());
@@ -392,10 +392,10 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("追記");
     app.mark_doc_dirty();
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(MenuTouchAction::SaveCurrentDraft, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu.open);
+    assert!(!app.menu_open());
     assert!(!app.doc_dirty());
     assert!(app.save_error_notice().is_none());
     assert_eq!(
@@ -409,11 +409,11 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("さらに追記");
     app.mark_doc_dirty();
-    app.menu.open = true;
+    app.set_menu_open(true);
     let prev_id = app.current_draft_id().to_string();
     let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu.open);
+    assert!(!app.menu_open());
     assert_ne!(app.current_draft_id(), prev_id);
     assert_eq!(app.doc_buffer().text(), "");
     assert!(!app.doc_dirty());
@@ -428,13 +428,13 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("終了前保存");
     app.mark_doc_dirty();
-    app.menu.open = true;
+    app.set_menu_open(true);
     let new_id = app.current_draft_id().to_string();
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::None);
     assert!(app.exit_requested());
     assert_eq!(app.exit_reason(), Some(ExitReason::ReturnToKobo));
-    assert!(!app.menu.exit_save_failure_confirmed);
+    assert!(!app.exit_save_failure_confirmed());
     assert!(app.save_error_notice().is_none());
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(&new_id)).unwrap(),
@@ -455,7 +455,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
         .record_selection("かな", "仮名");
     app.doc_buffer_mut().insert("学習失敗時保存");
     app.mark_doc_dirty();
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(
         MenuTouchAction::SelectDraft("other.txt".to_string()),
         &mut hw,
@@ -473,7 +473,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
 
     app.doc_buffer_mut().insert("追記");
     app.mark_doc_dirty();
-    app.menu.open = true;
+    app.set_menu_open(true);
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw),
         RefreshMode::ForceFull
@@ -487,13 +487,13 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
     app.doc_buffer_mut().insert("終了");
     app.mark_doc_dirty();
     let third_id = app.current_draft_id().to_string();
-    app.menu.open = true;
+    app.set_menu_open(true);
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::None
     );
     assert!(app.exit_requested());
-    assert!(!app.menu.exit_save_failure_confirmed);
+    assert!(!app.exit_save_failure_confirmed());
     assert_eq!(
         fs::read_to_string(root.root().join("drafts").join(&third_id)).unwrap(),
         "終了"
@@ -513,20 +513,20 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
         Box::new(EmptyKkcDictionary),
         user_store,
     ));
-    let mut rec_app = WriterApp::new(
-        AppConfig {
+    let mut rec_app = WriterApp::new(WriterAppDeps {
+        config: AppConfig {
             last_draft_id: Some("current.txt".to_string()),
             ..AppConfig::default()
         },
-        rec_root.root().join("momoji.conf"),
+        config_path: rec_root.root().join("momoji.conf"),
         ime,
-        DraftRepository::open(&drafts_dir),
-        SwashFontEngine::empty(),
-        BluetoothService::spawn(
+        drafts: DraftRepository::open(&drafts_dir),
+        fonts: SwashFontEngine::empty(),
+        bt: BluetoothService::spawn(
             Box::new(TestBluetoothBackend),
             std::sync::Arc::new(crate::kernel::NoopHidProbe),
         ),
-        DeviceState {
+        device_state: DeviceState {
             brightness: 0,
             warmth: 0,
             battery_pct: 100,
@@ -534,9 +534,9 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
             has_warmth: false,
             is_charging: true,
         },
-        600,
-        800,
-    );
+        native_w: 600,
+        native_h: 800,
+    });
     rec_app.doc_buffer_mut().insert("追記");
     rec_app.mark_doc_dirty();
     rec_app.update_config(|config| config.font_size_px += 2);
@@ -579,13 +579,13 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
     )
     .unwrap();
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(
         MenuTouchAction::SelectDraft("other.txt".to_string()),
         &mut hw,
     );
     assert_eq!(refresh, RefreshMode::QualityGc16);
-    assert!(!app.menu.open);
+    assert!(!app.menu_open());
     assert_eq!(app.current_draft_id(), original_id);
     assert_eq!(app.doc_buffer().text(), "unsaved work");
     assert!(app.doc_dirty());
@@ -597,10 +597,10 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         .as_ref()
         .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(MenuTouchAction::CreateNewDraft, &mut hw);
     assert_eq!(refresh, RefreshMode::QualityGc16);
-    assert!(!app.menu.open);
+    assert!(!app.menu_open());
     assert_eq!(app.current_draft_id(), original_id);
     assert_eq!(app.doc_buffer().text(), "unsaved work");
     assert!(app.doc_dirty());
@@ -609,18 +609,18 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         .as_ref()
         .is_some_and(|(s, _)| s.contains("保存失敗(未保存)")));
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
-    assert!(!app.menu.open);
+    assert!(!app.menu_open());
     assert!(!app.exit_requested());
-    assert!(app.menu.exit_save_failure_confirmed);
+    assert!(app.exit_save_failure_confirmed());
     assert_eq!(
         app.status_notice.as_ref().map(|(s, _)| s.as_str()),
         Some("保存失敗！再度終了すると未保存のまま終了します")
     );
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::None);
     assert!(app.exit_requested());
@@ -639,20 +639,20 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         Box::new(EmptyKkcDictionary),
         user_store,
     ));
-    let mut rec_app = WriterApp::new(
-        AppConfig {
+    let mut rec_app = WriterApp::new(WriterAppDeps {
+        config: AppConfig {
             last_draft_id: Some("current.txt".to_string()),
             ..AppConfig::default()
         },
-        rec_root.root().join("momoji.conf"),
+        config_path: rec_root.root().join("momoji.conf"),
         ime,
-        DraftRepository::open(&drafts_dir),
-        SwashFontEngine::empty(),
-        BluetoothService::spawn(
+        drafts: DraftRepository::open(&drafts_dir),
+        fonts: SwashFontEngine::empty(),
+        bt: BluetoothService::spawn(
             Box::new(TestBluetoothBackend),
             std::sync::Arc::new(crate::kernel::NoopHidProbe),
         ),
-        DeviceState {
+        device_state: DeviceState {
             brightness: 0,
             warmth: 0,
             battery_pct: 100,
@@ -660,9 +660,9 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
             has_warmth: false,
             is_charging: true,
         },
-        600,
-        800,
-    );
+        native_w: 600,
+        native_h: 800,
+    });
     assert!(rec_app.has_pending_recovery());
     rec_app.doc_buffer_mut().insert("未保存編集");
     rec_app.mark_doc_dirty();
@@ -699,7 +699,7 @@ fn undo_to_saved_content_after_save_failure_clears_error_and_exit_latch() {
     // First ConfirmExit: the save fails, the error notice is recorded
     // and the exit-save-failure latch arms (exit is not requested).
     let mut hw = KoboHardware::detect();
-    app.menu.open = true;
+    app.set_menu_open(true);
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::ForceFull

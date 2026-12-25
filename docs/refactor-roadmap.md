@@ -58,7 +58,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | **Phase 3A：Ruby 前置投影層與拆解 `layout`／`layout_cache`** | `[x]` | 建立 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes，`.index.tsv` 維持 `v1`）；整併拆分 `writer/layout.rs` 與 `writer/layout_cache.rs` 為 `writer/layout/`（7 子模組，均 ≤ 600 產品行）並消除 `move_cursor_horizontal` 多參數 allow。 | `writer/layout.rs` 與 `writer/layout_cache.rs` 退出 `LEGACY_MAX_LINES_MOMOJI`；`TOO_MANY_ARGUMENTS` 14 → 13；模擬器 7/7（35 幀）全綠。 |
 | **Phase 3B：拆解 `writer/` 其餘巨檔並接線 `inline_text`** | `[x]` | 拆分 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/` 至 ≤ 600 產品行；移除 `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；接線 `cjk_rules`／`diff` 至 `inline_text`（`DocHash`／`byte_len` 維持 raw bytes）。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI` 且納入 Check 15；Check 14 13 → 11；編輯、禁則、WAL、diff 測試全綠。 |
 | **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[x]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
-| **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | **5A `[x]`**：抽離 Layer 6 `runtime/`（含 `preflight.rs`、事件迴圈、睡眠機與關閉退出碼 `0`/`42`）、瘦身 `main.rs`（180 行）、拆解全部非 `app/` 歷史巨檔（`sys_util/`、`hardware/`、`render/font/`、`input/watcher/`、`bluetooth/{agent,service,mtk/adapter,mtk/connect}/`）並消除全部非 `app/` 的 `too_many_arguments`（11 → 1）。<br>**5B `[ ]`**：拆分 `WriterApp` 子協調器（剩餘 5 個 `app/` 巨檔）並消除 `app/mod.rs` (1) 的 `too_many_arguments`。<br>**5C `[ ]`**：建立 `app/surfaces/` 統一 `ModalSurface` 分派棧（支援 `Consumed`/`CloseOnly`/`CloseAndForward`）。 | `momoji/src/main.rs` < 250 行（達成 180 行）；`runtime/` 具主機生命週期單元測試；全 `momoji/src/` 產品檔 ≤ 600 行（5A 已完成全部非 `app/` 檔）。 |
+| **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | **5A `[x]`**：抽離 Layer 6 `runtime/`（含 `preflight.rs`、事件迴圈、睡眠機與關閉退出碼 `0`/`42`）、瘦身 `main.rs`（180 行）、拆解全部非 `app/` 歷史巨檔（`sys_util/`、`hardware/`、`render/font/`、`input/watcher/`、`bluetooth/{agent,service,mtk/adapter,mtk/connect}/`）並消除全部非 `app/` 的 `too_many_arguments`（11 → 1）。<br>**5B `[x]`**：拆解剩餘 5 個 `app/` 巨檔為封裝子協調器（`workspace/`、`persistence/`、`display/` 含 `frame_prep.rs` 與 `overlays.rs`、`keyboard/`、`menu/`），並以 `WriterAppDeps` 消除最後 1 處 `too_many_arguments`（1 → 0）；`LEGACY_MAX_LINES_MOMOJI` 與 `MAX_TOO_MANY_ARGUMENTS_MOMOJI` **正式歸零**。<br>**5C `[ ]`**：建立 `app/surfaces/` 統一 `ModalSurface` 分派棧（支援 `Consumed`/`CloseOnly`/`CloseAndForward`）。 | `momoji/src/main.rs` < 250 行（達成 180 行）；`runtime/` 具主機生命週期單元測試；全 `momoji/src/` 100% 產品檔 ≤ 600 行且零 `too_many_arguments`（5B 已達成）。 |
 | **Phase 6：收緊門禁與精簡文件** | `[ ]` | 清空 `LEGACY_MAX_LINES_*` 與 `TOO_MANY_ARGUMENTS_ALLOWLIST`；關鍵分派 enum 啟用 `#[deny(clippy::wildcard_enum_match_arm)]`；精簡已自動化之規範文件，保留硬體與持久化鐵律。 | 完整 `prepare-assets` ＋ `cargo xtask verify --host`、模擬器 golden 與實機驗收全綠。 |
 
 ---
@@ -132,7 +132,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
     - `window.rs`：虛擬座標換算、`AutoFollowTarget`、`pre_materialize_visible_window`、`resolve_cached_start_unit`
     - `prepare.rs`：`PreparedCursor`、`PreparedWindow`（含 `paragraph_layout` 與 `overflow_layouts` 防 LRU 逐出 panic）、`WindowPrepInput`、`prepare_visible_window`
   - `writer/layout_cache.rs`（Phase 3A 已整併至 `momoji/src/writer/layout/`）：新增唯讀 `cached_paragraph_layout(&self, para_idx)` 並移除未使用的 `para_info`。
-  - `momoji/src/app/frame_prep.rs`（避免擴大 `app/display.rs`）：`PanePrepRequest`、`single_pane_body_rect`、`prepare_pane_window`（回傳 `(PreparedWindow, prep_us)`）、`build_pane_diff_context(&Workspace, PaneId)`、`WriterApp::writer_typography`。
+  - `momoji/src/app/display/frame_prep.rs`（Phase 2 原落位 `app/frame_prep.rs`，避免擴大 `app/display.rs`）：`PanePrepRequest`、`single_pane_body_rect`、`prepare_pane_window`（回傳 `(PreparedWindow, prep_us)`）、`build_pane_diff_context(&Workspace, PaneId)`、`WriterApp::writer_typography`。
   - `momoji/src/ui/writer_view/`：`render_writer_body(&mut GrayCanvas, &mut SwashFontEngine, &PreparedPaneFrame)` 與 `render_writer_screen(&mut GrayCanvas, &mut SwashFontEngine, &PreparedScreenFrame)` 改純唯讀輸入，並明確回傳 `BodyRenderOutput { metrics: BodyRenderMetrics, candidate_bar }`（取代 `sys_util::PERF_BODY_RENDER`）。
 - **已移除的依賴邊（`momoji/tests/arch_deps.rs::dep_rule`）**：
   - `ui -> bluetooth`、`ui -> assets`（`ui` 允許清單縮減為 `["kernel", "sys_util", "ime", "config", "render", "writer"]`）。
@@ -143,7 +143,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 - **交接注意事項（給 Phase 3）**：
   - Phase 3 可直接著手拆解 `writer/` 其餘超標檔（含 `writer/layout_cache.rs` 1469 行），並移除 `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）。
   - `writer/viewport/` 4 個子模組皆遠低於 600 行，Phase 3 導入 `inline_text.rs` 與旁註軌道欄位時可保持 `writer` 對 `ime` 零依賴（沿用 `InlineOverlayInput` 中性 DTO）。
-  - 原定 `app/display/frame_prep.rs` 已落位為 `momoji/src/app/frame_prep.rs`，Phase 5 拆解 `app/display.rs` 時可沿用。
+  - 原定 `app/display/frame_prep.rs` Phase 2 暫落位為 `app/frame_prep.rs`，已於 Phase 5B 整併回 `momoji/src/app/display/frame_prep.rs`。
 
 ### Phase 3A Handoff Notes（已完成）
 - **狀態**：`[x]` 完成（僅執行 Phase 3A；未動 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/`；未執行 `git commit`）。
@@ -163,7 +163,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
     - `tests/`（`mod.rs`、`layout.rs`、`cache.rs`）：歸納原 `layout.rs` 內 `#[cfg(test)]` 之 `move_cursor_vertical_rl`/`move_cursor_horizontal` 參考函式與既有／新增單元測試
 - **同步調整呼叫端**：
   - `momoji/src/writer/mod.rs`、`momoji/src/writer/viewport/{mod,window,overlay,prepare}.rs`（改自 `writer::layout` 匯入並沿用 `project_paragraph` + `*_projected_*` + 共用 `vertical_stop_at`/`horizontal_stop_at`）
-  - `momoji/src/app/keyboard.rs`（改用 `self.writer_typography()` 與 `HorizontalCursorMoveArgs`）
+  - `momoji/src/app/keyboard/`（原 `app/keyboard.rs`，改用 `self.writer_typography()` 與 `HorizontalCursorMoveArgs`）
 - **棘輪更新（`momoji/tests/repo_hygiene.rs`）**：
   - Check 13 `LEGACY_MAX_LINES_MOMOJI`（25 → 23 檔）：移除 `writer/layout.rs` (1069) 與 `writer/layout_cache.rs` (1469)；下修 `app/keyboard.rs` 803 → 802。
   - Check 14 `MAX_TOO_MANY_ARGUMENTS_MOMOJI`（14 → 13）：移除 `writer/layout_cache.rs` (1)（`TOO_MANY_ARGUMENTS_ALLOWLIST` 10 → 9 檔）。
@@ -283,7 +283,42 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - `xtask/src/sim/harness.rs`（1109 行，cap 1114）與另外 2 個 `xtask` 巨檔依路線圖維持於 Phase 6 處理。
   - Phase 5C 實作 `app/surfaces/` 的 `ModalSurface` 時，務必保留 `OverlayMenu` 優先序高於 `RecoveryModal` 且首鍵 `CloseAndForward` 穿透給底層 `OutlineList`／`Editor` 的既有語意。
 
-### Phase 5B / 5C Handoff Notes（待執行）
+### Phase 5B Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（僅執行 Phase 5B；未提前實作 Phase 5C `ModalSurface` 或 Phase 6 門禁；未修改根 `AGENTS.md`，維持 7,805 / 8,192 bytes；未執行 `git commit`）。
+- **變動檔案與新子模組行數（總行數；全數 ≤ 600 產品行）**：
+  - **刪除舊單檔**：`app/workspace.rs`、`persistence.rs`、`display.rs`、`frame_prep.rs`、`keyboard.rs`、`menu.rs`
+  - **`momoji/src/app/workspace/`**（全部欄位改私有，防分裂腦不變量收斂至 `open_or_reuse_clean_document`／`replace_or_add_clean_document`／`add_clean_document_from_tree`／`assign_document_to_pane`／`close_unreferenced_documents`；提供 `pane_and_doc_mut`／`active_pane_and_doc_mut` 互不衝突借用）：
+    - `mod.rs` (588)、`document.rs` (385)、`coordinator.rs` (331)、`pane.rs` (207)、`sync.rs` (198)
+  - **`momoji/src/app/persistence/`**（`PersistenceState` 欄位全私有，切分排程／完成／同步強制沖刷）：
+    - `mod.rs` (404)、`flush.rs` (398)、`scheduler.rs` (362)、`async_done.rs` (184)
+  - **`momoji/src/app/display/`**（`DisplayState` 欄位全私有，整併 `frame_prep.rs` 並獨立 `overlays.rs` 作為 5C 渲染接縫）：
+    - `scene.rs` (524)、`flush.rs` (301)、`mod.rs` (283)、`frame_prep.rs` (163)、`overlays.rs` (95)
+  - **`momoji/src/app/keyboard/`**（保留既有 `tests.rs`）：
+    - `direct_edit.rs` (278)、`mod.rs` (217)、`commands.rs` (186)、`ime_bridge.rs` (152)、`tests.rs` (98)
+  - **`momoji/src/app/menu/`**（`MenuOverlayState` 欄位全私有，抽出 `handle_pairing_modal_tap`／`handle_recovery_modal_tap`／`handle_outline_tap`／`handle_split_tap`）：
+    - `touch.rs` (405)、`actions.rs` (332)、`mod.rs` (172)
+  - **消除最後 1 處 `#[allow(clippy::too_many_arguments)]`**：
+    - `momoji/src/app/mod.rs` 新增 `pub struct WriterAppDeps` 取代 `WriterApp::new` 的 9 個裸參數。
+    - 同步更新 9 處呼叫點：`momoji/src/main.rs`、`momoji/tests/app_replay.rs`、`xtask/src/sim/harness.rs`、`momoji/src/runtime/tests.rs`、`momoji/src/app/tests/{mod,persistence,recovery,input_menu}.rs`。
+  - **同步調整鄰近模組與測試**：`momoji/src/app/{outline,diff_mode,recovery,timers,keymap}.rs`、`momoji/src/app/tests/{display,input_menu,outline_diff,persistence,timers,workspace}.rs`（改用 `Workspace`／`MenuOverlayState` 封裝方法）。
+  - **門禁與文件**：`momoji/tests/repo_hygiene.rs`、`momoji/src/app/AGENTS.md`、`docs/developer-map.md`、`docs/refactor-roadmap.md`。
+- **棘輪更新（`momoji/tests/repo_hygiene.rs`）**：
+  - Check 13 `LEGACY_MAX_LINES_MOMOJI`：5 → **0**（**正式歸零**，全 `momoji/src/` 100% 檔案 ≤ 600 產品行！）。
+  - Check 14 `MAX_TOO_MANY_ARGUMENTS_MOMOJI` / `TOO_MANY_ARGUMENTS_ALLOWLIST`：1 → **0**（**正式歸零**，全 `momoji/src/` 非測試碼零 `clippy::too_many_arguments` 豁免！）。
+  - Check 16 錯誤訊息路徑更新為 `app/display/frame_prep.rs`。
+- **驗收結果**：
+  - `cargo xtask verify`（`--fast`）：PASS（fmt、host & ARMv7 Clippy `-D warnings`、14/14 `arch_deps`、42/42 `repo_hygiene`、tree-ban）。
+  - `cargo xtask verify --host`：PASS（45/45 Python packer tests、`momoji` lib **593 passed**、`app_replay` 3/3、`arch_deps` 14/14、`fixture_loading` 1/1、`replay_validation` 4/4、`repo_hygiene` 42/42、`momoji-test-support` 19/19、`xtask` 16/16、**7/7 simulator 35/35 frames golden match**）。
+- **交接注意事項（給 Phase 5C `ModalSurface`）**：
+  - Phase 5C `app/surfaces/` 可直接對接以下清潔切面：
+    - 焦點優先序與純決策表：`momoji/src/app/keymap.rs`（`InputContext`、`resolve_key`）
+    - 按鍵分派與 `OverlayMenu` 穿透關閉語意：`momoji/src/app/keyboard/mod.rs`（`handle_key_stroke_inner`、`dismiss_for_key`）、`momoji/src/app/keyboard/commands.rs`（`PairingCancel`、`Recovery*`）
+    - 觸控模態處理：`momoji/src/app/menu/touch.rs`（`handle_pairing_modal_tap`、`handle_recovery_modal_tap`、`handle_outline_tap`、`handle_split_tap`）
+    - 疊層繪製單一入口：`momoji/src/app/display/overlays.rs`（`render_overlays_and_flush`）
+  - 務必維持 `PairingModal > OverlayMenu > RecoveryModal > OutlineList > Editor`，以及 `OverlayMenu` 首鍵 `CloseAndForward` 穿透至底層 `OutlineList`/`Editor` 的既有語意。
+  - `xtask/src/sim/harness.rs` 與另外 2 個 `xtask` 巨檔依路線圖維持於 Phase 6 處理；根 `AGENTS.md`（7,805 / 8,192 bytes）亦留待 Phase 6 統一瘦身。
+
+### Phase 5C Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始
 - **變動檔案**：（完成後填寫）
 - **棘輪更新**：（完成後填寫）

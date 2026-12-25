@@ -322,8 +322,8 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
     assert!(app.outline_open());
     assert!(!app.workspace.is_split());
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
+    assert_eq!(app.workspace.documents().len(), 1);
 
     // Ctrl+E auto-closes the outline with same-draft dual view.
     assert_eq!(
@@ -333,7 +333,7 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
     assert!(app.workspace.is_split());
     assert!(!app.outline_open());
     assert!(!app.outline_focused());
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
         app.pane(PaneId::Primary).document_id
@@ -362,7 +362,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     );
     assert!(!app.workspace.is_split());
     assert!(!app.is_split_diff_active());
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.workspace.documents().len(), 1);
     assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
     assert_eq!(
         app.doc_buffer().to_string_full(),
@@ -386,13 +386,13 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
         use crate::hardware::KoboHardware;
         use crate::ui::MenuTouchAction;
         let mut hw = KoboHardware::detect();
-        app.menu.open = true;
-        app.menu.active_tab = MenuTab::Draft;
+        app.set_menu_open(true);
+        app.set_active_tab(MenuTab::Draft);
         assert_eq!(
             app.apply_menu_action(MenuTouchAction::ToggleSplitDiff, &mut hw),
             RefreshMode::ForceFull
         );
-        assert!(!app.menu.open);
+        assert!(!app.menu_open());
         assert_eq!(app.status_notice(), Some("バックアップ(.bak)がありません"));
         assert!(app.outline_open(), "missing .bak keeps the current mode");
         assert!(!app.workspace.is_split());
@@ -434,18 +434,18 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     );
     assert!(app.workspace.is_split());
     assert!(app.is_split_diff_active());
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
     let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
     assert_ne!(secondary_doc_id, primary_doc_id);
     let secondary = app.document(secondary_doc_id).unwrap();
     assert_eq!(secondary.draft_id, format!("{primary_id}.bak"));
     assert!(secondary.is_read_only());
     assert_eq!(secondary.buffer.to_string_full(), bak_text);
-    assert_eq!(app.workspace.documents.len(), 2);
+    assert_eq!(app.workspace.documents().len(), 2);
     // The shared-instance guard: exactly one document per draft_id.
     assert_eq!(
         app.workspace
-            .documents
+            .documents()
             .iter()
             .filter(|d| d.draft_id == primary_id)
             .count(),
@@ -506,7 +506,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
     assert!(!app.workspace.is_split());
     assert!(!app.is_split_diff_active());
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.workspace.documents().len(), 1);
     assert!(app
         .document_by_draft_id(&format!("{primary_id}.bak"))
         .is_none());
@@ -813,7 +813,7 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.workspace.active_pane, PaneId::Secondary);
+    assert_eq!(app.active_pane_id(), PaneId::Secondary);
     assert_eq!(app.pane(PaneId::Primary).cursor, primary_cursor_after_jump);
     assert_eq!(
         app.pane(PaneId::Secondary).cursor,

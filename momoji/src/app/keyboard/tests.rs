@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::tests::{stop_test_app, test_app};
+use crate::kernel::KeyCode;
 
 #[test]
 fn backspace_and_forward_delete_capture_single_cluster_phantom_gap() {

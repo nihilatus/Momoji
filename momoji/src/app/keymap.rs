@@ -544,7 +544,7 @@ impl WriterApp {
     pub(crate) fn input_context(&self) -> InputContext {
         if self.bt.active_pairing_prompt().is_some() {
             InputContext::PairingModal
-        } else if self.menu.open {
+        } else if self.menu.is_open() {
             InputContext::OverlayMenu
         } else if self.has_pending_recovery() {
             InputContext::RecoveryModal

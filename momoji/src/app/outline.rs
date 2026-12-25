@@ -13,13 +13,8 @@ impl WriterApp {
 
     fn outline_per_page(&self) -> usize {
         let (lw, lh) = self.outline_logical_size();
-        compute_outline_geometry(
-            lw,
-            lh,
-            self.workspace.outline_cache.entries.len(),
-            self.workspace.outline_cache.page_start,
-        )
-        .per_page
+        let cache = self.workspace.outline_cache();
+        compute_outline_geometry(lw, lh, cache.entries.len(), cache.page_start).per_page
     }
 
     /// Rebuilds the cached outline entry list when the primary
@@ -27,55 +22,59 @@ impl WriterApp {
     /// and refocusing reuse the cache untouched.
     pub(super) fn refresh_outline_cache(&mut self) {
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
-        let Some(doc_idx) = self.workspace.document_index(primary_doc_id) else {
+        let Some((generation, version)) = self
+            .workspace
+            .document(primary_doc_id)
+            .map(|doc| (doc.buffer.doc_generation(), doc.buffer.edit_version()))
+        else {
             return;
-        };
-        let (generation, version) = {
-            let buffer = &self.workspace.documents[doc_idx].buffer;
-            (buffer.doc_generation(), buffer.edit_version())
         };
         let key = (primary_doc_id, generation, version);
         let doc_changed = self
             .workspace
-            .outline_cache
+            .outline_cache()
             .cache_key
             .is_none_or(|(cached_id, _, _)| cached_id != primary_doc_id);
-        if self.workspace.outline_cache.cache_key != Some(key) {
-            self.workspace.outline_cache.entries = self.workspace.documents[doc_idx]
+        if self.workspace.outline_cache().cache_key != Some(key) {
+            let entries = self
+                .workspace
+                .document(primary_doc_id)
+                .expect("checked above")
                 .buffer
                 .paragraph_tree()
                 .collect_outline();
-            self.workspace.outline_cache.cache_key = Some(key);
+            let cache = self.workspace.outline_cache_mut();
+            cache.entries = entries;
+            cache.cache_key = Some(key);
             if doc_changed {
                 self.sync_outline_selection_to_cursor();
             }
         }
         // Clamp selection/page for shrunk documents or new geometry.
-        if self.workspace.outline_cache.entries.is_empty() {
-            self.workspace.outline_cache.selected = 0;
-            self.workspace.outline_cache.page_start = 0;
+        if self.workspace.outline_cache().entries.is_empty() {
+            let cache = self.workspace.outline_cache_mut();
+            cache.selected = 0;
+            cache.page_start = 0;
         } else {
-            let last = self.workspace.outline_cache.entries.len() - 1;
-            if self.workspace.outline_cache.selected > last {
-                self.workspace.outline_cache.selected = last;
+            let len = self.workspace.outline_cache().entries.len();
+            let last = len - 1;
+            let page_start = self.workspace.outline_cache().page_start;
+            if self.workspace.outline_cache().selected > last {
+                self.workspace.outline_cache_mut().selected = last;
             }
             let (lw, lh) = self.outline_logical_size();
-            let geometry = compute_outline_geometry(
-                lw,
-                lh,
-                self.workspace.outline_cache.entries.len(),
-                self.workspace.outline_cache.page_start,
-            );
-            self.workspace.outline_cache.page_start = geometry.page_start;
+            let geometry = compute_outline_geometry(lw, lh, len, page_start);
+            self.workspace.outline_cache_mut().page_start = geometry.page_start;
         }
     }
 
     /// Selects the heading containing (or most recently preceding)
     /// the primary document cursor, and pages it into view.
     pub(super) fn sync_outline_selection_to_cursor(&mut self) {
-        if self.workspace.outline_cache.entries.is_empty() {
-            self.workspace.outline_cache.selected = 0;
-            self.workspace.outline_cache.page_start = 0;
+        if self.workspace.outline_cache().entries.is_empty() {
+            let cache = self.workspace.outline_cache_mut();
+            cache.selected = 0;
+            cache.page_start = 0;
             return;
         }
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
@@ -84,20 +83,19 @@ impl WriterApp {
             .map_or(0, |doc| doc.buffer.cursor());
         let preceding = self
             .workspace
-            .outline_cache
+            .outline_cache()
             .entries
             .partition_point(|entry| entry.start_byte <= cursor);
-        self.workspace.outline_cache.selected = preceding.saturating_sub(1);
+        self.workspace.outline_cache_mut().selected = preceding.saturating_sub(1);
         self.ensure_outline_page_contains_selected();
     }
 
     pub(super) fn ensure_outline_page_contains_selected(&mut self) {
         let per_page = self.outline_per_page().max(1);
-        let selected = self.workspace.outline_cache.selected;
-        if selected < self.workspace.outline_cache.page_start
-            || selected >= self.workspace.outline_cache.page_start + per_page
-        {
-            self.workspace.outline_cache.page_start = (selected / per_page) * per_page;
+        let cache = self.workspace.outline_cache_mut();
+        let selected = cache.selected;
+        if selected < cache.page_start || selected >= cache.page_start + per_page {
+            cache.page_start = (selected / per_page) * per_page;
         }
     }
 
@@ -114,13 +112,7 @@ impl WriterApp {
             // split screen and never drop its document.
             return RefreshMode::QualityGc16;
         }
-        if self.workspace.active_pane != PaneId::Primary {
-            self.workspace
-                .save_pane_cursor_from_buffer(self.workspace.active_pane);
-            self.workspace.active_pane = PaneId::Primary;
-            self.workspace
-                .restore_pane_cursor_to_buffer(PaneId::Primary);
-        }
+        self.workspace.focus_primary_if_needed();
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
         self.workspace.sync_active_pane_from_buffer();
@@ -184,26 +176,27 @@ impl WriterApp {
     /// returns focus to the editor while keeping the outline open.
     pub(super) fn jump_to_outline_entry(&mut self, index: usize) -> RefreshMode {
         self.refresh_outline_cache();
-        if index >= self.workspace.outline_cache.entries.len() {
+        if index >= self.workspace.outline_cache().entries.len() {
             return RefreshMode::None;
         }
-        let target_para = self.workspace.outline_cache.entries[index].para_idx;
+        let target_para = self.workspace.outline_cache().entries[index].para_idx;
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
         self.refresh_outline_cache();
+        let len = self.workspace.outline_cache().entries.len();
+        if len == 0 {
+            return RefreshMode::None;
+        }
         let index = self
             .workspace
-            .outline_cache
+            .outline_cache()
             .entries
             .iter()
             .position(|entry| entry.para_idx == target_para)
             .unwrap_or(index)
-            .min(self.workspace.outline_cache.entries.len().saturating_sub(1));
-        if self.workspace.outline_cache.entries.is_empty() {
-            return RefreshMode::None;
-        }
-        let start_byte = self.workspace.outline_cache.entries[index].start_byte;
-        self.workspace.outline_cache.selected = index;
+            .min(len - 1);
+        let start_byte = self.workspace.outline_cache().entries[index].start_byte;
+        self.workspace.outline_cache_mut().selected = index;
         self.ensure_outline_page_contains_selected();
         self.doc_buffer_mut().move_cursor(start_byte, false);
         self.viewport_mut().reset_to_cursor();
@@ -219,7 +212,7 @@ impl WriterApp {
     /// (keymap.rs): draft-focus silently first, then read-only.
     pub(super) fn move_selected_outline_section(&mut self, direction: isize) -> RefreshMode {
         self.refresh_outline_cache();
-        if self.workspace.outline_cache.entries.is_empty() {
+        if self.workspace.outline_cache().entries.is_empty() {
             return RefreshMode::None;
         }
         if self.config().draft_focus_mode {
@@ -233,15 +226,14 @@ impl WriterApp {
             self.set_notice(READ_ONLY_NOTICE);
             return RefreshMode::QualityGc16;
         }
-        let selected_para =
-            self.workspace.outline_cache.entries[self.workspace.outline_cache.selected].para_idx;
-        let Some(doc_idx) = self.workspace.document_index(primary_doc_id) else {
+        let selected_para = {
+            let cache = self.workspace.outline_cache();
+            cache.entries[cache.selected].para_idx
+        };
+        let Some(doc) = self.workspace.document_mut(primary_doc_id) else {
             return RefreshMode::None;
         };
-        let Some(new_para) = self.workspace.documents[doc_idx]
-            .buffer
-            .move_section(selected_para, direction)
-        else {
+        let Some(new_para) = doc.buffer.move_section(selected_para, direction) else {
             return RefreshMode::None;
         };
         self.set_document_dirty(primary_doc_id, true);
@@ -251,26 +243,27 @@ impl WriterApp {
         self.refresh_outline_cache();
         if let Some(index) = self
             .workspace
-            .outline_cache
+            .outline_cache()
             .entries
             .iter()
             .position(|entry| entry.para_idx == new_para)
         {
-            self.workspace.outline_cache.selected = index;
+            self.workspace.outline_cache_mut().selected = index;
             self.ensure_outline_page_contains_selected();
         }
         RefreshMode::QualityGc16
     }
 
     fn move_outline_selection(&mut self, new_selected: usize) -> RefreshMode {
-        if self.workspace.outline_cache.entries.is_empty() {
+        let len = self.workspace.outline_cache().entries.len();
+        if len == 0 {
             return RefreshMode::None;
         }
-        let clamped = new_selected.min(self.workspace.outline_cache.entries.len() - 1);
-        if clamped == self.workspace.outline_cache.selected {
+        let clamped = new_selected.min(len - 1);
+        if clamped == self.workspace.outline_cache().selected {
             return RefreshMode::None;
         }
-        self.workspace.outline_cache.selected = clamped;
+        self.workspace.outline_cache_mut().selected = clamped;
         self.ensure_outline_page_contains_selected();
         RefreshMode::QualityGc16
     }
@@ -284,7 +277,7 @@ impl WriterApp {
         mv: OutlineSelectionMove,
     ) -> RefreshMode {
         self.refresh_outline_cache();
-        let selected = self.workspace.outline_cache.selected;
+        let selected = self.workspace.outline_cache().selected;
         let next = match mv {
             OutlineSelectionMove::Up => selected.saturating_sub(1),
             OutlineSelectionMove::Down => selected.saturating_add(1),

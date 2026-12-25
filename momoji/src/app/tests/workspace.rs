@@ -25,7 +25,7 @@ fn same_draft_secondary_cursor_translates_through_head_and_tail_edits() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
 
     // Two direct buffer edits (head + tail) with no per-edit pane
     // sync: one merged bounding-box translation would clamp the
@@ -62,19 +62,19 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
         RefreshMode::ForceFull
     );
     assert!(app.workspace.is_split());
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
         app.pane(PaneId::Primary).document_id
     );
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.workspace.documents().len(), 1);
 
     // Secondary: cursor after the NFD cluster, selection over "う".
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.workspace.active_pane, PaneId::Secondary);
+    assert_eq!(app.active_pane_id(), PaneId::Secondary);
     let after_nfd = "あか\u{3099}".len();
     let after_u = "あか\u{3099}う".len();
     app.doc_buffer_mut().move_cursor(after_nfd, false);
@@ -89,7 +89,7 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
     assert_eq!(app.doc_buffer().cursor(), initial.len());
 
     // Primary inserts "a" at the head via a real keystroke: the
@@ -165,17 +165,17 @@ fn secondary_opening_same_draft_id_shares_one_document_instance() {
     // Re-opening the primary draft in the secondary pane must not load
     // a second buffer for the same draft_id.
     assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.workspace.documents().len(), 1);
     assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
 
     // A distinct draft gets its own document...
     assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
-    assert_eq!(app.workspace.documents.len(), 2);
+    assert_eq!(app.workspace.documents().len(), 2);
     assert_ne!(app.pane(PaneId::Secondary).document_id, primary_doc);
 
     // ...and switching back shares (and closes) instead of duplicating.
     assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.workspace.documents().len(), 1);
     assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
 
     // An edit made through the secondary pane is the primary's text.
@@ -192,7 +192,7 @@ fn secondary_opening_same_draft_id_shares_one_document_instance() {
     assert!(app.doc_buffer().text().contains("共有確認"));
     assert_eq!(
         app.workspace
-            .documents
+            .documents()
             .iter()
             .filter(|d| d.draft_id == primary_id)
             .count(),
@@ -233,9 +233,7 @@ fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
     app.doc_buffer_mut().insert("2");
     app.mark_doc_dirty();
     let past = Instant::now() - AUTOSAVE_INTERVAL;
-    for doc in &mut app.workspace.documents {
-        doc.set_dirty_since_for_test(Some(past));
-    }
+    app.workspace.set_all_dirty_since_for_test(Some(past));
     app.tick_timers(); // submits the first dirty document
     app.drain_in_flight_save();
     let primary_saved = fs::read_to_string(&primary_path).unwrap() == "P2";
@@ -269,7 +267,7 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
         .join(format!("{other_id}.tmp.save"));
     fs::create_dir(&blocker).unwrap();
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     let refresh = app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw);
     assert_eq!(refresh, RefreshMode::ForceFull);
     assert!(!app.exit_requested());
@@ -282,7 +280,7 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
     assert!(other.save_error_notice().is_some());
 
     fs::remove_dir(&blocker).unwrap();
-    app.menu.open = true;
+    app.set_menu_open(true);
     assert_eq!(
         app.apply_menu_action(MenuTouchAction::ConfirmExit, &mut hw),
         RefreshMode::None
@@ -304,7 +302,7 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
     app.drafts.save_draft("other.txt", "別原稿").unwrap();
     let mut hw = KoboHardware::detect();
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     assert_eq!(
         app.apply_menu_action(
             MenuTouchAction::SelectDraft("other.txt".to_string()),
@@ -315,7 +313,7 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
     // Review P0-2: the hidden secondary pane must not pin the boot
     // draft in single mode.
     assert_eq!(
-        app.workspace.documents.len(),
+        app.workspace.documents().len(),
         1,
         "boot draft must be evicted"
     );
@@ -328,7 +326,7 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
         RefreshMode::ForceFull
     );
     assert!(app.workspace.is_split());
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.workspace.documents().len(), 1);
     assert_eq!(
         app.pane(PaneId::Secondary).document_id,
         app.pane(PaneId::Primary).document_id
@@ -369,9 +367,7 @@ fn saved_state_dirty_doc_does_not_block_background_rotation() {
 
     app.enable_async_autosave();
     let past = Instant::now() - AUTOSAVE_INTERVAL;
-    for doc in &mut app.workspace.documents {
-        doc.set_dirty_since_for_test(Some(past));
-    }
+    app.workspace.set_all_dirty_since_for_test(Some(past));
     app.tick_timers();
     assert!(
         app.save_worker_is_busy(),
@@ -404,8 +400,8 @@ fn toggling_split_off_blocks_when_distinct_secondary_save_fails() {
     fs::remove_dir(&blocker).unwrap();
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
     assert!(!app.workspace.is_split());
-    assert_eq!(app.workspace.active_pane, PaneId::Primary);
-    assert_eq!(app.workspace.documents.len(), 1);
+    assert_eq!(app.active_pane_id(), PaneId::Primary);
+    assert_eq!(app.workspace.documents().len(), 1);
     assert!(app
         .document_by_draft_id(&other_id)
         .is_none_or(|d| !d.is_dirty()));
@@ -539,7 +535,7 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
         app.handle_touch_tap(nx, ny, &mut hw),
         RefreshMode::QualityGc16
     );
-    assert_eq!(app.workspace.active_pane, PaneId::Secondary);
+    assert_eq!(app.active_pane_id(), PaneId::Secondary);
     assert_eq!(
         (
             app.pane(PaneId::Secondary)

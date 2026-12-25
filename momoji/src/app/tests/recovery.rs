@@ -14,20 +14,20 @@ fn defer_current_recovery_protects_deferred_tmp_when_editing_and_saving_same_dra
         Box::new(EmptyKkcDictionary),
         user_store,
     ));
-    let mut app = WriterApp::new(
-        AppConfig {
+    let mut app = WriterApp::new(WriterAppDeps {
+        config: AppConfig {
             last_draft_id: Some("note.txt".to_string()),
             ..AppConfig::default()
         },
-        root.root().join("momoji.conf"),
+        config_path: root.root().join("momoji.conf"),
         ime,
-        DraftRepository::open(&drafts_dir),
-        SwashFontEngine::empty(),
-        BluetoothService::spawn(
+        drafts: DraftRepository::open(&drafts_dir),
+        fonts: SwashFontEngine::empty(),
+        bt: BluetoothService::spawn(
             Box::new(TestBluetoothBackend),
             std::sync::Arc::new(crate::kernel::NoopHidProbe),
         ),
-        DeviceState {
+        device_state: DeviceState {
             brightness: 0,
             warmth: 0,
             battery_pct: 100,
@@ -35,9 +35,9 @@ fn defer_current_recovery_protects_deferred_tmp_when_editing_and_saving_same_dra
             has_warmth: false,
             is_charging: true,
         },
-        600,
-        800,
-    );
+        native_w: 600,
+        native_h: 800,
+    });
 
     assert!(app.has_pending_recovery());
     assert_eq!(app.current_draft_id(), "note.txt");

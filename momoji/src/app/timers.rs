@@ -1,7 +1,6 @@
 use super::{RefreshMode, WriterApp};
 use crate::bluetooth::BtEvent;
 use crate::sys_util::{duration_us, perf_debug_enabled};
-use crate::ui::MenuTab;
 use crate::writer::compute_page_numbers;
 use std::time::{Duration, Instant};
 
@@ -26,21 +25,12 @@ impl WriterApp {
             || self.active_pane().phantom_deadline.is_some()
             || self.display.has_pending_retry()
             || self.status_notice.is_some()
-            || (self.menu.open && self.menu.active_tab == MenuTab::Bluetooth)
+            || self.menu.is_bluetooth_tab_open()
             || self.has_active_pairing_prompt()
         {
             return true;
         }
-        if self.workspace.is_split() {
-            self.workspace.panes[super::PaneId::Primary.index()]
-                .layout_cache
-                .has_unmeasured()
-                || self.workspace.panes[super::PaneId::Secondary.index()]
-                    .layout_cache
-                    .has_unmeasured()
-        } else {
-            self.active_pane().layout_cache.has_unmeasured()
-        }
+        self.workspace.has_unmeasured_layout()
     }
 
     pub fn tick_timers(&mut self) -> RefreshMode {
@@ -67,7 +57,7 @@ impl WriterApp {
         if let Some((_, expires)) = &self.status_notice {
             if now >= *expires {
                 self.status_notice = None;
-                if !self.menu.open {
+                if !self.menu.is_open() {
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
             }
@@ -85,7 +75,7 @@ impl WriterApp {
         let panes_to_refine: Vec<super::PaneId> = if self.workspace.is_split() {
             vec![super::PaneId::Primary, super::PaneId::Secondary]
         } else {
-            vec![self.workspace.active_pane]
+            vec![self.workspace.active_pane_id()]
         };
         let mut refine_us_sum = 0u64;
         let mut refine_ran_any = false;
@@ -121,79 +111,78 @@ impl WriterApp {
         pane_id: super::PaneId,
         perf: bool,
     ) -> (bool, bool, u64, bool) {
-        let pane_idx = pane_id.index();
-        let doc_id = self.workspace.panes[pane_idx].document_id;
-        let Some(doc_idx) = self.workspace.document_index(doc_id) else {
-            return (false, false, 0, false);
-        };
-        if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured()
-            || self.workspace.panes[pane_idx].phantom_deadline.is_some()
+        if !self.workspace.pane(pane_id).layout_cache.has_unmeasured()
+            || self.workspace.pane(pane_id).phantom_deadline.is_some()
         {
             return (false, false, 0, false);
         }
+        if self.workspace.pane_and_doc_mut(pane_id).is_none() {
+            return (false, false, 0, false);
+        }
         let t_refine = perf.then(Instant::now);
-        self.workspace.panes[pane_idx]
-            .layout_cache
-            .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
-        if !self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
+        self.workspace.sync_pane_layout_cache(pane_id);
+        if !self.workspace.pane(pane_id).layout_cache.has_unmeasured() {
             let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
             return (false, false, us, false);
         }
-        let old_pages = compute_page_numbers(
-            self.workspace.panes[pane_idx]
-                .viewport
-                .last_displayed_start_unit,
-            self.workspace.panes[pane_idx].viewport.last_units_per_page,
-            self.workspace.panes[pane_idx].viewport.last_total_units,
-        );
-        self.workspace.panes[pane_idx]
-            .layout_cache
-            .refine_batch_buf(
-                &self.workspace.documents[doc_idx].buffer,
+        let old_pages = {
+            let vp = &self.workspace.pane(pane_id).viewport;
+            compute_page_numbers(
+                vp.last_displayed_start_unit,
+                vp.last_units_per_page,
+                vp.last_total_units,
+            )
+        };
+        let has_unmeasured_left = {
+            let (pane, doc) = self
+                .workspace
+                .pane_and_doc_mut(pane_id)
+                .expect("checked above");
+            pane.layout_cache.refine_batch_buf(
+                &doc.buffer,
                 &mut self.fonts,
                 256,
                 Duration::from_millis(3),
             );
-        if self.workspace.panes[pane_idx].layout_cache.has_unmeasured() {
+            pane.layout_cache.has_unmeasured()
+        };
+        if has_unmeasured_left {
             let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
             return (false, true, us, true);
         }
         // Same-document inactive pane: cursor_start must use the pane's
         // saved cursor, not the shared buffer's (active pane) cursor.
-        if pane_id == self.workspace.active_pane {
+        if pane_id == self.workspace.active_pane_id() {
             self.workspace.sync_active_pane_from_buffer();
         } else {
             self.workspace.sync_pane_with_document(pane_id);
         }
-        let pane_cursor = self.workspace.panes[pane_idx].cursor;
-        let units_per_page = self.workspace.panes[pane_idx].viewport.last_units_per_page;
-        let cursor_start = self.workspace.panes[pane_idx]
-            .layout_cache
-            .cursor_start_unit_buf(
-                &self.workspace.documents[doc_idx].buffer,
-                pane_cursor,
-                units_per_page,
+        let new_pages = {
+            let (pane, doc) = self
+                .workspace
+                .pane_and_doc_mut(pane_id)
+                .expect("checked above");
+            let cursor_start = pane.layout_cache.cursor_start_unit_buf(
+                &doc.buffer,
+                pane.cursor,
+                pane.viewport.last_units_per_page,
                 &mut self.fonts,
             );
-        self.workspace.panes[pane_idx]
-            .viewport
-            .last_cursor_start_unit = cursor_start;
-        // Disjoint field borrows: viewport mutably, layout cache
-        // immutably, both through the same pane reference.
-        let pane = &mut self.workspace.panes[pane_idx];
-        pane.viewport
-            .refresh_after_layout_refinement(&pane.layout_cache);
-        let new_pages = compute_page_numbers(
-            pane.viewport.last_displayed_start_unit,
-            pane.viewport.last_units_per_page,
-            pane.viewport.last_total_units,
-        );
+            pane.viewport.last_cursor_start_unit = cursor_start;
+            pane.viewport
+                .refresh_after_layout_refinement(&pane.layout_cache);
+            compute_page_numbers(
+                pane.viewport.last_displayed_start_unit,
+                pane.viewport.last_units_per_page,
+                pane.viewport.last_total_units,
+            )
+        };
         let repaint = if new_pages != old_pages
-            && !self.menu.open
+            && !self.menu.is_open()
             && !self.has_active_pairing_prompt()
             && !self.has_pending_recovery()
         {
-            self.workspace.panes[pane_idx].layout_refinement_dirty = true;
+            self.workspace.pane_mut(pane_id).layout_refinement_dirty = true;
             true
         } else {
             false
@@ -208,7 +197,7 @@ impl WriterApp {
         for ev in bt_events {
             match ev {
                 BtEvent::StatusUpdated(_) => {
-                    if self.menu.open && self.menu.active_tab == MenuTab::Bluetooth {
+                    if self.menu.is_bluetooth_tab_open() {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     }
                 }

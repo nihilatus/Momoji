@@ -3,7 +3,7 @@ use crate::sim::image::{
     compose_dirty_overlay_rgb, project_native_rect_to_logical, unproject_native_to_logical,
     write_grayscale_png, write_rgb_png, LogicalOverlayRect,
 };
-use momoji::app::{build_ime_controller, RefreshMode, WriterApp};
+use momoji::app::{build_ime_controller, RefreshMode, WriterApp, WriterAppDeps};
 use momoji::bluetooth::{BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome};
 use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, DrawGrayRequest, Waveform};
@@ -403,7 +403,7 @@ impl SimSession {
         let hw = VirtualHardware::default();
         let device_state = hw.state;
 
-        let mut app = WriterApp::new(
+        let mut app = WriterApp::new(WriterAppDeps {
             config,
             config_path,
             ime,
@@ -411,9 +411,9 @@ impl SimSession {
             fonts,
             bt,
             device_state,
-            NATIVE_W,
-            NATIVE_H,
-        );
+            native_w: NATIVE_W,
+            native_h: NATIVE_H,
+        });
         // Mirror app_replay: virtual-time boundaries must depend only
         // on advance_time ops, never on real elapsed time.
         app.freeze_sim_clock();

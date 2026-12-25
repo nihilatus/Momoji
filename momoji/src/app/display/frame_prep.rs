@@ -1,4 +1,4 @@
-use super::{PaneId, Workspace, WorkspaceMode, WriterApp};
+use crate::app::{PaneId, Workspace, WriterApp};
 use crate::ime::ImeRenderState;
 use crate::kernel::{RectF, TextMeasurer};
 use crate::ui::{DiffRenderContext, STATUS_BAR_HEIGHT};
@@ -75,34 +75,29 @@ pub(super) fn prepare_pane_window<M: TextMeasurer + ?Sized>(
 }
 
 /// Builds the optional split-diff context by borrowing only `&Workspace` so
-/// `app/display.rs` can simultaneously borrow the canvas and font engine.
+/// `app/display/scene.rs` can simultaneously borrow the canvas and font engine.
 /// Callers must call `ensure_diff_cache()` before invoking this helper.
 pub(super) fn build_pane_diff_context(
     workspace: &Workspace,
     pane_id: PaneId,
 ) -> Option<DiffRenderContext<'_>> {
-    let WorkspaceMode::Split { diff: Some(state) } = &workspace.mode else {
-        return None;
-    };
+    let state = workspace.split_diff_state()?;
     let (from_left, other_doc_id) = if pane_id == PaneId::Secondary {
-        (true, workspace.panes[PaneId::Primary.index()].document_id)
+        (true, workspace.pane(PaneId::Primary).document_id)
     } else {
-        (
-            false,
-            workspace.panes[PaneId::Secondary.index()].document_id,
-        )
+        (false, workspace.pane(PaneId::Secondary).document_id)
     };
-    let other_idx = workspace.document_index(other_doc_id)?;
+    let other_doc = workspace.document(other_doc_id)?;
     Some(DiffRenderContext {
         hunks: &state.cache.hunks,
         from_left,
-        other_tree: workspace.documents[other_idx].buffer.paragraph_tree(),
+        other_tree: other_doc.buffer.paragraph_tree(),
         inline_cache: Some(&state.cache.inline_cache),
     })
 }
 
 impl WriterApp {
-    pub(super) fn writer_typography(&self) -> WriterTypography {
+    pub(in crate::app) fn writer_typography(&self) -> WriterTypography {
         WriterTypography {
             direction: self.config().direction,
             family: self.config().font_family,

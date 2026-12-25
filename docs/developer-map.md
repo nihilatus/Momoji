@@ -21,7 +21,7 @@
 | `bluetooth` | `BluetoothService` 背景 worker 與 `BtCommand`／`BtEvent` 協定、MTK Bluedroid 後端（雙軌 D-Bus，細節見子模組 `AGENTS.md`）、重連狀態機、鍵盤配對判別 | 不直接依賴 `input`（透過注入之 `kernel::HidProbe` 探測 live HID 節點）、不畫配對對話框（顯示 DTO `BtDeviceRow`／`PairingPrompt`／`BT_STATUS_IDLE` 在 `kernel`）、不碰 app 狀態、不用標準 BlueZ 假設 | [bluetooth/AGENTS.md](../momoji/src/bluetooth/AGENTS.md)、[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus) |
 | `writer` | 文件模型與持久化核心：`WriterDocumentBuffer`（`buffer/`：`mod`/`history`/`edit`/`section`）、段落樹（`paragraph_tree/`：`mod`/`hash`/`node`/`snapshot`/`snapshot_diff`/`stream`/`tree`）、單段內聯投影層（`inline_text`：Ruby 前置，現階段僅產出 `Plain`）、排版與游標移動（`layout/`：`model`/`vertical`/`horizontal`/`index`/`index_edit`/`cache`/`cursor`）、視窗收斂與共用幾何（`viewport/`：`WriterViewport`、`BodyInsets`、`TransientOverlay`、`prepare_visible_window`）、字簇與禁則（`cjk_rules/`：`mod`/`roles`/`grapheme`/`word`/`metrics`）、兩層差分（`diff/`：`mod`/`tree`/`inline`/`cache`/`nav`，無 `thread_local!`）、`DraftRepository` 與 WAL（`wal/`：`mod`/`format`/`storage`/`replay`/`probe`）／復舊候選、背景存檔 worker | 不依賴 `render`／`config`／`ime`（共用型別與 `TextMeasurer` 在 `kernel`；overlay 採中性 DTO；`DocHash`／`byte_len`／`\n` 永遠對應 raw bytes，不經 `inline_text`；全區無 `thread_local!` 或可變全域狀態）、不描像素、不發顯示更新、不排程何時存檔（`app` 負責） | [writer/AGENTS.md](../momoji/src/writer/AGENTS.md) |
 | `ui` | 純唯讀檢視層：`writer_view`（`render_writer_body`／`render_writer_screen` 僅收不可變 `PreparedPaneFrame`／`PreparedScreenFrame` 並回傳 `BodyRenderOutput`）、`overlay_menu` 各分頁、大綱／分割／差分、配對與復舊對話框、休眠畫面 | 不持有狀態、無可變全域狀態、不接受 `&mut` 業務／快取／視窗參數、不依賴 `app`／`display`／`hardware`／`input`／`bluetooth`／`assets`、不存檔 | — |
-| `app` | 唯一編排層：`WriterApp` 狀態機、`frame_prep.rs`（組裝 `PreparedWindow` 與 `DiffRenderContext`）、`lexicon_adapter.rs`（`LexiconNoteAdapter`／`build_ime_controller` 接線 `lexicon` → `ime`）、鍵盤分派（`handle_key_stroke`）、觸控處理、workspace 模式、計時器（`tick_timers`）、存檔沖刷、復舊流程、`render_and_flush` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget、不依賴 `runtime` | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
+| `app` | 唯一編排層：`WriterApp`（`WriterAppDeps` 注入）與封裝子協調器：`workspace/`（防分裂腦 `DocumentState`/`PaneState`/`Workspace`）、`persistence/`（排程／完成／強制沖刷）、`display/`（場景組裝／刷新／`frame_prep.rs`）、`keyboard/`（分派／指令／直接編輯／IME 橋接）、`menu/`（觸控／選單動作）、`lexicon_adapter.rs`（接線 `lexicon` → `ime`）、`timers.rs`、`outline.rs`、`diff_mode.rs`、`recovery.rs` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget、不依賴 `runtime` | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
 | `runtime`（`momoji/src/runtime/`） | Layer 6 生命週期與執行期編排：`preflight.rs`（資產窮舉驗證與 base-dir policy）、`event_loop.rs`（主迴圈／`RefreshMode::merge`／電量輪詢）、`sleep.rs`（休眠／喚醒與軟休眠重試、`/tmp/momoji.log` 截斷）、`shutdown.rs`（存檔重試與退出碼 0／42）、`probe.rs`（`--probe-hw`）、訊號處理與啟動藍牙協調 | 不處理按鍵語意、不直接繪製 UI widget、不呼叫 `reboot`/`poweroff` | [runtime/AGENTS.md](../momoji/src/runtime/AGENTS.md) |
 
 非模組入口（不在 `dep_rule()` 管轄內）：
@@ -38,14 +38,14 @@ momoji/src/input/watcher/: spawn_input_watchers（背景執行緒、獨占 grab�
   → momoji/src/input/keyboard.rs: KeyboardStateMachine 以 linux_keycode_to_ime 譯出 KeyCode，組裝 HardwareKeyStroke
   → InputEvent::KeyStroke 經 mpsc 送主執行緒
   → momoji/src/runtime/event_loop.rs 主迴圈（收第一個事件後 drain 佇列，逐一呼叫並以 RefreshMode::merge 合併，優先序定義在 momoji/src/app/mod.rs 的 RefreshMode::merge）
-  → momoji/src/app/keyboard.rs: WriterApp::handle_key_stroke
+  → momoji/src/app/keyboard/: WriterApp::handle_key_stroke
   → momoji/src/app/keymap.rs: resolve_key 分派為 Command／DirectEdit／RouteToIme（多數按鍵不進 IME）
-  → RouteToIme 時：momoji/src/app/keyboard.rs: route_through_ime 呼叫 momoji/src/ime/controller/ 的 JapaneseImeController::handle_key（ImePrefs 經 &mut 傳入），outcome 由 app 套用至 buffer（ime 不直接編輯文件）
+  → RouteToIme 時：momoji/src/app/keyboard/ime_bridge.rs: route_through_ime 呼叫 momoji/src/ime/controller/ 的 JapaneseImeController::handle_key（ImePrefs 經 &mut 傳入），outcome 由 app 套用至 buffer（ime 不直接編輯文件）
   → momoji/src/writer/buffer/ 編輯（Command／DirectEdit 亦由 app 執行；游標／刪除一律經 momoji/src/writer/cjk_rules/ 的字簇邊界）
   → 回傳 RefreshMode → runtime/event_loop.rs 合併後呼叫 render_and_flush（見 2.3）
 ```
 
-熱插拔支線：`momoji/src/input/watcher/` 發出 `InputEvent::KeyboardLifecycleChanged` → `momoji/src/app/keyboard.rs: handle_keyboard_lifecycle_changed`（細節見 input 子模組 `AGENTS.md` §4）。
+熱插拔支線：`momoji/src/input/watcher/` 發出 `InputEvent::KeyboardLifecycleChanged` → `momoji/src/app/keyboard/mod.rs: handle_keyboard_lifecycle_changed`（細節見 input 子模組 `AGENTS.md` §4）。
 
 ### 2.2 藍牙連線
 
@@ -62,8 +62,8 @@ momoji/src/input/watcher/: spawn_input_watchers（背景執行緒、獨占 grab�
 
 ```text
 app 各 handler 回傳 RefreshMode → runtime/event_loop.rs: RefreshMode::merge 合併為單次刷新
-  → momoji/src/app/display.rs: render_and_flush
-  → momoji/src/app/frame_prep.rs: prepare_pane_window（呼叫 momoji/src/writer/viewport/ 同步收斂視窗與快取）＋ build_pane_diff_context
+  → momoji/src/app/display/scene.rs: render_and_flush
+  → momoji/src/app/display/frame_prep.rs: prepare_pane_window（呼叫 momoji/src/writer/viewport/ 同步收斂視窗與快取）＋ build_pane_diff_context
   → momoji/src/ui/ 的 render_* 函式（writer_view 回傳 BodyRenderOutput 含 BodyRenderMetrics 與 candidate_bar）
   → momoji/src/render/canvas.rs: GrayCanvas 繪製 → project_to_native（邏輯 → 原生座標的唯一變換點）
   → momoji/src/display/mod.rs: draw_gray（局部更新先以 momoji/src/render/dirty_rect.rs: plan_dirty_rects 規劃髒矩形；全畫面更新跳過）
@@ -73,9 +73,9 @@ app 各 handler 回傳 RefreshMode → runtime/event_loop.rs: RefreshMode::merge
 ### 2.4 存檔
 
 ```text
-編輯標髒 → momoji/src/app/timers.rs: tick_timers → momoji/src/app/persistence.rs: tick_autosave
+編輯標髒 → momoji/src/app/timers.rs: tick_timers → momoji/src/app/persistence/scheduler.rs: tick_autosave
   → 背景路徑：tick_autosave 以 effective_dirty_since() 聚合各來源判斷到期，把到期部分組成單一 job 送 momoji/src/writer/save_worker.rs，worker 執行 draft part 時呼叫 momoji/src/writer/drafts/mod.rs: write_snapshot_to_disk
-  → 同步路徑：momoji/src/app/persistence.rs: flush_all_dirty（強制沖刷，如休眠／退出前）先 drain 在途背景工作，再同步逐稿 flush_single_document → DraftRepository::save_snapshot → write_snapshot_to_disk；設定經 save_config → AppConfig::save_file、IME 學習經 flush_learning_now（momoji/src/ime/user_dict/）
+  → 同步路徑：momoji/src/app/persistence/flush.rs: flush_all_dirty（強制沖刷，如休眠／退出前）先 drain 在途背景工作，再同步逐稿 flush_single_document → DraftRepository::save_snapshot → write_snapshot_to_disk；設定經 save_config → AppConfig::save_file、IME 學習經 flush_learning_now（momoji/src/ime/user_dict/）
   → momoji/src/sys_util/atomic.rs: write_atomic_* ／ sync_dir（FAT32 原子寫入／目錄同步）
 ```
 
@@ -114,23 +114,23 @@ NickelMenu: Momoji / Momoji Debug
 
 | 需求 | 起始檔案 | 備註 |
 | :--- | :--- | :--- |
-| 新增／修改快捷鍵與按鍵分派 | `momoji/src/app/keyboard.rs`、`momoji/src/app/keymap.rs` | 先看 `handle_key_stroke` 與 `resolve_key` 的分派順序 |
-| 觸控點選、選單互動回應 | `momoji/src/app/menu.rs`（`handle_touch_tap`） | 命中區域定義在對應 `ui/` layout 函式 |
+| 新增／修改快捷鍵與按鍵分派 | `momoji/src/app/keyboard/`、`momoji/src/app/keymap.rs` | 先看 `handle_key_stroke` 與 `resolve_key` 的分派順序 |
+| 觸控點選、選單互動回應 | `momoji/src/app/menu/`（`touch.rs`、`actions.rs`） | 命中區域定義在對應 `ui/` layout 函式 |
 | IME 轉換、romaji、學習字頻 | `momoji/src/ime/controller/`、`momoji/src/ime/viterbi/`、`momoji/src/ime/romaji.rs`、`momoji/src/ime/user_dict/`、`momoji/src/ime/notes.rs` | 偏好變更走 `WriterApp::update_config`；靜態同音短註改由 `momoji/src/lexicon/` 經 `momoji/src/app/lexicon_adapter.rs` 注入 |
 | 離線詞意／同義詞／同音短註 | `momoji/src/lexicon/`（`model.rs`、`store.rs`、`homophone/`） | 與 `ime` 雙向隔離；`AssetId::LexiconDict`（`MMLX` v1）為選填資產 |
 | Mozc 二進位格式、辭典建置 | `xtask/src/main.rs`（建置端）＋ `momoji/src/ime/mozc_dict.rs`（讀取端） | 改格式須升版並要求重下載完整包；缺檔／不相容由 preflight 阻止啟動 |
 | 直排／橫排版式、禁則、原稿用紙換算 | `momoji/src/writer/cjk_rules/`、`momoji/src/writer/inline_text.rs`、`momoji/src/writer/layout/` | 量測經 `TextMeasurer` trait，勿讓 `writer` 依賴 `render` |
 | 游標移動、刪除、選取的字簇邊界 | `momoji/src/writer/cjk_rules/`、`momoji/src/writer/layout/` | 禁止以 `.chars()`／原始位元組偏移切割；生產游標移動集中於 `layout/cursor.rs` |
-| 大綱／分割／差分模式（行為） | `momoji/src/app/workspace.rs`、`momoji/src/app/outline.rs`、`momoji/src/app/diff_mode.rs` | 檢視分別在 `momoji/src/ui/outline_view.rs`、`momoji/src/ui/split_view.rs`、`momoji/src/ui/writer_view/diff_marks.rs` |
+| 大綱／分割／差分模式（行為） | `momoji/src/app/workspace/`、`momoji/src/app/outline.rs`、`momoji/src/app/diff_mode.rs` | 檢視分別在 `momoji/src/ui/outline_view.rs`、`momoji/src/ui/split_view.rs`、`momoji/src/ui/writer_view/diff_marks.rs` |
 | 畫面外觀、選單版面、對話框 | `momoji/src/ui/` 對應檢視檔 | 只改檢視不改狀態；狀態變更回 `app/` |
 | 字型載入、字重、字形描畫 | `momoji/src/render/font/`（`SwashFontEngine`） | 變數字重有 real-asset 整合測試，見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) §3 |
 | 螢幕旋轉、座標換算 | `momoji/src/render/canvas.rs` | `project_to_native` 與 `native_touch_to_logical` 必須互逆，改一邊必同步另一邊 |
-| 刷新波形選擇、髒矩形規劃 | `momoji/src/app/display.rs`、`momoji/src/render/dirty_rect.rs`、`momoji/src/display/mod.rs` 的 `Waveform` | 優先序合併在 `momoji/src/app/mod.rs` 的 `RefreshMode::merge` |
+| 刷新波形選擇、髒矩形規劃 | `momoji/src/app/display/`、`momoji/src/render/dirty_rect.rs`、`momoji/src/display/mod.rs` 的 `Waveform` | 優先序合併在 `momoji/src/app/mod.rs` 的 `RefreshMode::merge` |
 | fbdev／hwtcon ioctl、UAPI 結構 | `momoji/src/display/hwtcon.rs`、`momoji/src/display/fbdev/` | 保留 32/64 位元斷言 |
 | 藍牙配對、重連、搜尋列表 | `momoji/src/bluetooth/service/`、`momoji/src/bluetooth/reconnect.rs`、`momoji/src/bluetooth/mtk/` | 勿把控制命令改回不可中斷的 zbus 呼叫 |
 | evdev 讀取、熱插拔、觸控校正 | `momoji/src/input/watcher/`、`momoji/src/input/discovery.rs`、`momoji/src/input/sysfs.rs`、`momoji/src/input/touch.rs` | 事件統一經 `InputEvent` |
 | 前光參數、電池遙測、suspend 底層 | `momoji/src/hardware/` | 安全上限與順序以硬體 SSOT §4 為準，本文件不重抄 |
-| 存檔、復舊、WAL、原子寫入 | `momoji/src/app/persistence.rs`、`momoji/src/writer/drafts/mod.rs`、`momoji/src/writer/wal/`、`momoji/src/sys_util/atomic.rs` | 持久寫入走 `sys_util` 原子 helper 或指定唯一路徑（草稿唯一寫入路徑／WAL，見 writer AGENTS §1），由 repo_hygiene 直接寫入門禁限制；暫存檔與持久路徑規則見根 AGENTS.md §3 |
+| 存檔、復舊、WAL、原子寫入 | `momoji/src/app/persistence/`、`momoji/src/writer/drafts/mod.rs`、`momoji/src/writer/wal/`、`momoji/src/sys_util/atomic.rs` | 持久寫入走 `sys_util` 原子 helper 或指定唯一路徑（草稿唯一寫入路徑／WAL，見 writer AGENTS §1），由 repo_hygiene 直接寫入門禁限制；暫存檔與持久路徑規則見根 AGENTS.md §3 |
 | 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `kernel::ImePrefs`，值存於 `AppConfig.ime` |
 | 主迴圈節奏、事件合併、退出碼、效能監控 | `momoji/src/runtime/`、`momoji/src/app/timers.rs`、`momoji/src/app/perf.rs` | 睡眠編排在 `runtime/sleep.rs`；定時器子系統在 `tick_timers`；`PerfIdleMonitor` 與 frame perf 記錄在 `app/perf.rs` |
 | 新增／修改測試 | 單元測試與模組同置於 `tests.rs` 或 `tests/`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |

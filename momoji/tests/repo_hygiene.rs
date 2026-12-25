@@ -1773,16 +1773,9 @@ fn root_agents_md_within_size_budget() {
 const MOMOJI_MAX_PRODUCT_LINES: usize = 600;
 const XTASK_MAX_PRODUCT_LINES: usize = 700;
 
-/// Legacy oversized production files under `momoji/src/` (path relative to
-/// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
-/// shrink and must be removed once a file drops to or below 600 product lines.
-const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 5] = [
-    ("app/display.rs", 1083),
-    ("app/keyboard.rs", 802),
-    ("app/menu.rs", 762),
-    ("app/persistence.rs", 1247),
-    ("app/workspace.rs", 1427),
-];
+/// Legacy oversized production files under `momoji/src/` (empty as of
+/// Phase 5B: 100% of `momoji/src/` production files are <= 600 product lines).
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 0] = [];
 
 /// Legacy oversized production files under `xtask/src/` (path relative to
 /// `xtask/src/` -> maximum allowed non-test product lines).
@@ -1870,13 +1863,11 @@ fn product_file_line_counts_stay_within_ratchet() {
 // ---------------------------------------------------------------------------
 
 /// Non-test `momoji/src/` `clippy::too_many_arguments` allow/expect count.
-/// Down from 14 -> 13 (Phase 3A) -> 11 (Phase 3B) -> 1 (Phase 5A: eliminated
-/// all non-`app/` suppressions via `DrawGrayRequest`, `AlphaBitmapBlit`,
-/// `TextStyle`, `VerticalGlyphSpec`, `Lm3630aChannelPaths`/`Lm3630aWriteSpec`,
-/// `KeyboardReaderArgs`, and `AppendSnapshotToWalArgs`).
-const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 1;
+/// Down from 14 -> 13 (Phase 3A) -> 11 (Phase 3B) -> 1 (Phase 5A) -> 0
+/// (Phase 5B: eliminated `app/mod.rs` via `WriterAppDeps`).
+const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 0;
 
-const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 1] = [("app/mod.rs", 1)];
+const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 0] = [];
 
 fn paren_list_has_lint(chars: &[char], open_paren: usize, target_compact: &str) -> bool {
     let is_target = |item: &str| {
@@ -2290,7 +2281,7 @@ fn ui_layer_forbids_mutable_business_or_cache_refs() {
         let found = ui_forbidden_mut_ref_violations(&read_text_file(&file));
         for (line, hit) in found {
             violations.push(format!(
-                "{}:{line} forbids `{hit}` inside `ui/`; pass immutable `&` snapshots prepared in `writer/viewport` + `app/frame_prep.rs` (docs/refactor-roadmap.md)",
+                "{}:{line} forbids `{hit}` inside `ui/`; pass immutable `&` snapshots prepared in `writer/viewport` + `app/display/frame_prep.rs` (docs/refactor-roadmap.md)",
                 file.display()
             ));
         }

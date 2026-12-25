@@ -65,17 +65,17 @@ pub(super) fn test_app_with_native(
         Box::new(EmptyKkcDictionary),
         user_store,
     ));
-    let app = WriterApp::new(
+    let app = WriterApp::new(WriterAppDeps {
         config,
-        root.join("momoji.conf"),
+        config_path: root.join("momoji.conf"),
         ime,
-        DraftRepository::open(root.join("drafts")),
-        SwashFontEngine::empty(),
-        BluetoothService::spawn(
+        drafts: DraftRepository::open(root.join("drafts")),
+        fonts: SwashFontEngine::empty(),
+        bt: BluetoothService::spawn(
             Box::new(TestBluetoothBackend),
             std::sync::Arc::new(crate::kernel::NoopHidProbe),
         ),
-        DeviceState {
+        device_state: DeviceState {
             brightness: 0,
             warmth: 0,
             battery_pct: 100,
@@ -85,7 +85,7 @@ pub(super) fn test_app_with_native(
         },
         native_w,
         native_h,
-    );
+    });
     (app, sandbox)
 }
 

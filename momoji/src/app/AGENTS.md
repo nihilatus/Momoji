@@ -4,13 +4,14 @@
 
 ## 1. State Ownership & the Single Config Entry Point
 
-- `WriterApp` owns the cross-module runtime state (workspace documents/panes, display, persistence, and menu sub-states). `ui/` stays stateless and consumes models/snapshots; `writer` buffers do not schedule saves; the IME controller executes conversion but neither edits documents nor caches preferences.
+- `WriterApp` (constructed via `WriterAppDeps`) owns the cross-module runtime state through encapsulated sub-coordinators whose internal fields stay private: `workspace/` (`Workspace` anti-split-brain owner), `persistence/` (`PersistenceState`), `display/` (`DisplayState` + `frame_prep.rs`), and `menu/` (`MenuOverlayState`). `ui/` stays stateless and consumes models/snapshots; `writer` buffers do not schedule saves; the IME controller executes conversion but neither edits documents nor caches preferences.
 - Route **every** preference change through `WriterApp::update_config`, which keeps dirty tracking in sync and bumps the display epoch only when the config actually changed. `ImePrefs` values live solely in `AppConfig.ime` — never cache preference fields in the controller or UI (see [`../ime/AGENTS.md`](../ime/AGENTS.md) §2). IME outcomes are applied to the buffer here, never inside `ime/`.
 
 ## 2. Key Dispatch Purity & Focus Priority
 
-- `keymap::resolve_key` is a pure `stroke -> KeyDecision` table and **never touches `WriterApp`**; execution of the resulting command/edit stays in `keyboard.rs`, `outline.rs`, and `diff_mode.rs`. IME-boundary strokes are only classified here (`is_ime_control_key`) and executed by `ime::JapaneseImeController::handle_key`.
+- `keymap::resolve_key` is a pure `stroke -> KeyDecision` table and **never touches `WriterApp`**; execution of the resulting command/edit stays in `keyboard/` (`mod.rs`, `commands.rs`, `direct_edit.rs`, `ime_bridge.rs`), `outline.rs`, and `diff_mode.rs`. IME-boundary strokes are only classified here (`is_ime_control_key`) and executed by `ime::JapaneseImeController::handle_key`.
 - There is one focus priority (`InputContext`): pairing modal > overlay menu > recovery modal > outline list > editor. New modes/contexts must slot into this ordering deliberately — do not add ad-hoc priority checks in the execution handlers.
+- Phase 5C `ModalSurface` seams live in `keymap.rs` (`InputContext`/`resolve_key`), `keyboard/mod.rs` (`handle_key_stroke_inner`), `menu/touch.rs` (`handle_pairing_modal_tap`, `handle_recovery_modal_tap`), and `display/scene.rs` (`render_overlays_and_flush`).
 - Stroke logging uses key-name labels only (`format_key_stroke`), never resolved printable text, so manuscript content cannot leak into logs.
 
 ## 3. Refresh Merging & Timer Order
@@ -22,15 +23,15 @@
 
 - Scheduling policy lives here; `writer/save_worker.rs` only executes one in-flight job. `tick_autosave` aggregates due sources via `effective_dirty_since()` and submits a single job gated on the worker not being busy; background mode never falls back to a synchronous main-thread flush.
 - Forced flushes (`flush_all_dirty`) must drain any in-flight background job before flushing synchronously and must propagate failure. The pre-suspend data-loss guard is defined in root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these); never swallow a flush result.
-- The stretched learning-only period for large learned stores (constants in `persistence.rs`) exists to avoid rewriting a large `learned_freq.tsv` on FAT32 at the normal cadence; forced flushes ignore that period. Documents undone back to their saved content clear dirty in place instead of forcing writes.
+- The stretched learning-only period for large learned stores (constants in `persistence/scheduler.rs`) exists to avoid rewriting a large `learned_freq.tsv` on FAT32 at the normal cadence; forced flushes ignore that period. Documents undone back to their saved content clear dirty in place instead of forcing writes.
 
 ## 5. Workspace Anti-Split-Brain Invariant
 
-- Panes reference documents by `DocumentId`; two panes opened on the same `draft_id` always resolve to the same `DocumentId` and **share one buffer instance**. `DocumentState` owns per-file state (buffer, dirty marker, save-error, read-only); `PaneState` owns per-window state (cursor/selection, viewport, layout cache, phantom gap).
-- Same-document panes keep independent cursors: the shared buffer's cursor/selection mirrors the *active* pane, and the inactive pane's cursor is translated through `BufferEdit`s (`sync_pane_with_document`). Never give two panes private buffer copies of the same draft.
+- Panes reference documents by `DocumentId`; two panes opened on the same `draft_id` always resolve to the same `DocumentId` and **share one buffer instance**. All `Workspace` fields (`documents`, `panes`, `active_pane`, `mode`, `outline_cache`) are private: anti-split-brain document lifecycle flows exclusively through `open_or_reuse_clean_document`, `replace_or_add_clean_document`, `add_clean_document_from_tree`, `assign_document_to_pane`, and `close_unreferenced_documents` in `workspace/mod.rs`. `DocumentState` (`workspace/document.rs`) owns per-file state; `PaneState` (`workspace/pane.rs`) owns per-window state.
+- Same-document panes keep independent cursors: the shared buffer's cursor/selection mirrors the *active* pane, and the inactive pane's cursor is translated through `BufferEdit`s (`workspace/sync.rs::sync_pane_with_document`). Never give two panes private buffer copies of the same draft.
 
 ## 6. Logical-Coordinate Boundary
 
 - Apply the logical/native coordinate contract in root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) at app rendering and hit-testing boundaries; do not introduce ad-hoc coordinate conversions.
 - When extending render inputs, pass an owned snapshot (as `PaneRenderSnapshot` does) so the render model never borrows `WriterApp` across canvas/font mutation.
-- `app/frame_prep.rs` converts `ImeRenderState` into neutral `writer::InlineOverlayInput` DTOs, drives `writer::prepare_visible_window`, and builds `DiffRenderContext` by borrowing only `&Workspace` before calling the pure read-only `ui::render_writer_body` / `ui::render_writer_screen` APIs.
+- `app/display/frame_prep.rs` converts `ImeRenderState` into neutral `writer::InlineOverlayInput` DTOs, drives `writer::prepare_visible_window`, and builds `DiffRenderContext` by borrowing only `&Workspace` before calling the pure read-only `ui::render_writer_body` / `ui::render_writer_screen` APIs.

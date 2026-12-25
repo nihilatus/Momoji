@@ -71,14 +71,8 @@ fn refinement_synchronizes_a_shorter_buffer_before_slicing() {
     app.doc_buffer_mut().set_text(text, None, true);
     app.layout_cache_mut()
         .set_layout_key(crate::writer::LayoutKey::vertical(3));
-    let pane_idx = app.workspace.active_pane.index();
-    let doc_idx = app
-        .workspace
-        .document_index(app.active_document_id())
-        .unwrap();
-    app.workspace.panes[pane_idx]
-        .layout_cache
-        .sync_with_buffer(&app.workspace.documents[doc_idx].buffer);
+    let pane_id = app.active_pane_id();
+    app.workspace.sync_pane_layout_cache(pane_id);
     assert!(app.layout_cache_mut().has_unmeasured());
 
     app.doc_buffer_mut().set_text("短い", None, false);
@@ -408,11 +402,11 @@ fn draft_tab_defers_index_refresh_while_save_in_flight() {
         .iter()
         .any(|summary| summary.id == "other.txt"));
 
-    app.menu.open = true;
+    app.set_menu_open(true);
     let mut hw = KoboHardware::detect();
     let refresh = app.apply_menu_action(MenuTouchAction::SelectTab(MenuTab::Draft), &mut hw);
     assert_eq!(refresh, RefreshMode::QualityGc16);
-    assert_eq!(app.menu.active_tab, MenuTab::Draft);
+    assert_eq!(app.active_tab(), MenuTab::Draft);
     assert!(app.persistence.draft_index_refresh_pending());
     assert!(
         app.save_worker_is_busy(),
@@ -768,25 +762,16 @@ fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
         .move_cursor(paragraph_starts[100], false);
     app.layout_cache_mut()
         .set_layout_key(crate::writer::LayoutKey::vertical(3));
-    let pane_idx = app.workspace.active_pane.index();
-    let doc_idx = app
-        .workspace
-        .document_index(app.active_document_id())
-        .unwrap();
-    app.workspace.panes[pane_idx]
-        .layout_cache
-        .sync_with_buffer(&app.workspace.documents[doc_idx].buffer);
+    let pane_id = app.active_pane_id();
+    app.workspace.sync_pane_layout_cache(pane_id);
     app.viewport_mut().last_units_per_page = 2;
     let cursor = app.doc_buffer().cursor();
     let units_per_page = app.viewport().last_units_per_page;
-    let cursor_start = app.workspace.panes[pane_idx]
-        .layout_cache
-        .cursor_start_unit_buf(
-            &app.workspace.documents[doc_idx].buffer,
-            cursor,
-            units_per_page,
-            &mut app.fonts,
-        );
+    let cursor_start = {
+        let (pane, doc) = app.workspace.active_pane_and_doc_mut();
+        pane.layout_cache
+            .cursor_start_unit_buf(&doc.buffer, cursor, units_per_page, &mut app.fonts)
+    };
     app.viewport_mut().last_cursor_start_unit = cursor_start;
     app.viewport_mut().last_displayed_start_unit = app.viewport_mut().last_cursor_start_unit;
     app.viewport_mut().last_total_units = app.layout_cache_mut().total_units();
@@ -834,12 +819,12 @@ fn needs_fast_timer_tick_reflects_active_timers_and_idle_state() {
     assert!(!app.needs_fast_timer_tick());
 
     // Bluetooth menu tab needs fast polling; other tabs / closed menu do not.
-    app.menu.open = true;
-    app.menu.active_tab = MenuTab::Bluetooth;
+    app.set_menu_open(true);
+    app.set_active_tab(MenuTab::Bluetooth);
     assert!(app.needs_fast_timer_tick());
-    app.menu.active_tab = MenuTab::Draft;
+    app.set_active_tab(MenuTab::Draft);
     assert!(!app.needs_fast_timer_tick());
-    app.menu.open = false;
+    app.set_menu_open(false);
     assert!(!app.needs_fast_timer_tick());
 
     // Pending display retry keeps the loop fast until cleared.

@@ -8,7 +8,7 @@ use super::{
     bt_suspend_ack_timeout_for, schedule_startup_bluetooth, RuntimePlatform, RuntimeTimings,
     BT_SUSPEND_ACK_TIMEOUT, BT_SUSPEND_POWER_OFF_ACK_TIMEOUT,
 };
-use crate::app::{build_ime_controller, ExitReason, WriterApp};
+use crate::app::{build_ime_controller, ExitReason, WriterApp, WriterAppDeps};
 use crate::bluetooth::{
     AutoReconnectOutcome, BluetoothBackend, BluetoothService, BtEvent, BtStatusSnapshot,
     ConnectOutcome,
@@ -592,7 +592,7 @@ fn make_test_app(tag: &str, battery_pct: u8) -> (PathBuf, WriterApp) {
         has_warmth: true,
         is_charging: false,
     };
-    let app = WriterApp::new(
+    let app = WriterApp::new(WriterAppDeps {
         config,
         config_path,
         ime,
@@ -600,9 +600,9 @@ fn make_test_app(tag: &str, battery_pct: u8) -> (PathBuf, WriterApp) {
         fonts,
         bt,
         device_state,
-        240,
-        320,
-    );
+        native_w: 240,
+        native_h: 320,
+    });
     (root, app)
 }
 

@@ -491,7 +491,7 @@ fn split_portrait_render_skip_inactive_and_menu_close_leaves_no_ghost() {
 
     // Menu open then close: the close path ForceFull-repaints both
     // panes, leaving no menu ghost anywhere on the panel.
-    app.menu.open = true;
+    app.set_menu_open(true);
     app.render_and_flush(&fb, RefreshMode::QualityGc16);
     fb.take_calls();
     let mut hw = KoboHardware::detect();
@@ -916,7 +916,7 @@ fn outline_render_portrait_selection_focus_and_menu_no_ghost() {
     // Menu open then close: the ForceFull repaint of the outline
     // layout must leave the panel byte-identical to the baseline
     // (no menu ghost anywhere).
-    app.menu.open = true;
+    app.set_menu_open(true);
     app.render_and_flush(&fb, RefreshMode::QualityGc16);
     fb.take_calls();
     let mut hw = KoboHardware::detect();

@@ -1,4 +1,4 @@
-use momoji::app::{RefreshMode, WriterApp};
+use momoji::app::{RefreshMode, WriterApp, WriterAppDeps};
 use momoji::bluetooth::{
     BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome, PairingUiAction,
 };
@@ -393,17 +393,17 @@ fn run_app_replay(relative_path: &str) {
                     last_draft_id,
                     ..AppConfig::default()
                 };
-                let mut app = WriterApp::new(
+                let mut app = WriterApp::new(WriterAppDeps {
                     config,
-                    root.join("momoji.conf"),
+                    config_path: root.join("momoji.conf"),
                     ime,
-                    DraftRepository::open(root.join("drafts")),
-                    SwashFontEngine::empty(),
+                    drafts: DraftRepository::open(root.join("drafts")),
+                    fonts: SwashFontEngine::empty(),
                     bt,
-                    hw.state,
-                    600,
-                    800,
-                );
+                    device_state: hw.state,
+                    native_w: 600,
+                    native_h: 800,
+                });
                 // Frozen base clock: virtual-time boundaries (display
                 // retry backoff, autosave gates) must depend only on
                 // `advance_time` steps, never on real time leaking

@@ -1,0 +1,217 @@
+//! Keyboard event entry point, focus-context routing (Phase 5C
+//! `ModalSurface` seam), read-only guard, and hotplug lifecycle handling.
+
+mod commands;
+mod direct_edit;
+mod ime_bridge;
+
+pub(in crate::app) use ime_bridge::CommitImeOptions;
+
+use crate::app::keymap::{
+    format_key_stroke, resolve_key, should_log_key, AppCommand, BlockReason, InputContext,
+    KeyDecision,
+};
+use crate::app::{RefreshMode, WriterApp, READ_ONLY_NOTICE};
+use crate::bluetooth::BtCommand;
+use crate::input::KeyboardLifecycle;
+use crate::kernel::HardwareKeyStroke;
+
+impl WriterApp {
+    pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
+        let ctx = self.input_context();
+        let ime_jp_before = self.config().ime.japanese_mode;
+        let (mode, decision) = self.handle_key_stroke_inner(stroke);
+        // Keep pane cursor records authoritative after any routed edit:
+        // the active pane mirrors its buffer, and a same-draft inactive
+        // pane's cursor is translated through the intervening BufferEdits.
+        self.workspace.sync_active_pane_from_buffer();
+        self.workspace.sync_inactive_pane_with_document();
+        // Split-diff viewport synchronization is NOT unconditional
+        // here. Alt+PageUp/Down diff jumps and Ctrl+W pane
+        // switches position both panes deliberately; syncing afterwards
+        // would map the active pane's anchor paragraph across the diff
+        // (e.g. a pure Deleted hunk's right-side anchor lands on the
+        // following Equal paragraph) and scroll the just-jumped
+        // paragraphs out of the other pane. Sync instead fires only at
+        // the sites that genuinely move, page, edit, or open split-diff
+        // (see `split_diff_sync_snapshot` callers below).
+        // Single-exit [key] diagnostic: only non-text strokes log
+        // (see `should_log_key`), never resolved manuscript text.
+        let ime_jp_after = self.config().ime.japanese_mode;
+        let ime_jp_changed = ime_jp_before != ime_jp_after;
+        if should_log_key(ctx, stroke, decision, ime_jp_changed) {
+            if ime_jp_changed {
+                eprintln!(
+                    "[key] ctx={ctx:?} stroke={} => {decision:?} ime_jp={ime_jp_before}->{ime_jp_after} refresh={mode:?}",
+                    format_key_stroke(stroke)
+                );
+            } else {
+                eprintln!(
+                    "[key] ctx={ctx:?} stroke={} => {decision:?} refresh={mode:?}",
+                    format_key_stroke(stroke)
+                );
+            }
+        }
+        mode
+    }
+
+    /// Snapshot of the active pane state that counts as "the user moved,
+    /// paged, or edited" for split-diff synchronized scrolling: buffer
+    /// cursor, edit version, and manual paging position. Sites that
+    /// change any of these (and only those) re-sync the other pane.
+    pub(super) fn split_diff_sync_snapshot(&self) -> (usize, u64, Option<usize>) {
+        (
+            self.doc_buffer().cursor(),
+            self.doc_buffer().edit_version(),
+            self.viewport().manual_start_unit,
+        )
+    }
+
+    fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> (RefreshMode, KeyDecision) {
+        let ctx = self.input_context();
+        let caps = self.editor_key_caps();
+        // Phase 5C `ModalSurface` seam: OverlayMenu dismisses on key
+        // and forwards non-Ctrl/Alt/Escape strokes underneath.
+        let was_menu_open = ctx == InputContext::OverlayMenu;
+        if was_menu_open {
+            self.menu.dismiss_for_key();
+        }
+        let decision = resolve_key(ctx, caps, stroke);
+        let mode = match decision {
+            KeyDecision::DismissMenuOnly => RefreshMode::ForceFull,
+            KeyDecision::Ignore => {
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyDecision::Blocked(BlockReason::DraftFocusMode) => {
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::None
+                }
+            }
+            KeyDecision::Blocked(BlockReason::ReadOnly) => self
+                .reject_if_read_only(was_menu_open)
+                .unwrap_or(RefreshMode::QualityGc16),
+            KeyDecision::Command(cmd) => {
+                let sync_snapshot = self.split_diff_sync_snapshot();
+                let mode = self.execute_command(cmd);
+                // Split-diff sync for genuine edits through Ctrl
+                // shortcuts (select-all/copy/cut/paste/undo/redo).
+                // Excluded: pane switches and split-diff toggles,
+                // whose activation paths sync (or deliberately do
+                // not) exactly once themselves.
+                if matches!(
+                    cmd,
+                    AppCommand::SelectAll
+                        | AppCommand::Copy
+                        | AppCommand::Cut
+                        | AppCommand::Paste
+                        | AppCommand::Undo
+                        | AppCommand::Redo
+                ) && sync_snapshot != self.split_diff_sync_snapshot()
+                {
+                    self.sync_split_diff_other_viewport();
+                }
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    mode
+                }
+            }
+            KeyDecision::DirectEdit(op) => {
+                let sync_snapshot = self.split_diff_sync_snapshot();
+                let mode = self.execute_direct_edit(op, stroke, was_menu_open);
+                if sync_snapshot != self.split_diff_sync_snapshot() {
+                    self.sync_split_diff_other_viewport();
+                }
+                if was_menu_open {
+                    RefreshMode::ForceFull
+                } else {
+                    mode
+                }
+            }
+            KeyDecision::RouteToIme => self.route_through_ime(stroke, was_menu_open),
+        };
+        (mode, decision)
+    }
+
+    pub fn handle_keyboard_lifecycle_changed(
+        &mut self,
+        active_name: Option<String>,
+        lifecycle: KeyboardLifecycle,
+    ) -> RefreshMode {
+        let mut requested_live_adoption = false;
+        match lifecycle {
+            KeyboardLifecycle::ReaderAttached | KeyboardLifecycle::InputObserved => {
+                if let Some(name) = active_name.as_ref() {
+                    eprintln!("[app] Keyboard {:?}: {}", lifecycle, name);
+                    if matches!(lifecycle, KeyboardLifecycle::ReaderAttached) {
+                        let preferred_name = Some(name.clone())
+                            .filter(|live| !live.trim().is_empty())
+                            .or_else(|| self.config().bt_last_name.clone());
+                        let mac = self.config().bt_last_mac.clone();
+                        self.bt.send(BtCommand::SetReconnectTarget {
+                            mac,
+                            name: preferred_name,
+                            prefer_live_adoption: true,
+                        });
+                        requested_live_adoption = true;
+                    }
+                }
+            }
+            KeyboardLifecycle::Disconnected => {
+                eprintln!("[app] Keyboard reader disconnected");
+            }
+        }
+        if self.active_keyboard_name() == active_name.as_deref() {
+            if requested_live_adoption {
+                self.bt
+                    .send(BtCommand::NotifyEvdevState { connected: true });
+                self.bt.send(BtCommand::Refresh);
+            }
+            return RefreshMode::None;
+        }
+        eprintln!("[app] Active keyboard changed -> {:?}", active_name);
+        let connected = active_name.is_some();
+        self.set_active_keyboard_name(active_name.clone());
+        match active_name {
+            Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
+            None => self.set_notice("キーボード切断"),
+        }
+        // Inform BT worker so host-side backoff reconnect can kick in after unexpected disconnect
+        // (and cancel pending retries as soon as the keyboard comes back on its own).
+        self.bt.send(BtCommand::NotifyEvdevState { connected });
+        // Refresh D-Bus state whenever live adoption was requested (even if the Bluetooth tab is
+        // closed) or while the Bluetooth tab is open to keep its device list in sync.
+        if requested_live_adoption || self.menu.is_bluetooth_tab_open() {
+            self.bt.send(BtCommand::Refresh);
+        }
+        RefreshMode::QualityGc16
+    }
+
+    /// Read-only guard shared by keyboard edit routes: when the active
+    /// document is read-only, shows the read-only notice and returns the
+    /// refresh mode for the rejection (`ForceFull` when a menu was just
+    /// closed, otherwise `QualityGc16`). Returns `None` when writable.
+    pub(in crate::app) fn reject_if_read_only(
+        &mut self,
+        was_menu_open: bool,
+    ) -> Option<RefreshMode> {
+        if !self.active_document().is_read_only() {
+            return None;
+        }
+        self.set_notice(READ_ONLY_NOTICE);
+        Some(if was_menu_open {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -81,9 +81,7 @@ impl WriterApp {
     /// True only in the fully-active split-diff configuration: split on,
     /// both panes open, distinct documents, diff toggled on.
     pub fn is_split_diff_active(&self) -> bool {
-        self.workspace.split_diff_state().is_some()
-            && self.workspace.panes[PaneId::Primary.index()].document_id
-                != self.workspace.panes[PaneId::Secondary.index()].document_id
+        self.workspace.is_split_diff_active()
     }
 
     /// Cached diff hunks (rebuilds first when documents have changed).
@@ -102,10 +100,8 @@ impl WriterApp {
     fn diff_cache_key_now(&self) -> Option<(u64, u64, u64, u64, u64, u64)> {
         let left_id = self.pane(PaneId::Secondary).document_id;
         let right_id = self.pane(PaneId::Primary).document_id;
-        let left_idx = self.workspace.document_index(left_id)?;
-        let right_idx = self.workspace.document_index(right_id)?;
-        let left_buf = &self.workspace.documents[left_idx].buffer;
-        let right_buf = &self.workspace.documents[right_idx].buffer;
+        let left_buf = &self.workspace.document(left_id)?.buffer;
+        let right_buf = &self.workspace.document(right_id)?.buffer;
         Some((
             left_id,
             left_buf.doc_generation(),
@@ -141,20 +137,18 @@ impl WriterApp {
         }
         let left_id = self.pane(PaneId::Secondary).document_id;
         let right_id = self.pane(PaneId::Primary).document_id;
-        let left_idx = self
-            .workspace
-            .document_index(left_id)
-            .expect("secondary document must be open");
-        let right_idx = self
-            .workspace
-            .document_index(right_id)
-            .expect("primary document must be open");
         // ParagraphTree clones are O(1) (shared Arc root).
-        let left_tree = self.workspace.documents[left_idx]
+        let left_tree = self
+            .workspace
+            .document(left_id)
+            .expect("secondary document must be open")
             .buffer
             .paragraph_tree()
             .clone();
-        let right_tree = self.workspace.documents[right_idx]
+        let right_tree = self
+            .workspace
+            .document(right_id)
+            .expect("primary document must be open")
             .buffer
             .paragraph_tree()
             .clone();
@@ -166,17 +160,7 @@ impl WriterApp {
         } else {
             (diff_paragraph_trees(&left_tree, &right_tree), None)
         };
-        let rebuilt_version = if let Some(state) = self.workspace.split_diff_state_mut() {
-            state.cache.key = Some(key);
-            state.cache.hunks = hunks;
-            state.cache.version = state.cache.version.wrapping_add(1);
-            state.current_hunk = None;
-            Some(state.cache.version)
-        } else {
-            None
-        };
-        if let Some(version) = rebuilt_version {
-            self.workspace.diff_version = version;
+        if let Some(version) = self.workspace.update_split_diff_cache(key, hunks) {
             if let (Some(t), Some(stats)) = (t0, tier1_stats) {
                 eprintln!(
                     "[perf][diff][tier1] version={} total={} collect_sigs={} diff_slices={} paras={}/{} mid={}/{} hunks={} changed={}",
@@ -223,10 +207,13 @@ impl WriterApp {
 
     fn open_backup_diff(&mut self) -> RefreshMode {
         let primary_doc_id = self.pane(PaneId::Primary).document_id;
-        let Some(primary_idx) = self.workspace.document_index(primary_doc_id) else {
+        let Some(primary_draft_id) = self
+            .workspace
+            .document(primary_doc_id)
+            .map(|doc| doc.draft_id.clone())
+        else {
             return RefreshMode::None;
         };
-        let primary_draft_id = self.workspace.documents[primary_idx].draft_id.clone();
         // Fence any in-flight background save first: it may be updating
         // this draft's `.bak` right now, and reading it concurrently
         // would race the writer (review P1).
@@ -247,15 +234,14 @@ impl WriterApp {
 
         let _ = self.commit_ime_into_active_document();
         self.clear_phantom_gap();
-        self.workspace
-            .save_pane_cursor_from_buffer(self.workspace.active_pane);
+        self.workspace.focus_primary_if_needed();
+        self.workspace.sync_active_pane_from_buffer();
 
         // The backup exists: only now may the outline close. Entering
         // split drops any live diff state (the old flag sequence set
         // `split_diff_enabled = false` here); it is re-enabled below
         // once the backup document is assigned.
-        self.workspace.enter_split();
-        self.workspace.active_pane = PaneId::Primary;
+        self.workspace.enter_split_with_primary_focus();
         self.workspace
             .restore_pane_cursor_to_buffer(PaneId::Primary);
 
@@ -288,8 +274,7 @@ impl WriterApp {
     /// Start byte of paragraph `para_idx` in document `doc_id`
     /// (byte length for a past-end paragraph; `None` for a missing document).
     fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> Option<usize> {
-        let doc_idx = self.workspace.document_index(doc_id)?;
-        let tree = self.workspace.documents[doc_idx].buffer.paragraph_tree();
+        let tree = self.workspace.document(doc_id)?.buffer.paragraph_tree();
         if para_idx >= tree.para_count() {
             Some(tree.byte_len())
         } else {
@@ -344,7 +329,7 @@ impl WriterApp {
                         JumpPlan::Empty
                     } else {
                         let total = diff_indices.len();
-                        let from_left = self.workspace.active_pane == PaneId::Secondary;
+                        let from_left = self.workspace.active_pane_id() == PaneId::Secondary;
                         let cursor_byte = self.doc_buffer().cursor();
                         let tree = self.doc_buffer().paragraph_tree();
                         let active_tree_para = tree.para_idx_at_byte(cursor_byte);
@@ -436,25 +421,7 @@ impl WriterApp {
             (PaneId::Secondary, left_byte),
             (PaneId::Primary, right_byte),
         ] {
-            let doc_id = self.pane(pane_id).document_id;
-            let Some(doc_idx) = self.workspace.document_index(doc_id) else {
-                continue;
-            };
-            let buffer = &mut self.workspace.documents[doc_idx].buffer;
-            buffer.set_cursor_and_selection(byte, None);
-            let (snapped, generation, version) = (
-                buffer.cursor(),
-                buffer.doc_generation(),
-                buffer.edit_version(),
-            );
-            let pane = self.pane_mut(pane_id);
-            pane.cursor = snapped;
-            pane.selection_anchor = None;
-            pane.seen_generation = generation;
-            pane.seen_edit_version = version;
-            pane.clear_phantom();
-            pane.viewport.reset_to_cursor();
-            pane.viewport.clear_follow_anchor();
+            self.workspace.jump_pane_to_byte(pane_id, byte);
         }
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.sync_inactive_pane_with_document();
@@ -474,25 +441,19 @@ impl WriterApp {
         // Refresh both layout caches against their buffers first so the
         // unit numbering used below is current.
         for pane_id in PaneId::ALL {
-            let doc_id = self.workspace.panes[pane_id.index()].document_id;
-            if let Some(doc_idx) = self.workspace.document_index(doc_id) {
-                self.workspace.panes[pane_id.index()]
-                    .layout_cache
-                    .sync_with_buffer(&self.workspace.documents[doc_idx].buffer);
-            }
+            self.workspace.sync_pane_layout_cache(pane_id);
         }
         self.ensure_diff_cache();
         if !self.is_split_diff_active() {
             return;
         }
 
-        let active_id = self.workspace.active_pane;
+        let active_id = self.workspace.active_pane_id();
         let other_id = active_id.other();
         let from_left = active_id == PaneId::Secondary;
 
         let anchor_byte = {
-            let active_idx = active_id.index();
-            let pane = &self.workspace.panes[active_idx];
+            let pane = self.workspace.pane(active_id);
             match pane.viewport.manual_start_unit {
                 Some(unit) if pane.layout_cache.total_paras() > 0 => {
                     pane.layout_cache.unit_to_para(unit).para_start_byte
@@ -501,16 +462,13 @@ impl WriterApp {
             }
         };
         let active_doc_id = self.pane(active_id).document_id;
-        let active_tree_para = {
-            let doc_idx = self
-                .workspace
-                .document_index(active_doc_id)
-                .expect("active document open");
-            self.workspace.documents[doc_idx]
-                .buffer
-                .paragraph_tree()
-                .para_idx_at_byte(anchor_byte)
-        };
+        let active_tree_para = self
+            .workspace
+            .document(active_doc_id)
+            .expect("active document open")
+            .buffer
+            .paragraph_tree()
+            .para_idx_at_byte(anchor_byte);
         let Some(diff_state) = self.workspace.split_diff_state() else {
             return;
         };
@@ -521,17 +479,11 @@ impl WriterApp {
         let Some(other_byte) = self.doc_para_start_byte(other_doc_id, mapped_para) else {
             return;
         };
-        let other_idx = other_id.index();
-        let (layout_para, _) = self.workspace.panes[other_idx]
-            .layout_cache
-            .byte_to_para(other_byte);
-        if let Some(info) = self.workspace.panes[other_idx]
-            .layout_cache
-            .paragraph_info(layout_para)
-        {
-            self.workspace.panes[other_idx]
-                .viewport
-                .set_manual_start_unit(info.para_start_unit);
+        let other_pane = self.workspace.pane_mut(other_id);
+        let (layout_para, _) = other_pane.layout_cache.byte_to_para(other_byte);
+        if let Some(info) = other_pane.layout_cache.paragraph_info(layout_para) {
+            let start_unit = info.para_start_unit;
+            other_pane.viewport.set_manual_start_unit(start_unit);
         }
     }
 }

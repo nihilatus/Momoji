@@ -1,6 +1,5 @@
 mod diff_mode;
 mod display;
-mod frame_prep;
 mod keyboard;
 mod keymap;
 mod lexicon_adapter;
@@ -101,23 +100,32 @@ pub struct WriterApp {
     last_tick_perf: Option<timers::TickPerfBreakdown>,
 }
 
+/// Construction dependencies for [`WriterApp::new`].
+pub struct WriterAppDeps {
+    pub config: AppConfig,
+    pub config_path: PathBuf,
+    pub ime: JapaneseImeController,
+    pub drafts: DraftRepository,
+    pub fonts: SwashFontEngine,
+    pub bt: BluetoothService,
+    pub device_state: DeviceState,
+    pub native_w: usize,
+    pub native_h: usize,
+}
+
 impl WriterApp {
-    // Reason: `new` wires nine distinct collaborators (config, IME,
-    // repositories, fonts, Bluetooth, hardware, display size) that
-    // `main`/sim/tests all pass explicitly; a builder would obscure
-    // those construction sites.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        config: AppConfig,
-        config_path: PathBuf,
-        ime: JapaneseImeController,
-        mut drafts: DraftRepository,
-        fonts: SwashFontEngine,
-        bt: BluetoothService,
-        device_state: DeviceState,
-        native_w: usize,
-        native_h: usize,
-    ) -> Self {
+    pub fn new(deps: WriterAppDeps) -> Self {
+        let WriterAppDeps {
+            config,
+            config_path,
+            ime,
+            mut drafts,
+            fonts,
+            bt,
+            device_state,
+            native_w,
+            native_h,
+        } = deps;
         let perf = crate::sys_util::perf_debug_enabled();
         let t_app = perf.then(Instant::now);
         let wal_events = drafts.take_wal_reconcile_events();
@@ -336,26 +344,15 @@ impl WriterApp {
     }
 
     pub fn save_error_notice(&self) -> Option<&str> {
-        if let Some(notice) = self.active_document().save_error_notice() {
-            return Some(notice);
-        }
-        // Fall back to any other open document's error so a failure in the
-        // inactive pane stays visible in the shared status bar.
-        self.workspace
-            .documents
-            .iter()
-            .find_map(|doc| doc.save_error_notice())
+        // Checks the active document first, then falls back to any other
+        // open document so an inactive-pane failure stays visible.
+        self.workspace.first_save_error_notice()
     }
 
     /// Clears the exit-save-failure latch only once no open document
     /// carries a save error any more (review P1-6).
     pub(super) fn clear_exit_save_failure_if_no_errors(&mut self) {
-        if self
-            .workspace
-            .documents
-            .iter()
-            .all(|doc| doc.save_error_notice().is_none())
-        {
+        if !self.workspace.has_any_save_error() {
             self.menu.clear_exit_save_failure();
         }
     }

@@ -54,24 +54,12 @@ impl WriterApp {
                 // If the recovered draft is already open in the other pane,
                 // replace its buffer in place (still one shared instance);
                 // otherwise register a fresh document for it.
-                let document_id = if let Some(existing_id) =
-                    self.document_by_draft_id(&recovered_id).map(|d| d.id)
-                {
-                    if let Some(doc) = self.document_mut(existing_id) {
-                        let recovered_snapshot = rec.tree.snapshot();
-                        doc.buffer.set_tree(rec.tree, None);
-                        doc.mark_compacted(recovered_snapshot);
-                        doc.mark_clean_and_clear_error();
-                    }
-                    existing_id
-                } else {
-                    self.workspace.add_clean_document_from_tree(
-                        recovered_id.clone(),
-                        rec.tree,
-                        false,
-                    )
-                };
-                let active = self.workspace.active_pane;
+                let document_id = self.workspace.replace_or_add_clean_document(
+                    recovered_id.clone(),
+                    rec.tree,
+                    false,
+                );
+                let active = self.workspace.active_pane_id();
                 self.workspace.assign_document_to_pane(active, document_id);
                 // assign resets cursor from buffer (end of recovered text),
                 // matching the legacy set_text(None) behaviour.
