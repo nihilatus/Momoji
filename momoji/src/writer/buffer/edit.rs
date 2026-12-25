@@ -1,6 +1,7 @@
 use super::history::{EditPayload, EditRecord};
 use super::{BufferEdit, ClipboardOpResult, DocumentEditKind, WriterDocumentBuffer};
 use crate::writer::cjk_rules::snap_to_cluster_boundary;
+use crate::writer::inline_text::ProjectedParagraph;
 use crate::writer::paragraph_tree::ParagraphTree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,9 +47,9 @@ impl WriterDocumentBuffer {
     /// two panes share one document buffer. An anchor equal to the cursor
     /// is normalized away, matching `move_cursor` semantics.
     pub fn set_cursor_and_selection(&mut self, cursor: usize, anchor: Option<usize>) {
-        let snapped_cursor = self.snap_to_cluster_boundary_at(cursor.min(self.byte_len()));
+        let snapped_cursor = self.snap_to_editable_position_at(cursor.min(self.byte_len()));
         let snapped_anchor = anchor
-            .map(|a| self.snap_to_cluster_boundary_at(a.min(self.byte_len())))
+            .map(|a| self.snap_to_editable_position_at(a.min(self.byte_len())))
             .filter(|&a| a != snapped_cursor);
         self.cursor = snapped_cursor;
         self.selection_anchor = snapped_anchor;
@@ -174,7 +175,10 @@ impl WriterDocumentBuffer {
         if inserted.is_empty() && !self.has_selection() {
             return false;
         }
-        let (start, end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        let (start, end) = match self.selection_range() {
+            Some((s, e)) => self.normalize_editable_deletion_range(s, e),
+            None => (self.cursor, self.cursor),
+        };
         let kind = if start != end {
             DocumentEditKind::Replace
         } else {
@@ -184,9 +188,13 @@ impl WriterDocumentBuffer {
     }
 
     pub fn delete_selection(&mut self) -> bool {
-        let Some((s, e)) = self.selection_range() else {
+        let Some((raw_s, raw_e)) = self.selection_range() else {
             return false;
         };
+        let (s, e) = self.normalize_editable_deletion_range(raw_s, raw_e);
+        if s >= e {
+            return self.clear_selection();
+        }
         self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Replace)
     }
 
@@ -213,15 +221,14 @@ impl WriterDocumentBuffer {
         if self.has_selection() {
             return self.delete_selection();
         }
-        if self.cursor == 0 {
+        let Some((start, end)) = self.backspace_range_at(self.cursor) else {
             return false;
-        }
-        let prev = self.prev_cluster_start_at(self.cursor);
+        };
         self.replace_range(
-            prev,
-            self.cursor,
+            start,
+            end,
             "",
-            Some(prev),
+            Some(start),
             None,
             DocumentEditKind::Backspace,
         )
@@ -231,22 +238,127 @@ impl WriterDocumentBuffer {
         if self.has_selection() {
             return self.delete_selection();
         }
-        if self.cursor >= self.byte_len() {
+        let Some((start, end)) = self.forward_delete_range_at(self.cursor) else {
             return false;
-        }
-        let next = self.next_cluster_end_at(self.cursor);
+        };
         self.replace_range(
-            self.cursor,
-            next,
+            start,
+            end,
             "",
-            Some(self.cursor),
+            Some(start),
             None,
             DocumentEditKind::DeleteForward,
         )
     }
 
+    /// Executes a Backspace against an explicit [`ProjectedParagraph`] aligned
+    /// at `para_start`, enforcing Ruby editable deletion boundaries.
+    pub fn backspace_in_projected(
+        &mut self,
+        para_start: usize,
+        projected: &ProjectedParagraph<'_>,
+    ) -> bool {
+        if self.has_selection() {
+            return self.delete_selection_in_projected(para_start, projected);
+        }
+        let body_end = para_start + projected.raw_text().len();
+        let (start, end) = if self.cursor >= para_start && self.cursor <= body_end {
+            match projected.backspace_deletion_range(self.cursor - para_start) {
+                Some(range) => (para_start + range.start, para_start + range.end),
+                None if para_start > 0 => (self.prev_cluster_start_at(para_start), para_start),
+                None => return false,
+            }
+        } else {
+            let Some(range) = self.backspace_range_at(self.cursor) else {
+                return false;
+            };
+            range
+        };
+        self.replace_range(
+            start,
+            end,
+            "",
+            Some(start),
+            None,
+            DocumentEditKind::Backspace,
+        )
+    }
+
+    /// Executes a Forward Delete against an explicit [`ProjectedParagraph`]
+    /// aligned at `para_start`, enforcing Ruby editable deletion boundaries.
+    pub fn delete_forward_in_projected(
+        &mut self,
+        para_start: usize,
+        projected: &ProjectedParagraph<'_>,
+    ) -> bool {
+        if self.has_selection() {
+            return self.delete_selection_in_projected(para_start, projected);
+        }
+        let body_end = para_start + projected.raw_text().len();
+        let (start, end) = if self.cursor >= para_start && self.cursor < body_end {
+            match projected.forward_delete_range(self.cursor - para_start) {
+                Some(range) => (para_start + range.start, para_start + range.end),
+                None => {
+                    let Some(range) = self.forward_delete_range_at(body_end) else {
+                        return false;
+                    };
+                    range
+                }
+            }
+        } else {
+            let Some(range) = self.forward_delete_range_at(self.cursor) else {
+                return false;
+            };
+            range
+        };
+        self.replace_range(
+            start,
+            end,
+            "",
+            Some(start),
+            None,
+            DocumentEditKind::DeleteForward,
+        )
+    }
+
+    /// Deletes the active selection using editable boundaries from an explicit
+    /// [`ProjectedParagraph`] aligned at `para_start`.
+    pub fn delete_selection_in_projected(
+        &mut self,
+        para_start: usize,
+        projected: &ProjectedParagraph<'_>,
+    ) -> bool {
+        let Some((raw_s, raw_e)) = self.selection_range() else {
+            return false;
+        };
+        let body_end = para_start + projected.raw_text().len();
+        let (s, e) = if raw_s >= para_start && raw_e <= body_end {
+            let norm =
+                projected.normalize_deletion_range((raw_s - para_start)..(raw_e - para_start));
+            (para_start + norm.start, para_start + norm.end)
+        } else {
+            let mut s = raw_s;
+            let mut e = raw_e;
+            if s >= para_start && s < body_end {
+                let local_end = e.min(body_end) - para_start;
+                let norm = projected.normalize_deletion_range((s - para_start)..local_end);
+                s = para_start + norm.start;
+            }
+            if e > para_start && e <= body_end {
+                let local_start = s.max(para_start) - para_start;
+                let norm = projected.normalize_deletion_range(local_start..(e - para_start));
+                e = para_start + norm.end;
+            }
+            self.normalize_editable_deletion_range(s, e)
+        };
+        if s >= e {
+            return self.clear_selection();
+        }
+        self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Replace)
+    }
+
     pub fn move_cursor(&mut self, target_byte: usize, extend_selection: bool) -> bool {
-        let snapped = self.snap_to_cluster_boundary_at(target_byte.min(self.byte_len()));
+        let snapped = self.snap_to_editable_position_at(target_byte.min(self.byte_len()));
         if extend_selection {
             if self.selection_anchor.is_none() {
                 self.selection_anchor = Some(self.cursor);
@@ -345,7 +457,12 @@ impl WriterDocumentBuffer {
     }
 
     pub fn cut_selection_or_paragraph(&mut self) -> Option<ClipboardOpResult> {
-        if let Some((s, e)) = self.selection_range() {
+        if let Some((raw_s, raw_e)) = self.selection_range() {
+            let (s, e) = self.normalize_editable_deletion_range(raw_s, raw_e);
+            if s >= e {
+                self.clear_selection();
+                return None;
+            }
             let cut = self.slice_cow(s..e).into_owned();
             self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Atomic);
             return Some(ClipboardOpResult {

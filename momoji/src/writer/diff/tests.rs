@@ -424,4 +424,22 @@ fn inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs() {
     assert_eq!(&left_changed[lp[1].clone()], "後");
     assert_eq!(&right_changed[rp[0].clone()], "新");
     assert_eq!(&right_changed[rp[1].clone()], "改");
+
+    // Degraded diff (> MAX_INLINE_DIFF_CLUSTERS) still excludes Ruby markup bytes.
+    let tail_len = MAX_INLINE_DIFF_CLUSTERS + 10;
+    let left_tail: String = std::iter::repeat_n('あ', tail_len).collect();
+    let right_tail: String = std::iter::repeat_n('い', tail_len).collect();
+    let left_deg = format!("｜漢《かん》{left_tail}");
+    let right_deg = format!("｜新《しん》{right_tail}");
+    let ((ld, rd), stats) = diff_projected_paragraph_inline_with_stats(
+        &build_single(&left_deg, "漢", "かん"),
+        &build_single(&right_deg, "新", "しん"),
+    );
+    assert!(stats.degraded);
+    assert_eq!(ld.len(), 2);
+    assert_eq!(rd.len(), 2);
+    assert_eq!(&left_deg[ld[0].clone()], "漢");
+    assert_eq!(&left_deg[ld[1].clone()], left_tail.as_str());
+    assert_eq!(&right_deg[rd[0].clone()], "新");
+    assert_eq!(&right_deg[rd[1].clone()], right_tail.as_str());
 }

@@ -396,3 +396,108 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
     assert_eq!(buf.text().as_ref(), crlf);
     assert_metrics_match_text(&buf);
 }
+
+#[test]
+fn projected_ruby_backspace_delete_forward_and_selection_preserve_boundaries() {
+    use crate::writer::inline_text::{InlineProjectionMode, InlineRun, ProjectedParagraph};
+
+    fn single_ruby<'a>(
+        raw: &'a str,
+        pre: &str,
+        base: &str,
+        reading: &str,
+        post: &str,
+    ) -> ProjectedParagraph<'a> {
+        let mut runs = Vec::new();
+        let pre_end = pre.len();
+        if pre_end > 0 {
+            runs.push(InlineRun::Plain {
+                raw_range: 0..pre_end,
+            });
+        }
+        let base_start = pre_end + "｜".len();
+        let base_end = base_start + base.len();
+        let ruby_start = base_end + "《".len();
+        let ruby_end = ruby_start + reading.len();
+        let raw_end = ruby_end + "》".len();
+        runs.push(InlineRun::Ruby {
+            raw_range: pre_end..raw_end,
+            base_range: base_start..base_end,
+            ruby_range: ruby_start..ruby_end,
+        });
+        if !post.is_empty() {
+            runs.push(InlineRun::Plain {
+                raw_range: raw_end..raw.len(),
+            });
+        }
+        ProjectedParagraph::from_runs(raw, InlineProjectionMode::Plain, runs)
+    }
+
+    // Backspace partial base (`字`) keeps the Ruby wrapper intact.
+    let raw = "前｜漢字《かんじ》後";
+    let mut buf = WriterDocumentBuffer::new(raw);
+    buf.move_cursor(27, false);
+    assert!(buf.backspace_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
+    assert_eq!(buf.text().as_ref(), "前｜漢《かんじ》後");
+
+    // Backspace last remaining base (`漢`) removes the entire Ruby run.
+    let raw2 = "前｜漢《かんじ》後";
+    buf.move_cursor(24, false);
+    assert!(buf.backspace_in_projected(0, &single_ruby(raw2, "前", "漢", "かんじ", "後")));
+    assert_eq!(buf.text().as_ref(), "前後");
+    assert_eq!(buf.cursor(), 3);
+
+    // Forward delete on first base char removes only `漢`; on last removes full Ruby.
+    let mut buf = WriterDocumentBuffer::new(raw);
+    buf.move_cursor(6, false);
+    assert!(buf.delete_forward_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
+    assert_eq!(buf.text().as_ref(), "前｜字《かんじ》後");
+    buf.move_cursor(6, false);
+    assert!(buf.delete_forward_in_projected(
+        0,
+        &single_ruby("前｜字《かんじ》後", "前", "字", "かんじ", "後")
+    ));
+    assert_eq!(buf.text().as_ref(), "前後");
+
+    // Selection covering `前` (0..6) trims the leading delimiter and leaves Ruby intact.
+    let mut buf = WriterDocumentBuffer::new(raw);
+    buf.set_cursor_and_selection(6, Some(0));
+    assert!(buf.delete_selection_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
+    assert_eq!(buf.text().as_ref(), "｜漢字《かんじ》後");
+
+    // Selection covering `字` (9..27) deletes only `字`.
+    let mut buf = WriterDocumentBuffer::new(raw);
+    buf.set_cursor_and_selection(27, Some(9));
+    assert!(buf.delete_selection_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
+    assert_eq!(buf.text().as_ref(), "前｜漢《かんじ》後");
+
+    // Selection covering full base `漢字` (6..27) deletes the whole Ruby span.
+    let mut buf = WriterDocumentBuffer::new(raw);
+    buf.set_cursor_and_selection(27, Some(6));
+    assert!(buf.delete_selection_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
+    assert_eq!(buf.text().as_ref(), "前後");
+
+    // Adjacent Rubies: deleting `漢` (3..21) leaves `｜字《じ》` completely intact.
+    let adj = "｜漢《かん》｜字《じ》";
+    let mut buf = WriterDocumentBuffer::new(adj);
+    buf.set_cursor_and_selection(21, Some(3));
+    let adj_proj = ProjectedParagraph::from_runs(
+        adj,
+        InlineProjectionMode::Plain,
+        vec![
+            InlineRun::Ruby {
+                raw_range: 0..18,
+                base_range: 3..6,
+                ruby_range: 9..15,
+            },
+            InlineRun::Ruby {
+                raw_range: 18..33,
+                base_range: 21..24,
+                ruby_range: 27..30,
+            },
+        ],
+    );
+    assert!(buf.delete_selection_in_projected(0, &adj_proj));
+    assert_eq!(buf.text().as_ref(), "｜字《じ》");
+    assert_eq!(buf.cursor(), 0);
+}

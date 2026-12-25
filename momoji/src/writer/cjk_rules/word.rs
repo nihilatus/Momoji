@@ -1,4 +1,5 @@
 use super::grapheme::is_newline_cluster;
+use crate::writer::inline_text::VisibleCluster;
 
 /// Detects a Markdown ATX heading at the start of a paragraph body
 /// (the paragraph text without its `\n`/`\r\n` terminator).
@@ -24,8 +25,8 @@ pub fn detect_heading_level(para_body: &str) -> u8 {
     }
 }
 
-pub fn is_breaking_space(text: &str, start: usize, end: usize) -> bool {
-    end == start + 1 && matches!(text.as_bytes().get(start), Some(b' ' | b'\t'))
+pub fn is_breaking_space_cluster(cluster: &str) -> bool {
+    matches!(cluster, " " | "\t")
 }
 
 pub fn is_western_word_char(ch: char) -> bool {
@@ -72,8 +73,8 @@ fn is_word_internal_bridge(ch: char) -> bool {
     ch == '.' || ch == ':' || ch == ','
 }
 
-fn single_char_of(text: &str, start: usize, end: usize) -> Option<char> {
-    let mut it = text[start..end].chars();
+fn single_char_of_cluster(cluster: &str) -> Option<char> {
+    let mut it = cluster.chars();
     let c = it.next()?;
     if it.next().is_none() {
         Some(c)
@@ -82,37 +83,31 @@ fn single_char_of(text: &str, start: usize, end: usize) -> Option<char> {
     }
 }
 
-fn is_cluster_western_word(text: &str, start: usize, end: usize) -> bool {
-    text[start..end]
-        .chars()
-        .next()
-        .map(is_western_word_char)
-        .unwrap_or(false)
+fn is_cluster_western_word(cluster: &str) -> bool {
+    cluster.chars().next().is_some_and(is_western_word_char)
 }
 
-/// Returns the exclusive cluster index (into `boundaries`) of the indivisible layout unit
-/// starting at cluster `start_idx`.
-/// [`unicode_segmentation::GraphemeCursor`] scans.
-pub fn next_word_unit_cluster_end(text: &str, boundaries: &[usize], start_idx: usize) -> usize {
-    let cluster_count = boundaries.len().saturating_sub(1);
+/// Returns the exclusive cluster index (into `clusters`) of the indivisible
+/// layout unit starting at cluster `start_idx`.
+pub fn next_word_unit_cluster_end(clusters: &[VisibleCluster<'_>], start_idx: usize) -> usize {
+    let cluster_count = clusters.len();
     if start_idx >= cluster_count {
         return cluster_count;
     }
     let first_idx = start_idx + 1;
-    let start = boundaries[start_idx];
-    let first_end = boundaries[first_idx];
-    if is_newline_cluster(&text[start..first_end]) {
+    let first = clusters[start_idx].text;
+    if is_newline_cluster(first) {
         return first_idx;
     }
-    if let Some(ch) = single_char_of(text, start, first_end) {
+    if let Some(ch) = single_char_of_cluster(first) {
         if matches!(ch, ' ' | '\t') {
             return first_idx;
         }
     }
 
     let mut idx = start_idx;
-    if !is_cluster_western_word(text, boundaries[idx], boundaries[idx + 1]) {
-        let Some(ch) = single_char_of(text, boundaries[idx], boundaries[idx + 1]) else {
+    if !is_cluster_western_word(clusters[idx].text) {
+        let Some(ch) = single_char_of_cluster(clusters[idx].text) else {
             return first_idx;
         };
         if !is_leading_word_punct(ch) {
@@ -121,16 +116,12 @@ pub fn next_word_unit_cluster_end(text: &str, boundaries: &[usize], start_idx: u
         let mut peek = first_idx;
         let mut found_core = false;
         while peek < cluster_count {
-            let ps = boundaries[peek];
-            let pe = boundaries[peek + 1];
-            if is_cluster_western_word(text, ps, pe) {
+            let text = clusters[peek].text;
+            if is_cluster_western_word(text) {
                 found_core = true;
                 break;
             }
-            if single_char_of(text, ps, pe)
-                .map(is_leading_word_punct)
-                .unwrap_or(false)
-            {
+            if single_char_of_cluster(text).is_some_and(is_leading_word_punct) {
                 peek += 1;
             } else {
                 break;
@@ -144,16 +135,15 @@ pub fn next_word_unit_cluster_end(text: &str, boundaries: &[usize], start_idx: u
 
     let mut ended_at_break_after = false;
     while idx < cluster_count {
-        let cs = boundaries[idx];
-        let ce = boundaries[idx + 1];
-        if is_cluster_western_word(text, cs, ce) {
+        let text = clusters[idx].text;
+        if is_cluster_western_word(text) {
             idx += 1;
             continue;
         }
-        if let Some(ch) = single_char_of(text, cs, ce) {
+        if let Some(ch) = single_char_of_cluster(text) {
             if is_break_after_char(ch)
                 && idx + 1 < cluster_count
-                && is_cluster_western_word(text, boundaries[idx + 1], boundaries[idx + 2])
+                && is_cluster_western_word(clusters[idx + 1].text)
             {
                 idx += 1;
                 ended_at_break_after = true;
@@ -161,7 +151,7 @@ pub fn next_word_unit_cluster_end(text: &str, boundaries: &[usize], start_idx: u
             }
             if (is_word_internal_apostrophe(ch) || is_word_internal_bridge(ch))
                 && idx + 1 < cluster_count
-                && is_cluster_western_word(text, boundaries[idx + 1], boundaries[idx + 2])
+                && is_cluster_western_word(clusters[idx + 1].text)
             {
                 idx += 1;
                 continue;
@@ -172,10 +162,7 @@ pub fn next_word_unit_cluster_end(text: &str, boundaries: &[usize], start_idx: u
 
     if !ended_at_break_after {
         while idx < cluster_count {
-            if single_char_of(text, boundaries[idx], boundaries[idx + 1])
-                .map(is_trailing_word_punct)
-                .unwrap_or(false)
-            {
+            if single_char_of_cluster(clusters[idx].text).is_some_and(is_trailing_word_punct) {
                 idx += 1;
             } else {
                 break;

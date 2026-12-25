@@ -45,13 +45,14 @@ pub use drafts::{
 
 pub use inline_text::{
     project_paragraph, project_paragraph_with_mode, InlineProjectionMode, InlineRun,
-    ProjectedParagraph,
+    ProjectedParagraph, VisibleCluster, VisibleSegment,
 };
 pub use layout::{
     measure_horizontal_paragraph_units, measure_horizontal_paragraph_units_with_policy,
     measure_horizontal_projected_units_with_measurer, measure_vertical_paragraph_units,
     measure_vertical_paragraph_units_with_policy, measure_vertical_projected_units_with_policy,
-    place_horizontal, place_horizontal_paragraph, place_horizontal_paragraph_with_policy,
+    move_cursor_in_projected_horizontal, move_cursor_in_projected_vertical, place_horizontal,
+    place_horizontal_paragraph, place_horizontal_paragraph_with_policy,
     place_horizontal_projected_with_measurer, place_horizontal_with_policy, place_vertical,
     place_vertical_paragraph, place_vertical_paragraph_with_policy,
     place_vertical_projected_with_policy, place_vertical_with_policy, AnnotationTrack,

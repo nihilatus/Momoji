@@ -3,7 +3,7 @@ use super::model::{
     VerticalClusterStop, VerticalPlacement,
 };
 use crate::writer::cjk_rules::{
-    char_roles_for_cluster, is_breaking_space, next_word_unit_cluster_end, TypesetPolicy,
+    char_roles_for_cluster, is_breaking_space_cluster, next_word_unit_cluster_end, TypesetPolicy,
     DEFAULT_TYPESET_POLICY, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END, NO_LINE_START,
 };
 use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
@@ -76,14 +76,10 @@ fn layout_vertical_projected(
     collect: bool,
     policy: &TypesetPolicy,
 ) -> ParagraphLayout {
-    debug_assert!(
-        projected.is_plain_identity(),
-        "Phase 3A vertical layout expects Plain projection"
-    );
-    let para_body = projected.raw_text();
+    let para_len = projected.raw_text().len();
     let safe_rows = rows_per_col.max(1);
-    let boundaries = projected.visible_cluster_boundaries();
-    let cluster_count = boundaries.len().saturating_sub(1);
+    let clusters = projected.visible_clusters();
+    let cluster_count = clusters.len();
     let mut placed = Vec::with_capacity(if collect { cluster_count } else { 0 });
     let mut stops = Vec::with_capacity(if collect { cluster_count + 1 } else { 0 });
 
@@ -98,11 +94,12 @@ fn layout_vertical_projected(
     let mut last_pushable = false;
     let mut idx = 0usize;
     while idx < cluster_count {
-        let unit_end_idx = next_word_unit_cluster_end(para_body, &boundaries, idx);
-        let start = boundaries[idx];
-        let unit_end = boundaries[unit_end_idx];
+        let unit_end_idx = next_word_unit_cluster_end(&clusters, idx);
+        let first = clusters[idx];
+        let start = first.raw_start;
+        let unit_end = first.raw_end;
 
-        if matches!(&para_body[start..unit_end], "\n" | "\r\n" | "\r") {
+        if unit_end_idx == idx + 1 && matches!(first.text, "\n" | "\r\n" | "\r") {
             if collect {
                 stops.push(VerticalClusterStop {
                     rel_byte: paragraph_u32(start),
@@ -119,7 +116,7 @@ fn layout_vertical_projected(
             continue;
         }
 
-        if is_breaking_space(para_body, start, unit_end) {
+        if unit_end_idx == idx + 1 && is_breaking_space_cluster(first.text) {
             // A space after a hanging mark starts the next column
             // instead of stacking below the hanging glyph.
             if hanging_in_col > 0 {
@@ -152,7 +149,7 @@ fn layout_vertical_projected(
         }
 
         if unit_end_idx == idx + 1 {
-            let cluster = &para_body[start..unit_end];
+            let cluster = first.text;
             let roles = char_roles_for_cluster(cluster);
             let prohibited = policy.line_start_kinsoku && roles.contains(NO_LINE_START);
 
@@ -168,9 +165,7 @@ fn layout_vertical_projected(
                     let can_hang = roles.contains(HANGING_ALLOWED)
                         && hanging_in_col < policy.max_hanging_chars;
                     let (next_prohibited, next_can_hang_after) = if idx + 1 < cluster_count {
-                        let next_roles = char_roles_for_cluster(
-                            &para_body[boundaries[idx + 1]..boundaries[idx + 2]],
-                        );
+                        let next_roles = char_roles_for_cluster(clusters[idx + 1].text);
                         (
                             policy.line_start_kinsoku && next_roles.contains(NO_LINE_START),
                             policy.line_start_kinsoku
@@ -254,10 +249,7 @@ fn layout_vertical_projected(
                 && row > 0
                 && row + 1 == safe_rows
                 && idx + 1 < cluster_count
-                && !matches!(
-                    &para_body[boundaries[idx + 1]..boundaries[idx + 2]],
-                    "\n" | "\r\n" | "\r"
-                )
+                && !matches!(clusters[idx + 1].text, "\n" | "\r\n" | "\r")
             {
                 col += 1;
                 row = 0;
@@ -272,7 +264,7 @@ fn layout_vertical_projected(
                 && row + 1 == safe_rows
                 && idx + 1 < cluster_count
             {
-                let next_cluster = &para_body[boundaries[idx + 1]..boundaries[idx + 2]];
+                let next_cluster = clusters[idx + 1].text;
                 if next_cluster == cluster
                     && char_roles_for_cluster(next_cluster).contains(INSEPARABLE)
                 {
@@ -310,9 +302,7 @@ fn layout_vertical_projected(
             hanging_in_col = 0;
             col_real = 0;
         }
-        for cluster_idx in idx..unit_end_idx {
-            let cluster_start = boundaries[cluster_idx];
-            let cluster_end = boundaries[cluster_idx + 1];
+        for cluster in &clusters[idx..unit_end_idx] {
             if row >= safe_rows {
                 col += 1;
                 row = 0;
@@ -321,15 +311,15 @@ fn layout_vertical_projected(
             }
             if collect {
                 stops.push(VerticalClusterStop {
-                    rel_byte: paragraph_u32(cluster_start),
+                    rel_byte: paragraph_u32(cluster.raw_start),
                     local_col: paragraph_u32(col),
                     row: paragraph_u32(row),
                 });
                 placed.push(PlacedVerticalItem {
                     local_col: paragraph_u32(col),
                     row: paragraph_u32(row),
-                    rel_start_byte: paragraph_u32(cluster_start),
-                    rel_end_byte: paragraph_u32(cluster_end),
+                    rel_start_byte: paragraph_u32(cluster.raw_start),
+                    rel_end_byte: paragraph_u32(cluster.raw_end),
                 });
             }
             col_real += 1;
@@ -343,7 +333,7 @@ fn layout_vertical_projected(
 
     if collect {
         stops.push(VerticalClusterStop {
-            rel_byte: paragraph_u32(para_body.len()),
+            rel_byte: paragraph_u32(para_len),
             local_col: paragraph_u32(col),
             row: paragraph_u32(row.min(safe_rows + hanging_in_col)),
         });
@@ -366,6 +356,11 @@ fn layout_vertical_projected(
 }
 
 /// Lays out one projected paragraph vertically under an explicit [`TypesetPolicy`].
+///
+/// Non-contiguous `InlineRun::Ruby` spans lay out only their visible base
+/// clusters at their exact original raw byte offsets (skipping delimiters and
+/// readings). [`ParagraphLayout::annotations`] stays `None` until the Ruby
+/// reading side-track rendering phase is implemented.
 pub fn place_vertical_projected_with_policy(
     projected: &ProjectedParagraph<'_>,
     rows_per_col: usize,

@@ -1,29 +1,24 @@
 use super::{InlineDiffPerfStats, InlineDiffRanges, MAX_INLINE_DIFF_CLUSTERS};
-use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
+use crate::writer::inline_text::{project_paragraph, ProjectedParagraph, VisibleCluster};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
-/// Collects visible grapheme clusters paired with their `(raw_start, raw_end)`
-/// byte offsets in the source paragraph body.
-fn collect_projected_clusters<'a>(
-    projected: &ProjectedParagraph<'a>,
-) -> Vec<(usize, usize, &'a str)> {
-    let raw = projected.raw_text();
-    if projected.is_plain_identity() {
-        return raw
-            .grapheme_indices(true)
-            .map(|(start, cluster)| (start, start + cluster.len(), cluster))
-            .collect();
-    }
-    let mut clusters = Vec::with_capacity(raw.len() / 3 + 1);
-    for run in projected.runs() {
-        let base_range = run.base_range();
-        for (rel, cluster) in raw[base_range.clone()].grapheme_indices(true) {
-            let start = base_range.start + rel;
-            clusters.push((start, start + cluster.len(), cluster));
+fn merge_cluster_ranges(clusters: &[VisibleCluster<'_>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut cur: Option<Range<usize>> = None;
+    for cluster in clusters {
+        match &mut cur {
+            Some(range) if range.end == cluster.raw_start => range.end = cluster.raw_end,
+            Some(range) => {
+                out.push(range.clone());
+                cur = Some(cluster.raw_range());
+            }
+            None => cur = Some(cluster.raw_range()),
         }
     }
-    clusters
+    if let Some(range) = cur {
+        out.push(range);
+    }
+    out
 }
 
 /// Tier 2 inline diff over projected paragraphs, returning both changed
@@ -33,22 +28,23 @@ pub fn diff_projected_paragraph_inline_with_stats(
     left: &ProjectedParagraph<'_>,
     right: &ProjectedParagraph<'_>,
 ) -> (InlineDiffRanges, InlineDiffPerfStats) {
-    let left_clusters = collect_projected_clusters(left);
-    let right_clusters = collect_projected_clusters(right);
+    let left_clusters = left.visible_clusters();
+    let right_clusters = right.visible_clusters();
 
     // Strip common cluster prefix/suffix.
     let mut l = 0usize;
     let mut r = 0usize;
     while l < left_clusters.len()
         && r < right_clusters.len()
-        && left_clusters[l].2 == right_clusters[r].2
+        && left_clusters[l].text == right_clusters[r].text
     {
         l += 1;
         r += 1;
     }
     let mut l_end = left_clusters.len();
     let mut r_end = right_clusters.len();
-    while l_end > l && r_end > r && left_clusters[l_end - 1].2 == right_clusters[r_end - 1].2 {
+    while l_end > l && r_end > r && left_clusters[l_end - 1].text == right_clusters[r_end - 1].text
+    {
         l_end -= 1;
         r_end -= 1;
     }
@@ -70,18 +66,8 @@ pub fn diff_projected_paragraph_inline_with_stats(
         return ((Vec::new(), Vec::new()), stats);
     }
     if degraded {
-        let left_ranges = if left_rem > 0 {
-            let range = left_clusters[l].0..left_clusters[l_end - 1].1;
-            vec![range]
-        } else {
-            Vec::new()
-        };
-        let right_ranges = if right_rem > 0 {
-            let range = right_clusters[r].0..right_clusters[r_end - 1].1;
-            vec![range]
-        } else {
-            Vec::new()
-        };
+        let left_ranges = merge_cluster_ranges(&left_clusters[l..l_end]);
+        let right_ranges = merge_cluster_ranges(&right_clusters[r..r_end]);
         return ((left_ranges, right_ranges), stats);
     }
 
@@ -94,7 +80,7 @@ pub fn diff_projected_paragraph_inline_with_stats(
     let mut dp: Vec<u16> = vec![0; (n + 1) * width];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            dp[i * width + j] = if left_clusters[l + i].2 == right_clusters[r + j].2 {
+            dp[i * width + j] = if left_clusters[l + i].text == right_clusters[r + j].text {
                 dp[(i + 1) * width + j + 1] + 1
             } else {
                 dp[(i + 1) * width + j].max(dp[i * width + j + 1])
@@ -111,7 +97,7 @@ pub fn diff_projected_paragraph_inline_with_stats(
     let mut steps: Vec<Step> = Vec::with_capacity(n + m);
     let (mut i, mut j) = (0usize, 0usize);
     while i < n && j < m {
-        if left_clusters[l + i].2 == right_clusters[r + j].2 {
+        if left_clusters[l + i].text == right_clusters[r + j].text {
             steps.push(Step::Equal);
             i += 1;
             j += 1;
@@ -174,13 +160,23 @@ pub fn diff_projected_paragraph_inline_with_stats(
                 rj += 1;
             }
             Step::LeftOnly => {
-                let (start, end, _) = left_clusters[li];
-                push_range(&mut left_ranges, &mut change_left, start, end);
+                let cluster = left_clusters[li];
+                push_range(
+                    &mut left_ranges,
+                    &mut change_left,
+                    cluster.raw_start,
+                    cluster.raw_end,
+                );
                 li += 1;
             }
             Step::RightOnly => {
-                let (start, end, _) = right_clusters[rj];
-                push_range(&mut right_ranges, &mut change_right, start, end);
+                let cluster = right_clusters[rj];
+                push_range(
+                    &mut right_ranges,
+                    &mut change_right,
+                    cluster.raw_start,
+                    cluster.raw_end,
+                );
                 rj += 1;
             }
         }

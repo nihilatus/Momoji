@@ -93,7 +93,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
         },
     );
 
-    let safe_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
+    let safe_cursor = buf.snap_to_editable_position_at(buf.cursor().min(buf.byte_len()));
     let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
     let (cursor_sub_start_unit, cursor_local_unit, cursor_cross) =
         if let Some(patch) = overlay.as_ref().and_then(|o| o.patch_for_para(cursor_para)) {

@@ -4,7 +4,7 @@ use super::model::{
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily};
 use crate::writer::cjk_rules::{
-    char_roles_for_cluster, is_breaking_space, next_word_unit_cluster_end, TypesetPolicy,
+    char_roles_for_cluster, is_breaking_space_cluster, next_word_unit_cluster_end, TypesetPolicy,
     DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END,
     NO_LINE_START,
 };
@@ -121,14 +121,10 @@ fn layout_horizontal_projected(
     policy: &TypesetPolicy,
     measure_cluster: &mut dyn FnMut(&str) -> f32,
 ) -> ParagraphLayout {
-    debug_assert!(
-        projected.is_plain_identity(),
-        "Phase 3A horizontal layout expects Plain projection"
-    );
-    let para_body = projected.raw_text();
+    let para_len = projected.raw_text().len();
     let safe_max_w = max_width.max(font_size_px.max(16.0));
-    let boundaries = projected.visible_cluster_boundaries();
-    let cluster_count = boundaries.len().saturating_sub(1);
+    let clusters = projected.visible_clusters();
+    let cluster_count = clusters.len();
     let mut placed = Vec::with_capacity(if collect { cluster_count } else { 0 });
     let mut stops = Vec::with_capacity(if collect { cluster_count + 1 } else { 0 });
     let mut word_widths = Vec::new();
@@ -144,11 +140,12 @@ fn layout_horizontal_projected(
     let mut last_width = 0.0f32;
     let mut idx = 0usize;
     while idx < cluster_count {
-        let unit_end_idx = next_word_unit_cluster_end(para_body, &boundaries, idx);
-        let start = boundaries[idx];
-        let unit_end = boundaries[unit_end_idx];
+        let unit_end_idx = next_word_unit_cluster_end(&clusters, idx);
+        let first = clusters[idx];
+        let start = first.raw_start;
+        let unit_end = first.raw_end;
 
-        if matches!(&para_body[start..unit_end], "\n" | "\r\n" | "\r") {
+        if unit_end_idx == idx + 1 && matches!(first.text, "\n" | "\r\n" | "\r") {
             if collect {
                 stops.push(HorizontalClusterStop {
                     rel_byte: paragraph_u32(start),
@@ -166,9 +163,8 @@ fn layout_horizontal_projected(
             continue;
         }
 
-        if is_breaking_space(para_body, start, unit_end) {
-            let cluster = &para_body[start..unit_end];
-            let width = measure_cluster(cluster)
+        if unit_end_idx == idx + 1 && is_breaking_space_cluster(first.text) {
+            let width = measure_cluster(first.text)
                 .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_space_ratio);
             if collect {
                 stops.push(HorizontalClusterStop {
@@ -193,7 +189,7 @@ fn layout_horizontal_projected(
         }
 
         if unit_end_idx == idx + 1 {
-            let cluster = &para_body[start..unit_end];
+            let cluster = first.text;
             let roles = char_roles_for_cluster(cluster);
             let prohibited = policy.line_start_kinsoku && roles.contains(NO_LINE_START);
             let width = measure_cluster(cluster)
@@ -208,14 +204,10 @@ fn layout_horizontal_projected(
                 let twin_ahead = policy.inseparable_pairs
                     && roles.contains(INSEPARABLE)
                     && idx + 1 < cluster_count
-                    && &para_body[boundaries[idx + 1]..boundaries[idx + 2]] == cluster
-                    && char_roles_for_cluster(&para_body[boundaries[idx + 1]..boundaries[idx + 2]])
-                        .contains(INSEPARABLE);
+                    && clusters[idx + 1].text == cluster
+                    && char_roles_for_cluster(clusters[idx + 1].text).contains(INSEPARABLE);
                 let next_is_newline = idx + 1 < cluster_count
-                    && matches!(
-                        &para_body[boundaries[idx + 1]..boundaries[idx + 2]],
-                        "\n" | "\r\n" | "\r"
-                    );
+                    && matches!(clusters[idx + 1].text, "\n" | "\r\n" | "\r");
                 if x > 0.0
                     && idx + 1 < cluster_count
                     && ((policy.line_end_kinsoku
@@ -224,8 +216,7 @@ fn layout_horizontal_projected(
                         || twin_ahead)
                     && safe_max_w >= width * 2.0
                 {
-                    let next_cluster = &para_body[boundaries[idx + 1]..boundaries[idx + 2]];
-                    let next_width = measure_cluster(next_cluster)
+                    let next_width = measure_cluster(clusters[idx + 1].text)
                         .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_glyph_ratio);
                     if x + width + next_width > safe_max_w {
                         line += 1;
@@ -265,9 +256,7 @@ fn layout_horizontal_projected(
                     let can_hang = roles.contains(HANGING_ALLOWED)
                         && hanging_in_line < policy.max_hanging_chars;
                     let (next_prohibited, next_can_hang_after) = if idx + 1 < cluster_count {
-                        let next_roles = char_roles_for_cluster(
-                            &para_body[boundaries[idx + 1]..boundaries[idx + 2]],
-                        );
+                        let next_roles = char_roles_for_cluster(clusters[idx + 1].text);
                         (
                             policy.line_start_kinsoku && next_roles.contains(NO_LINE_START),
                             policy.line_start_kinsoku
@@ -393,10 +382,8 @@ fn layout_horizontal_projected(
 
         word_widths.clear();
         let mut word_width = 0.0f32;
-        for cluster_idx in idx..unit_end_idx {
-            let cluster_start = boundaries[cluster_idx];
-            let cluster_end = boundaries[cluster_idx + 1];
-            let width = measure_cluster(&para_body[cluster_start..cluster_end])
+        for cluster in &clusters[idx..unit_end_idx] {
+            let width = measure_cluster(cluster.text)
                 .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_word_ratio);
             word_widths.push(width);
             word_width += width;
@@ -408,9 +395,7 @@ fn layout_horizontal_projected(
             line_real = 0;
             last_width = 0.0;
         }
-        for (offset, &width) in word_widths.iter().enumerate() {
-            let cluster_start = boundaries[idx + offset];
-            let cluster_end = boundaries[idx + offset + 1];
+        for (cluster, &width) in clusters[idx..unit_end_idx].iter().zip(&word_widths) {
             if x > 0.0 && x + width > safe_max_w {
                 line += 1;
                 x = 0.0;
@@ -419,7 +404,7 @@ fn layout_horizontal_projected(
             }
             if collect {
                 stops.push(HorizontalClusterStop {
-                    rel_byte: paragraph_u32(cluster_start),
+                    rel_byte: paragraph_u32(cluster.raw_start),
                     local_line: paragraph_u32(line),
                     x,
                 });
@@ -427,8 +412,8 @@ fn layout_horizontal_projected(
                     local_line: paragraph_u32(line),
                     x,
                     w: width,
-                    rel_start_byte: paragraph_u32(cluster_start),
-                    rel_end_byte: paragraph_u32(cluster_end),
+                    rel_start_byte: paragraph_u32(cluster.raw_start),
+                    rel_end_byte: paragraph_u32(cluster.raw_end),
                 });
             }
             x += width;
@@ -443,7 +428,7 @@ fn layout_horizontal_projected(
 
     if collect {
         stops.push(HorizontalClusterStop {
-            rel_byte: paragraph_u32(para_body.len()),
+            rel_byte: paragraph_u32(para_len),
             local_line: paragraph_u32(line),
             x,
         });
@@ -466,6 +451,11 @@ fn layout_horizontal_projected(
 }
 
 /// Lays out one projected paragraph horizontally using a dynamic [`TextMeasurer`].
+///
+/// Non-contiguous `InlineRun::Ruby` spans lay out only their visible base
+/// clusters at their exact original raw byte offsets (skipping delimiters and
+/// readings). [`ParagraphLayout::annotations`] stays `None` until the Ruby
+/// reading side-track rendering phase is implemented.
 pub fn place_horizontal_projected_with_measurer(
     projected: &ProjectedParagraph<'_>,
     spec: HorizontalLayoutSpec,

@@ -3,7 +3,7 @@ use crate::app::keymap::{AppCommand, InputContext, KeyDecision};
 use crate::app::tests::{logical_to_native_tap, stop_test_app, test_app};
 use crate::hardware::KoboHardware;
 use crate::kernel::{HardwareKeyStroke, KeyCode, PairingPrompt, PairingPromptKind};
-use crate::ui::hit_test_pairing_dialog;
+use crate::ui::{compute_menu_layout, hit_test_pairing_dialog, MenuTab, MenuTouchAction};
 use crate::writer::{DraftSummary, RecoveryCandidate, RecoveryKind};
 
 fn make_recovery_candidate(draft_id: &str) -> RecoveryCandidate {
@@ -132,6 +132,132 @@ fn overlay_menu_distinguishes_close_only_and_close_and_forward() {
 }
 
 #[test]
+fn priority_and_render_orders_cover_every_active_modal_variant_uniquely() {
+    use std::collections::HashSet;
+
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn variant_key(modal: ActiveModal) -> &'static str {
+        match modal {
+            ActiveModal::Pairing => "Pairing",
+            ActiveModal::OverlayMenu => "OverlayMenu",
+            ActiveModal::Recovery => "Recovery",
+        }
+    }
+
+    let priority_keys: Vec<_> = ActiveModal::PRIORITY_ORDER
+        .into_iter()
+        .map(variant_key)
+        .collect();
+    let render_keys: Vec<_> = ActiveModal::RENDER_ORDER
+        .into_iter()
+        .map(variant_key)
+        .collect();
+
+    assert_eq!(priority_keys.len(), ActiveModal::COUNT);
+    assert_eq!(render_keys.len(), ActiveModal::COUNT);
+
+    let priority_set: HashSet<_> = priority_keys.iter().copied().collect();
+    let render_set: HashSet<_> = render_keys.iter().copied().collect();
+    assert_eq!(priority_set.len(), priority_keys.len());
+    assert_eq!(render_set.len(), render_keys.len());
+    assert_eq!(priority_set, render_set);
+
+    let mut expected_render = ActiveModal::PRIORITY_ORDER.to_vec();
+    expected_render.reverse();
+    assert_eq!(
+        ActiveModal::RENDER_ORDER.as_slice(),
+        expected_render.as_slice()
+    );
+
+    for modal in ActiveModal::PRIORITY_ORDER {
+        assert_eq!(modal.to_input_context(), modal.to_input_context());
+    }
+    assert_eq!(
+        ActiveModal::PRIORITY_ORDER,
+        [
+            ActiveModal::Pairing,
+            ActiveModal::OverlayMenu,
+            ActiveModal::Recovery
+        ]
+    );
+}
+
+#[test]
+fn overlay_menu_touch_distinguishes_outside_consumed_and_closed() {
+    let (mut app, root) = test_app("surfaces_overlay_menu_touch");
+    let mut hw = KoboHardware::detect();
+    let (lw, lh) = app
+        .config()
+        .orientation
+        .logical_size(app.native_size().0, app.native_size().1);
+    let layout = compute_menu_layout(lw, lh);
+
+    // Non-actionable area inside card keeps menu open with Outside outcome.
+    app.set_menu_open(true);
+    let (ix, iy) = (layout.card.left + 30.0, layout.card.top + 30.0);
+    assert!(layout.card.contains(ix, iy));
+    assert_eq!(
+        ActiveModal::OverlayMenu.handle_touch(&mut app, &mut hw, lw, lh, ix, iy),
+        ModalTouchResult::Outside {
+            outcome: TouchOutcome::Menu(MenuTouchAction::None),
+            refresh: RefreshMode::None,
+        }
+    );
+    assert!(app.menu_open());
+
+    // Actionable tab button inside card keeps menu open with Consumed outcome.
+    let (_, text_tab_rect) = layout
+        .tab_btns
+        .iter()
+        .find(|(tab, _)| *tab == MenuTab::Text)
+        .expect("Text tab rect must exist");
+    assert_eq!(
+        ActiveModal::OverlayMenu.handle_touch(
+            &mut app,
+            &mut hw,
+            lw,
+            lh,
+            text_tab_rect.center_x(),
+            text_tab_rect.center_y(),
+        ),
+        ModalTouchResult::Consumed {
+            outcome: TouchOutcome::Menu(MenuTouchAction::SelectTab(MenuTab::Text)),
+            refresh: RefreshMode::QualityGc16,
+        }
+    );
+    assert!(app.menu_open());
+
+    // Tapping outside the card closes OverlayMenu (per `hit_test_overlay_menu`).
+    let (ox, oy) = (4.0, 4.0);
+    assert!(!layout.card.contains(ox, oy));
+    assert_eq!(
+        ActiveModal::OverlayMenu.handle_touch(&mut app, &mut hw, lw, lh, ox, oy),
+        ModalTouchResult::Closed {
+            outcome: TouchOutcome::Menu(MenuTouchAction::CloseMenu),
+            refresh: RefreshMode::ForceFull,
+        }
+    );
+    assert!(!app.menu_open());
+
+    // End-to-end tap outside the card closes menu and requests ForceFull.
+    app.set_menu_open(true);
+    let (nx, ny) = logical_to_native_tap(
+        app.config().orientation,
+        app.native_size().0,
+        app.native_size().1,
+        ox,
+        oy,
+    );
+    assert_eq!(
+        app.handle_touch_tap(nx, ny, &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.menu_open());
+
+    stop_test_app(app, root);
+}
+
+#[test]
 fn pairing_and_recovery_key_and_touch_results_distinguish_variants() {
     let (mut app, root) = test_app("surfaces_pairing_recovery");
     let mut hw = KoboHardware::detect();
@@ -203,21 +329,6 @@ fn pairing_and_recovery_key_and_touch_results_distinguish_variants() {
         }
     );
     assert!(!app.has_pending_recovery());
-
-    // OverlayMenu outside tap stays open with Outside outcome.
-    app.set_menu_open(true);
-    let (ox, oy) = (4.0, 4.0);
-    let _ = logical_to_native_tap(
-        app.config().orientation,
-        app.native_size().0,
-        app.native_size().1,
-        ox,
-        oy,
-    );
-    assert!(matches!(
-        ActiveModal::OverlayMenu.handle_touch(&mut app, &mut hw, lw, lh, ox, oy),
-        ModalTouchResult::Closed { .. } | ModalTouchResult::Outside { .. }
-    ));
 
     stop_test_app(app, root);
 }

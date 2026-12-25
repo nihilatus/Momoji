@@ -733,3 +733,208 @@ fn projected_entry_points_and_ruby_scale_seams_stay_plain() {
     assert_eq!(ruby_key.with_ruby_scale(None), base_key);
     assert_eq!(ruby_key.with_ruby_scale(Some(0.0)), base_key);
 }
+
+fn synthetic_ruby_projected<'a>(
+    raw: &'a str,
+    pre: &str,
+    base: &str,
+    reading: &str,
+    post: &str,
+) -> crate::writer::inline_text::ProjectedParagraph<'a> {
+    use crate::writer::inline_text::{InlineProjectionMode, InlineRun, ProjectedParagraph};
+    let mut runs = Vec::new();
+    let pre_end = pre.len();
+    if pre_end > 0 {
+        runs.push(InlineRun::Plain {
+            raw_range: 0..pre_end,
+        });
+    }
+    let base_start = pre_end + "｜".len();
+    let base_end = base_start + base.len();
+    let ruby_start = base_end + "《".len();
+    let ruby_end = ruby_start + reading.len();
+    let raw_end = ruby_end + "》".len();
+    runs.push(InlineRun::Ruby {
+        raw_range: pre_end..raw_end,
+        base_range: base_start..base_end,
+        ruby_range: ruby_start..ruby_end,
+    });
+    if !post.is_empty() {
+        runs.push(InlineRun::Plain {
+            raw_range: raw_end..raw.len(),
+        });
+    }
+    ProjectedParagraph::from_runs(raw, InlineProjectionMode::Plain, runs)
+}
+
+#[test]
+fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::layout::{
+        move_cursor_in_projected_horizontal, move_cursor_in_projected_vertical,
+    };
+
+    let raw = "前｜漢字《かんじ》後";
+    let projected = synthetic_ruby_projected(raw, "前", "漢字", "かんじ", "後");
+
+    // Vertical layout: only 前漢 字後 placed with exact original raw byte ranges.
+    let v_layout = place_vertical_projected_with_policy(&projected, 2, &DEFAULT_TYPESET_POLICY);
+    assert_eq!(v_layout.visual_units, 2);
+    assert_eq!(
+        measure_vertical_projected_units_with_policy(&projected, 2, &DEFAULT_TYPESET_POLICY),
+        2
+    );
+    let ParagraphPlaced::Vertical {
+        placed: v_placed,
+        stops: v_stops,
+        ..
+    } = &v_layout.data
+    else {
+        panic!("expected vertical layout");
+    };
+    let v_texts: Vec<&str> = v_placed
+        .iter()
+        .map(|it| &raw[it.rel_start_byte as usize..it.rel_end_byte as usize])
+        .collect();
+    assert_eq!(v_texts, vec!["前", "漢", "字", "後"]);
+    let v_ranges: Vec<(u32, u32)> = v_placed
+        .iter()
+        .map(|it| (it.rel_start_byte, it.rel_end_byte))
+        .collect();
+    assert_eq!(v_ranges, vec![(0, 3), (6, 9), (9, 12), (27, 30)]);
+    let v_stop_bytes: Vec<u32> = v_stops.iter().map(|s| s.rel_byte).collect();
+    assert_eq!(v_stop_bytes, vec![0, 6, 9, 27, 30]);
+
+    // Vertical cursor movement: inline skips markup; cross-column lands on editable stops.
+    assert_eq!(
+        move_cursor_in_projected_vertical(&projected, &v_layout, 0, CursorMoveDirection::Down),
+        Some(6)
+    );
+    assert_eq!(
+        move_cursor_in_projected_vertical(&projected, &v_layout, 12, CursorMoveDirection::Up),
+        Some(9)
+    );
+    assert_eq!(
+        move_cursor_in_projected_vertical(&projected, &v_layout, 0, CursorMoveDirection::Left),
+        Some(9)
+    );
+    assert_eq!(
+        move_cursor_in_projected_vertical(&projected, &v_layout, 27, CursorMoveDirection::Right),
+        Some(6)
+    );
+    assert_eq!(
+        move_cursor_in_projected_vertical(&projected, &v_layout, 0, CursorMoveDirection::Right),
+        None
+    );
+
+    // Horizontal layout: same visible text and exact raw byte ranges.
+    let spec = HorizontalLayoutSpec {
+        max_width: 40.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let mut measurer = |_: &str, _: WriterFontFamily, size: f32, _: i8| size;
+    let h_layout = place_horizontal_projected_with_measurer(
+        &projected,
+        spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    assert_eq!(h_layout.visual_units, 2);
+    assert_eq!(
+        measure_horizontal_projected_units_with_measurer(
+            &projected,
+            spec,
+            &DEFAULT_TYPESET_POLICY,
+            &mut measurer,
+        ),
+        2
+    );
+    let ParagraphPlaced::Horizontal {
+        placed: h_placed,
+        stops: h_stops,
+        ..
+    } = &h_layout.data
+    else {
+        panic!("expected horizontal layout");
+    };
+    let h_texts: Vec<&str> = h_placed
+        .iter()
+        .map(|it| &raw[it.rel_start_byte as usize..it.rel_end_byte as usize])
+        .collect();
+    assert_eq!(h_texts, vec!["前", "漢", "字", "後"]);
+    let h_ranges: Vec<(u32, u32)> = h_placed
+        .iter()
+        .map(|it| (it.rel_start_byte, it.rel_end_byte))
+        .collect();
+    assert_eq!(h_ranges, vec![(0, 3), (6, 9), (9, 12), (27, 30)]);
+    let h_stop_bytes: Vec<u32> = h_stops.iter().map(|s| s.rel_byte).collect();
+    assert_eq!(h_stop_bytes, vec![0, 6, 9, 27, 30]);
+
+    // Horizontal cursor movement: inline skips markup; cross-line lands on editable stops.
+    assert_eq!(
+        move_cursor_in_projected_horizontal(&projected, &h_layout, 0, CursorMoveDirection::Right),
+        Some(6)
+    );
+    assert_eq!(
+        move_cursor_in_projected_horizontal(&projected, &h_layout, 15, CursorMoveDirection::Left),
+        Some(9)
+    );
+    assert_eq!(
+        move_cursor_in_projected_horizontal(&projected, &h_layout, 0, CursorMoveDirection::Down),
+        Some(9)
+    );
+    assert_eq!(
+        move_cursor_in_projected_horizontal(&projected, &h_layout, 27, CursorMoveDirection::Up),
+        Some(6)
+    );
+    assert_eq!(
+        move_cursor_in_projected_horizontal(&projected, &h_layout, 0, CursorMoveDirection::Up),
+        None
+    );
+
+    // Kinsoku across a Ruby boundary: `前｜漢字《かんじ》。` hangs `。` at row 3.
+    let kinsoku_raw = "前｜漢字《かんじ》。";
+    let kinsoku_proj = synthetic_ruby_projected(kinsoku_raw, "前", "漢字", "かんじ", "。");
+    let kv = place_vertical_projected_with_policy(&kinsoku_proj, 3, &DEFAULT_TYPESET_POLICY);
+    assert_eq!(kv.visual_units, 1);
+    let ParagraphPlaced::Vertical { placed: kv_p, .. } = &kv.data else {
+        panic!("expected vertical layout");
+    };
+    let kv_pos: Vec<(&str, u32, u32)> = kv_p
+        .iter()
+        .map(|it| {
+            (
+                &kinsoku_raw[it.rel_start_byte as usize..it.rel_end_byte as usize],
+                it.local_col,
+                it.row,
+            )
+        })
+        .collect();
+    assert_eq!(
+        kv_pos,
+        vec![("前", 0, 0), ("漢", 0, 1), ("字", 0, 2), ("。", 0, 3)]
+    );
+
+    // Western word split across a Ruby run stays grouped as one indivisible word unit.
+    let word_raw = "あ｜ab《えーびー》cd";
+    let word_proj = synthetic_ruby_projected(word_raw, "あ", "ab", "えーびー", "cd");
+    let wv = place_vertical_projected_with_policy(&word_proj, 4, &DEFAULT_TYPESET_POLICY);
+    let ParagraphPlaced::Vertical { placed: wv_p, .. } = &wv.data else {
+        panic!("expected vertical layout");
+    };
+    let wv_pos: Vec<(&str, u32)> = wv_p
+        .iter()
+        .map(|it| {
+            (
+                &word_raw[it.rel_start_byte as usize..it.rel_end_byte as usize],
+                it.local_col,
+            )
+        })
+        .collect();
+    assert_eq!(
+        wv_pos,
+        vec![("あ", 0), ("a", 1), ("b", 1), ("c", 1), ("d", 1)]
+    );
+}

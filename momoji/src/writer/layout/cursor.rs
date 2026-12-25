@@ -1,9 +1,11 @@
 use super::cache::PaneLayoutCache;
 use super::model::{
-    CursorMoveDirection, HorizontalClusterStop, LayoutKey, ParagraphPlaced, VerticalClusterStop,
+    CursorMoveDirection, HorizontalClusterStop, LayoutKey, ParagraphLayout, ParagraphPlaced,
+    VerticalClusterStop,
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
+use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
 
 /// Bundled parameters for [`PaneLayoutCache::move_cursor_horizontal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,7 +51,7 @@ impl PaneLayoutCache {
         measurer: &mut M,
     ) -> usize {
         let key = self.layout_key.expect("layout key must be initialized");
-        let cursor = buf.snap_to_cluster_boundary_at(cursor_byte.min(buf.byte_len()));
+        let cursor = buf.snap_to_editable_position_at(cursor_byte.min(buf.byte_len()));
         let (para_idx, para_start) = self.byte_to_para(cursor);
         let local_unit = {
             let layout = self.ensure_paragraph_layout_buf(buf, para_idx, measurer);
@@ -76,7 +78,7 @@ impl PaneLayoutCache {
     ) -> (usize, usize, usize) {
         self.set_layout_key(key);
         self.sync_with_buffer(buf);
-        let cursor = buf.snap_to_cluster_boundary_at(clamped_cursor);
+        let cursor = buf.snap_to_editable_position_at(clamped_cursor);
         let (para_idx, para_start) = self.byte_to_para(cursor);
         (cursor, para_idx, para_start)
     }
@@ -200,23 +202,151 @@ fn find_stop<T>(stops: &[T], rel_byte: usize, stop_rel_byte: impl Fn(&T) -> u32)
     }
 }
 
-/// Steps one grapheme cluster backward or forward.
-///
-/// Future Ruby activation seam: pass the paragraph through
-/// `inline_text::ProjectedParagraph::snap_raw_offset_to_editable` here so
-/// inline movement skips Ruby delimiters/readings while still entering base text.
+/// Steps one editable grapheme cluster backward or forward inside a paragraph
+/// (or across paragraph newlines), routing through
+/// [`ProjectedParagraph::snap_raw_offset_to_editable`] and
+/// [`ProjectedParagraph::step_editable_cluster`].
 fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forward: bool) -> usize {
-    let cursor = buf.snap_to_cluster_boundary_at(clamped_cursor);
+    let len = buf.byte_len();
+    let cursor = buf.snap_to_editable_position_at(clamped_cursor);
     if forward {
-        if cursor < buf.byte_len() {
-            buf.next_cluster_end_at(cursor)
-        } else {
-            buf.byte_len()
+        if cursor >= len {
+            return len;
         }
-    } else if cursor > 0 {
-        buf.prev_cluster_start_at(cursor)
+        let (para_start, body_end, para_end) = buf.paragraph_raw_bounds_at(cursor);
+        if cursor >= body_end {
+            return para_end;
+        }
+        let body = buf.slice_cow(para_start..body_end);
+        let projected = project_paragraph(&body);
+        projected
+            .step_editable_cluster(cursor - para_start, true)
+            .map_or(para_end, |rel| para_start + rel)
     } else {
-        0
+        if cursor == 0 {
+            return 0;
+        }
+        let (para_start, body_end, _para_end) = buf.paragraph_raw_bounds_at(cursor);
+        if cursor > body_end {
+            return body_end;
+        }
+        let body = buf.slice_cow(para_start..body_end);
+        let projected = project_paragraph(&body);
+        if let Some(rel) = projected.step_editable_cluster(cursor - para_start, false) {
+            para_start + rel
+        } else if para_start > 0 {
+            buf.snap_to_editable_position_at(buf.prev_cluster_start_at(para_start))
+        } else {
+            0
+        }
+    }
+}
+
+/// Moves a paragraph-relative cursor inside a projected vertical paragraph
+/// layout, skipping non-editable Ruby markup/reading ranges for inline steps
+/// and jumping to the nearest editable stop across columns.
+/// Returns `None` when cross-column movement leaves the paragraph bounds.
+pub fn move_cursor_in_projected_vertical(
+    projected: &ProjectedParagraph<'_>,
+    layout: &ParagraphLayout,
+    rel_cursor: usize,
+    dir: CursorMoveDirection,
+) -> Option<usize> {
+    let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
+        panic!("move_cursor_in_projected_vertical requires a vertical layout");
+    };
+    let cursor = projected.snap_raw_offset_to_editable(rel_cursor);
+    match dir {
+        CursorMoveDirection::Up => Some(
+            projected
+                .step_editable_cluster(cursor, false)
+                .unwrap_or(cursor),
+        ),
+        CursorMoveDirection::Down => Some(
+            projected
+                .step_editable_cluster(cursor, true)
+                .unwrap_or(cursor),
+        ),
+        CursorMoveDirection::Right | CursorMoveDirection::Left => {
+            let stop = vertical_stop_at(stops, cursor);
+            let cur_col = stop.local_col as usize;
+            let total_cols = layout.visual_units as usize;
+            let target_col = if dir == CursorMoveDirection::Left {
+                (cur_col + 1 < total_cols).then_some(cur_col + 1)?
+            } else {
+                cur_col.checked_sub(1)?
+            };
+            let best = nearest_stop_byte(
+                stops.iter().map(|s| {
+                    (
+                        s.local_col as usize,
+                        s.row as usize,
+                        projected.snap_raw_offset_to_editable(s.rel_byte as usize),
+                    )
+                }),
+                0,
+                target_col,
+                stop.row as usize,
+                cursor,
+                usize::MAX,
+                |a, b| a.abs_diff(b),
+            );
+            Some(projected.snap_raw_offset_to_editable(best))
+        }
+    }
+}
+
+/// Moves a paragraph-relative cursor inside a projected horizontal paragraph
+/// layout, skipping non-editable Ruby markup/reading ranges for inline steps
+/// and jumping to the nearest editable stop across lines.
+/// Returns `None` when cross-line movement leaves the paragraph bounds.
+pub fn move_cursor_in_projected_horizontal(
+    projected: &ProjectedParagraph<'_>,
+    layout: &ParagraphLayout,
+    rel_cursor: usize,
+    dir: CursorMoveDirection,
+) -> Option<usize> {
+    let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
+        panic!("move_cursor_in_projected_horizontal requires a horizontal layout");
+    };
+    let cursor = projected.snap_raw_offset_to_editable(rel_cursor);
+    match dir {
+        CursorMoveDirection::Left => Some(
+            projected
+                .step_editable_cluster(cursor, false)
+                .unwrap_or(cursor),
+        ),
+        CursorMoveDirection::Right => Some(
+            projected
+                .step_editable_cluster(cursor, true)
+                .unwrap_or(cursor),
+        ),
+        CursorMoveDirection::Up | CursorMoveDirection::Down => {
+            let stop = horizontal_stop_at(stops, cursor);
+            let cur_line = stop.local_line as usize;
+            let total_lines = layout.visual_units as usize;
+            let target_line = if dir == CursorMoveDirection::Down {
+                (cur_line + 1 < total_lines).then_some(cur_line + 1)?
+            } else {
+                cur_line.checked_sub(1)?
+            };
+            let best = nearest_stop_byte(
+                stops.iter().map(|s| {
+                    (
+                        s.local_line as usize,
+                        s.x,
+                        projected.snap_raw_offset_to_editable(s.rel_byte as usize),
+                    )
+                }),
+                0,
+                target_line,
+                stop.x,
+                cursor,
+                f32::MAX,
+                |a, b| (a - b).abs(),
+            );
+            Some(projected.snap_raw_offset_to_editable(best))
+        }
     }
 }
 

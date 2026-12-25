@@ -168,7 +168,7 @@ impl TransientOverlay {
         // Step 1 (legacy `build_display_snapshot`): IME inline text inserted
         // at the (snapped) buffer cursor.
         let ime_insert = if inline.is_some() {
-            let cursor_global = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
+            let cursor_global = buf.snap_to_editable_position_at(buf.cursor().min(buf.byte_len()));
             let (para_idx, _) = cache.byte_to_para(cursor_global);
             let info = cache.paragraph_info(para_idx)?;
             let insert_rel = cursor_global
@@ -215,7 +215,7 @@ impl TransientOverlay {
             }
         });
 
-        let committed_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
+        let committed_cursor = buf.snap_to_editable_position_at(buf.cursor().min(buf.byte_len()));
         let (committed_cursor_para, _) = cache.byte_to_para(committed_cursor);
 
         let mut affected: Vec<usize> = Vec::new();

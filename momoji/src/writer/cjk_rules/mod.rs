@@ -22,7 +22,8 @@ pub use roles::{
     NO_LINE_START, ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
 };
 pub use word::{
-    detect_heading_level, is_breaking_space, is_western_word_char, next_word_unit_cluster_end,
+    detect_heading_level, is_breaking_space_cluster, is_western_word_char,
+    next_word_unit_cluster_end,
 };
 
 #[cfg(test)]

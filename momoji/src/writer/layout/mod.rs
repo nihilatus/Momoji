@@ -13,8 +13,11 @@ mod vertical;
 mod tests;
 
 pub use cache::PaneLayoutCache;
-pub use cursor::HorizontalCursorMoveArgs;
 pub(crate) use cursor::{horizontal_stop_at, vertical_stop_at};
+pub use cursor::{
+    move_cursor_in_projected_horizontal, move_cursor_in_projected_vertical,
+    HorizontalCursorMoveArgs,
+};
 pub(crate) use horizontal::DynMeasurer;
 pub use horizontal::{
     measure_horizontal_paragraph_units, measure_horizontal_paragraph_units_with_policy,

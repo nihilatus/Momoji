@@ -1,14 +1,12 @@
 //! Startup recovery modal surface (lowest modal priority; hidden under menu).
 
-use super::{ModalKeyResult, ModalSurface, ModalTouchResult};
+use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keymap::{AppCommand, KeyDecision};
 use crate::app::menu::TouchOutcome;
 use crate::app::{RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{hit_test_recovery_dialog, render_recovery_dialog, RecoveryDialogAction};
-
-pub(super) struct RecoverySurface;
 
 pub(in crate::app) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
     if stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::R {
@@ -25,82 +23,84 @@ pub(in crate::app) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
     KeyDecision::Ignore
 }
 
-impl ModalSurface for RecoverySurface {
-    fn is_open(app: &WriterApp) -> bool {
-        app.has_pending_recovery()
-    }
+pub(super) fn is_open(app: &WriterApp) -> bool {
+    app.has_pending_recovery()
+}
 
-    fn is_visible_in_render_stack(app: &WriterApp) -> bool {
-        // Preserves backdrop rule: OverlayMenu hides Recovery underneath it,
-        // while Pairing renders above whichever backdrop is visible.
-        app.has_pending_recovery() && !app.menu.is_open()
-    }
+pub(super) fn is_visible_in_render_stack(app: &WriterApp) -> bool {
+    // Preserves backdrop rule: OverlayMenu hides Recovery underneath it,
+    // while Pairing renders above whichever backdrop is visible.
+    app.has_pending_recovery() && !app.menu.is_open()
+}
 
-    fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> ModalKeyResult {
-        let decision = resolve_key(stroke);
-        if decision == KeyDecision::Command(AppCommand::ForceFullRefresh) {
-            app.clear_phantom_gap();
-            ModalKeyResult::Consumed {
-                refresh: RefreshMode::ForceFull,
-                decision,
-            }
-        } else if decision == KeyDecision::Command(AppCommand::RecoveryAccept) {
+pub(super) fn needs_fast_timer_tick(_app: &WriterApp) -> bool {
+    false
+}
+
+pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> ModalKeyResult {
+    let decision = resolve_key(stroke);
+    if decision == KeyDecision::Command(AppCommand::ForceFullRefresh) {
+        app.clear_phantom_gap();
+        ModalKeyResult::Consumed {
+            refresh: RefreshMode::ForceFull,
+            decision,
+        }
+    } else if decision == KeyDecision::Command(AppCommand::RecoveryAccept) {
+        app.accept_current_recovery();
+        recovery_modal_key_result(app, decision)
+    } else if decision == KeyDecision::Command(AppCommand::RecoveryDiscard) {
+        app.discard_current_recovery();
+        recovery_modal_key_result(app, decision)
+    } else if decision == KeyDecision::Command(AppCommand::RecoveryDefer) {
+        app.defer_current_recovery();
+        recovery_modal_key_result(app, decision)
+    } else {
+        ModalKeyResult::Consumed {
+            refresh: RefreshMode::None,
+            decision,
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+pub(super) fn handle_touch<H: HardwareBackend>(
+    app: &mut WriterApp,
+    _hw: &mut H,
+    lw: usize,
+    lh: usize,
+    lx: f32,
+    ly: f32,
+) -> ModalTouchResult {
+    let action = hit_test_recovery_dialog(lw, lh, lx, ly);
+    let outcome = TouchOutcome::RecoveryDialog(action);
+    match action {
+        RecoveryDialogAction::Accept => {
             app.accept_current_recovery();
-            recovery_modal_key_result(app, decision)
-        } else if decision == KeyDecision::Command(AppCommand::RecoveryDiscard) {
+            recovery_modal_touch_result(app, outcome)
+        }
+        RecoveryDialogAction::Discard => {
             app.discard_current_recovery();
-            recovery_modal_key_result(app, decision)
-        } else if decision == KeyDecision::Command(AppCommand::RecoveryDefer) {
+            recovery_modal_touch_result(app, outcome)
+        }
+        RecoveryDialogAction::Defer => {
             app.defer_current_recovery();
-            recovery_modal_key_result(app, decision)
-        } else {
-            ModalKeyResult::Consumed {
-                refresh: RefreshMode::None,
-                decision,
-            }
+            recovery_modal_touch_result(app, outcome)
         }
+        RecoveryDialogAction::None => ModalTouchResult::Outside {
+            outcome,
+            refresh: RefreshMode::None,
+        },
     }
+}
 
-    #[deny(clippy::wildcard_enum_match_arm)]
-    fn handle_touch<H: HardwareBackend>(
-        app: &mut WriterApp,
-        _hw: &mut H,
-        lw: usize,
-        lh: usize,
-        lx: f32,
-        ly: f32,
-    ) -> ModalTouchResult {
-        let action = hit_test_recovery_dialog(lw, lh, lx, ly);
-        let outcome = TouchOutcome::RecoveryDialog(action);
-        match action {
-            RecoveryDialogAction::Accept => {
-                app.accept_current_recovery();
-                recovery_modal_touch_result(app, outcome)
-            }
-            RecoveryDialogAction::Discard => {
-                app.discard_current_recovery();
-                recovery_modal_touch_result(app, outcome)
-            }
-            RecoveryDialogAction::Defer => {
-                app.defer_current_recovery();
-                recovery_modal_touch_result(app, outcome)
-            }
-            RecoveryDialogAction::None => ModalTouchResult::Outside {
-                outcome,
-                refresh: RefreshMode::None,
-            },
-        }
-    }
-
-    fn render(app: &mut WriterApp) {
-        if let Some(candidate) = app.current_recovery().cloned() {
-            render_recovery_dialog(
-                app.display.logical_canvas_mut(),
-                &mut app.fonts,
-                &candidate,
-                app.pending_recoveries.len(),
-            );
-        }
+pub(super) fn render(app: &mut WriterApp) {
+    if let Some(candidate) = app.current_recovery().cloned() {
+        render_recovery_dialog(
+            app.display.logical_canvas_mut(),
+            &mut app.fonts,
+            &candidate,
+            app.pending_recoveries.len(),
+        );
     }
 }
 

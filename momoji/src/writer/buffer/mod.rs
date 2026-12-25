@@ -6,6 +6,7 @@ use self::history::EditRecord;
 use crate::writer::cjk_rules::{
     next_cluster_end, prev_cluster_start, snap_to_cluster_boundary, TextMetrics,
 };
+use crate::writer::inline_text::project_paragraph;
 use crate::writer::paragraph_tree::{DocumentSnapshot, ParagraphTree};
 use crate::writer::wal::SwapBlocksOp;
 use std::borrow::Cow;
@@ -373,6 +374,93 @@ impl WriterDocumentBuffer {
         self.snap_to_cluster_boundary_at(byte_idx.min(self.byte_len()))
     }
 
+    /// Snaps an arbitrary byte offset to a valid editable grapheme boundary,
+    /// skipping any non-editable inline markup/reading spans.
+    pub fn snap_to_editable_position_at(&self, byte_idx: usize) -> usize {
+        let len = self.byte_len();
+        let clamped = byte_idx.min(len);
+        if clamped == 0 || clamped == len {
+            return clamped;
+        }
+        let (para_start, body_end, _para_end) = self.paragraph_raw_bounds_at(clamped);
+        if clamped >= body_end {
+            return body_end;
+        }
+        let body = self.slice_cow(para_start..body_end);
+        let projected = project_paragraph(&body);
+        para_start + projected.snap_raw_offset_to_editable(clamped - para_start)
+    }
+
+    pub(crate) fn backspace_range_at(&self, byte_idx: usize) -> Option<(usize, usize)> {
+        let len = self.byte_len();
+        let clamped = byte_idx.min(len);
+        if clamped == 0 {
+            return None;
+        }
+        let (para_start, body_end, para_end) = self.paragraph_raw_bounds_at(clamped);
+        if clamped > body_end {
+            return Some((body_end, para_end));
+        }
+        let body = self.slice_cow(para_start..body_end);
+        let projected = project_paragraph(&body);
+        match projected.backspace_deletion_range(clamped - para_start) {
+            Some(range) => Some((para_start + range.start, para_start + range.end)),
+            None if para_start > 0 => Some((self.prev_cluster_start_at(para_start), para_start)),
+            None => None,
+        }
+    }
+
+    pub(crate) fn forward_delete_range_at(&self, byte_idx: usize) -> Option<(usize, usize)> {
+        let len = self.byte_len();
+        let clamped = byte_idx.min(len);
+        if clamped >= len {
+            return None;
+        }
+        let (para_start, body_end, para_end) = self.paragraph_raw_bounds_at(clamped);
+        if clamped >= body_end {
+            return (para_end > body_end).then_some((body_end, para_end));
+        }
+        let body = self.slice_cow(para_start..body_end);
+        let projected = project_paragraph(&body);
+        match projected.forward_delete_range(clamped - para_start) {
+            Some(range) => Some((para_start + range.start, para_start + range.end)),
+            None if para_end > body_end => Some((body_end, para_end)),
+            None => None,
+        }
+    }
+
+    pub(crate) fn normalize_editable_deletion_range(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> (usize, usize) {
+        let len = self.byte_len();
+        let mut s = start.min(len);
+        let mut e = end.min(len).max(s);
+        if s == e {
+            return (s, e);
+        }
+        let (sp_start, sp_body_end, _) = self.paragraph_raw_bounds_at(s);
+        if s < sp_body_end {
+            let local_end = e.min(sp_body_end) - sp_start;
+            let body = self.slice_cow(sp_start..sp_body_end);
+            let projected = project_paragraph(&body);
+            let norm = projected.normalize_deletion_range((s - sp_start)..local_end);
+            if e <= sp_body_end {
+                return (sp_start + norm.start, sp_start + norm.end);
+            }
+            s = sp_start + norm.start;
+        }
+        let (ep_start, ep_body_end, _) = self.paragraph_raw_bounds_at(e);
+        if ep_start != sp_start && e > ep_start && e <= ep_body_end {
+            let body = self.slice_cow(ep_start..ep_body_end);
+            let projected = project_paragraph(&body);
+            let norm = projected.normalize_deletion_range(0..(e - ep_start));
+            e = ep_start + norm.end;
+        }
+        (s, e)
+    }
+
     pub fn preceding_context(&self, max_graphemes: usize) -> String {
         let target_end = self
             .selection_range()
@@ -393,30 +481,24 @@ impl WriterDocumentBuffer {
         self.slice_cow(pos..target_end).into_owned()
     }
 
-    /// Previous grapheme cluster before `byte_idx` as `(start_byte, text)`.
+    /// Previous grapheme cluster (or editable deletion range) before `byte_idx`
+    /// as `(start_byte, text)`.
     pub fn prev_cluster_before(&self, byte_idx: usize) -> Option<(usize, String)> {
-        let byte_idx = byte_idx.min(self.byte_len());
-        if byte_idx == 0 {
+        let (start, end) = self.backspace_range_at(byte_idx)?;
+        if start >= end {
             return None;
         }
-        let prev = self.prev_cluster_start_at(byte_idx);
-        if prev >= byte_idx {
-            return None;
-        }
-        Some((prev, self.slice_cow(prev..byte_idx).into_owned()))
+        Some((start, self.slice_cow(start..end).into_owned()))
     }
 
-    /// Next grapheme cluster at `byte_idx` as `(end_byte, text)`.
+    /// Next grapheme cluster (or editable deletion range) at `byte_idx`
+    /// as `(end_byte, text)`.
     pub fn next_cluster_at(&self, byte_idx: usize) -> Option<(usize, String)> {
-        let byte_idx = byte_idx.min(self.byte_len());
-        if byte_idx >= self.byte_len() {
+        let (start, end) = self.forward_delete_range_at(byte_idx)?;
+        if end <= start {
             return None;
         }
-        let next = self.next_cluster_end_at(byte_idx);
-        if next <= byte_idx {
-            return None;
-        }
-        Some((next, self.slice_cow(byte_idx..next).into_owned()))
+        Some((end, self.slice_cow(start..end).into_owned()))
     }
 
     // ---- Leaf-local grapheme helpers (clusters never cross leaf edges) ----
@@ -457,6 +539,17 @@ impl WriterDocumentBuffer {
         let nl = meta.nl_len as usize;
         let end = start + meta.byte_len as usize - nl + usize::from(nl == 2);
         (start, end)
+    }
+
+    /// `(para_start, body_end, para_end)` where `body_end` excludes the full
+    /// paragraph line ending (`\n` or `\r\n`) and `para_end` includes it.
+    pub(crate) fn paragraph_raw_bounds_at(&self, at: usize) -> (usize, usize, usize) {
+        let at = at.min(self.byte_len());
+        let para_idx = self.tree.para_idx_at_byte(at);
+        let (start, meta) = self.tree.paragraph_meta(para_idx);
+        let para_end = start + meta.byte_len as usize;
+        let body_end = para_end - meta.nl_len as usize;
+        (start, body_end, para_end)
     }
 }
 
