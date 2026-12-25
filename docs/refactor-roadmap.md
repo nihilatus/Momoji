@@ -2,7 +2,7 @@
 
 > **狀態：`COMPLETED`（Phase 0–6 全數完成）**
 > 本文件記錄已完成重構的架構決策、最終 6 層分層 DAG、Phase 0–6 完成總表與各階段精簡 Handoff Notes。
-> 硬體／OS 事實以 [`docs/hardware/kobo-clara-bw.md`](hardware/kobo-clara-bw.md) 為唯一權威來源（SSOT）；模組邊界與長期護欄以 [`momoji/tests/arch_deps.rs`](../momoji/tests/arch_deps.rs) 與 [`momoji/tests/repo_hygiene.rs`](../momoji/tests/repo_hygiene.rs) 為準。
+> 硬體／OS 事實以 [`docs/hardware/kobo-clara-bw.md`](hardware/kobo-clara-bw.md) 為唯一權威來源（SSOT）；模組邊界與長期護欄以 [`momoji/tests/arch_deps.rs`](../momoji/tests/arch_deps.rs) 與 [`momoji/tests/repo_hygiene/`](../momoji/tests/repo_hygiene/main.rs) 為準。
 
 ## 1. 已定案架構決策
 
@@ -42,7 +42,7 @@ Layer 6  runtime/  +  main.rs                  preflight、事件迴圈、休眠
 
 | 階段 | 狀態 | 摘要 | 關鍵成果 |
 | :--- | :---: | :--- | :--- |
-| **Phase 0：先架護欄** | `[x]` | 強化 `tests/support/src/rust_lex.rs` 與 `momoji/tests/repo_hygiene.rs`（Checks 13–15） | 建立產品行數棘輪（基線 26 檔）、`too_many_arguments` 棘輪（14 處）與可變全域禁令 |
+| **Phase 0：先架護欄** | `[x]` | 強化 `tests/support/src/rust_lex.rs` 與 `momoji/tests/repo_hygiene/`（Checks 13–15） | 建立產品行數棘輪（基線 26 檔）、`too_many_arguments` 棘輪（14 處）與可變全域禁令 |
 | **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[x]` | 建立 Layer 0 `kernel/` 與 Layer 1 `assets/`，注入 `HidProbe` 與 `TextMeasurer` | 移除 6 條跨層依賴邊（含 `bluetooth -> input`、`writer -> ime`） |
 | **Phase 2：淨化 `ui` 與 `sys_util`** | `[x]` | 移除 `PERF_BODY_RENDER`、遷入 `writer/viewport/`、建立 frame-prep、加 Check 16 | `MUTABLE_GLOBAL_STATE_ALLOWLIST` 歸零；切斷 `ui -> bluetooth` 與 `ui -> assets` |
 | **Phase 3A：Ruby 前置與拆解 layout** | `[x]` | 新增 `writer/inline_text.rs`，整併排版與快取為 `writer/layout/` | `TOO_MANY_ARGUMENTS` 14 → 13；模擬器 7/7 全綠 |
@@ -71,7 +71,7 @@ Layer 6  runtime/  +  main.rs                  preflight、事件迴圈、休眠
 
 ### Phase 6 Handoff Notes（已完成）
 - **狀態**：`[x]` 完成（整體重構路線圖結案）。
-- **長期護欄定案（`momoji/tests/repo_hygiene.rs`）**：
+- **長期護欄定案（`momoji/tests/repo_hygiene/`）**：
   - Check 13：`MOMOJI_MAX_PRODUCT_LINES` 設為長期上限 **`750`** 產品行，`LEGACY_MAX_LINES_MOMOJI` 維持空陣列（零例外）；`xtask/src/` 維持現有上限（700 行 + 3 個 legacy 條目）。
   - Check 14：`MAX_TOO_MANY_ARGUMENTS_MOMOJI = 0`、`TOO_MANY_ARGUMENTS_ALLOWLIST = []`。
   - Check 15：`STATE_FREE_TOP_MODULES` 擴展並鎖定為 **9 個頂層模組**（`kernel`、`sys_util`、`assets`、`config`、`render`、`writer`、`ime`、`lexicon`、`ui`），全區僅允許唯讀 `OnceLock<T>`。

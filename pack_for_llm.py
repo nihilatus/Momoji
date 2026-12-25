@@ -40,29 +40,43 @@ LINE_NUMBER_MODES = ("none", "anchors", "all")
 ANCHOR_INTERVAL = 25
 
 MODULE_ORDER = [
-    "app",
-    "bluetooth",
-    "core",
+    "kernel",
+    "sys_util",
+    "assets",
     "display",
-    "ime",
+    "hardware",
     "input",
+    "bluetooth",
+    "config",
     "render",
-    "ui",
     "writer",
+    "ime",
+    "lexicon",
+    "ui",
+    "app",
+    "runtime",
+    "core",
     "xtask",
     "tests",
     "docs",
 ]
 MODULE_DESCRIPTIONS = {
-    "app": "WriterApp 狀態機、事件路由與排程 (momoji/src/app)",
-    "bluetooth": "MTK Bluedroid 控制與配對 Agent (momoji/src/bluetooth)",
-    "core": "主程式進入點、設定、硬體前光/電量與腳本 (momoji/src/*.rs, scripts)",
+    "kernel": "Layer 0 純領域型別與核心 Trait (momoji/src/kernel)",
+    "sys_util": "無狀態原子寫入、env registry、mmap 與 LRU 工具 (momoji/src/sys_util)",
+    "assets": "Layer 1 純宣告式資產 Manifest 與魔數常數 (momoji/src/assets)",
     "display": "Framebuffer 與 MTK hwtcon 電子紙刷新 (momoji/src/display)",
-    "ime": "日文輸入法、Mozc mmap 辭典與 Viterbi (momoji/src/ime)",
+    "hardware": "Kobo 前光 LM3630A、電量遙測與休眠底層 (momoji/src/hardware)",
     "input": "evdev 觸控/鍵盤偵測與熱插拔監控 (momoji/src/input)",
+    "bluetooth": "MTK Bluedroid 控制與配對 Agent (momoji/src/bluetooth)",
+    "config": "AppConfig 手寫解析、畫面與 IME 偏好擁有者 (momoji/src/config.rs, config/)",
     "render": "灰階畫布、字型光柵化與 Dirty-Rect (momoji/src/render)",
-    "ui": "原稿視圖、選單與 Hit-Test (momoji/src/ui)",
     "writer": "原稿緩衝區、禁則排版與草稿庫 (momoji/src/writer)",
+    "ime": "日文輸入法、Mozc mmap 辭典與 Viterbi (momoji/src/ime)",
+    "lexicon": "Layer 3 獨立離線詞意/同義詞與靜態同音短註 (momoji/src/lexicon)",
+    "ui": "純唯讀原稿視圖、選單與 Hit-Test (momoji/src/ui)",
+    "app": "WriterApp 狀態機、事件路由與排程 (momoji/src/app)",
+    "runtime": "Layer 6 preflight、主迴圈、休眠/喚醒與退出碼編排 (momoji/src/runtime)",
+    "core": "主程式進入點、Cargo.toml 與 Kobo 啟動腳本 (momoji/src/{lib,main}.rs, scripts)",
     "xtask": "離線字型與 Mozc 辭典建置工具 (xtask)",
     "tests": "整合測試、Fixtures 與 Replay 資料 (tests, momoji/tests)",
     "docs": "文件、專案設定與 Meta (docs, AGENTS.md, CI, Cargo.*)",
@@ -294,6 +308,8 @@ def classify(relative_path: str) -> tuple[str, str, str]:
     if parts[0] == "momoji":
         if len(parts) >= 4 and parts[1] == "src":
             return parts[2], "source", "/".join(parts[3:-1])
+        if len(parts) == 3 and parts[1] == "src" and parts[2] == "config.rs":
+            return "config", "source", ""
         if len(parts) >= 2 and parts[1] == "src":
             return "core", "source", ""
         if len(parts) >= 2 and parts[1] == "tests":
@@ -1382,9 +1398,6 @@ def dependency_hints(
     With `include_tests=True` nothing is stripped, so nothing is test-only.
     """
     mapping = {
-        "config": "core",
-        "hardware": "core",
-        "sys_util": "core",
         "main": "core",
         "lib": "core",
     }
@@ -1481,7 +1494,7 @@ PRESETS = {
         description="藍牙除錯：bluetooth + input 與呼叫端檔案",
         modules=("bluetooth", "input"),
         files=(
-            "momoji/src/app/keyboard.rs",
+            "momoji/src/app/keyboard/mod.rs",
             "momoji/src/ui/pairing_dialog.rs",
             "momoji/src/ui/overlay_menu/tab_bluetooth.rs",
         ),
@@ -1489,21 +1502,30 @@ PRESETS = {
     "ime": Preset(
         description="IME 除錯：ime 模組 + 鍵盤呼叫端",
         modules=("ime",),
-        files=("momoji/src/app/keyboard.rs",),
+        files=(
+            "momoji/src/app/keyboard/mod.rs",
+            "momoji/src/app/keyboard/ime_bridge.rs",
+            "momoji/src/app/lexicon_adapter.rs",
+        ),
     ),
     "display": Preset(
-        description="顯示/硬體除錯：display + render + 硬體文件",
-        modules=("display", "render"),
+        description="顯示/硬體除錯：display + render + hardware + 硬體文件",
+        modules=("display", "render", "hardware"),
         files=(
-            "momoji/src/app/display.rs",
-            "momoji/src/hardware.rs",
+            "momoji/src/app/display/mod.rs",
+            "momoji/src/app/display/scene.rs",
+            "momoji/src/app/display/flush.rs",
             "docs/hardware/kobo-clara-bw.md",
         ),
     ),
     "writer": Preset(
         description="Writer 開發：writer + 字型與原稿視圖",
         modules=("writer",),
-        files=("momoji/src/render/font.rs", "momoji/src/ui/writer_view.rs"),
+        files=(
+            "momoji/src/render/font/mod.rs",
+            "momoji/src/ui/writer_view/mod.rs",
+            "momoji/src/app/display/frame_prep.rs",
+        ),
     ),
     "review": Preset(
         description="Code review：工作區變更檔案全文 + git diff",
@@ -2390,11 +2412,12 @@ def pack_zip(args: argparse.Namespace) -> int:
         lines.append(f"> 增量包：只含相對 {inline_code(reference)} 有變動的檔案。")
     lines.append("")
     lines.extend(git_snapshot_lines())
+    zip_modules = [module for module in MODULE_ORDER if module in present]
+    zip_modules.extend(sorted(present - set(zip_modules)))
     lines += ["## 模組", ""]
     lines += [
-        f"- {inline_code(module)}：{MODULE_DESCRIPTIONS[module]}"
-        for module in MODULE_ORDER
-        if module in present
+        f"- {inline_code(module)}：{MODULE_DESCRIPTIONS.get(module, module)}"
+        for module in zip_modules
     ]
     lines += ["", "## 檔案", ""]
     for name, data in included:

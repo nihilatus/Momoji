@@ -56,11 +56,11 @@ L1+ changes update `docs/developer-map.md` in the same change.
 
 ## 5. Test-Enforced Rules
 
-Mechanically enforced by `cargo xtask verify` — see [`momoji/tests/arch_deps.rs`](momoji/tests/arch_deps.rs) (`dep_rule()` DAG), [`momoji/tests/repo_hygiene.rs`](momoji/tests/repo_hygiene.rs) (dependency/zbus allowlist, FAT32/LF hygiene, `/var/log` ban, direct-write allowlist, `ENV_VAR_REGISTRY`, blanket-allow ban, 750-line cap, `too_many_arguments = 0`, state-free layers, read-only `ui/`), and [`xtask/src/verify.rs`](xtask/src/verify.rs) (tree ban, fmt, host/ARMv7 Clippy `-D warnings`).
+Mechanically enforced by `cargo xtask verify` — see [`momoji/tests/arch_deps.rs`](momoji/tests/arch_deps.rs) (`dep_rule()` DAG), [`momoji/tests/repo_hygiene/`](momoji/tests/repo_hygiene/main.rs) (dependency/zbus allowlist, FAT32/LF hygiene, `/var/log` ban, direct-write allowlist, `ENV_VAR_REGISTRY`, blanket-allow ban, 750-line cap, `too_many_arguments = 0`, state-free layers, read-only `ui/`), and [`xtask/src/verify.rs`](xtask/src/verify.rs) (tree ban, fmt, host/ARMv7 Clippy `-D warnings`).
 
 - [POLICY] **Never edit a guard test, its allowlist, or `dep_rule()` to make a change pass; if a rule blocks legitimate work, stop and propose the change.**
 
 ## 6. Maintaining This File
 
 - Add a rule here only if it is cross-module **and** not test-enforced or silently easy to get wrong. One home per rule; everywhere else links here.
-- Size budget: 8 KiB (`ROOT_AGENTS_MD_MAX_BYTES = 8192` in `repo_hygiene.rs`).
+- Size budget: 8 KiB (`ROOT_AGENTS_MD_MAX_BYTES = 8192` in `momoji/tests/repo_hygiene/docs_scripts.rs`).
