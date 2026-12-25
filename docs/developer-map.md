@@ -4,12 +4,12 @@
 
 ## 1. 每個模組負責什麼、不負責什麼
 
-頂層 15 模組定義於 `momoji/src/lib.rs`（單向 6 層 DAG：Layer 0 `kernel` → Layer 1 `sys_util` / `assets` → Layer 2 `display` / `hardware` / `input` / `bluetooth` → Layer 3 `config` / `render` / `writer` / `ime` / `lexicon` → Layer 4 `ui` → Layer 5 `app` → Layer 6 `runtime`）；邊界依 `dep_rule()`（SSOT），本文件不重抄。每個模組根的 `//!` 契約頭亦直接標明 `Layer | 唯一職責 | 禁止事項 | 擴充接縫`。
+頂層 15 模組定義於 `momoji/src/lib.rs`（單向 7 層（Layer 0–Layer 6）DAG：Layer 0 `kernel` → Layer 1 `sys_util` / `assets` → Layer 2 `display` / `hardware` / `input` / `bluetooth` → Layer 3 `config` / `render` / `writer` / `ime` / `lexicon` → Layer 4 `ui` → Layer 5 `app` → Layer 6 `runtime`）；邊界依 `dep_rule()`（SSOT），本文件不重抄。每個模組根的 `//!` 契約頭亦直接標明 `Layer | 唯一職責 | 禁止事項 | 擴充接縫`。
 
 | 模組 | 負責 | 不負責（邊界） | 先讀 |
 | :--- | :--- | :--- | :--- |
-| `kernel`（`momoji/src/kernel/`） | Layer 0 純領域型別與核心 Trait：`ScreenOrientation`、`RectF`、`WritingDirection`、`WriterFontFamily`（不含檔名）、字級／字重常數與 helper、`PhysicalKeyboardLayout`、`SpaceWidthMode`、`VerticalImeArrowMode`、`KeyCode`、`HardwareKeyStroke`、`ImePrefs`、`TextMeasurer`、`SysfsKeyboardNode`、`HidProbe`／`NoopHidProbe`、`BtDeviceRow`／`PairingPrompt`／`PairingPromptKind`／`BT_STATUS_IDLE` | 零內部模組依賴、零 I/O、零可變全域狀態 | [refactor-roadmap.md](refactor-roadmap.md) |
-| `assets`（`momoji/src/assets/mod.rs`） | Layer 1 純宣告式 Manifest：`AssetId`（含 `ALL`）、`AssetSpec`、子目錄與魔數常數（`KDMD`/`KDCN`/`MMLX`）、`font_file_name`、`path_under_base`／`path_under_assets`（`LexiconDict` 為選填 `required: false`） | 不呼叫任何上層領域引擎、不做檔案驗證或載入（由 `runtime/preflight.rs` 窮舉呼叫 strict loader） | [refactor-roadmap.md](refactor-roadmap.md) |
+| `kernel`（`momoji/src/kernel/`） | Layer 0 純領域型別與核心 Trait：`ScreenOrientation`、`RectF`、`WritingDirection`、`WriterFontFamily`（不含檔名）、字級／字重常數與 helper、`PhysicalKeyboardLayout`、`SpaceWidthMode`、`VerticalImeArrowMode`、`KeyCode`、`HardwareKeyStroke`、`ImePrefs`、`TextMeasurer`、`SysfsKeyboardNode`、`HidProbe`／`NoopHidProbe`、`BtDeviceRow`／`PairingPrompt`／`PairingPromptKind`／`BT_STATUS_IDLE` | 零內部模組依賴、零 I/O、零可變全域狀態 | — |
+| `assets`（`momoji/src/assets/mod.rs`） | Layer 1 純宣告式 Manifest：`AssetId`（含 `ALL`）、`AssetSpec`、子目錄與魔數常數（`KDMD`/`KDCN`/`MMLX`）、`font_file_name`、`path_under_base`／`path_under_assets`（`LexiconDict` 為選填 `required: false`） | 不呼叫任何上層領域引擎、不做檔案驗證或載入（由 `runtime/preflight.rs` 窮舉呼叫 strict loader） | — |
 | `sys_util`（`momoji/src/sys_util/`） | 原子寫入（`atomic.rs`）、`env.rs` registry／解析、`lru.rs`、`mmap.rs`（`ByteBacking`）、`perf.rs` 格式化、`time.rs` 時區診斷／核心時區同步（`sync_kernel_timezone_to_localtime`） | 不做領域策略、不持有狀態、不產生 UI 文案 | [environment.md](environment.md) |
 | `display` | `/dev/fb0` 與 MTK `hwtcon`：`EinkDisplay::draw_gray`、`Waveform`、`DisplayError`、UAPI 結構與 ioctl | 不排版面、不量字、不管前光；只接收已投影的原生像素 | [display/AGENTS.md](../momoji/src/display/AGENTS.md)、[硬體 SSOT §4](hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
 | `ime` | 無 UI、無硬體的日文轉換核心：`controller/`（`JapaneseImeController::handle_key`）、Mozc mmap 辭典（`KkcDictionary`）與 Viterbi 轉換、`notes.rs`（`CandidateNoteProvider`／`NoopNoteProvider` 注入介面）、`user_dict/`（使用者辭典與學習字頻） | 不定義或擁有 `ImePrefs`（型別在 `kernel`，值由 `AppConfig.ime` 擁有）、不依賴 `lexicon`（靜態同音短註已遷出）、不排程存檔、不畫候選字列、不解 evdev 碼、不直接編輯文件 | [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
@@ -161,6 +161,7 @@ NickelMenu: Momoji / Momoji Debug
 | :--- | :--- | :--- |
 | SSOT | [docs/hardware/kobo-clara-bw.md](hardware/kobo-clara-bw.md) | 實測硬體／OS 事實，不得以桌面 Linux 或一般 BlueZ 假設覆寫 |
 | SSOT | [momoji/tests/arch_deps.rs 的 `dep_rule()`](../momoji/tests/arch_deps.rs) | 依賴邊界唯一清單；新增頂層模組須在此註冊 |
+| SSOT | [momoji/tests/repo_hygiene/](../momoji/tests/repo_hygiene/main.rs) | 長期架構與倉庫衛生護欄（依賴／zbus 白名單、FAT32／LF、直接寫入、`ENV_VAR_REGISTRY`、行數與參數上限、Layer 0／1／3／4 零可變全域、`ui/` 唯讀參考） |
 | SSOT | [AGENTS.md](../AGENTS.md) 與各子模組 `AGENTS.md` | 產品與品質規則 |
 | SSOT | [`xtask/src/verify.rs`](../xtask/src/verify.rs) 開頭 header | 驗證分層（`--fast`／`--host`／`--ci`）、資產下載政策、涵蓋範圍回報規則 |
 | SSOT | `momoji/src/kernel/` | 跨層純值型別與核心 Trait（`ImePrefs`、`WritingDirection`、`WriterFontFamily`、`ScreenOrientation`、`RectF`、`KeyCode`、`HardwareKeyStroke`、`TextMeasurer`、`SysfsKeyboardNode`、`HidProbe`、`BtDeviceRow`、`PairingPrompt`、`PairingPromptKind`、`BT_STATUS_IDLE`） |

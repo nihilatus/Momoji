@@ -16,7 +16,7 @@ const STATE_FREE_TOP_MODULES: [&str; 9] = [
     "kernel", "sys_util", "assets", "config", "render", "writer", "ime", "lexicon", "ui",
 ];
 
-/// Zero exemptions: `PERF_BODY_RENDER` was removed in Phase 2 (`docs/refactor-roadmap.md`).
+/// Zero exemptions: `PERF_BODY_RENDER` was removed; all `STATE_FREE_TOP_MODULES` remain exempt-free.
 const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 0] = [];
 
 const INTERIOR_MUTABILITY_TYPES: [&str; 17] = [
@@ -178,7 +178,7 @@ fn pure_and_view_layers_ban_mutable_global_state() {
             violations.push(format!(
                 "{}: found {count} mutable global / thread-local state item(s) {found:?} \
                  (cap {cap}); keep `STATE_FREE_TOP_MODULES` free of mutable globals \
-                 (read-only `OnceLock<T>` is allowed; see docs/refactor-roadmap.md)",
+                 (read-only `OnceLock<T>` is allowed; see docs/developer-map.md)",
                 file.display()
             ));
         }
@@ -293,7 +293,7 @@ fn ui_layer_forbids_mutable_business_or_cache_refs() {
         let found = ui_forbidden_mut_ref_violations(&read_text_file(&file));
         for (line, hit) in found {
             violations.push(format!(
-                "{}:{line} forbids `{hit}` inside `ui/`; pass immutable `&` snapshots prepared in `writer/viewport` + `app/display/frame_prep.rs` (docs/refactor-roadmap.md)",
+                "{}:{line} forbids `{hit}` inside `ui/`; pass immutable `&` snapshots prepared in `writer/viewport` + `app/display/frame_prep.rs` (see docs/developer-map.md)",
                 file.display()
             ));
         }

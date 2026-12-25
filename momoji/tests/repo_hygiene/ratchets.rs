@@ -53,7 +53,7 @@ pub(crate) fn check_product_line_ratchet(
                 "{}: {prod_lines} product lines exceeds cap {cap} (default {default_limit}) — \
                  應拆分為子模組，勿繼續往單檔疊加職責 \
                  (split into submodules instead of stacking responsibilities onto one file; \
-                 see docs/refactor-roadmap.md)",
+                 see docs/developer-map.md)",
                 file.display()
             ));
         }
@@ -198,7 +198,7 @@ fn too_many_arguments_allows_stay_within_ratchet() {
             violations.push(format!(
                 "{}: found {count} `clippy::too_many_arguments` allow/expect attribute(s) \
                  at lines {hits:?}, over ratchet cap {cap}; bundle parameters into a struct \
-                 instead of adding a new suppression (see docs/refactor-roadmap.md)",
+                 instead of adding a new suppression (see docs/developer-map.md)",
                 file.display()
             ));
         }
