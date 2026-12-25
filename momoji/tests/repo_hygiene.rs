@@ -43,12 +43,20 @@
 //!     device-node writers (sysfs, `/proc`, `/dev/fb0`, `/dev/wmtWifi`).
 //!     Persistent data otherwise goes through `sys_util` atomic helpers
 //!     (FAT32 has no directory `fsync`; see SSOT §1/§6).
+//! 13. Non-test product-line ratchet: new files stay at or below 600
+//!     product lines in `momoji/src/` and 700 in `xtask/src/`; legacy
+//!     oversized files may only shrink (`LEGACY_MAX_LINES_*`).
+//! 14. `clippy::too_many_arguments` allow/expect ratchet in non-test
+//!     `momoji/src/` (only shrinks; stale entries fail).
+//! 15. Pure and view layers (`kernel/`, `sys_util/`, `ui/`) ban
+//!     `thread_local!`, `static mut`, and `static` items containing
+//!     interior mutability (read-only `OnceLock<T>` is allowed).
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
 
 use momoji::sys_util::ENV_VAR_REGISTRY;
-use momoji_test_support::rust_lex::strip_comments_and_maybe_strings;
+use momoji_test_support::rust_lex::{count_product_lines, mask_test_code};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -1216,150 +1224,6 @@ fn read_word(chars: &[char], start: usize) -> (String, usize) {
     (chars[start..i].iter().collect(), i)
 }
 
-fn brace_match_end(chars: &[char], brace_index: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = brace_index;
-    while i < chars.len() {
-        match chars[i] {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Given the position just after a `#[cfg(test)]` attribute (or at a bare
-/// `mod`), return `(range_start, brace_index)` for the module body.
-/// When `require_tests_name` is set the module must be named `tests`.
-fn parse_test_module_brace(
-    chars: &[char],
-    mut pos: usize,
-    require_tests_name: bool,
-) -> Option<usize> {
-    pos = skip_whitespace(chars, pos);
-    let (word, after) = read_word(chars, pos);
-    if word == "pub" {
-        pos = skip_whitespace(chars, after);
-    }
-    let (word, after) = read_word(chars, pos);
-    if word != "mod" {
-        return None;
-    }
-    pos = skip_whitespace(chars, after);
-    let (name, after) = read_word(chars, pos);
-    if name.is_empty() || (require_tests_name && name != "tests") {
-        return None;
-    }
-    pos = skip_whitespace(chars, after);
-    if pos < chars.len() && chars[pos] == '{' {
-        Some(pos)
-    } else {
-        None
-    }
-}
-
-fn find_cfg_test_module_ranges(stripped: &str) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = stripped.chars().collect();
-    let len = chars.len();
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0usize;
-    while i < len {
-        // `#[cfg(test)]` followed by a module body.
-        if chars[i] == '#' {
-            let mut j = skip_whitespace(&chars, i + 1);
-            if j < len && chars[j] == '[' {
-                j = skip_whitespace(&chars, j + 1);
-                let (word, after) = read_word(&chars, j);
-                if word == "cfg" {
-                    let mut k = skip_whitespace(&chars, after);
-                    if k < len && chars[k] == '(' {
-                        k = skip_whitespace(&chars, k + 1);
-                        let (inner, after_inner) = read_word(&chars, k);
-                        if inner == "test" {
-                            k = skip_whitespace(&chars, after_inner);
-                            if k < len && chars[k] == ')' {
-                                k = skip_whitespace(&chars, k + 1);
-                                if k < len && chars[k] == ']' {
-                                    if let Some(brace) =
-                                        parse_test_module_brace(&chars, k + 1, false)
-                                    {
-                                        if let Some(end) = brace_match_end(&chars, brace) {
-                                            ranges.push((i, end));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Bare `mod tests { .. }` fallback (parts of a file may omit the
-        // attribute, or the module may sit at the tail of the file).
-        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
-            let (word, after) = read_word(&chars, i);
-            if word == "mod" {
-                if let Some(brace) = parse_test_module_brace(&chars, i, true) {
-                    if let Some(end) = brace_match_end(&chars, brace) {
-                        ranges.push((i, end));
-                    }
-                }
-            }
-            i = after.max(i + 1);
-            continue;
-        }
-        i += 1;
-    }
-    ranges.sort();
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut() {
-            if range.0 < last.1 {
-                last.1 = last.1.max(range.1);
-                continue;
-            }
-        }
-        merged.push(range);
-    }
-    merged
-}
-
-fn apply_char_ranges(input: &str, ranges: &[(usize, usize)]) -> String {
-    if ranges.is_empty() {
-        return input.to_string();
-    }
-    let mut chars: Vec<char> = input.chars().collect();
-    for &(start, end) in ranges {
-        let end = end.min(chars.len());
-        for slot in chars.iter_mut().take(end).skip(start) {
-            if *slot != '\n' {
-                *slot = ' ';
-            }
-        }
-    }
-    chars.into_iter().collect()
-}
-
-/// Returns `(masked_original, stripped, strings_preserved)` views of
-/// `input` with every `#[cfg(test)] mod ... {}` / bare `mod tests {}`
-/// block blanked out (newlines preserved).
-fn mask_test_code(input: &str) -> (String, String, String) {
-    let stripped_plain = strip_comments_and_maybe_strings(input, false);
-    let ranges = find_cfg_test_module_ranges(&stripped_plain);
-    let masked_original = apply_char_ranges(input, &ranges);
-    let stripped = apply_char_ranges(&stripped_plain, &ranges);
-    let preserved_plain = strip_comments_and_maybe_strings(input, true);
-    let preserved = apply_char_ranges(&preserved_plain, &ranges);
-    (masked_original, stripped, preserved)
-}
-
 #[derive(Debug, Clone, Copy)]
 struct WordOccurrence {
     line: usize,
@@ -1885,6 +1749,479 @@ fn root_agents_md_within_size_budget() {
 }
 
 // ---------------------------------------------------------------------------
+// 13. Non-test product-line ratchet
+// ---------------------------------------------------------------------------
+
+const MOMOJI_MAX_PRODUCT_LINES: usize = 600;
+const XTASK_MAX_PRODUCT_LINES: usize = 700;
+
+/// Legacy oversized production files under `momoji/src/` (path relative to
+/// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
+/// shrink and must be removed once a file drops to or below 600 product lines.
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 26] = [
+    ("app/display.rs", 1089),
+    ("app/keyboard.rs", 807),
+    ("app/menu.rs", 762),
+    ("app/persistence.rs", 1247),
+    ("app/workspace.rs", 1427),
+    ("bluetooth/agent.rs", 1452),
+    ("bluetooth/mtk/adapter.rs", 671),
+    ("bluetooth/mtk/connect.rs", 767),
+    ("bluetooth/service.rs", 1002),
+    ("hardware.rs", 1146),
+    ("ime/controller.rs", 1180),
+    // Static homophone table; locked here until Phase 4 lexicon extraction.
+    ("ime/homophone_notes.rs", 848),
+    ("ime/user_dict.rs", 943),
+    ("input/watcher.rs", 661),
+    ("main.rs", 957),
+    ("render/font.rs", 760),
+    ("sys_util.rs", 890),
+    ("ui/writer_view/viewport.rs", 836),
+    ("writer/buffer.rs", 1420),
+    ("writer/cjk_rules.rs", 845),
+    ("writer/diff.rs", 1038),
+    ("writer/layout.rs", 1099),
+    ("writer/layout_cache.rs", 1475),
+    ("writer/paragraph_tree/mod.rs", 809),
+    ("writer/paragraph_tree/snapshot_diff.rs", 649),
+    ("writer/wal.rs", 1216),
+];
+
+/// Legacy oversized production files under `xtask/src/` (path relative to
+/// `xtask/src/` -> maximum allowed non-test product lines).
+const LEGACY_MAX_LINES_XTASK: [(&str, usize); 3] = [
+    ("ime_eval.rs", 1642),
+    ("sim/harness.rs", 1118),
+    ("sim/replay.rs", 1190),
+];
+
+fn relative_unix_key(file: &Path, root: &Path) -> String {
+    let relative = file
+        .strip_prefix(root)
+        .unwrap_or_else(|_| panic!("{} is outside {}", file.display(), root.display()));
+    relative_path_components(relative).join("/")
+}
+
+fn check_product_line_ratchet(
+    src_root: &Path,
+    default_limit: usize,
+    legacy: &[(&str, usize)],
+) -> Vec<String> {
+    let legacy_map: HashMap<&str, usize> = legacy.iter().copied().collect();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut violations = Vec::new();
+
+    for file in collect_src_rs_files(src_root) {
+        if is_dedicated_test_file(&file, src_root) {
+            continue;
+        }
+        let key = relative_unix_key(&file, src_root);
+        let prod_lines = count_product_lines(&read_text_file(&file));
+        seen.insert(key.clone(), prod_lines);
+        let cap = legacy_map
+            .get(key.as_str())
+            .copied()
+            .unwrap_or(default_limit);
+        if prod_lines > cap {
+            violations.push(format!(
+                "{}: {prod_lines} product lines exceeds cap {cap} (default {default_limit}) — \
+                 應拆分為子模組，勿繼續往單檔疊加職責 \
+                 (split into submodules instead of stacking responsibilities onto one file; \
+                 see docs/refactor-roadmap.md)",
+                file.display()
+            ));
+        }
+    }
+
+    for &(key, legacy_cap) in legacy {
+        match seen.get(key) {
+            None => violations.push(format!(
+                "LEGACY_MAX_LINES entry `{key}` (cap {legacy_cap}) has no matching non-test file \
+                 under {} (stale entry; remove it)",
+                src_root.display()
+            )),
+            Some(&prod_lines) if prod_lines <= default_limit => violations.push(format!(
+                "LEGACY_MAX_LINES entry `{key}` (cap {legacy_cap}) is now {prod_lines} <= \
+                 {default_limit} product lines (stale entry; remove it to lock in the improvement)"
+            )),
+            Some(_) => {}
+        }
+    }
+
+    violations.sort();
+    violations
+}
+
+#[test]
+fn product_file_line_counts_stay_within_ratchet() {
+    let root = workspace_root();
+    let mut violations = check_product_line_ratchet(
+        &root.join("momoji").join("src"),
+        MOMOJI_MAX_PRODUCT_LINES,
+        &LEGACY_MAX_LINES_MOMOJI,
+    );
+    violations.extend(check_product_line_ratchet(
+        &root.join("xtask").join("src"),
+        XTASK_MAX_PRODUCT_LINES,
+        &LEGACY_MAX_LINES_XTASK,
+    ));
+    assert_no_violations("product-line ratchet", &violations);
+}
+
+// ---------------------------------------------------------------------------
+// 14. `clippy::too_many_arguments` ratchet
+// ---------------------------------------------------------------------------
+
+/// Non-test `momoji/src/` `clippy::too_many_arguments` allow/expect count.
+/// Note: `display/mod.rs:60` sits inside `#[cfg(test)] impl DisplayBackend for
+/// NullDisplay` and is excluded by item-level `mask_test_code`, leaving 14
+/// non-test production sites (down from 15 raw matches).
+const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 14;
+
+const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 10] = [
+    ("app/mod.rs", 1),
+    ("display/fbdev/linux.rs", 1),
+    ("display/mod.rs", 2),
+    ("hardware.rs", 1),
+    ("input/watcher.rs", 1),
+    ("render/canvas.rs", 1),
+    ("render/font.rs", 3),
+    ("writer/drafts/recovery.rs", 1),
+    ("writer/layout_cache.rs", 1),
+    ("writer/wal.rs", 2),
+];
+
+fn paren_list_has_lint(chars: &[char], open_paren: usize, target_compact: &str) -> bool {
+    let is_target = |item: &str| {
+        let compact: String = item.chars().filter(|c| !c.is_whitespace()).collect();
+        compact == target_compact
+    };
+    let mut depth = 0usize;
+    let mut current = String::new();
+    let mut i = open_paren;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '(' => {
+                depth += 1;
+                if depth > 1 {
+                    current.push(c);
+                }
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return is_target(&current);
+                }
+                current.push(c);
+            }
+            ',' if depth == 1 => {
+                if is_target(&current) {
+                    return true;
+                }
+                current.clear();
+            }
+            _ => {
+                if depth >= 1 {
+                    current.push(c);
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Line numbers of non-test `allow(...)` / `expect(...)` lists containing
+/// `clippy::too_many_arguments` (handles multi-item lists, whitespace, and
+/// `cfg_attr(..., allow(...))`; ignores comments, strings, and `#[cfg(test)]`).
+fn too_many_arguments_allow_lines(source: &str) -> Vec<usize> {
+    let (_, stripped, _) = mask_test_code(source);
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut lines = Vec::new();
+    for attr in ["allow", "expect"] {
+        for occ in find_word_occurrences(&stripped, attr) {
+            let open_paren = skip_whitespace(&chars, occ.char_index + attr.len());
+            if open_paren < chars.len()
+                && chars[open_paren] == '('
+                && paren_list_has_lint(&chars, open_paren, "clippy::too_many_arguments")
+            {
+                lines.push(occ.line);
+            }
+        }
+    }
+    lines.sort();
+    lines
+}
+
+#[test]
+fn too_many_arguments_allows_stay_within_ratchet() {
+    let src_root = src_root_path();
+    let allowlist: HashMap<&str, usize> = TOO_MANY_ARGUMENTS_ALLOWLIST.iter().copied().collect();
+    let allowlist_sum: usize = allowlist.values().sum();
+    assert_eq!(
+        allowlist_sum, MAX_TOO_MANY_ARGUMENTS_MOMOJI,
+        "TOO_MANY_ARGUMENTS_ALLOWLIST sum ({allowlist_sum}) must match MAX_TOO_MANY_ARGUMENTS_MOMOJI ({MAX_TOO_MANY_ARGUMENTS_MOMOJI})"
+    );
+
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut total = 0usize;
+    let mut violations = Vec::new();
+
+    for file in collect_src_rs_files(&src_root) {
+        if is_dedicated_test_file(&file, &src_root) {
+            continue;
+        }
+        let key = relative_unix_key(&file, &src_root);
+        let hits = too_many_arguments_allow_lines(&read_text_file(&file));
+        let count = hits.len();
+        if count > 0 {
+            seen.insert(key.clone(), count);
+            total += count;
+        }
+        let cap = allowlist.get(key.as_str()).copied().unwrap_or(0);
+        if count > cap {
+            violations.push(format!(
+                "{}: found {count} `clippy::too_many_arguments` allow/expect attribute(s) \
+                 at lines {hits:?}, over ratchet cap {cap}; bundle parameters into a struct \
+                 instead of adding a new suppression (see docs/refactor-roadmap.md)",
+                file.display()
+            ));
+        }
+    }
+
+    if total > MAX_TOO_MANY_ARGUMENTS_MOMOJI {
+        violations.push(format!(
+            "total non-test `clippy::too_many_arguments` count is {total}, over cap {MAX_TOO_MANY_ARGUMENTS_MOMOJI}"
+        ));
+    }
+
+    for &(key, cap) in &TOO_MANY_ARGUMENTS_ALLOWLIST {
+        match seen.get(key) {
+            None => violations.push(format!(
+                "TOO_MANY_ARGUMENTS_ALLOWLIST entry `{key}` (cap {cap}) has 0 occurrences or missing file (stale entry; remove it and lower MAX_TOO_MANY_ARGUMENTS_MOMOJI)"
+            )),
+            Some(&count) if count < cap => violations.push(format!(
+                "TOO_MANY_ARGUMENTS_ALLOWLIST entry `{key}` dropped from {cap} to {count} (tighten the ratchet and lower MAX_TOO_MANY_ARGUMENTS_MOMOJI)"
+            )),
+            Some(_) => {}
+        }
+    }
+
+    violations.sort();
+    assert_no_violations("clippy::too_many_arguments ratchet", &violations);
+}
+
+// ---------------------------------------------------------------------------
+// 15. Mutable global / thread-local state ban in pure and view layers
+// ---------------------------------------------------------------------------
+
+const STATE_FREE_TOP_MODULES: [&str; 3] = ["kernel", "sys_util", "ui"];
+
+/// Temporary Phase 0 exemption: `PERF_BODY_RENDER` (`thread_local!` at
+/// `sys_util.rs:510`) is scheduled for removal in Phase 2 (`docs/refactor-roadmap.md`).
+const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 1] = [("sys_util.rs", 1)];
+
+const INTERIOR_MUTABILITY_TYPES: [&str; 17] = [
+    "Cell",
+    "RefCell",
+    "UnsafeCell",
+    "Mutex",
+    "RwLock",
+    "AtomicBool",
+    "AtomicI8",
+    "AtomicI16",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicIsize",
+    "AtomicU8",
+    "AtomicU16",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicUsize",
+    "AtomicPtr",
+];
+
+fn match_macro_delim(chars: &[char], start: usize) -> Option<usize> {
+    let close = match chars.get(start)? {
+        '{' => '}',
+        '(' => ')',
+        '[' => ']',
+        _ => return None,
+    };
+    let open = chars[start];
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < chars.len() {
+        if chars[i] == open {
+            depth += 1;
+        } else if chars[i] == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn line_number_at(chars: &[char], idx: usize) -> usize {
+    chars[..idx.min(chars.len())]
+        .iter()
+        .filter(|&&c| c == '\n')
+        .count()
+        + 1
+}
+
+/// Flags `thread_local!`, `static mut`, and `static` items whose type mentions
+/// an interior-mutability primitive. Read-only `OnceLock<T>` (where `T` holds
+/// no interior mutability) and `'static` lifetimes are permitted.
+fn mutable_global_state_violations(source: &str) -> Vec<(usize, String)> {
+    let (_, stripped, _) = mask_test_code(source);
+    let chars: Vec<char> = stripped.chars().collect();
+    let len = chars.len();
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut violations = Vec::new();
+    let mut i = 0usize;
+
+    while i < len {
+        let prev = (i > 0).then(|| chars[i - 1]);
+        if prev.is_some_and(is_ident) || prev == Some('\'') {
+            i += 1;
+            continue;
+        }
+        if !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let (word, after) = read_word(&chars, i);
+
+        if word == "thread_local" {
+            let bang = skip_whitespace(&chars, after);
+            if chars.get(bang) == Some(&'!') {
+                violations.push((line_number_at(&chars, start), "thread_local!".to_string()));
+                let body = skip_whitespace(&chars, bang + 1);
+                i = match_macro_delim(&chars, body).unwrap_or(bang + 1);
+                continue;
+            }
+        } else if word == "static" {
+            let next_pos = skip_whitespace(&chars, after);
+            let (next_word, after_next) = read_word(&chars, next_pos);
+            if next_word == "mut" {
+                violations.push((line_number_at(&chars, start), "static mut".to_string()));
+                i = after_next;
+                continue;
+            }
+            if !next_word.is_empty() {
+                let colon = skip_whitespace(&chars, after_next);
+                if chars.get(colon) == Some(&':') {
+                    let mut k = colon + 1;
+                    let (mut pd, mut bd, mut cd) = (0usize, 0usize, 0usize);
+                    while k < len {
+                        match chars[k] {
+                            '(' => pd += 1,
+                            ')' => pd = pd.saturating_sub(1),
+                            '[' => bd += 1,
+                            ']' => bd = bd.saturating_sub(1),
+                            '{' => cd += 1,
+                            '}' if pd == 0 && bd == 0 && cd == 0 => break,
+                            '}' => cd = cd.saturating_sub(1),
+                            '=' | ';' if pd == 0 && bd == 0 && cd == 0 => break,
+                            c if c.is_ascii_alphabetic() || c == '_' => {
+                                let (ty_word, ty_after) = read_word(&chars, k);
+                                if INTERIOR_MUTABILITY_TYPES.contains(&ty_word.as_str()) {
+                                    violations.push((
+                                        line_number_at(&chars, start),
+                                        format!("static with interior mutability ({ty_word})"),
+                                    ));
+                                    break;
+                                }
+                                k = ty_after;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    i = k.max(after);
+                    continue;
+                }
+            }
+        }
+        i = after.max(start + 1);
+    }
+
+    violations
+}
+
+fn top_level_module_name(relative_key: &str) -> &str {
+    let first = relative_key.split('/').next().unwrap_or(relative_key);
+    first.strip_suffix(".rs").unwrap_or(first)
+}
+
+#[test]
+fn pure_and_view_layers_ban_mutable_global_state() {
+    let src_root = src_root_path();
+    let allowlist: HashMap<&str, usize> = MUTABLE_GLOBAL_STATE_ALLOWLIST.iter().copied().collect();
+    let mut scanned_modules = HashSet::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut violations = Vec::new();
+
+    for file in collect_src_rs_files(&src_root) {
+        if is_dedicated_test_file(&file, &src_root) {
+            continue;
+        }
+        let key = relative_unix_key(&file, &src_root);
+        let module = top_level_module_name(&key);
+        if !STATE_FREE_TOP_MODULES.contains(&module) {
+            continue;
+        }
+        scanned_modules.insert(module.to_string());
+        let found = mutable_global_state_violations(&read_text_file(&file));
+        let count = found.len();
+        if count > 0 {
+            seen.insert(key.clone(), count);
+        }
+        let cap = allowlist.get(key.as_str()).copied().unwrap_or(0);
+        if count > cap {
+            violations.push(format!(
+                "{}: found {count} mutable global / thread-local state item(s) {found:?} \
+                 (cap {cap}); keep `kernel/`, `sys_util/`, and `ui/` free of mutable \
+                 globals (read-only `OnceLock<T>` is allowed; see docs/refactor-roadmap.md)",
+                file.display()
+            ));
+        }
+    }
+
+    for required in ["sys_util", "ui"] {
+        assert!(
+            scanned_modules.contains(required),
+            "expected state-free module `{required}` to be scanned"
+        );
+    }
+
+    for &(key, cap) in &MUTABLE_GLOBAL_STATE_ALLOWLIST {
+        match seen.get(key) {
+            None => violations.push(format!(
+                "MUTABLE_GLOBAL_STATE_ALLOWLIST entry `{key}` (cap {cap}) no longer has any \
+                 violations (stale entry; remove it)"
+            )),
+            Some(&count) if count < cap => violations.push(format!(
+                "MUTABLE_GLOBAL_STATE_ALLOWLIST entry `{key}` dropped from {cap} to {count} \
+                 (tighten or remove it)"
+            )),
+            Some(_) => {}
+        }
+    }
+
+    violations.sort();
+    assert_no_violations("mutable global state ban", &violations);
+}
+
+// ---------------------------------------------------------------------------
 // Parser unit tests
 // ---------------------------------------------------------------------------
 
@@ -1893,13 +2230,14 @@ mod parser_tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        blanket_allow_violations, case_collision_violations, direct_dependency_violations,
-        direct_write_violations, env_literal_violations, extract_markdown_relative_links,
-        filename_violation_reasons, find_word_occurrences, heading_slugs, is_dedicated_test_file,
-        is_reserved_device_name, parse_toml_section_entries, relative_markdown_target,
+        blanket_allow_violations, case_collision_violations, check_product_line_ratchet,
+        direct_dependency_violations, direct_write_violations, env_literal_violations,
+        extract_markdown_relative_links, filename_violation_reasons, find_word_occurrences,
+        heading_slugs, is_dedicated_test_file, is_reserved_device_name,
+        mutable_global_state_violations, parse_toml_section_entries, relative_markdown_target,
         relative_path_components, relative_path_name_violations, strip_html_comments,
-        text_hygiene_violations, toolchain_violations, var_path_violations, zbus_violations,
-        HashSet,
+        text_hygiene_violations, too_many_arguments_allow_lines, toolchain_violations,
+        var_path_violations, zbus_violations, HashSet,
     };
 
     #[test]
@@ -2459,5 +2797,116 @@ clap = "4"
         let in_tests =
             "#[cfg(test)]\nmod tests {\n    fn t() { let _ = std::fs::write(\"x\", b\"y\"); }\n}\n";
         assert!(direct_write_violations(in_tests).is_empty());
+    }
+
+    #[test]
+    fn item_level_cfg_test_items_are_masked_across_guards() {
+        let source = "\
+#[cfg(test)]
+pub fn helper() {
+    let _ = std::fs::write(\"x\", b\"y\");
+}
+#[cfg(test)]
+#[allow(warnings)]
+fn warn_ok() {}
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn many_args_ok(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {
+    let _ = (a, b, c, d, e, f, g, h);
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_TLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+";
+        assert!(direct_write_violations(source).is_empty());
+        assert!(blanket_allow_violations(source).is_empty());
+        assert!(too_many_arguments_allow_lines(source).is_empty());
+        assert!(mutable_global_state_violations(source).is_empty());
+    }
+
+    #[test]
+    fn too_many_arguments_scan_handles_allow_expect_multi_and_cfg_attr() {
+        let source = "\
+#[allow(clippy::too_many_arguments)]
+fn a() {}
+#[allow(dead_code, clippy :: too_many_arguments)]
+fn b() {}
+#[expect(clippy::too_many_arguments, reason = \"legacy\")]
+fn c() {}
+#[cfg_attr(not(test), allow(clippy::too_many_arguments))]
+fn d() {}
+// #[allow(clippy::too_many_arguments)]
+let s = \"#[allow(clippy::too_many_arguments)]\";
+#[cfg(test)]
+impl Dummy {
+    #[allow(clippy::too_many_arguments)]
+    fn e(&self) {}
+}
+";
+        assert_eq!(too_many_arguments_allow_lines(source), vec![1, 3, 5, 7]);
+    }
+
+    #[test]
+    fn mutable_global_state_scan_flags_mutables_and_allows_readonly_oncelock() {
+        let bad = "\
+thread_local! {
+    static BUF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+static mut COUNT: usize = 0;
+static LOCK: std::sync::OnceLock<std::sync::Mutex<u32>> = std::sync::OnceLock::new();
+static FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+";
+        let violations = mutable_global_state_violations(bad);
+        assert_eq!(violations.len(), 4, "{violations:?}");
+        assert_eq!(violations[0], (1, "thread_local!".to_string()));
+        assert_eq!(violations[1], (4, "static mut".to_string()));
+        assert!(violations[2].1.contains("Mutex"), "{violations:?}");
+        assert!(violations[3].1.contains("AtomicBool"), "{violations:?}");
+
+        let clean = "\
+static PERF_DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static LABELS: &[&'static str] = &[\"a\"];
+fn f<'a>(s: &'static mut str) -> &'static str { let _ = s; \"ok\" }
+#[cfg(test)]
+static mut TEST_ONLY: usize = 0;
+";
+        assert!(mutable_global_state_violations(clean).is_empty());
+    }
+
+    #[test]
+    fn product_line_ratchet_flags_over_cap_and_stale_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "momoji_ratchet_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("too_big.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+        std::fs::write(base.join("shrunk.rs"), "fn a() {}\n").unwrap();
+        let violations =
+            check_product_line_ratchet(&base, 2, &[("shrunk.rs", 5), ("missing.rs", 10)]);
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("too_big.rs") && v.contains("應拆分為子模組")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("shrunk.rs") && v.contains("stale entry")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("missing.rs") && v.contains("stale entry")),
+            "{violations:?}"
+        );
     }
 }

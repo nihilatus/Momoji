@@ -1,0 +1,124 @@
+# Momoji 架構重構路線圖（`refactor-roadmap.md`）
+
+> 本文件記錄重構的已定案架構決策、目標 6 層分層 DAG、Phase 0–6 進度追蹤與各階段 Handoff Notes。
+> 硬體／OS 事實仍以 [`docs/hardware/kobo-clara-bw.md`](hardware/kobo-clara-bw.md) 為唯一權威來源（SSOT）；模組邊界門禁以 `momoji/tests/arch_deps.rs` 與 `momoji/tests/repo_hygiene.rs` 為準。
+
+## 1. 已定案架構決策
+
+1. **`assets/` 分層（採方案 A：純 Manifest ＋ Layer 6 窮舉驗證）**
+   - Layer 1 `assets/` 為純宣告式 Manifest（定義 `AssetId`、檔名路徑、必填／選填、魔數），不呼叫任何上層領域引擎。
+   - Layer 6 `runtime/preflight.rs` 對 `AssetId::ALL` 進行窮舉 `match`，呼叫 `render`、`ime`、`lexicon` 等引擎的 strict loader 執行完整結構驗證。
+   - 後續 Phase 1 將目前位於 `momoji/src/config.rs` 的 `WriterFontFamily::asset_file` 檔名規則集中移入 `assets/`。
+
+2. **切斷 `bluetooth -> input`（抽取 `HidProbe` 至 `kernel/`）**
+   - 於 Layer 0 `kernel/` 定義純資料 `SysfsKeyboardNode` 與唯讀 `HidProbe` trait。
+   - `momoji/src/input/sysfs.rs` 維持 `/sys/class/input` 探測與 4-key baseline 的唯一 SSOT 實作，由 `runtime/` 注入給 `bluetooth`，徹底移除 `bluetooth -> input` 依賴。
+
+3. **Frame-Prep 歸屬（混合分工：視窗收斂進 `writer/`、畫面組裝進 `app/`）**
+   - `WriterViewport`、`BodyInsets`（頁邊距幾何規格）與 `pre_materialize_visible_window` 收斂迴圈歸入 `writer/viewport.rs`。
+   - `app/display/frame_prep.rs` 負責組裝 `ImeRenderState`、`PhantomDeletionGap` 與 Diff 上下文，產出不可變 `PreparedPaneFrame` 交給純唯讀 `ui/writer_view`。
+   - 後續 Phase 2 同步以 ViewModel／純資料下沉切斷 `ui -> bluetooth`，並消滅重複的 `TextMeasurer` 橋接閉包。
+
+4. **全域狀態、文件雜湊與 Modal 語意不變量**
+   - **可變全域／執行緒區域狀態禁令**：`kernel/`、`sys_util/`、`ui/` 嚴禁 `thread_local!`、`static mut` 與具內部可變性的 `static`（含 `Cell`／`RefCell`／`UnsafeCell`／`Mutex`／`RwLock`／`Atomic*`）。放行純唯讀單次初始化 `OnceLock<T>`（`T` 不可含內部可變性）。
+     - `momoji/src/sys_util.rs` 的 `PERF_BODY_RENDER`（`thread_local!`）列為 **Phase 2 移除清單**。
+     - `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）列為 **Phase 3 移除清單**。
+   - **原稿雜湊與索引相容性**：`DocHash` 與 `byte_len` 嚴格對應正規化原稿 raw bytes，`inline_text` 投影不可介入；`.index.tsv`（`# momoji-draft-index-v1`）維持不變，直至未來正式啟用 Ruby 語法改變字數／格數統計時才升版為 `v2`。
+   - **Modal 焦點穿透語意**：Phase 5 `ModalSurface` 的按鍵回傳必須區分 `Consumed`、`CloseOnly`、`CloseAndForward`，完整保留 `OverlayMenu` 優先序高於 `RecoveryModal` 且首鍵穿透給底層 `OutlineList`／`Editor` 的既有語意。
+
+---
+
+## 2. 目標 6 層分層架構（單向 DAG）
+
+```text
+Layer 0  kernel/                        純領域值型別與核心 Trait（零 I/O、零狀態、零外部依賴；含 HidProbe / TextMeasurer / 方向與鍵碼型別）
+   ▲
+Layer 1  sys_util  +  assets/           無狀態 OS/FAT32/mmap/LruCache 基礎設施；純宣告式 AssetId Manifest
+   ▲
+Layer 2  display, hardware, input, bluetooth   硬體與系統 I/O 驅動（互不相依；bluetooth 改經注入之 HidProbe）
+   ▲
+Layer 3  config, render, writer, ime, lexicon/ 獨立領域引擎（嚴禁互訪；writer 含 viewport.rs 與 inline_text.rs；lexicon/ 採 mmap 唯讀詞意／同義詞查詢）
+   ▲
+Layer 4  ui                             純檢視層（僅收不可變參考輸入＋GrayCanvas＋TextMeasurer，嚴禁狀態與領域動作；切斷 ui -> bluetooth）
+   ▲
+Layer 5  app                            編排層（子協調器＋app/surfaces/ 之 ActiveModal/ModalSurface＋app/display/frame_prep.rs）
+   ▲
+Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/preflight.rs 窮舉驗證；main.rs 極簡為 CLI 分派與 Composition Root
+```
+
+---
+
+## 3. Phase 0–6 進度追蹤表
+
+| 階段 | 狀態 | 範圍 | 核心驗收指標 |
+| :--- | :---: | :--- | :--- |
+| **Phase 0：先架護欄** | `[x]` | 強化 `tests/support/src/rust_lex.rs`（item-level `#[cfg(test)]` 遮罩與產品行數計算）與 `momoji/tests/repo_hygiene.rs`（新增產品行數棘輪、`too_many_arguments` 棘輪、`kernel/`/`sys_util/`/`ui/` 可變全域狀態禁令）；不動業務邏輯。 | `cargo xtask verify` 全綠；棘輪基線鎖定並記錄於下方 Handoff Notes。 |
+| **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[ ]` | 建立 `kernel/` 移入跨層純型別、`SysfsKeyboardNode`/`HidProbe` 與 `TextMeasurer`（`SwashFontEngine` 實作之）；建立 Layer 1 `assets/` 集中 `WriterFontFamily::asset_file` 等 Manifest。 | `arch_deps.rs` 移除 `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`。 |
+| **Phase 2：淨化 `ui` 與 `sys_util`** | `[ ]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport.rs`；`app/display/frame_prep.rs` 產出 `PreparedPaneFrame`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
+| **Phase 3：拆解 `writer/` 並建立 Ruby 前置管線** | `[ ]` | 拆分 `writer/` 8 個超標檔至 ≤ 600 產品行；移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；導入 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes）與旁註軌道欄位預留。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI`；編輯、禁則、WAL、diff 測試全綠。 |
+| **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[ ]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
+| **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | 自 `momoji/src/main.rs` 抽離 `runtime/`（含 `runtime/preflight.rs`、事件迴圈與睡眠機）；拆分 `WriterApp` 子協調器與 `app/surfaces/`（`ModalSurface` 支援 `Consumed`/`CloseOnly`/`CloseAndForward`）；拆分 `bluetooth/agent.rs`、`bluetooth/service.rs`、`hardware.rs`、`input/watcher.rs`、`render/font.rs`；消滅 `too_many_arguments` 抑制。 | `momoji/src/main.rs` < 200 行；`runtime/` 睡眠流程具主機單元測試；全 `momoji/src/` 產品檔 ≤ 600 行。 |
+| **Phase 6：收緊門禁與精簡文件** | `[ ]` | 清空 `LEGACY_MAX_LINES_*` 與 `TOO_MANY_ARGUMENTS_ALLOWLIST`；關鍵分派 enum 啟用 `#[deny(clippy::wildcard_enum_match_arm)]`；精簡已自動化之規範文件，保留硬體與持久化鐵律。 | 完整 `prepare-assets` ＋ `cargo xtask verify --host`、模擬器 golden 與實機驗收全綠。 |
+
+---
+
+## 4. 各 Phase Handoff Notes
+
+### Phase 0 Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（僅強化測試門禁與建立路線圖，未開新分支，未修改 `momoji/src/` 或 `xtask/src/`）。
+- **變動檔案**：
+  - `docs/refactor-roadmap.md`（新增）
+  - `tests/support/src/rust_lex.rs`（新增 item-level `find_cfg_test_ranges`、`apply_char_ranges`、`mask_test_code`、`count_product_lines` 與單元測試）
+  - `momoji/tests/repo_hygiene.rs`（改用共用 `mask_test_code`／`count_product_lines`，新增 Checks 13–15 與單元測試）
+- **棘輪基線實測數據**：
+  - **Check 13 產品行數棘輪**（排除 `tests.rs`／`tests/` 與 item-level `#[cfg(test)]`）：
+    - `momoji/src/`：新檔上限 **600 行**；`LEGACY_MAX_LINES_MOMOJI` 共 **26 檔**：
+      `app/display.rs` (1089), `app/keyboard.rs` (807), `app/menu.rs` (762), `app/persistence.rs` (1247), `app/workspace.rs` (1427), `bluetooth/agent.rs` (1452), `bluetooth/mtk/adapter.rs` (671), `bluetooth/mtk/connect.rs` (767), `bluetooth/service.rs` (1002), `hardware.rs` (1146), `ime/controller.rs` (1180), `ime/homophone_notes.rs` (848，暫鎖至 Phase 4), `ime/user_dict.rs` (943), `input/watcher.rs` (661), `main.rs` (957), `render/font.rs` (760), `sys_util.rs` (890), `ui/writer_view/viewport.rs` (836), `writer/buffer.rs` (1420), `writer/cjk_rules.rs` (845), `writer/diff.rs` (1038), `writer/layout.rs` (1099), `writer/layout_cache.rs` (1475), `writer/paragraph_tree/mod.rs` (809), `writer/paragraph_tree/snapshot_diff.rs` (649), `writer/wal.rs` (1216)。
+    - `xtask/src/`：新檔上限 **700 行**；`LEGACY_MAX_LINES_XTASK` 共 **3 檔**：
+      `ime_eval.rs` (1642), `sim/harness.rs` (1118), `sim/replay.rs` (1190)。
+  - **Check 14 `clippy::too_many_arguments` 棘輪（非測試 `momoji/src/`）**：
+    - 總計鎖定 **14 處**（10 檔）：`app/mod.rs` (1), `display/fbdev/linux.rs` (1), `display/mod.rs` (2), `hardware.rs` (1), `input/watcher.rs` (1), `render/canvas.rs` (1), `render/font.rs` (3), `writer/drafts/recovery.rs` (1), `writer/layout_cache.rs` (1), `writer/wal.rs` (2)。
+    - 備註：原始文字搜尋共有 15 處，其中 `momoji/src/display/mod.rs:60` 位於 `#[cfg(test)] impl DisplayBackend for NullDisplay` 內，經 item-level `mask_test_code` 正確歸入測試碼排除。
+  - **Check 15 可變全域／執行緒區域狀態禁令（`kernel/`、`sys_util/`、`ui/`）**：
+    - 暫時豁免僅 **1 處**：`sys_util.rs` (1) 即 `PERF_BODY_RENDER`（`thread_local!`，將於 Phase 2 移除並清空豁免清單）。
+    - 另記錄 `momoji/src/writer/diff.rs` 內有 `LAST_INLINE_PERF`（`thread_local!`），列為 Phase 3 移除目標。
+- **交接注意事項**：
+  - `momoji/tests/repo_hygiene.rs` 的 `DIRECT_WRITE_ALLOWLIST` 具備 stale-entry 檢查，後續拆分 `writer/wal.rs`、`hardware.rs`、`main.rs` 時須同步更新。
+  - `LEGACY_MAX_LINES_*`、`TOO_MANY_ARGUMENTS_ALLOWLIST`、`MUTABLE_GLOBAL_STATE_ALLOWLIST` 均會在檔案縮小或移除違規後提示 stale entry，請隨階段主動收緊。
+  - Phase 0 僅跑 `cargo xtask verify`（`--fast` 層），尚未跑 real-asset workspace 測試與模擬器（本輪未動任何業務邏輯）。
+
+### Phase 1 Handoff Notes（待執行）
+- **狀態**：`[ ]` 未開始
+- **變動檔案**：（完成後填寫）
+- **棘輪更新**：（完成後填寫）
+- **交接注意事項**：（完成後填寫）
+
+### Phase 2 Handoff Notes（待執行）
+- **狀態**：`[ ]` 未開始
+- **變動檔案**：（完成後填寫）
+- **棘輪更新**：（完成後填寫；預計清空 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）
+- **交接注意事項**：（完成後填寫）
+
+### Phase 3 Handoff Notes（待執行）
+- **狀態**：`[ ]` 未開始
+- **變動檔案**：（完成後填寫）
+- **棘輪更新**：（完成後填寫；確認移除 `writer/diff.rs` 之 `LAST_INLINE_PERF`）
+- **交接注意事項**：（完成後填寫；確認 `DocHash`／`byte_len` 維持 raw bytes 且 `.index.tsv` 保持 `v1`）
+
+### Phase 4 Handoff Notes（待執行）
+- **狀態**：`[ ]` 未開始
+- **變動檔案**：（完成後填寫）
+- **棘輪更新**：（完成後填寫；移除 `ime/homophone_notes.rs` 鎖定）
+- **交接注意事項**：（完成後填寫）
+
+### Phase 5 Handoff Notes（待執行）
+- **狀態**：`[ ]` 未開始
+- **變動檔案**：（完成後填寫）
+- **棘輪更新**：（完成後填寫）
+- **交接注意事項**：（完成後填寫；確認 `ModalSurface` 完整保留 `OverlayMenu` `CloseAndForward` 行為）
+
+### Phase 6 Handoff Notes（待執行）
+- **狀態**：`[ ]` 未開始
+- **變動檔案**：（完成後填寫）
+- **棘輪更新**：（完成後填寫）
+- **交接注意事項**：（完成後填寫）
