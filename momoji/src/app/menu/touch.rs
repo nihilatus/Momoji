@@ -1,31 +1,29 @@
 //! Touch hit-testing translation and focus-priority routing.
 //!
-//! Modal touch helpers (`handle_pairing_modal_tap`, `handle_recovery_modal_tap`)
-//! are isolated so Phase 5C can lift them directly into `app/surfaces/`.
+//! Modal touch surfaces live in `app/surfaces/`; non-modal outline, split,
+//! candidate-bar, and body page zones stay here.
 
-use crate::app::keymap::InputContext;
-use crate::app::{PaneId, RefreshMode, WriterApp};
+use crate::app::{PaneId, RefreshMode, WorkspaceMode, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::kernel::{RectF, WritingDirection};
 use crate::render::native_touch_to_logical;
 use crate::ui::{
     bt_badge_rect, compute_outline_geometry, compute_split_geometry, hit_test_outline,
-    hit_test_overlay_menu, hit_test_pairing_dialog, hit_test_recovery_dialog, menu_trigger_rect,
-    CandidateTapAction, MenuTab, MenuTouchAction, OutlineTouchAction, PairingDialogAction,
-    RecoveryDialogAction, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
+    menu_trigger_rect, CandidateTapAction, MenuTab, MenuTouchAction, OutlineTouchAction,
+    PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
 };
 
 /// Candidate-bar tap kind for the `[touch]` diagnostic outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CandidateTouch {
+pub(in crate::app) enum CandidateTouch {
     Pick,
     Focus,
 }
 
 /// Body page zone tapped (28% / 44% / 28% zones, direction-aware).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BodyPageTouch {
+pub(in crate::app) enum BodyPageTouch {
     Prev,
     Next,
     Cursor,
@@ -35,7 +33,7 @@ pub(super) enum BodyPageTouch {
 /// returns this with the refresh mode so the outer wrapper can emit
 /// exactly one `[touch]` line per tap (no early return can skip it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TouchOutcome {
+pub(in crate::app) enum TouchOutcome {
     PairingDialog(PairingDialogAction),
     Menu(MenuTouchAction),
     RecoveryDialog(RecoveryDialogAction),
@@ -121,24 +119,12 @@ impl WriterApp {
         ly: f32,
     ) -> (TouchOutcome, RefreshMode) {
         // Outermost focus routing is shared with the keyboard path
-        // (keymap.rs): pairing > menu > recovery, then the
-        // candidate/outline/split/body zones below.
-        let ctx = self.input_context();
-        if ctx == InputContext::PairingModal {
-            return self.handle_pairing_modal_tap(lw, lh, lx, ly);
-        }
-
-        if ctx == InputContext::OverlayMenu {
-            let state = self.build_menu_state();
-            let action = hit_test_overlay_menu(lw, lh, &state, lx, ly);
-            let outcome = TouchOutcome::Menu(action.clone());
-            let mode = self.apply_menu_action(action, hw);
-            return (outcome, mode);
-        }
-
-        // Touch-friendly startup recovery modal dialog (works without a keyboard)
-        if ctx == InputContext::RecoveryModal {
-            return self.handle_recovery_modal_tap(lw, lh, lx, ly);
+        // (`app::surfaces::ActiveModal`): pairing > menu > recovery,
+        // then candidate/outline/split/body zones below.
+        if let Some(modal) = self.active_modal() {
+            return modal
+                .handle_touch(self, hw, lw, lh, lx, ly)
+                .into_outcome_and_refresh();
         }
 
         // Bottom-right [ ☰ ] trigger
@@ -192,90 +178,38 @@ impl WriterApp {
             return (TouchOutcome::BtBadge, RefreshMode::QualityGc16);
         }
 
-        if self.workspace.is_outline_open() {
-            return self.handle_outline_tap(lw, lh, lx, ly);
-        }
-
-        if self.workspace.is_split() {
-            return self.handle_split_tap(lw, lh, lx, ly);
-        }
-
-        // Body page turning zones (28% / 44% / 28%)
-        let body_bottom = lh as f32 - STATUS_BAR_HEIGHT;
-        if ly < body_bottom {
-            let body_rect = RectF::new(0.0, 0.0, lw as f32, body_bottom);
-            let (page, changed) = self.handle_body_page_tap(body_rect, lx, ly);
-            return (
-                TouchOutcome::BodyPage(page),
-                if changed {
-                    RefreshMode::QualityGc16
-                } else {
-                    RefreshMode::None
-                },
-            );
-        }
-
-        (TouchOutcome::None, RefreshMode::None)
+        self.route_non_modal_workspace_tap(lw, lh, lx, ly)
     }
 
-    fn handle_pairing_modal_tap(
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn route_non_modal_workspace_tap(
         &mut self,
         lw: usize,
         lh: usize,
         lx: f32,
         ly: f32,
     ) -> (TouchOutcome, RefreshMode) {
-        let prompt = self
-            .bt
-            .active_pairing_prompt()
-            .cloned()
-            .expect("pairing context implies an active prompt");
-        let action = hit_test_pairing_dialog(lw, lh, &prompt, lx, ly);
-        let mode = match action {
-            PairingDialogAction::Confirm => {
-                if self.bt.confirm_pairing_prompt(prompt.id) {
-                    RefreshMode::QualityGc16
-                } else {
-                    RefreshMode::None
+        match self.workspace.mode() {
+            WorkspaceMode::Outline { .. } => self.handle_outline_tap(lw, lh, lx, ly),
+            WorkspaceMode::Split { .. } => self.handle_split_tap(lw, lh, lx, ly),
+            WorkspaceMode::Single => {
+                // Body page turning zones (28% / 44% / 28%)
+                let body_bottom = lh as f32 - STATUS_BAR_HEIGHT;
+                if ly < body_bottom {
+                    let body_rect = RectF::new(0.0, 0.0, lw as f32, body_bottom);
+                    let (page, changed) = self.handle_body_page_tap(body_rect, lx, ly);
+                    return (
+                        TouchOutcome::BodyPage(page),
+                        if changed {
+                            RefreshMode::QualityGc16
+                        } else {
+                            RefreshMode::None
+                        },
+                    );
                 }
+                (TouchOutcome::None, RefreshMode::None)
             }
-            PairingDialogAction::Cancel => {
-                if self.bt.cancel_pairing_prompt(prompt.id) {
-                    self.reset_pairing_modal_state();
-                    RefreshMode::ForceFull
-                } else {
-                    RefreshMode::None
-                }
-            }
-            PairingDialogAction::None => RefreshMode::None,
-        };
-        (TouchOutcome::PairingDialog(action), mode)
-    }
-
-    fn handle_recovery_modal_tap(
-        &mut self,
-        lw: usize,
-        lh: usize,
-        lx: f32,
-        ly: f32,
-    ) -> (TouchOutcome, RefreshMode) {
-        let action = hit_test_recovery_dialog(lw, lh, lx, ly);
-        let mode = match action {
-            RecoveryDialogAction::Accept => {
-                self.accept_current_recovery();
-                RefreshMode::ForceFull
-            }
-            RecoveryDialogAction::Discard => {
-                self.discard_current_recovery();
-                RefreshMode::ForceFull
-            }
-            RecoveryDialogAction::Defer => {
-                self.defer_current_recovery();
-                RefreshMode::ForceFull
-            }
-            RecoveryDialogAction::None => RefreshMode::None,
-        };
-        (TouchOutcome::RecoveryDialog(action), mode)
+        }
     }
 
     /// Phase 4B outline routing: panel taps act on the outline

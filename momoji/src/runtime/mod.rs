@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 6（生命週期與執行期編排層）
+//! - **唯一職責**: 負責資產窮舉 `preflight.rs`、主事件迴圈（事件合併與電量輪詢）、休眠／喚醒流程、關閉存檔重試與退出碼（`0`／`42`）。
+//! - **禁止事項**: 禁止處理按鍵快捷語意、禁止直接繪製 UI widget、禁止恢復 Nickel 或呼叫 `reboot`／`poweroff`。
+//! - **擴充接縫**: 新增必要／選填資產於 `assets::AssetId` 後，在 `preflight.rs` 窮舉分支補齊驗證。
+
 pub mod event_loop;
 pub mod preflight;
 pub mod probe;

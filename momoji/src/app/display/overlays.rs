@@ -1,16 +1,14 @@
 //! Global status/candidate bars and modal overlay rendering tail.
 //!
-//! `render_overlays_and_flush` is the single shared overlay hook for
-//! single-pane, split, and outline rendering (Phase 5C `ModalSurface` seam).
+//! `render_overlays_and_flush` delegates modal painting to `app::surfaces`
+//! so single-pane, split, and outline paths share one registration point.
 
 use crate::app::{PaneId, RefreshMode, WriterApp};
 use crate::display::DisplayBackend;
 use crate::ime::ImeRenderState;
-use crate::kernel::PairingPrompt;
 use crate::ui::writer_view::{
     compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
 };
-use crate::ui::{render_overlay_menu, render_pairing_dialog, render_recovery_dialog};
 
 impl WriterApp {
     /// Single global status bar (for `pane_id`) + candidate bar, shared
@@ -60,36 +58,15 @@ impl WriterApp {
         }
     }
 
-    /// Menu / recovery / pairing overlays, then flush. Shared tail of
-    /// the single-pane, split and outline paths so a new overlay cannot
-    /// be forgotten on one path (Phase 5C `ModalSurface` seam).
+    /// Renders active modal surfaces via `app::surfaces`, then flushes.
+    /// Shared tail of the single-pane, split, and outline paths so a new
+    /// overlay cannot be forgotten on one path.
     pub(super) fn render_overlays_and_flush<D: DisplayBackend>(
         &mut self,
         fb: &D,
         mode: RefreshMode,
-        active_pairing_prompt: Option<&PairingPrompt>,
     ) {
-        if self.menu.is_open() {
-            let menu_state = self.build_menu_state();
-            render_overlay_menu(
-                self.display.logical_canvas_mut(),
-                &mut self.fonts,
-                &menu_state,
-            );
-        } else if let Some(candidate) = self.current_recovery().cloned() {
-            render_recovery_dialog(
-                self.display.logical_canvas_mut(),
-                &mut self.fonts,
-                &candidate,
-                self.pending_recoveries.len(),
-            );
-        }
-        if let Some(prompt) = active_pairing_prompt {
-            render_pairing_dialog(self.display.logical_canvas_mut(), &mut self.fonts, prompt);
-        }
-        let newly_rendered_prompt_id = active_pairing_prompt
-            .map(|p| p.id)
-            .filter(|&id| self.display.last_rendered_pairing_prompt_id() != Some(id));
+        let newly_rendered_prompt_id = self.render_active_modals();
         self.flush_rendered_to_display(fb, mode, newly_rendered_prompt_id);
     }
 }

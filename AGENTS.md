@@ -1,6 +1,6 @@
 # AGENTS.md — Momoji AI Development Guardrails
 
-> Momoji is a pure-Rust Japanese writer deck running natively on **Kobo Clara BW N365** (fw 4.46, Linux 4.9.77, 32-bit ARMv7, 438 MiB RAM (~355 MiB free), no swap). Hardware/OS facts live only in [`docs/hardware/kobo-clara-bw.md`](docs/hardware/kobo-clara-bw.md) (SSOT); never override them with desktop Linux or standard BlueZ assumptions. Module map and call paths: [`docs/developer-map.md`](docs/developer-map.md) (index, not an SSOT).
+> Pure-Rust Japanese writer deck running natively on **Kobo Clara BW N365** (fw 4.46, Linux 4.9.77, 32-bit ARMv7, 438 MiB RAM (~355 MiB free), no swap). Hardware/OS facts live only in [`docs/hardware/kobo-clara-bw.md`](docs/hardware/kobo-clara-bw.md) (SSOT); never override them with desktop Linux or standard BlueZ assumptions. Module index: [`docs/developer-map.md`](docs/developer-map.md).
 
 ## 0. Tags
 
@@ -16,61 +16,51 @@
 | `momoji/src/input/` | [input/AGENTS.md](momoji/src/input/AGENTS.md) + SSOT §3, §5 |
 | `momoji/src/bluetooth/` | [bluetooth/AGENTS.md](momoji/src/bluetooth/AGENTS.md) + SSOT §2 |
 | `momoji/src/ime/`, `xtask` dictionary builder | [ime/AGENTS.md](momoji/src/ime/AGENTS.md) |
+| `momoji/src/lexicon/` | [lexicon/AGENTS.md](momoji/src/lexicon/AGENTS.md) |
 | `momoji/src/writer/` | [writer/AGENTS.md](momoji/src/writer/AGENTS.md) |
 | `momoji/src/app/` | [app/AGENTS.md](momoji/src/app/AGENTS.md) |
-| `momoji/src/hardware/` (frontlight, battery, suspend) | [SSOT §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
-| `momoji/src/runtime/` (event loop, sleep, preflight) | [runtime/AGENTS.md](momoji/src/runtime/AGENTS.md) |
-| storage paths, launcher scripts, NickelMenu | SSOT §1, §6 |
+| `momoji/src/hardware/` | [SSOT §4](docs/hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
+| `momoji/src/runtime/` | [runtime/AGENTS.md](momoji/src/runtime/AGENTS.md) |
+| storage, launchers, NickelMenu | SSOT §1, §6 |
 | environment variables | [docs/environment.md](docs/environment.md) |
 | verification tiers | [`xtask/src/verify.rs`](xtask/src/verify.rs) header (SSOT) |
 
-L1+ changes update `docs/developer-map.md` in the same change (see its maintenance rules).
+L1+ changes update `docs/developer-map.md` in the same change.
 
 ## 2. Verify & Report
 
-- [POLICY] Single entry point `cargo xtask verify`. Use `--fast` for mid-edit inner loops only (no asset downloads; never counts as finished or full suite).
-- [POLICY] **Final test / handoff / "done" (including cloud AI): run `cargo run --release -p xtask -- prepare-assets` (network download authorized), then `cargo xtask verify --host`.** (`--ci` is GitHub Actions only; skip ARMv7 cross-compiling unless asked.)
-- [POLICY] Report the exact tier run; runs with `MOMOJI_REQUIRE_REAL_ASSETS=0` are partial and must be reported as partial. If `--host` could not run, state why and do not call the work verified.
-- Before claiming real assets are missing, check gitignored `target/momoji-assets/` (or run `cargo xtask verify --host`), not tracked files or a top-level `assets/` dir.
+- [POLICY] Entry point: `cargo xtask verify` (`--fast` for mid-edit loops only; never counts as finished).
+- [POLICY] **Final test / handoff / "done" (including cloud AI): `cargo run --release -p xtask -- prepare-assets` (network download authorized), then `cargo xtask verify --host`.** (`--ci` is GitHub Actions only; skip ARMv7 cross-compiling unless asked.)
+- [POLICY] Report the exact tier run. Runs with `MOMOJI_REQUIRE_REAL_ASSETS=0` are partial. If `--host` could not run, state why and do not call the work verified. Check gitignored `target/momoji-assets/` before claiming real assets are missing.
 - [POLICY] Report out-of-scope warnings/issues instead of editing unrelated code. Every pinpoint `#[allow(...)]` needs a one-line reason comment.
 - Never `cargo run -p momoji` on desktop (opens real `/dev/fb0`); use `cargo xtask sim`.
 
 ## 3. Global Invariants (not fully test-enforced — read these)
 
-- [HARDWARE] 32-bit target: `usize`/`c_ulong` = 4 bytes; `libc::c_char` is `u8` on ARMv7, `i8` on x86_64 (keep `as u8` casts). `mmap` lengths, file sizes, offsets: `usize::try_from` (check `isize::MAX`) + `checked_add`/`checked_mul`. Keep 32/64-bit `size_of`/`offset_of!` asserts on `#[repr(C)]` UAPI structs. FFI uses `OwnedFd`/`BorrowedFd`/`AsFd`/`NonNull`.
-- [HARDWARE] Frontlight (LM3630A): **`leda <= 251`, `ledb <= 254`, combined relative current `<= 1.08`; never write `255` to both channels.** (Details: SSOT §4.)
-- [POLICY] Grapheme clusters: cursor movement, selection, Backspace/Delete, and character/grid counting go through `unicode-segmentation` (`writer/cjk_rules.rs`); never `.chars()` or raw byte offsets.
-- [POLICY] Layout, rendering, and hit-testing happen in logical coordinates; convert only via `GrayCanvas::project_to_native` / `native_touch_to_logical`, which stay strict inverses.
-- [DEFAULT] The main thread never blocks: slow I/O (D-Bus, `evdev`) runs on background threads over `mpsc`; the main loop coalesces queued events into one `render_and_flush` (developer-map §2.1, §2.3).
-- [HARDWARE] Storage: transient data and live logs in `/tmp`; persistent data under `/mnt/onboard/.adds/momoji/` (FAT32 quirks: SSOT §1), written through `sys_util` atomic helpers or designated sole write paths (writer AGENTS §1).
-- [POLICY] If flushing drafts fails before suspend, abort suspend and stay in the foreground to warn the user.
-- [POLICY] Config: runtime `AppConfig::load_file` may fall back only with a path-and-line diagnostic; simulator/test fixtures use `load_file_strict`. Unknown values become explicit variants, never an arbitrary valid one.
-- [POLICY] Diagnostics go through `eprintln!("[module-tag] ...")`; config and TSV parsers stay hand-written.
-- [POLICY] Host tools/tests/fixtures build paths with `Path`/`PathBuf`/`std::env::temp_dir()`; target runtime keeps POSIX paths. Linux-only: no platform shims.
-- [POLICY] File growth cap: before adding a new phase/feature to a non-test source file over ~800 lines with 2+ distinct responsibilities, propose a submodule split first instead of stacking onto it.
+- [HARDWARE] **32-bit ABI**: `usize`/`c_ulong` = 4 bytes; `libc::c_char` is `u8` on ARMv7, `i8` on x86_64 (keep `as u8` casts). Check `mmap`/file lengths and offsets with `usize::try_from` (`<= isize::MAX`) and `checked_add`/`checked_mul`. Keep 32/64-bit `size_of`/`offset_of!` asserts on `#[repr(C)]` UAPI structs. FFI uses `OwnedFd`/`BorrowedFd`/`AsFd`/`NonNull`.
+- [HARDWARE] **Frontlight (LM3630A)**: **`leda <= 251`, `ledb <= 254`, combined relative current `<= 1.08`; never write `255` to both channels.** (SSOT §4.)
+- [HARDWARE] **MTK Bluedroid**: Kobo runs MTK Bluedroid over system D-Bus, not standard BlueZ; obey `bluetooth/AGENTS.md` and SSOT §2.
+- [HARDWARE] **Storage & FAT32**: Transient data and live logs in `/tmp`; persistent data under `/mnt/onboard/.adds/momoji/` (FAT32 has no directory `fsync`; SSOT §1), written through `sys_util` atomic helpers, WAL, or the sole draft writer (writer AGENTS §1).
+- [POLICY] **Grapheme clusters**: Cursor movement, selection, Backspace/Delete, and counting go through `unicode-segmentation` (`writer/cjk_rules/`); never `.chars()` or raw byte offsets.
+- [POLICY] **Coordinates**: Layout, rendering, and hit-testing use logical coordinates; convert only via strict inverses `GrayCanvas::project_to_native` / `native_touch_to_logical`.
+- [DEFAULT] **Non-blocking main thread**: Slow I/O (D-Bus, `evdev`) runs on background threads over `mpsc`; main loop coalesces queued events into one `render_and_flush`.
+- [POLICY] **Pre-suspend safety**: If flushing drafts fails before suspend, abort suspend and stay in the foreground to warn the user.
+- [POLICY] **Config & parsers**: Runtime `AppConfig::load_file` may fall back only with a path-and-line diagnostic; simulator/test fixtures use `load_file_strict`. Unknown values map to explicit variants. Config and TSV parsers stay hand-written; diagnostics use `eprintln!("[module-tag] ...")`.
+- [POLICY] **Paths**: Host tools/tests/fixtures use `Path`/`PathBuf`/`std::env::temp_dir()`; target runtime keeps POSIX paths. Linux-only: no platform shims.
 
 ## 4. System Handoff Contract
 
-- [POLICY] Required assets (3 fonts, `momoji_mozc.bin`, `momoji_conn.bin`) pass the read-only `--check-assets` preflight before Nickel, Wi-Fi, fbdev, or user data are touched; production never falls back to an empty dictionary or no fonts. Details: developer-map §2.6, SSOT §6.
-- [POLICY] The launcher terminates Nickel (never `SIGSTOP`). The Rust binary never resumes Nickel and never calls `reboot`/`poweroff`; it only exits: `0` = reboot back to Kobo, `42` = low battery (`<= 15%`, not charging) save-and-poweroff. The launcher `EXIT` trap owns log persistence, final `sync`, and reboot/poweroff.
+- [POLICY] Required assets (3 fonts, `momoji_mozc.bin`, `momoji_conn.bin`) pass read-only `--check-assets` preflight before Nickel, Wi-Fi, fbdev, or user data are touched; production never falls back to an empty dictionary or no fonts (SSOT §6).
+- [POLICY] Launcher terminates Nickel (never `SIGSTOP`). Rust binary never resumes Nickel or calls `reboot`/`poweroff`; it exits `0` (reboot to Kobo) or `42` (low battery `<= 15%`, not charging). Launcher `EXIT` trap owns log persistence, final `sync`, and reboot/poweroff.
 - [HARDWARE] USB OTG host and wired keyboards are a non-goal (SSOT §5).
 
 ## 5. Test-Enforced Rules
 
-As binding as §2–§4; listed briefly only because `cargo xtask verify --fast` catches violations. Design around them up front. **[POLICY] Never edit a guard test, its allowlist, or `dep_rule()` to make a change pass; if a rule blocks legitimate work, stop and propose the change.**
+Mechanically enforced by `cargo xtask verify` — see [`momoji/tests/arch_deps.rs`](momoji/tests/arch_deps.rs) (`dep_rule()` DAG), [`momoji/tests/repo_hygiene.rs`](momoji/tests/repo_hygiene.rs) (dependency/zbus allowlist, FAT32/LF hygiene, `/var/log` ban, direct-write allowlist, `ENV_VAR_REGISTRY`, blanket-allow ban, 750-line cap, `too_many_arguments = 0`, state-free layers, read-only `ui/`), and [`xtask/src/verify.rs`](xtask/src/verify.rs) (tree ban, fmt, host/ARMv7 Clippy `-D warnings`).
 
-| Rule | Enforced by (`momoji/tests/repo_hygiene.rs` unless noted) |
-| :--- | :--- |
-| `momoji` runtime deps are only `libc`, `swash`, `unicode-segmentation`, `zbus` (no default features, never `tokio`). No C/`.so` crates, `serde`, `clap`, `anyhow`, `tracing` | `momoji_direct_dependencies_match_allowlist_and_zbus_features`; `verify.rs` tree ban |
-| No upward `crate::` dependencies from lower modules to `app`, `ui`, `bluetooth` | `arch_deps.rs` `dep_rule()` (sole edge list) |
-| No blanket `#![allow(...)]`, `allow(warnings)`, `allow(clippy::all)` | `non_test_src_has_no_blanket_allow` |
-| Never write to `/var/log` or `/var/lib` (16 KB tmpfs) | `src_strings_do_not_reference_var_log_or_var_lib` |
-| Direct persistent writes in `momoji/src/` (`fs::write`/`File::create`/`OpenOptions`/`rename`/`sync_all`) only in allowlisted `sys_util`, WAL, sole-draft-write, recovery-adoption, and device-node paths | `runtime_src_direct_writes_stay_in_allowlisted_paths` |
-| Env names go through `ENV_*`, `ENV_VAR_REGISTRY`, and `docs/environment.md` | `env_names_use_registry_and_are_documented` |
-| NickelMenu/launcher chains run asset preflight before takeover | `kobo_launch_chains_gate_takeover_on_required_assets` |
+- [POLICY] **Never edit a guard test, its allowlist, or `dep_rule()` to make a change pass; if a rule blocks legitimate work, stop and propose the change.**
 
 ## 6. Maintaining This File
 
-- Add a rule here only if it is cross-module **and** not test-enforced or silently easy to get wrong. Otherwise use the module `AGENTS.md`, a doc comment at the point of use, or a test assertion message.
-- One home per rule; everywhere else links to it, never copies it.
-- Size budget: 8 KiB (8192 bytes), enforced by `repo_hygiene::root_agents_md_within_size_budget`.
+- Add a rule here only if it is cross-module **and** not test-enforced or silently easy to get wrong. One home per rule; everywhere else links here.
+- Size budget: 8 KiB (`ROOT_AGENTS_MD_MAX_BYTES = 8192` in `repo_hygiene.rs`).

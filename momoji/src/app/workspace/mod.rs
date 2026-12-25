@@ -72,16 +72,32 @@ impl Workspace {
 
     // ---- mode transitions (single writers of `mode`) ----
 
+    pub fn mode(&self) -> &WorkspaceMode {
+        &self.mode
+    }
+
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub fn is_split(&self) -> bool {
-        matches!(self.mode, WorkspaceMode::Split { .. })
+        match self.mode {
+            WorkspaceMode::Split { .. } => true,
+            WorkspaceMode::Single | WorkspaceMode::Outline { .. } => false,
+        }
     }
 
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub fn is_outline_open(&self) -> bool {
-        matches!(self.mode, WorkspaceMode::Outline { .. })
+        match self.mode {
+            WorkspaceMode::Outline { .. } => true,
+            WorkspaceMode::Single | WorkspaceMode::Split { .. } => false,
+        }
     }
 
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub fn outline_focused(&self) -> bool {
-        matches!(self.mode, WorkspaceMode::Outline { focused: true })
+        match self.mode {
+            WorkspaceMode::Outline { focused } => focused,
+            WorkspaceMode::Single | WorkspaceMode::Split { .. } => false,
+        }
     }
 
     /// True only in the fully-active split-diff configuration: split on,

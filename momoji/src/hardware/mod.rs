@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 2（硬體感測與電源驅動）
+//! - **唯一職責**: 封裝 LM3630A 前光安全控制、電量／充電遙測與 `suspend_to_ram()` 系統休眠底層操作。
+//! - **禁止事項**: 禁止觸碰 framebuffer、禁止決定退出時機；LM3630A 亮度上限與寫入順序以硬體 SSOT §4 為準。
+//! - **擴充接縫**: 主機生命週期測試透過實作 `HardwareBackend` 注入替身。
+
 mod detect;
 mod frontlight;
 mod lm3630a;

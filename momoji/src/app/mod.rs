@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 5（唯一應用編排層）
+//! - **唯一職責**: 擁有 `WriterApp` 狀態機與封裝子協調器（`workspace/`、`persistence/`、`display/`、`keyboard/`、`menu/`、`surfaces/`），編排輸入、定時器、存檔排程與畫面組裝。
+//! - **禁止事項**: 禁止定義硬體事實、禁止實作底層轉換演算法、禁止依賴 `runtime`、禁止在 `surfaces/` 之外硬寫模態優先序。
+//! - **擴充接縫**: 新增焦點彈窗（如 `Dictionary`／`RubyEdit`）只需加入 `surfaces::ActiveModal`，編譯器強制補齊所有分派點。
+
 mod diff_mode;
 mod display;
 mod keyboard;
@@ -8,6 +13,7 @@ mod outline;
 pub mod perf;
 mod persistence;
 mod recovery;
+mod surfaces;
 mod timers;
 mod workspace;
 

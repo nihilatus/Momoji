@@ -3,6 +3,8 @@
 mod actions;
 mod touch;
 
+pub(in crate::app) use touch::TouchOutcome;
+
 use crate::app::WriterApp;
 use crate::ui::MenuTab;
 

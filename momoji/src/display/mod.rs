@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 2（E-Ink 顯示驅動）
+//! - **唯一職責**: 封裝 `/dev/fb0` 與 MTK `hwtcon` ioctl、UAPI 結構佈局與 `DisplayBackend::draw_gray` 原生灰階送出。
+//! - **禁止事項**: 禁止版面排版、字形量測、前光控制與座標旋轉；僅接受已投影之原生像素。
+//! - **擴充接縫**: 主機模擬與單元測試透過實作 `DisplayBackend` 注入替身。
+
 pub mod fbdev;
 pub mod hwtcon;
 

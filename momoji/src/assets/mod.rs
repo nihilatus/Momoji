@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 1（純宣告式資產 Manifest）
+//! - **唯一職責**: 集中定義 `AssetId`、檔名、相對路徑、必填／選填標記與二進位魔數（`KDMD`／`KDCN`／`MMLX`）。
+//! - **禁止事項**: 禁止呼叫任何上層領域引擎、禁止直接執行檔案載入或驗證、禁止可變全域狀態。
+//! - **擴充接縫**: 新增字型或離線辭典（如選填字典）先加入 `AssetId`，編譯器會強制於 `runtime/preflight.rs` 補齊驗證分支。
+
 use crate::kernel::WriterFontFamily;
 use std::path::{Path, PathBuf};
 

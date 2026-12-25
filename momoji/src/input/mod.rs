@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 2（輸入與 `evdev` 驅動）
+//! - **唯一職責**: 背景執行緒獨占讀取 `evdev` 鍵盤／觸控／電源鍵、觸控校正、`/sys/class/input` 探測與 `SysfsHidProbe`。
+//! - **禁止事項**: 禁止執行藍牙配對、禁止詮釋快捷鍵語意；USB OTG 有線鍵盤為明確非目標。
+//! - **擴充接縫**: 新增 Linux keycode 映射於 `keyboard.rs`；藍牙 HID 就緒檢查僅透過注入的 `kernel::HidProbe`。
+
 mod discovery;
 mod evdev;
 mod keyboard;

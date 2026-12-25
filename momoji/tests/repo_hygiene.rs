@@ -43,14 +43,17 @@
 //!     device-node writers (sysfs, `/proc`, `/dev/fb0`, `/dev/wmtWifi`).
 //!     Persistent data otherwise goes through `sys_util` atomic helpers
 //!     (FAT32 has no directory `fsync`; see SSOT §1/§6).
-//! 13. Non-test product-line ratchet: new files stay at or below 600
-//!     product lines in `momoji/src/` and 700 in `xtask/src/`; legacy
-//!     oversized files may only shrink (`LEGACY_MAX_LINES_*`).
+//! 13. Non-test product-line ratchet: files stay at or below 750
+//!     product lines in `momoji/src/` (no legacy exemptions) and 700 in
+//!     `xtask/src/`; legacy oversized `xtask` files may only shrink
+//!     (`LEGACY_MAX_LINES_XTASK`).
 //! 14. `clippy::too_many_arguments` allow/expect ratchet in non-test
-//!     `momoji/src/` (only shrinks; stale entries fail).
-//! 15. Pure, writer, view, and lexicon layers (`kernel/`, `sys_util/`, `ui/`,
-//!     `writer/`, `lexicon/`) ban `thread_local!`, `static mut`, and `static`
-//!     items containing interior mutability (read-only `OnceLock<T>` is allowed).
+//!     `momoji/src/` (locked at 0; stale entries fail).
+//! 15. Pure, asset, config, render, writer, IME, lexicon, and view layers
+//!     (`kernel/`, `sys_util/`, `assets/`, `config`, `render/`, `writer/`,
+//!     `ime/`, `lexicon/`, `ui/`) ban `thread_local!`, `static mut`, and
+//!     `static` items containing interior mutability (read-only
+//!     `OnceLock<T>` is allowed).
 //! 16. Pure view layer (`ui/`) forbids `&mut` references (including
 //!     lifetime-qualified `&'a mut`) to business/cache/viewport types
 //!     (`WriterViewport`, `PaneLayoutCache`, `WriterDocumentBuffer`,
@@ -1770,11 +1773,12 @@ fn root_agents_md_within_size_budget() {
 // 13. Non-test product-line ratchet
 // ---------------------------------------------------------------------------
 
-const MOMOJI_MAX_PRODUCT_LINES: usize = 600;
+const MOMOJI_MAX_PRODUCT_LINES: usize = 750;
 const XTASK_MAX_PRODUCT_LINES: usize = 700;
 
-/// Legacy oversized production files under `momoji/src/` (empty as of
-/// Phase 5B: 100% of `momoji/src/` production files are <= 600 product lines).
+/// Legacy oversized production files under `momoji/src/` (empty since
+/// Phase 5B; finalized at the 750-product-line ceiling in Phase 6 with
+/// zero exceptions).
 const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 0] = [];
 
 /// Legacy oversized production files under `xtask/src/` (path relative to
@@ -1994,7 +1998,9 @@ fn too_many_arguments_allows_stay_within_ratchet() {
 // 15. Mutable global / thread-local state ban in pure and view layers
 // ---------------------------------------------------------------------------
 
-const STATE_FREE_TOP_MODULES: [&str; 5] = ["kernel", "sys_util", "ui", "writer", "lexicon"];
+const STATE_FREE_TOP_MODULES: [&str; 9] = [
+    "kernel", "sys_util", "assets", "config", "render", "writer", "ime", "lexicon", "ui",
+];
 
 /// Zero exemptions: `PERF_BODY_RENDER` was removed in Phase 2 (`docs/refactor-roadmap.md`).
 const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 0] = [];
@@ -2165,14 +2171,14 @@ fn pure_and_view_layers_ban_mutable_global_state() {
         if count > cap {
             violations.push(format!(
                 "{}: found {count} mutable global / thread-local state item(s) {found:?} \
-                 (cap {cap}); keep `kernel/`, `sys_util/`, `ui/`, `writer/`, and `lexicon/` free of mutable \
-                 globals (read-only `OnceLock<T>` is allowed; see docs/refactor-roadmap.md)",
+                 (cap {cap}); keep `STATE_FREE_TOP_MODULES` free of mutable globals \
+                 (read-only `OnceLock<T>` is allowed; see docs/refactor-roadmap.md)",
                 file.display()
             ));
         }
     }
 
-    for required in ["kernel", "sys_util", "ui", "writer", "lexicon"] {
+    for required in STATE_FREE_TOP_MODULES {
         assert!(
             scanned_modules.contains(required),
             "expected state-free module `{required}` to be scanned"

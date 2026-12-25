@@ -4,7 +4,7 @@
 use super::frame_prep::{
     build_pane_diff_context, prepare_pane_window, single_pane_body_rect, PanePrepRequest,
 };
-use crate::app::{DocumentId, PaneDrawStamp, PaneId, RefreshMode, WriterApp};
+use crate::app::{DocumentId, PaneDrawStamp, PaneId, RefreshMode, WorkspaceMode, WriterApp};
 use crate::display::DisplayBackend;
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
 use crate::kernel::RectF;
@@ -116,14 +116,18 @@ impl WriterApp {
         self.display.finish_frame_perf(total_us, mode);
     }
 
+    #[deny(clippy::wildcard_enum_match_arm)]
     fn render_and_flush_inner<D: DisplayBackend>(&mut self, fb: &D, mode: RefreshMode) {
-        if self.workspace.is_split() {
-            self.render_and_flush_split(fb, mode);
-            return;
-        }
-        if self.workspace.is_outline_open() {
-            self.render_and_flush_outline(fb, mode);
-            return;
+        match self.workspace.mode() {
+            WorkspaceMode::Split { .. } => {
+                self.render_and_flush_split(fb, mode);
+                return;
+            }
+            WorkspaceMode::Outline { .. } => {
+                self.render_and_flush_outline(fb, mode);
+                return;
+            }
+            WorkspaceMode::Single => {}
         }
         // Single-pane path (Phase 3 behaviour, unchanged): invalidate any
         // split-preservation tracking so re-enabling split redraws fully.
@@ -135,17 +139,13 @@ impl WriterApp {
             .resize_and_clear(lw, lh, 0xFF);
 
         let ime_state = self.ime.render_state();
-        let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
         let active_doc_id = self.active_document_id();
         let snapshot = self.pane_render_snapshot(active_doc_id);
         let model = self.build_writer_render_model(
             &snapshot,
             &ime_state.active_candidates,
             ime_state.selected_candidate_index,
-            !self.menu.is_open()
-                && !self.has_pending_recovery()
-                && active_pairing_prompt.is_none()
-                && ime_state.show_candidate_bar(),
+            !self.has_any_modal() && ime_state.show_candidate_bar(),
         );
 
         let phantom_owned = self.workspace.active_pane().phantom_gap.clone();
@@ -185,7 +185,7 @@ impl WriterApp {
             .record_body_metrics(output.metrics.with_added_us(prep_us));
         self.last_candidate_bar = output.candidate_bar;
 
-        self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
+        self.render_overlays_and_flush(fb, mode);
     }
 
     /// Current draw stamp for a pane (see [`PaneDrawStamp`]): everything
@@ -344,15 +344,9 @@ impl WriterApp {
         let (lw, lh) = self.config().orientation.logical_size(native_w, native_h);
         let geometry = compute_split_geometry(lw, lh, self.config().direction);
         let ime_state = self.ime.render_state();
-        let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
-        let show_candidate = !self.menu.is_open()
-            && !self.has_pending_recovery()
-            && active_pairing_prompt.is_none()
-            && ime_state.show_candidate_bar();
-        let overlay_now = self.menu.is_open()
-            || active_pairing_prompt.is_some()
-            || self.has_pending_recovery()
-            || show_candidate;
+        let has_modal = self.has_any_modal();
+        let show_candidate = !has_modal && ime_state.show_candidate_bar();
+        let overlay_now = has_modal || show_candidate;
         let font_key = (
             self.config().font_size_px,
             self.config().font_family,
@@ -467,7 +461,7 @@ impl WriterApp {
         self.display
             .record_split_frame(geometry, font_key, overlay_now);
 
-        self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
+        self.render_overlays_and_flush(fb, mode);
     }
 
     /// Phase 4B outline rendering: the primary editor pane is drawn
@@ -506,11 +500,8 @@ impl WriterApp {
 
         // Single global status bar (primary pane) + candidate bar.
         let ime_state = self.ime.render_state();
-        let active_pairing_prompt = self.bt.active_pairing_prompt().cloned();
         let show_candidate = !self.workspace.outline_focused()
-            && !self.menu.is_open()
-            && !self.has_pending_recovery()
-            && active_pairing_prompt.is_none()
+            && !self.has_any_modal()
             && ime_state.show_candidate_bar();
         self.render_global_status_and_candidate_bar(
             PaneId::Primary,
@@ -519,6 +510,6 @@ impl WriterApp {
             show_candidate,
             &ime_state,
         );
-        self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
+        self.render_overlays_and_flush(fb, mode);
     }
 }

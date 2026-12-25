@@ -8,6 +8,7 @@ impl WriterApp {
     /// Executes an [`AppCommand`] resolved by `keymap.rs`. All
     /// stroke-to-command parsing lives in the keymap; this is the
     /// single execution dispatch for editor/outline/modal commands.
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub(super) fn execute_command(&mut self, cmd: AppCommand) -> RefreshMode {
         match cmd {
             AppCommand::ForceFullRefresh => {
@@ -158,17 +159,7 @@ impl WriterApp {
                 self.jump_to_outline_entry(selected)
             }
             AppCommand::OutlineReturnToEditor => self.focus_primary_editor(),
-            AppCommand::PairingCancel => {
-                let Some(prompt) = self.bt.active_pairing_prompt().cloned() else {
-                    return RefreshMode::None;
-                };
-                if self.bt.cancel_pairing_prompt(prompt.id) {
-                    self.reset_pairing_modal_state();
-                    RefreshMode::ForceFull
-                } else {
-                    RefreshMode::None
-                }
-            }
+            AppCommand::PairingCancel => crate::app::surfaces::pairing::cancel_active_pairing(self),
             AppCommand::RecoveryAccept => {
                 self.accept_current_recovery();
                 RefreshMode::ForceFull

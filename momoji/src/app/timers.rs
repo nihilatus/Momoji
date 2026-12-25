@@ -1,4 +1,4 @@
-use super::{RefreshMode, WriterApp};
+use super::{RefreshMode, WorkspaceMode, WriterApp};
 use crate::bluetooth::BtEvent;
 use crate::sys_util::{duration_us, perf_debug_enabled};
 use crate::writer::compute_page_numbers;
@@ -25,8 +25,7 @@ impl WriterApp {
             || self.active_pane().phantom_deadline.is_some()
             || self.display.has_pending_retry()
             || self.status_notice.is_some()
-            || self.menu.is_bluetooth_tab_open()
-            || self.has_active_pairing_prompt()
+            || self.any_modal_needs_fast_tick()
         {
             return true;
         }
@@ -72,11 +71,7 @@ impl WriterApp {
         // batches never repaint; only the final converged page-number change
         // requests one non-flashing GC16 update. In split mode both visible
         // panes refine (the inactive pane's cursor is its saved position).
-        let panes_to_refine: Vec<super::PaneId> = if self.workspace.is_split() {
-            vec![super::PaneId::Primary, super::PaneId::Secondary]
-        } else {
-            vec![self.workspace.active_pane_id()]
-        };
+        let panes_to_refine = self.panes_to_refine();
         let mut refine_us_sum = 0u64;
         let mut refine_ran_any = false;
         let mut refine_unmeasured_any = false;
@@ -177,11 +172,7 @@ impl WriterApp {
                 pane.viewport.last_total_units,
             )
         };
-        let repaint = if new_pages != old_pages
-            && !self.menu.is_open()
-            && !self.has_active_pairing_prompt()
-            && !self.has_pending_recovery()
-        {
+        let repaint = if new_pages != old_pages && !self.has_any_modal() {
             self.workspace.pane_mut(pane_id).layout_refinement_dirty = true;
             true
         } else {
@@ -235,5 +226,15 @@ impl WriterApp {
             }
         }
         refresh
+    }
+
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn panes_to_refine(&self) -> Vec<super::PaneId> {
+        match self.workspace.mode() {
+            WorkspaceMode::Split { .. } => vec![super::PaneId::Primary, super::PaneId::Secondary],
+            WorkspaceMode::Single | WorkspaceMode::Outline { .. } => {
+                vec![self.workspace.active_pane_id()]
+            }
+        }
     }
 }

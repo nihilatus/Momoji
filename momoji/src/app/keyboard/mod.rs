@@ -1,5 +1,5 @@
-//! Keyboard event entry point, focus-context routing (Phase 5C
-//! `ModalSurface` seam), read-only guard, and hotplug lifecycle handling.
+//! Keyboard event entry point, focus-context routing via `app::surfaces`,
+//! read-only guard, and hotplug lifecycle handling.
 
 mod commands;
 mod direct_edit;
@@ -11,6 +11,7 @@ use crate::app::keymap::{
     format_key_stroke, resolve_key, should_log_key, AppCommand, BlockReason, InputContext,
     KeyDecision,
 };
+use crate::app::surfaces::ModalKeyResult;
 use crate::app::{RefreshMode, WriterApp, READ_ONLY_NOTICE};
 use crate::bluetooth::BtCommand;
 use crate::input::KeyboardLifecycle;
@@ -67,17 +68,37 @@ impl WriterApp {
         )
     }
 
+    #[deny(clippy::wildcard_enum_match_arm)]
     fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> (RefreshMode, KeyDecision) {
-        let ctx = self.input_context();
-        let caps = self.editor_key_caps();
-        // Phase 5C `ModalSurface` seam: OverlayMenu dismisses on key
-        // and forwards non-Ctrl/Alt/Escape strokes underneath.
-        let was_menu_open = ctx == InputContext::OverlayMenu;
-        if was_menu_open {
-            self.menu.dismiss_for_key();
+        let mut was_modal_dismissed = false;
+        if let Some(modal) = self.active_modal() {
+            match modal.handle_key(self, stroke) {
+                ModalKeyResult::Consumed { refresh, decision }
+                | ModalKeyResult::CloseOnly { refresh, decision } => return (refresh, decision),
+                ModalKeyResult::CloseAndForward => {
+                    was_modal_dismissed = true;
+                }
+            }
         }
-        let decision = resolve_key(ctx, caps, stroke);
-        let mode = match decision {
+        let caps = self.editor_key_caps();
+        let target_ctx = if self.outline_open() && self.outline_focused() {
+            InputContext::OutlineList
+        } else {
+            InputContext::Editor
+        };
+        let decision = resolve_key(target_ctx, caps, stroke);
+        let mode = self.dispatch_non_modal_decision(decision, stroke, was_modal_dismissed);
+        (mode, decision)
+    }
+
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn dispatch_non_modal_decision(
+        &mut self,
+        decision: KeyDecision,
+        stroke: HardwareKeyStroke,
+        was_menu_open: bool,
+    ) -> RefreshMode {
+        match decision {
             KeyDecision::DismissMenuOnly => RefreshMode::ForceFull,
             KeyDecision::Ignore => {
                 if was_menu_open {
@@ -104,15 +125,8 @@ impl WriterApp {
                 // Excluded: pane switches and split-diff toggles,
                 // whose activation paths sync (or deliberately do
                 // not) exactly once themselves.
-                if matches!(
-                    cmd,
-                    AppCommand::SelectAll
-                        | AppCommand::Copy
-                        | AppCommand::Cut
-                        | AppCommand::Paste
-                        | AppCommand::Undo
-                        | AppCommand::Redo
-                ) && sync_snapshot != self.split_diff_sync_snapshot()
+                if command_triggers_split_diff_sync(cmd)
+                    && sync_snapshot != self.split_diff_sync_snapshot()
                 {
                     self.sync_split_diff_other_viewport();
                 }
@@ -135,8 +149,7 @@ impl WriterApp {
                 }
             }
             KeyDecision::RouteToIme => self.route_through_ime(stroke, was_menu_open),
-        };
-        (mode, decision)
+        }
     }
 
     pub fn handle_keyboard_lifecycle_changed(
@@ -210,6 +223,39 @@ impl WriterApp {
         } else {
             RefreshMode::QualityGc16
         })
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
+    match cmd {
+        AppCommand::SelectAll
+        | AppCommand::Copy
+        | AppCommand::Cut
+        | AppCommand::Paste
+        | AppCommand::Undo
+        | AppCommand::Redo => true,
+        AppCommand::ForceFullRefresh
+        | AppCommand::CycleOrientation
+        | AppCommand::ToggleDirection
+        | AppCommand::SaveDraft
+        | AppCommand::NewDraft
+        | AppCommand::ToggleDraftFocusMode
+        | AppCommand::ToggleSplitScreen
+        | AppCommand::ToggleSplitDiff
+        | AppCommand::ToggleOutline
+        | AppCommand::FocusOutline
+        | AppCommand::SwitchFocus
+        | AppCommand::MoveParagraph(_)
+        | AppCommand::MoveOutlineSection(_)
+        | AppCommand::JumpDiffHunk { .. }
+        | AppCommand::OutlineMoveSelection(_)
+        | AppCommand::OutlineJumpSelected
+        | AppCommand::OutlineReturnToEditor
+        | AppCommand::PairingCancel
+        | AppCommand::RecoveryAccept
+        | AppCommand::RecoveryDiscard
+        | AppCommand::RecoveryDefer => false,
     }
 }
 

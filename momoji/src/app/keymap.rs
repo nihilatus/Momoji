@@ -2,7 +2,7 @@
 //! `stroke -> KeyDecision` table shared by the editor, outline, menus
 //! and modals. `resolve_key` never touches `WriterApp`; execution of
 //! the resulting [`AppCommand`] / [`DirectEditOp`] stays in
-//! `keyboard.rs` / `outline.rs` / `diff_mode.rs`.
+//! `keyboard/`, `surfaces/`, `outline.rs`, and `diff_mode.rs`.
 //!
 //! The IME boundary is preserved: Japanese mode toggles
 //! (`Ctrl+Space`, `Ctrl+;`, `Alt+Grave`, JIS keys) and conversion-period
@@ -275,31 +275,6 @@ fn blocked_edit(
     None
 }
 
-fn resolve_pairing(stroke: HardwareKeyStroke) -> KeyDecision {
-    if stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::R {
-        return KeyDecision::Command(AppCommand::ForceFullRefresh);
-    }
-    if !stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::Escape {
-        return KeyDecision::Command(AppCommand::PairingCancel);
-    }
-    KeyDecision::Ignore
-}
-
-fn resolve_recovery(stroke: HardwareKeyStroke) -> KeyDecision {
-    if stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::R {
-        return KeyDecision::Command(AppCommand::ForceFullRefresh);
-    }
-    if !stroke.ctrl && !stroke.alt && !stroke.shift {
-        return match stroke.key {
-            KeyCode::Y => KeyDecision::Command(AppCommand::RecoveryAccept),
-            KeyCode::N => KeyDecision::Command(AppCommand::RecoveryDiscard),
-            KeyCode::Escape => KeyDecision::Command(AppCommand::RecoveryDefer),
-            _ => KeyDecision::Ignore,
-        };
-    }
-    KeyDecision::Ignore
-}
-
 fn resolve_outline(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision {
     if stroke.ctrl && stroke.alt {
         return KeyDecision::Ignore;
@@ -516,16 +491,17 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
 /// Pure `state + stroke -> decision` table. `OverlayMenu` Escape and
 /// Ctrl/Alt chords dismiss only; other strokes re-resolve against the
 /// context underneath the menu (outline-focused or editor).
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn resolve_key(
     ctx: InputContext,
     caps: EditorKeyCaps,
     stroke: HardwareKeyStroke,
 ) -> KeyDecision {
     match ctx {
-        InputContext::PairingModal => resolve_pairing(stroke),
-        InputContext::RecoveryModal => resolve_recovery(stroke),
+        InputContext::PairingModal => super::surfaces::pairing::resolve_key(stroke),
+        InputContext::RecoveryModal => super::surfaces::recovery::resolve_key(stroke),
         InputContext::OverlayMenu => {
-            if stroke.key == KeyCode::Escape || stroke.ctrl || stroke.alt {
+            if super::surfaces::overlay_menu::is_dismiss_only_key(stroke) {
                 KeyDecision::DismissMenuOnly
             } else if caps.outline_focused {
                 resolve_outline(caps, stroke)
@@ -542,12 +518,8 @@ impl WriterApp {
     /// Single derivation of the focus state shared by keyboard and
     /// touch routing (see [`InputContext`] priority order).
     pub(crate) fn input_context(&self) -> InputContext {
-        if self.bt.active_pairing_prompt().is_some() {
-            InputContext::PairingModal
-        } else if self.menu.is_open() {
-            InputContext::OverlayMenu
-        } else if self.has_pending_recovery() {
-            InputContext::RecoveryModal
+        if let Some(modal) = self.active_modal() {
+            modal.to_input_context()
         } else if self.outline_open() && self.outline_focused() {
             InputContext::OutlineList
         } else {

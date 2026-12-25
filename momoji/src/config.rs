@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 3（設定模型與解析引擎）
+//! - **唯一職責**: 手寫解析與寫出 `momoji.conf`（runtime 診斷容錯／測試與模擬器 strict），擁有 `kernel::ImePrefs` 執行期值。
+//! - **禁止事項**: 禁止直接套用前光硬體、禁止實作 IME 行為、禁止可變全域狀態、禁止與其他 Layer 3 模組互訪。
+//! - **擴充接縫**: 新增偏好欄位加入 `AppConfig`（或 `kernel::ImePrefs`）後，於 `app/` 統一經 `WriterApp::update_config` 修改。
+
 use crate::kernel::{
     clamp_font_size, clamp_font_weight, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation,
     SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily, WritingDirection, FONT_SIZE_DEFAULT_PX,

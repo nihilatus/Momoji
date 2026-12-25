@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 1（無狀態系統基礎設施）
+//! - **唯一職責**: 提供 FAT32 原子寫入／目錄同步、`ENV_*` 註冊表、LRU 快取、唯讀 `ByteBacking` mmap 與時間／效能格式工具。
+//! - **禁止事項**: 禁止領域策略、UI 文案、跨層依賴與可變全域狀態（僅允許唯讀 `OnceLock<T>`）。
+//! - **擴充接縫**: 新增 `MOMOJI_*` 環境變數須同步登記於 `env.rs` 與 `docs/environment.md`。
+
 mod atomic;
 mod env;
 mod lru;

@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 4（純唯讀檢視層）
+//! - **唯一職責**: 消費不可變快照／ViewModel 並在 `GrayCanvas` 繪製編輯器畫面、選單、大綱／分割、配對／復舊彈窗與休眠畫面。
+//! - **禁止事項**: 禁止持有業務狀態、禁止可變全域狀態、禁止 `&mut` 業務／快取／視窗參考、禁止依賴 `app`／`bluetooth`／`assets`／硬體驅動。
+//! - **擴充接縫**: 新增彈窗檢視（如字典查詢卡、Ruby 編輯器）於此新增純繪製與 `hit_test_*` 函式，並交由 `app/surfaces/` 註冊。
+
 pub mod outline_view;
 pub mod overlay_menu;
 pub mod pairing_dialog;

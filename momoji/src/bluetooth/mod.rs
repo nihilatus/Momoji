@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 2（藍牙連線背景服務）
+//! - **唯一職責**: 實作 `BluetoothService` worker、`BtCommand`／`BtEvent` 協定、MTK Bluedroid 雙軌 D-Bus 後端與重連狀態機。
+//! - **禁止事項**: 禁止直接依賴 `input`（改經注入之 `kernel::HidProbe`）、禁止繪製配對 UI、禁止套用標準 BlueZ 假設。
+//! - **擴充接縫**: 顯示端 DTO（`BtDeviceRow`／`PairingPrompt`）定義於 `kernel/bluetooth.rs`；後端測試可注入 `BluetoothBackend`。
+
 pub mod agent;
 mod keyboard_match;
 pub mod mtk;

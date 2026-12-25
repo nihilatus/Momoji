@@ -1,3 +1,8 @@
+//! - **Layer**: Layer 0（純領域值型別與核心 Trait）
+//! - **唯一職責**: 集中跨層共用的純值型別、設定列舉、輸入鍵碼與抽象 Trait（`TextMeasurer`、`HidProbe`、`BtDeviceRow`、`PairingPrompt`）。
+//! - **禁止事項**: 零內部模組依賴、零 I/O、零可變全域狀態。
+//! - **擴充接縫**: 新增跨層純 DTO 或硬體／引擎隔離 Trait 時於此定義。
+
 pub mod bluetooth;
 pub mod geometry;
 pub mod hid;

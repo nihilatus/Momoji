@@ -6,16 +6,73 @@ use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::ui::{MenuTab, MenuTouchAction, OverlayMenuState};
 
+#[deny(clippy::wildcard_enum_match_arm)]
+fn is_exit_confirm_action(action: &MenuTouchAction) -> bool {
+    match action {
+        MenuTouchAction::ArmExitConfirm | MenuTouchAction::ConfirmExit => true,
+        MenuTouchAction::None
+        | MenuTouchAction::CloseMenu
+        | MenuTouchAction::SelectTab(_)
+        | MenuTouchAction::SetBrightness(_)
+        | MenuTouchAction::SetWarmth(_)
+        | MenuTouchAction::SetDirection(_)
+        | MenuTouchAction::SetOrientation(_)
+        | MenuTouchAction::SetFontSize(_)
+        | MenuTouchAction::SetFontWeight(_)
+        | MenuTouchAction::SetFontFamily(_)
+        | MenuTouchAction::SetJapaneseMode(_)
+        | MenuTouchAction::SetKeyboardLayout(_)
+        | MenuTouchAction::SetSpaceWidthMode(_)
+        | MenuTouchAction::SetVerticalArrowMode(_)
+        | MenuTouchAction::SetDraftFocusMode(_)
+        | MenuTouchAction::CreateNewDraft
+        | MenuTouchAction::SaveCurrentDraft
+        | MenuTouchAction::ReloadUserDict
+        | MenuTouchAction::ToggleOutline
+        | MenuTouchAction::ToggleSplitScreen
+        | MenuTouchAction::ToggleSplitDiff
+        | MenuTouchAction::ToggleOpenDraftInSecondary
+        | MenuTouchAction::OpenDraftInSecondary(_)
+        | MenuTouchAction::SelectDraft(_)
+        | MenuTouchAction::SetDraftPage(_)
+        | MenuTouchAction::BtTogglePower(_)
+        | MenuTouchAction::BtToggleScan
+        | MenuTouchAction::BtConnectDevice(_)
+        | MenuTouchAction::BtDisconnectDevice(_)
+        | MenuTouchAction::BtCancelConnect
+        | MenuTouchAction::BtRemoveDevice(_)
+        | MenuTouchAction::BtSetPage(_)
+        | MenuTouchAction::FullRefresh => false,
+    }
+}
+
 impl WriterApp {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn on_menu_tab_selected(&mut self, tab: MenuTab) {
+        match tab {
+            MenuTab::Bluetooth => self.bt.send(BtCommand::Refresh),
+            MenuTab::Draft => {
+                if self.save_worker_is_busy() {
+                    // Never block the menu on the in-flight write:
+                    // show the cached summaries now and refresh the
+                    // index when the save completes.
+                    self.persistence.mark_draft_index_refresh_pending();
+                } else {
+                    self.persistence.clear_draft_index_refresh_pending();
+                    self.drafts.refresh_index();
+                }
+            }
+            MenuTab::Basic | MenuTab::Text | MenuTab::Input => {}
+        }
+    }
+
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub fn apply_menu_action<H: HardwareBackend>(
         &mut self,
         action: MenuTouchAction,
         hw: &mut H,
     ) -> RefreshMode {
-        if !matches!(
-            action,
-            MenuTouchAction::ArmExitConfirm | MenuTouchAction::ConfirmExit
-        ) {
+        if !is_exit_confirm_action(&action) {
             self.menu.disarm_exit_confirm();
         }
         match action {
@@ -26,19 +83,7 @@ impl WriterApp {
             }
             MenuTouchAction::SelectTab(tab) => {
                 self.menu.set_active_tab(tab);
-                if tab == MenuTab::Bluetooth {
-                    self.bt.send(BtCommand::Refresh);
-                } else if tab == MenuTab::Draft {
-                    if self.save_worker_is_busy() {
-                        // Never block the menu on the in-flight write:
-                        // show the cached summaries now and refresh the
-                        // index when the save completes.
-                        self.persistence.mark_draft_index_refresh_pending();
-                    } else {
-                        self.persistence.clear_draft_index_refresh_pending();
-                        self.drafts.refresh_index();
-                    }
-                }
+                self.on_menu_tab_selected(tab);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetBrightness(pct) => {
