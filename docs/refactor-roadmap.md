@@ -57,7 +57,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | **Phase 2：淨化 `ui` 與 `sys_util`** | `[x]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport/`；`app/frame_prep.rs` 產出 `PreparedWindow`／`DiffRenderContext`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth` 與 `ui -> assets`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
 | **Phase 3A：Ruby 前置投影層與拆解 `layout`／`layout_cache`** | `[x]` | 建立 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes，`.index.tsv` 維持 `v1`）；整併拆分 `writer/layout.rs` 與 `writer/layout_cache.rs` 為 `writer/layout/`（7 子模組，均 ≤ 600 產品行）並消除 `move_cursor_horizontal` 多參數 allow。 | `writer/layout.rs` 與 `writer/layout_cache.rs` 退出 `LEGACY_MAX_LINES_MOMOJI`；`TOO_MANY_ARGUMENTS` 14 → 13；模擬器 7/7（35 幀）全綠。 |
 | **Phase 3B：拆解 `writer/` 其餘巨檔並接線 `inline_text`** | `[x]` | 拆分 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/` 至 ≤ 600 產品行；移除 `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；接線 `cjk_rules`／`diff` 至 `inline_text`（`DocHash`／`byte_len` 維持 raw bytes）。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI` 且納入 Check 15；Check 14 13 → 11；編輯、禁則、WAL、diff 測試全綠。 |
-| **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[ ]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
+| **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[x]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
 | **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | 自 `momoji/src/main.rs` 抽離 `runtime/`（含 `runtime/preflight.rs`、事件迴圈與睡眠機）；拆分 `WriterApp` 子協調器與 `app/surfaces/`（`ModalSurface` 支援 `Consumed`/`CloseOnly`/`CloseAndForward`）；拆分 `bluetooth/agent.rs`、`bluetooth/service.rs`、`hardware.rs`、`input/watcher.rs`、`render/font.rs`；消滅 `too_many_arguments` 抑制。 | `momoji/src/main.rs` < 200 行；`runtime/` 睡眠流程具主機單元測試；全 `momoji/src/` 產品檔 ≤ 600 行。 |
 | **Phase 6：收緊門禁與精簡文件** | `[ ]` | 清空 `LEGACY_MAX_LINES_*` 與 `TOO_MANY_ARGUMENTS_ALLOWLIST`；關鍵分派 enum 啟用 `#[deny(clippy::wildcard_enum_match_arm)]`；精簡已自動化之規範文件，保留硬體與持久化鐵律。 | 完整 `prepare-assets` ＋ `cargo xtask verify --host`、模擬器 golden 與實機驗收全綠。 |
 
@@ -203,11 +203,42 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - Phase 4 可直接著手獨立 `lexicon/`（`ByteBacking` mmap）與拆解 `ime/controller.rs` (1119)、`ime/user_dict.rs` (943)，並移除 `ime/homophone_notes.rs` (848) 暫時鎖定。
   - `writer/wal/storage.rs` 的 `append_wal_frame` 與 `format.rs` 的 `encode_wal_header` 已收束為 `#[cfg(test)]` 僅供 `MMJWAL01` 舊格式測試 fixture 使用。
 
-### Phase 4 Handoff Notes（待執行）
-- **狀態**：`[ ]` 未開始
-- **變動檔案**：（完成後填寫）
-- **棘輪更新**：（完成後填寫；移除 `ime/homophone_notes.rs` 鎖定）
-- **交接注意事項**：（完成後填寫）
+### Phase 4 Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（僅執行 Phase 4；未提前進行 Phase 5 `app/`／`main.rs` 大拆或實作字典查詢 UI；未執行 `git commit`）。
+- **變動檔案**：
+  - **刪除舊單檔**：`ime/controller.rs`、`ime/user_dict.rs`、`ime/homophone_notes.rs`、`ime/homophone_notes/tests.rs`
+  - **拆分 `ime/` 子模組（全區產品行 ≤ 600）**：
+    - `momoji/src/ime/controller/`：`mod.rs` (317 總行)、`pre_edit.rs` (416)、`convert.rs` (415)
+    - `momoji/src/ime/user_dict/`：`mod.rs` (225)、`tsv.rs` (179)、`learning.rs` (595)、既有 `tests.rs` (584)
+    - `momoji/src/ime/notes.rs` (18)：`CandidateNoteProvider` trait、`NoopNoteProvider` 預設實作
+    - `momoji/src/ime/mod.rs` (19)、`momoji/src/ime/viterbi/mod.rs` (604 總行／≤ 600 產品行：`with_note_provider` 與 `pub(super) note_provider`)、`momoji/src/ime/viterbi/ranking.rs` (421：`resolve_candidate_note`)、`momoji/src/ime/tests/viterbi_dp.rs`
+    - 保留 `momoji/src/ime/single_kanji.rs` 與 `momoji/src/ime/mozc_dict.rs`（`KDMD` v1／`KDCN` 契約與 `USER_DICT_POS_CHECKS` 零更動）
+  - **新增獨立 Layer 3 模組 `momoji/src/lexicon/`（與 `ime` 雙向隔離，全區 ≤ 600 產品行）**：
+    - `momoji/src/lib.rs`：註冊 `pub mod lexicon;`
+    - `momoji/src/lexicon/mod.rs` (11)：re-export `lookup_homophone_note`、`lookup_homophone_note_with_comment`、`static_homophone_entries`、`CompositeLexicon`、`LexiconEntry`、`LexiconQuery`、`StaticHomophoneLexicon`、`SynonymGroup`、`LexiconStore`
+    - `momoji/src/lexicon/model.rs` (132)：`LexiconEntry`、`SynonymGroup`、`LexiconQuery` trait、`StaticHomophoneLexicon`、`CompositeLexicon`
+    - `momoji/src/lexicon/store.rs` (426) + `store/tests.rs` (312)：`MMLX` v1 唯讀 `ByteBacking` mmap 儲存引擎（32-byte header、sorted entry table、reading index、synonym group/member tables、UTF-8 string blob；`usize::try_from`＋`isize::MAX`＋checked 算術＋越界/壞 UTF-8 不 panic；`open_optional` 缺檔回 `Ok(None)`）
+    - `momoji/src/lexicon/homophone/`：`mod.rs` (239)、`data_core.rs` (304)、`data_literary.rs` (328)、`tests.rs` (135)（完整遷入原 628 行表格內容與活用比對邏輯）
+  - **選填資產註冊（不影響 `--check-assets` 與 `golden-manifest.txt`）**：
+    - `momoji/src/assets/mod.rs`：新增 `LEXICON_SUBDIR`、`LEXICON_MAGIC` (`b"MMLX"`)、`LEXICON_VERSION` (`1`) 與 `AssetId::LexiconDict`（`assets/lexicon/momoji_lexicon.bin`，`required: false`，列於 `AssetId::ALL` 末位）
+    - `xtask/src/sim/golden.rs`：`asset_fingerprint` 僅對 `required == true` 資產計算指紋，鎖定 `golden-manifest.txt`
+  - **接線與呼叫端（透過 `app/` 注入 `lexicon` → `ime`）**：
+    - `momoji/src/app/lexicon_adapter.rs` (41)：`LexiconNoteAdapter<L = StaticHomophoneLexicon>`（實作 `ime::CandidateNoteProvider`）、`default_ime_note_provider`、`build_ime_controller`
+    - `momoji/src/app/mod.rs`、`momoji/src/app/keymap.rs`（註解路徑更新）、`momoji/src/app/tests/{mod,lexicon}.rs`（含 `real_mozc_cross_checks_every_static_homophone_entry` 遷入）
+    - `momoji/src/main.rs` (952 總行／cap 949 產品行) 與 `xtask/src/sim/harness.rs` (1114 總行／cap 1114 產品行)：改呼 `momoji::app::build_ime_controller`；`validate_required_assets` 窮舉涵蓋 `AssetId::LexiconDict => {}`
+  - **門禁與文件**：`momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs`、`momoji/src/lexicon/AGENTS.md`（新增）、`momoji/src/ime/AGENTS.md`、`docs/developer-map.md`、`docs/refactor-roadmap.md`
+- **棘輪更新（`momoji/tests/repo_hygiene.rs`）與依賴邊界（`momoji/tests/arch_deps.rs`）**：
+  - `TOP_LEVEL_MODULES` 13 → 14（新增 `"lexicon"`）：允許清單 `["kernel", "sys_util", "assets"]`；`app` 新增 `"lexicon"`；以單元測試明確鎖定 `ime -> lexicon` 與 `lexicon -> ime` 皆為禁止邊。
+  - Check 13 `LEGACY_MAX_LINES_MOMOJI`（17 → 14 檔）：移除 `ime/controller.rs` (1119)、`ime/homophone_notes.rs` (848)、`ime/user_dict.rs` (943)；下修 `main.rs` 951 → 949；`LEGACY_MAX_LINES_XTASK` 下修 `sim/harness.rs` 1116 → 1114。
+  - Check 15 `STATE_FREE_TOP_MODULES`：納入 `"lexicon"`（`["kernel", "sys_util", "ui", "writer", "lexicon"]`），全區僅允許唯讀 `OnceLock<T>`。
+- **驗收結果**：
+  - `cargo xtask verify`（`--fast`）：PASS（fmt、host & ARMv7 Clippy `-D warnings`、14/14 `arch_deps`、42/42 `repo_hygiene`、tree-ban）。
+  - `cargo xtask verify --host`：PASS（45/45 Python packer tests、`momoji` lib 577 passed ＋全 real-asset integration tests、7/7 simulator 35/35 frames golden match）。
+  - `cargo test -p xtask ime_eval`：PASS（5/5 passed）。
+  - `cargo run --release -p xtask -- ime-eval`（600 句、17,606 字、4,845 文節，連跑 2 次結果完全一致，923–927 ms）：`sentence` `raw=84.03% (±0.80%)`、`practical=92.74% (±0.63%)`、`Top-5 oracle=95.97%`、`clause_top1=67.76%`、`clause_top5=89.49%`、總錯誤 1501 件（非表記ゆれ 677 件維持不變）；`clause_nopunct` `raw=82.70% (±0.88%)`、`practical=92.20% (±0.66%)`、`clause_top1=67.44%`、`clause_top5=89.13%`。（備註：先前留存於 `target/ime-eval/report.md` 的數據產生於 `2026-12-22 10:36` `1bca5b5`，早於同日下午 `f8931bc`–`4b4420e` 的 5 筆 IME 改動，導致與 `1bca5b5` 舊報表相差 1 筆 `kana_kanji_style`；本輪 Phase 4 未修改任何排序／計分權重。）
+- **交接注意事項（給 Phase 5）**：
+  - `ime/` 與 `lexicon/` 已全數脫離 `LEGACY_MAX_LINES_MOMOJI` 且 `lexicon/` 已納入 Check 15；`LEGACY_MAX_LINES_MOMOJI` 剩餘 14 檔（`app/` 5、`bluetooth/` 4、`hardware.rs`、`input/watcher.rs`、`main.rs`、`render/font.rs`、`sys_util.rs`）。
+  - 未來 Phase 5 抽離 `runtime/` 時，可將 `main.rs` 中 `validate_required_assets` 與 `build_ime_controller` 接線移至 `runtime/preflight.rs` 與 composition root，並於日後實作字典查詢 UI 時直接透過 `CompositeLexicon::new(LexiconStore::open_optional(base_dir)?)` 注入 `LexiconNoteAdapter`。
 
 ### Phase 5 Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始

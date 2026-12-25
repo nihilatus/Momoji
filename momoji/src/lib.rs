@@ -10,6 +10,7 @@ pub mod hardware;
 pub mod ime;
 pub mod input;
 pub mod kernel;
+pub mod lexicon;
 pub mod render;
 pub mod sys_util;
 pub mod ui;

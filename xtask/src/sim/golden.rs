@@ -32,6 +32,7 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
 pub fn asset_fingerprint(assets_dir: &Path) -> Result<String, String> {
     let files: Vec<(String, PathBuf)> = AssetId::ALL
         .iter()
+        .filter(|id| id.spec().required)
         .map(|&id| {
             (
                 id.spec().asset_relative_path.to_string(),

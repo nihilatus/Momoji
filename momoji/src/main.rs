@@ -2,16 +2,14 @@ use momoji::app::perf::{
     classify_stroke_for_perf, format_perf_key_summary, log_frame_perf, LoopPerfInput,
     PerfIdleMonitor,
 };
-use momoji::app::{ExitReason, RefreshMode, WriterApp};
+use momoji::app::{build_ime_controller, ExitReason, RefreshMode, WriterApp};
 use momoji::assets::{AssetId, ASSETS_SUBDIR, FONTS_SUBDIR};
 use momoji::bluetooth::mtk::MtkBluedroidBackend;
 use momoji::bluetooth::{bt_power_off_on_suspend_enabled, BluetoothService, BtCommand, SuspendAck};
 use momoji::config::AppConfig;
 use momoji::display::{EinkDisplay, Waveform};
 use momoji::hardware::{self, KoboHardware};
-use momoji::ime::{
-    JapaneseImeController, KkcDictionary, MozcMmapDictionary, UserDictionaryStore, ViterbiKkcEngine,
-};
+use momoji::ime::{KkcDictionary, MozcMmapDictionary, UserDictionaryStore};
 use momoji::input::{
     find_existing_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent,
     SysfsHidProbe,
@@ -212,7 +210,7 @@ fn validate_required_assets(base_dir: &Path) -> io::Result<()> {
                 load_dictionary(base_dir)?;
                 mozc_ok = true;
             }
-            AssetId::MozcDict | AssetId::MozcConn => {}
+            AssetId::MozcDict | AssetId::MozcConn | AssetId::LexiconDict => {}
         }
     }
     Ok(())
@@ -614,7 +612,7 @@ fn main() {
     let user_store = UserDictionaryStore::open(&base_dir.join("dict"));
     let user_dict_us = t_user_dict.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
-    let ime = JapaneseImeController::new(ViterbiKkcEngine::new(dict, user_store));
+    let ime = build_ime_controller(dict, user_store);
 
     let t_drafts = perf_enabled.then(Instant::now);
     let drafts = DraftRepository::open(base_dir.join("drafts"));

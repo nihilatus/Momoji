@@ -2,7 +2,6 @@ use super::{
     hiragana_to_half_katakana, hiragana_to_katakana, CandidateMeta, KkcCandidate, LearnedMorpheme,
     ViterbiKkcEngine, CLAUSE_SYS_PER_READING_LIMIT, MAX_CANDIDATES_PER_CLAUSE,
 };
-use crate::ime::homophone_notes;
 use crate::ime::mozc_dict::PosRole;
 use crate::ime::number_rewriter;
 use crate::ime::single_kanji;
@@ -16,6 +15,24 @@ const SINGLE_KANJI_MAX_YOMI_CHARS: usize = 4;
 const SINGLE_KANJI_TAIL_LIMIT: usize = 8;
 
 impl ViterbiKkcEngine {
+    fn resolve_candidate_note(
+        &self,
+        yomi: &str,
+        surface: &str,
+        custom_comment: Option<&str>,
+    ) -> Option<String> {
+        if let Some(comment) = custom_comment {
+            let trimmed = comment.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if yomi.is_empty() || surface.is_empty() {
+            return None;
+        }
+        self.note_provider.lookup_note(yomi, surface)
+    }
+
     pub(super) fn build_clause_candidates(
         &self,
         clause_yomi: &str,
@@ -333,7 +350,8 @@ impl ViterbiKkcEngine {
                     self.user_store
                         .custom_comment_for(clause_yomi, &item.surface)
                 });
-                let note = homophone_notes::lookup(clause_yomi, &item.surface, comment.as_deref());
+                let note =
+                    self.resolve_candidate_note(clause_yomi, &item.surface, comment.as_deref());
                 let is_learned = self.user_store.is_learned(clause_yomi, &item.surface);
                 result.push(KkcCandidate {
                     surface: item.surface,
@@ -357,7 +375,7 @@ impl ViterbiKkcEngine {
                 if !seen.insert(surface.clone()) {
                     continue;
                 }
-                let note = homophone_notes::lookup(clause_yomi, &surface, None);
+                let note = self.resolve_candidate_note(clause_yomi, &surface, None);
                 result.push(KkcCandidate {
                     surface: surface.clone(),
                     yomi: clause_yomi.to_string(),
@@ -379,7 +397,7 @@ impl ViterbiKkcEngine {
         // 7. Guaranteed unlearned Kana fallbacks at tail
         for fb in [clause_yomi.to_string(), kata, half_kata] {
             if !fb.is_empty() && seen.insert(fb.clone()) {
-                let note = homophone_notes::lookup(clause_yomi, &fb, None);
+                let note = self.resolve_candidate_note(clause_yomi, &fb, None);
                 let is_learned = self.user_store.is_learned(clause_yomi, &fb);
                 result.push(KkcCandidate {
                     surface: fb.clone(),

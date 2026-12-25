@@ -3,6 +3,7 @@ mod display;
 mod frame_prep;
 mod keyboard;
 mod keymap;
+mod lexicon_adapter;
 mod menu;
 mod outline;
 pub mod perf;
@@ -19,6 +20,7 @@ use menu::MenuOverlayState;
 use persistence::PersistenceState;
 
 pub use display::FramePerfBreakdown;
+pub use lexicon_adapter::{build_ime_controller, default_ime_note_provider, LexiconNoteAdapter};
 pub use persistence::{FlushResult, PersistenceOutcome};
 pub use timers::TickPerfBreakdown;
 

@@ -1,19 +1,73 @@
 use super::*;
 
 #[test]
-fn homophone_notes_match_exact_and_conjugated_stems() {
-    assert_eq!(
-        homophone_notes::lookup("ほしょう", "保障", None).as_deref(),
-        Some("権利・生活・安全を守る")
-    );
-    assert_eq!(
-        homophone_notes::lookup("はかった", "測った", None).as_deref(),
-        Some("長さ・高さ・深さ・面積")
-    );
-    assert_eq!(
-        homophone_notes::lookup("あおい", "葵", Some("主人公・姉")).as_deref(),
-        Some("主人公・姉")
-    );
+fn note_provider_supplies_fallback_notes_and_custom_comments_win() {
+    struct StubNotes;
+    impl CandidateNoteProvider for StubNotes {
+        fn lookup_note(&self, yomi: &str, surface: &str) -> Option<String> {
+            match (yomi, surface) {
+                ("はかる", "測る") => Some("stub:length".to_string()),
+                ("はかる", "計る") => Some("stub:time".to_string()),
+                ("あおい", "葵") => Some("stub:plant".to_string()),
+                _ => None,
+            }
+        }
+    }
+
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "はかる".into(),
+                surface: "測る".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "はかる".into(),
+                surface: "計る".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1200,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut user_store = UserDictionaryStore::in_memory();
+    user_store.import_user_tsv("あおい\t葵\t人名\t  主人公・姉  \n", true);
+    let engine =
+        ViterbiKkcEngine::with_note_provider(Box::new(dict), user_store, Box::new(StubNotes));
+
+    let hakaru = engine.convert_sentence("はかる");
+    let measure = hakaru[0]
+        .candidates
+        .iter()
+        .find(|c| c.surface == "測る")
+        .expect("測る candidate");
+    let time = hakaru[0]
+        .candidates
+        .iter()
+        .find(|c| c.surface == "計る")
+        .expect("計る candidate");
+    assert_eq!(measure.note.as_deref(), Some("stub:length"));
+    assert_eq!(time.note.as_deref(), Some("stub:time"));
+
+    // Custom user_dict.tsv comment takes precedence over the injected provider.
+    let aoi = engine.convert_sentence("あおい");
+    let aoi_cand = aoi[0]
+        .candidates
+        .iter()
+        .find(|c| c.surface == "葵")
+        .expect("葵 candidate");
+    assert_eq!(aoi_cand.note.as_deref(), Some("主人公・姉"));
+
+    // Default NoopNoteProvider returns None when no custom comment exists.
+    let noop = ViterbiKkcEngine::empty();
+    let empty_hakaru = noop.convert_sentence("はかる");
+    assert!(empty_hakaru[0].candidates.iter().all(|c| c.note.is_none()));
 }
 
 #[test]
@@ -133,17 +187,6 @@ fn static_fiction_tables_single_kanji_and_homophones() {
     assert!(single_kanji::lookup("からす").contains(&"鴉"));
     assert!(!single_kanji::lookup("すい").contains(&"凪"));
     assert!(!single_kanji::lookup("せき").contains(&"刹"));
-
-    // Expanded literary homophones
-    assert!(homophone_notes::lookup("おもう", "想う", None).is_some());
-    assert!(homophone_notes::lookup("きる", "斬る", None).is_some());
-    assert!(homophone_notes::lookup("そうぞう", "創造", None).is_some());
-    assert!(homophone_notes::lookup("どうき", "動悸", None).is_some());
-    // Existing はかる entry remains unchanged for golden replay stability
-    assert_eq!(
-        homophone_notes::lookup("はかる", "測る", None).as_deref(),
-        Some("長さ・高さ・深さ・面積")
-    );
 
     // Learned single kanji floats to rank #1
     let mut engine = ViterbiKkcEngine::empty();

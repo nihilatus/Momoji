@@ -136,7 +136,7 @@ pub(super) fn alt_move_direction(direction: WritingDirection, key: KeyCode) -> O
 }
 
 /// Whether the IME would treat this stroke as a Japanese-mode toggle
-/// (mirrors `ime/controller.rs::is_mode_toggle_stroke` plus the
+/// (mirrors `ime/controller::is_mode_toggle_stroke` plus the
 /// `Kana`/`Eisu`/`KatakanaHiragana` arms of `handle_key`).
 pub(super) fn is_ime_mode_toggle_key(stroke: HardwareKeyStroke) -> bool {
     stroke.key == KeyCode::ZenkakuHankaku

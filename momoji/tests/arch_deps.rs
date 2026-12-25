@@ -19,7 +19,7 @@ use momoji_test_support::rust_lex::strip_comments_and_strings;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-const TOP_LEVEL_MODULES: [&str; 13] = [
+const TOP_LEVEL_MODULES: [&str; 14] = [
     "app",
     "assets",
     "bluetooth",
@@ -29,6 +29,7 @@ const TOP_LEVEL_MODULES: [&str; 13] = [
     "ime",
     "input",
     "kernel",
+    "lexicon",
     "render",
     "sys_util",
     "ui",
@@ -52,7 +53,7 @@ fn dep_rule(source: &str) -> &'static [&'static str] {
         "assets" => &["kernel", "sys_util"],
         "display" | "hardware" => &["sys_util"],
         "input" | "bluetooth" | "config" => &["kernel", "sys_util"],
-        "ime" | "render" => &["kernel", "sys_util", "assets"],
+        "ime" | "render" | "lexicon" => &["kernel", "sys_util", "assets"],
         // `writer` deliberately excludes `render`, `config`, and `ime`:
         // pure shared types and `TextMeasurer` live in `kernel`.
         "writer" => &["kernel", "sys_util"],
@@ -61,6 +62,7 @@ fn dep_rule(source: &str) -> &'static [&'static str] {
             "kernel",
             "sys_util",
             "ime",
+            "lexicon",
             "config",
             "display",
             "hardware",
@@ -656,6 +658,7 @@ mod parser_tests {
         assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
         assert_eq!(dep_rule("assets"), &["kernel", "sys_util"]);
         assert_eq!(dep_rule("ime"), &["kernel", "sys_util", "assets"]);
+        assert_eq!(dep_rule("lexicon"), &["kernel", "sys_util", "assets"]);
 
         // `kernel` may only depend on itself (no cross-module edges).
         assert!(!is_forbidden_edge("kernel", "kernel"));
@@ -692,10 +695,41 @@ mod parser_tests {
         assert!(!is_forbidden_edge("ime", "kernel"));
         assert!(!is_forbidden_edge("ime", "sys_util"));
         assert!(!is_forbidden_edge("ime", "assets"));
-        for target in ["writer", "render", "config", "app", "ui", "bluetooth"] {
+        for target in [
+            "lexicon",
+            "writer",
+            "render",
+            "config",
+            "app",
+            "ui",
+            "bluetooth",
+        ] {
             assert!(
                 is_forbidden_edge("ime", target),
                 "ime -> {target} must be forbidden"
+            );
+        }
+
+        // `lexicon` is strictly isolated from `ime` and upper/sibling layers.
+        assert!(!is_forbidden_edge("lexicon", "lexicon"));
+        assert!(!is_forbidden_edge("lexicon", "kernel"));
+        assert!(!is_forbidden_edge("lexicon", "sys_util"));
+        assert!(!is_forbidden_edge("lexicon", "assets"));
+        for target in [
+            "ime",
+            "writer",
+            "render",
+            "config",
+            "ui",
+            "app",
+            "bluetooth",
+            "input",
+            "display",
+            "hardware",
+        ] {
+            assert!(
+                is_forbidden_edge("lexicon", target),
+                "lexicon -> {target} must be forbidden"
             );
         }
 
@@ -753,6 +787,7 @@ mod parser_tests {
         assert_eq!(dep_rule("assets"), &["kernel", "sys_util"]);
         assert_eq!(dep_rule("display"), &["sys_util"]);
         assert_eq!(dep_rule("ime"), &["kernel", "sys_util", "assets"]);
+        assert_eq!(dep_rule("lexicon"), &["kernel", "sys_util", "assets"]);
         assert_eq!(dep_rule("hardware"), &["sys_util"]);
         assert_eq!(dep_rule("config"), &["kernel", "sys_util"]);
         assert_eq!(dep_rule("input"), &["kernel", "sys_util"]);
@@ -769,6 +804,7 @@ mod parser_tests {
                 "kernel",
                 "sys_util",
                 "ime",
+                "lexicon",
                 "config",
                 "display",
                 "hardware",
@@ -824,6 +860,7 @@ mod parser_tests {
         assert!(!is_forbidden_edge("render", "kernel"));
         assert!(!is_forbidden_edge("config", "kernel"));
         assert!(!is_forbidden_edge("app", "ui"));
+        assert!(!is_forbidden_edge("app", "lexicon"));
     }
 
     #[test]

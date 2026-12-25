@@ -1,5 +1,6 @@
 mod display;
 mod input_menu;
+mod lexicon;
 mod outline_diff;
 mod persistence;
 mod recovery;

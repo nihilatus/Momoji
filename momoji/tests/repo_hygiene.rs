@@ -48,9 +48,9 @@
 //!     oversized files may only shrink (`LEGACY_MAX_LINES_*`).
 //! 14. `clippy::too_many_arguments` allow/expect ratchet in non-test
 //!     `momoji/src/` (only shrinks; stale entries fail).
-//! 15. Pure, writer, and view layers (`kernel/`, `sys_util/`, `ui/`,
-//!     `writer/`) ban `thread_local!`, `static mut`, and `static` items
-//!     containing interior mutability (read-only `OnceLock<T>` is allowed).
+//! 15. Pure, writer, view, and lexicon layers (`kernel/`, `sys_util/`, `ui/`,
+//!     `writer/`, `lexicon/`) ban `thread_local!`, `static mut`, and `static`
+//!     items containing interior mutability (read-only `OnceLock<T>` is allowed).
 //! 16. Pure view layer (`ui/`) forbids `&mut` references (including
 //!     lifetime-qualified `&'a mut`) to business/cache/viewport types
 //!     (`WriterViewport`, `PaneLayoutCache`, `WriterDocumentBuffer`,
@@ -1772,7 +1772,7 @@ const XTASK_MAX_PRODUCT_LINES: usize = 700;
 /// Legacy oversized production files under `momoji/src/` (path relative to
 /// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
 /// shrink and must be removed once a file drops to or below 600 product lines.
-const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 17] = [
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 14] = [
     ("app/display.rs", 1083),
     ("app/keyboard.rs", 802),
     ("app/menu.rs", 762),
@@ -1783,12 +1783,8 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 17] = [
     ("bluetooth/mtk/connect.rs", 766),
     ("bluetooth/service.rs", 1002),
     ("hardware.rs", 1146),
-    ("ime/controller.rs", 1119),
-    // Static homophone table; locked here until Phase 4 lexicon extraction.
-    ("ime/homophone_notes.rs", 848),
-    ("ime/user_dict.rs", 943),
     ("input/watcher.rs", 661),
-    ("main.rs", 951),
+    ("main.rs", 949),
     ("render/font.rs", 755),
     ("sys_util.rs", 869),
 ];
@@ -1797,7 +1793,7 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 17] = [
 /// `xtask/src/` -> maximum allowed non-test product lines).
 const LEGACY_MAX_LINES_XTASK: [(&str, usize); 3] = [
     ("ime_eval.rs", 1642),
-    ("sim/harness.rs", 1116),
+    ("sim/harness.rs", 1114),
     ("sim/replay.rs", 1190),
 ];
 
@@ -2023,7 +2019,7 @@ fn too_many_arguments_allows_stay_within_ratchet() {
 // 15. Mutable global / thread-local state ban in pure and view layers
 // ---------------------------------------------------------------------------
 
-const STATE_FREE_TOP_MODULES: [&str; 4] = ["kernel", "sys_util", "ui", "writer"];
+const STATE_FREE_TOP_MODULES: [&str; 5] = ["kernel", "sys_util", "ui", "writer", "lexicon"];
 
 /// Zero exemptions: `PERF_BODY_RENDER` was removed in Phase 2 (`docs/refactor-roadmap.md`).
 const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 0] = [];
@@ -2194,14 +2190,14 @@ fn pure_and_view_layers_ban_mutable_global_state() {
         if count > cap {
             violations.push(format!(
                 "{}: found {count} mutable global / thread-local state item(s) {found:?} \
-                 (cap {cap}); keep `kernel/`, `sys_util/`, `ui/`, and `writer/` free of mutable \
+                 (cap {cap}); keep `kernel/`, `sys_util/`, `ui/`, `writer/`, and `lexicon/` free of mutable \
                  globals (read-only `OnceLock<T>` is allowed; see docs/refactor-roadmap.md)",
                 file.display()
             ));
         }
     }
 
-    for required in ["kernel", "sys_util", "ui", "writer"] {
+    for required in ["kernel", "sys_util", "ui", "writer", "lexicon"] {
         assert!(
             scanned_modules.contains(required),
             "expected state-free module `{required}` to be scanned"

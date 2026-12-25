@@ -8,6 +8,7 @@ pub use kana::{hiragana_to_half_katakana, hiragana_to_katakana, to_full_width_as
 #[cfg(test)]
 use crate::ime::mozc_dict::EmptyKkcDictionary;
 use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};
+use crate::ime::notes::{CandidateNoteProvider, NoopNoteProvider};
 use crate::ime::number_rewriter;
 use crate::ime::suffix_supp;
 use crate::ime::user_dict::UserDictionaryStore;
@@ -183,6 +184,7 @@ impl PositionTokens {
 pub struct ViterbiKkcEngine {
     pub dictionary: Box<dyn KkcDictionary + Send + Sync>,
     pub user_store: UserDictionaryStore,
+    pub(super) note_provider: Box<dyn CandidateNoteProvider>,
     perf_convert_seq: AtomicU64,
 }
 
@@ -191,9 +193,18 @@ impl ViterbiKkcEngine {
         dictionary: Box<dyn KkcDictionary + Send + Sync>,
         user_store: UserDictionaryStore,
     ) -> Self {
+        Self::with_note_provider(dictionary, user_store, Box::new(NoopNoteProvider))
+    }
+
+    pub fn with_note_provider(
+        dictionary: Box<dyn KkcDictionary + Send + Sync>,
+        user_store: UserDictionaryStore,
+        note_provider: Box<dyn CandidateNoteProvider>,
+    ) -> Self {
         Self {
             dictionary,
             user_store,
+            note_provider,
             perf_convert_seq: AtomicU64::new(0),
         }
     }

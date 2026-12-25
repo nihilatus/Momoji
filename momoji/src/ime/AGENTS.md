@@ -1,11 +1,11 @@
 # AGENTS.md — `momoji/src/ime` Japanese IME Guidelines
 
-> This module is a UI-free, hardware-independent offline Japanese IME core (US/JIS layouts, Romaji and fiction punctuation shortcuts, `mmap` Mozc dictionary, Lattice + Viterbi two-stage multi-clause conversion, homophone glosses, and TSV user/learning dictionaries).
+> This module is a UI-free, hardware-independent offline Japanese IME core (US/JIS layouts, Romaji and fiction punctuation shortcuts, `mmap` Mozc dictionary, Lattice + Viterbi two-stage multi-clause conversion, injected candidate-note hook, and TSV user/learning dictionaries).
 
 ## 1. Binary Asset Backward-Compatibility Contract (`KDMD` v1 / `KDCN`)
 
 - The lightweight CI update package `momoji-update` **does not bundle fonts or binary Mozc dictionaries**.
-- **Never modify** the magic headers or binary field layouts of `momoji_mozc.bin` (`KDMD` v1) and `momoji_conn.bin` (`KDCN`), or the Mozc POS IDs relied upon by the user dictionary (`1851` common noun, `1921` personal name, plus the extended fiction POS labels verified in `USER_DICT_POS_CHECKS`; kept in sync across `xtask/src/main.rs` and `ime/user_dict.rs`).
+- **Never modify** the magic headers or binary field layouts of `momoji_mozc.bin` (`KDMD` v1) and `momoji_conn.bin` (`KDCN`), or the Mozc POS IDs relied upon by the user dictionary (`1851` common noun, `1921` personal name, plus the extended fiction POS labels verified in `USER_DICT_POS_CHECKS`; kept in sync across `xtask/src/main.rs` and `ime/user_dict/`).
 - If a binary format change is unavoidable, **bump the format version and instruct users to re-download the full `momoji-release`**. Production startup must reject missing, unreadable, malformed, or version-incompatible assets in the pre-Nickel-takeover preflight and must never fall back to `EmptyKkcDictionary`; the NickelMenu failure message includes the full-package requirement and reminders to back up `drafts/`, `dict/user_dict.tsv`, `dict/learned_freq.tsv`, and `dict/learned_bigram.tsv`, and never instructs the user to delete `dict/` or `drafts/`. `EmptyKkcDictionary` remains available only to tests and explicitly asset-free host tooling, not the Kobo production startup path.
 
 ## 2. Single Source of Truth for `ImePrefs` (No Duplicate Caches)
@@ -38,4 +38,5 @@
 - **Lazy K-Best A\* (`viterbi/astar.rs`)**: Each pop pushes at most one sibling and one child edge; never add a hard heap-size cap that can starve low-cost stems under high fanout.
 - **Learning damping & functional-word exclusion (`viterbi/stage1.rs`, `viterbi/astar.rs`)**: `PosRole::Functional` never receives frequency learning; multi-content-word paths damp system-dictionary unigram boosts so native Mozc collocations stay intact.
 - **Stage 2 ranking rules (`viterbi/ranking.rs`)**: Step 3 learned exact matches supplement OOV paths only without overwriting A\* scores or `CandidateMeta`; Step 5 non-OOV Stage-1 paths never overwrite existing Stage-2 candidates; `extra_delta` deduplicates whole-clause vs path-level boosts.
-- **`raw_romaji_buf` alignment (`controller.rs`)**: During `PreEdit`, `replay_pre_edit_romaji(&raw_romaji_buf)` must match `(hiragana_buf, pending_romaji)` across Backspace, sokuon, `n'` canonicalization, and `Esc` fallback.
+- **`raw_romaji_buf` alignment (`controller/`)**: During `PreEdit`, `replay_pre_edit_romaji(&raw_romaji_buf)` must match `(hiragana_buf, pending_romaji)` across Backspace, sokuon, `n'` canonicalization, and `Esc` fallback.
+- **Candidate-note decoupling (`notes.rs`)**: Static homophone glosses live in `momoji/src/lexicon/`, never here. `ViterbiKkcEngine` queries an injected `CandidateNoteProvider` (default `NoopNoteProvider`) only after `user_dict.tsv` custom comments; `app/lexicon_adapter.rs` supplies the `lexicon` adapter.

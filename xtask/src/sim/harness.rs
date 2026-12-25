@@ -3,14 +3,12 @@ use crate::sim::image::{
     compose_dirty_overlay_rgb, project_native_rect_to_logical, unproject_native_to_logical,
     write_grayscale_png, write_rgb_png, LogicalOverlayRect,
 };
-use momoji::app::{RefreshMode, WriterApp};
+use momoji::app::{build_ime_controller, RefreshMode, WriterApp};
 use momoji::bluetooth::{BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome};
 use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, Waveform};
 use momoji::hardware::{DeviceState, HardwareBackend};
-use momoji::ime::{
-    ImePhase, JapaneseImeController, KkcDictionary, UserDictionaryStore, ViterbiKkcEngine,
-};
+use momoji::ime::{ImePhase, KkcDictionary, UserDictionaryStore};
 use momoji::kernel::BtDeviceRow;
 use momoji::kernel::{HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SysfsKeyboardNode};
 use momoji::render::{logical_to_native_touch, SwashFontEngine};
@@ -398,7 +396,7 @@ impl SimSession {
                 ),
             };
 
-        let ime = JapaneseImeController::new(ViterbiKkcEngine::new(dict_box, user_store));
+        let ime = build_ime_controller(dict_box, user_store);
         let bt_state = Arc::new(Mutex::new(MockBtState::default()));
         let bt_nodes = Arc::clone(&bt_state);
         let bt = BluetoothService::spawn_with_keyboard_nodes(

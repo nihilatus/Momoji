@@ -4,10 +4,13 @@ use std::path::{Path, PathBuf};
 pub const ASSETS_SUBDIR: &str = "assets";
 pub const FONTS_SUBDIR: &str = "fonts";
 pub const IME_SUBDIR: &str = "ime";
+pub const LEXICON_SUBDIR: &str = "lexicon";
 
 pub const MOZC_DICT_MAGIC: &[u8; 4] = b"KDMD";
 pub const MOZC_DICT_VERSION: u32 = 1;
 pub const MOZC_CONN_MAGIC: &[u8; 4] = b"KDCN";
+pub const LEXICON_MAGIC: &[u8; 4] = b"MMLX";
+pub const LEXICON_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetSpec {
@@ -25,17 +28,20 @@ pub enum AssetId {
     FontKyokasho,
     MozcDict,
     MozcConn,
+    LexiconDict,
 }
 
 impl AssetId {
-    /// Order matches `xtask/src/sim/golden.rs::asset_fingerprint` so the
-    /// committed `golden-manifest.txt` SHA-256 fingerprint stays identical.
-    pub const ALL: [Self; 5] = [
+    /// Required entries stay first and in the exact order used by
+    /// `xtask/src/sim/golden.rs::asset_fingerprint` so the committed
+    /// `golden-manifest.txt` SHA-256 fingerprint stays identical.
+    pub const ALL: [Self; 6] = [
         Self::FontMincho,
         Self::FontGothic,
         Self::FontKyokasho,
         Self::MozcDict,
         Self::MozcConn,
+        Self::LexiconDict,
     ];
 
     #[deny(clippy::wildcard_enum_match_arm)]
@@ -85,6 +91,13 @@ impl AssetId {
                 required: true,
                 magic: Some(MOZC_CONN_MAGIC),
             },
+            Self::LexiconDict => AssetSpec {
+                file_name: "momoji_lexicon.bin",
+                asset_relative_path: "lexicon/momoji_lexicon.bin",
+                base_relative_path: "assets/lexicon/momoji_lexicon.bin",
+                required: false,
+                magic: Some(LEXICON_MAGIC),
+            },
         }
     }
 
@@ -117,7 +130,6 @@ mod tests {
         let mut base_paths = HashSet::new();
         for id in AssetId::ALL {
             let spec = id.spec();
-            assert!(spec.required);
             assert!(names.insert(spec.file_name));
             assert!(asset_paths.insert(spec.asset_relative_path));
             assert!(base_paths.insert(spec.base_relative_path));
@@ -127,9 +139,14 @@ mod tests {
                 format!("{ASSETS_SUBDIR}/{}", spec.asset_relative_path)
             );
         }
+        let required_paths: Vec<&str> = AssetId::ALL
+            .into_iter()
+            .filter(|id| id.spec().required)
+            .map(|id| id.spec().asset_relative_path)
+            .collect();
         assert_eq!(
-            AssetId::ALL.map(|id| id.spec().asset_relative_path),
-            [
+            required_paths,
+            vec![
                 "fonts/NotoSerifJP-VF.ttf",
                 "fonts/NotoSansJP-VF.ttf",
                 "fonts/KleeOne-Regular.ttf",
@@ -137,6 +154,12 @@ mod tests {
                 "ime/momoji_conn.bin",
             ]
         );
+        let lexicon = AssetId::LexiconDict.spec();
+        assert!(!lexicon.required);
+        assert_eq!(lexicon.asset_relative_path, "lexicon/momoji_lexicon.bin");
+        assert_eq!(lexicon.magic, Some(b"MMLX".as_slice()));
+        assert_eq!(LEXICON_VERSION, 1);
+        assert_eq!(LEXICON_SUBDIR, "lexicon");
     }
 
     #[test]
