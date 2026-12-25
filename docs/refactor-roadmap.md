@@ -55,7 +55,8 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | **Phase 0：先架護欄** | `[x]` | 強化 `tests/support/src/rust_lex.rs`（item-level `#[cfg(test)]` 遮罩與產品行數計算）與 `momoji/tests/repo_hygiene.rs`（新增產品行數棘輪、`too_many_arguments` 棘輪、`kernel/`/`sys_util/`/`ui/` 可變全域狀態禁令）；不動業務邏輯。 | `cargo xtask verify` 全綠；棘輪基線鎖定並記錄於下方 Handoff Notes。 |
 | **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[x]` | 建立 `kernel/` 移入跨層純型別、`SysfsKeyboardNode`/`HidProbe` 與 `TextMeasurer`（`SwashFontEngine` 實作之）；建立 Layer 1 `assets/` 集中 `WriterFontFamily::asset_file` 等 Manifest。 | `arch_deps.rs` 移除 `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`（另順帶移除 `writer -> config`、`render -> config`）。 |
 | **Phase 2：淨化 `ui` 與 `sys_util`** | `[x]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport/`；`app/frame_prep.rs` 產出 `PreparedWindow`／`DiffRenderContext`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth` 與 `ui -> assets`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
-| **Phase 3：拆解 `writer/` 並建立 Ruby 前置管線** | `[ ]` | 拆分 `writer/` 8 個超標檔至 ≤ 600 產品行；移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；導入 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes）與旁註軌道欄位預留。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI`；編輯、禁則、WAL、diff 測試全綠。 |
+| **Phase 3A：Ruby 前置投影層與拆解 `layout`／`layout_cache`** | `[x]` | 建立 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes，`.index.tsv` 維持 `v1`）；整併拆分 `writer/layout.rs` 與 `writer/layout_cache.rs` 為 `writer/layout/`（7 子模組，均 ≤ 600 產品行）並消除 `move_cursor_horizontal` 多參數 allow。 | `writer/layout.rs` 與 `writer/layout_cache.rs` 退出 `LEGACY_MAX_LINES_MOMOJI`；`TOO_MANY_ARGUMENTS` 14 → 13；模擬器 7/7（35 幀）全綠。 |
+| **Phase 3B：拆解 `writer/` 其餘巨檔並接線 `inline_text`** | `[ ]` | 拆分 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/` 至 ≤ 600 產品行；移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；規劃 `cjk_rules`／`paragraph_tree`／`diff` 對接 `inline_text`。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI`；編輯、禁則、WAL、diff 測試全綠。 |
 | **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[ ]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
 | **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | 自 `momoji/src/main.rs` 抽離 `runtime/`（含 `runtime/preflight.rs`、事件迴圈與睡眠機）；拆分 `WriterApp` 子協調器與 `app/surfaces/`（`ModalSurface` 支援 `Consumed`/`CloseOnly`/`CloseAndForward`）；拆分 `bluetooth/agent.rs`、`bluetooth/service.rs`、`hardware.rs`、`input/watcher.rs`、`render/font.rs`；消滅 `too_many_arguments` 抑制。 | `momoji/src/main.rs` < 200 行；`runtime/` 睡眠流程具主機單元測試；全 `momoji/src/` 產品檔 ≤ 600 行。 |
 | **Phase 6：收緊門禁與精簡文件** | `[ ]` | 清空 `LEGACY_MAX_LINES_*` 與 `TOO_MANY_ARGUMENTS_ALLOWLIST`；關鍵分派 enum 啟用 `#[deny(clippy::wildcard_enum_match_arm)]`；精簡已自動化之規範文件，保留硬體與持久化鐵律。 | 完整 `prepare-assets` ＋ `cargo xtask verify --host`、模擬器 golden 與實機驗收全綠。 |
@@ -130,7 +131,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
     - `overlay.rs`：中性 IME DTO（`InlineClauseSpan`、`InlineOverlayInput`、`TransientOverlayRequest`）、`SubParagraph`、`ParagraphPatch`、`TransientOverlay`
     - `window.rs`：虛擬座標換算、`AutoFollowTarget`、`pre_materialize_visible_window`、`resolve_cached_start_unit`
     - `prepare.rs`：`PreparedCursor`、`PreparedWindow`（含 `paragraph_layout` 與 `overflow_layouts` 防 LRU 逐出 panic）、`WindowPrepInput`、`prepare_visible_window`
-  - `momoji/src/writer/layout_cache.rs`：新增唯讀 `cached_paragraph_layout(&self, para_idx)` 並移除未使用的 `para_info`。
+  - `writer/layout_cache.rs`（Phase 3A 已整併至 `momoji/src/writer/layout/`）：新增唯讀 `cached_paragraph_layout(&self, para_idx)` 並移除未使用的 `para_info`。
   - `momoji/src/app/frame_prep.rs`（避免擴大 `app/display.rs`）：`PanePrepRequest`、`single_pane_body_rect`、`prepare_pane_window`（回傳 `(PreparedWindow, prep_us)`）、`build_pane_diff_context(&Workspace, PaneId)`、`WriterApp::writer_typography`。
   - `momoji/src/ui/writer_view/`：`render_writer_body(&mut GrayCanvas, &mut SwashFontEngine, &PreparedPaneFrame)` 與 `render_writer_screen(&mut GrayCanvas, &mut SwashFontEngine, &PreparedScreenFrame)` 改純唯讀輸入，並明確回傳 `BodyRenderOutput { metrics: BodyRenderMetrics, candidate_bar }`（取代 `sys_util::PERF_BODY_RENDER`）。
 - **已移除的依賴邊（`momoji/tests/arch_deps.rs::dep_rule`）**：
@@ -144,10 +145,39 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - `writer/viewport/` 4 個子模組皆遠低於 600 行，Phase 3 導入 `inline_text.rs` 與旁註軌道欄位時可保持 `writer` 對 `ime` 零依賴（沿用 `InlineOverlayInput` 中性 DTO）。
   - 原定 `app/display/frame_prep.rs` 已落位為 `momoji/src/app/frame_prep.rs`，Phase 5 拆解 `app/display.rs` 時可沿用。
 
-### Phase 3 Handoff Notes（待執行）
+### Phase 3A Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（僅執行 Phase 3A；未動 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/`；未執行 `git commit`）。
+- **新增／整併模組與公開介面**：
+  - `momoji/src/writer/inline_text.rs`（Ruby 前置單段唯一投影層，Plain 模式下零配置借用）：
+    - `InlineProjectionMode`（`#[default] Plain`）、`InlineRun`（`Plain { raw_range }`／預留 `Ruby { raw_range, base_range, ruby_range }`，含 `raw_range`/`base_range`/`ruby_range`/`is_ruby`/`base_text`/`ruby_text`）
+    - `ProjectedParagraph<'a>`（`from_runs`/`raw_text`/`mode`/`runs`/`has_ruby`/`is_plain_identity`/`visible_base_text`/`snap_raw_offset_to_editable`/`visible_cluster_boundaries`）
+    - `project_paragraph`、`project_paragraph_with_mode`
+    - **架構紅線**：`DocHash`、`byte_len` 與 `\n` 分段永遠對應正規化後原稿 raw bytes，不得經過 `inline_text`；`.index.tsv`（`# momoji-draft-index-v1`）維持 `v1` 不升版，待未來正式啟用 Ruby 語法改變字數／格數統計時才升版 `v2`。
+  - `momoji/src/writer/layout/`（整併取代原 `writer/layout.rs` 與 `writer/layout_cache.rs`；全部由 `writer/mod.rs` 統一 re-export，移除 `writer::layout_cache` 子模組）：
+    - `model.rs`：`CursorMoveDirection`、`HorizontalLayoutSpec`、`LayoutKey`（預留 `ruby_scale_permille: u16`、`ruby_font_scale`/`with_ruby_scale`/`horizontal_spec`）、`ViewportAnchor`、`ParagraphInfo`、`UnitParaLocation`、`PlacedVerticalChar`/`VerticalPlacement`、`PlacedHorizontalChar`/`HorizontalPlacement`、`PhantomDeletionGap`/`PhantomLayoutView`、`VerticalClusterStop`/`HorizontalClusterStop`、`PlacedVerticalItem`/`PlacedHorizontalItem`、`DEFAULT_RUBY_FONT_SCALE`、`PlacedRubyAnnotation`、`AnnotationTrack`、`ParagraphPlaced`、`ParagraphLayout`（預留 `annotations: Option<Box<AnnotationTrack>>`，Plain 模式下為 `None` 零配置）
+    - `vertical.rs`：`place_vertical*`、`place_vertical_projected_with_policy`、`measure_vertical_paragraph_units*`、`measure_vertical_projected_units_with_policy`
+    - `horizontal.rs`：`DynMeasurer`（`pub(crate)`）、`place_horizontal*`、`place_horizontal_projected_with_measurer`（接收 `&mut dyn TextMeasurer`）、`measure_horizontal_paragraph_units*`、`measure_horizontal_projected_units_with_measurer`
+    - `index.rs`／`index_edit.rs`：`BlockedParagraphIndex` 分塊前綴索引與批次差異編輯套用
+    - `cache.rs`：`ParagraphLru`、`PaneLayoutCache`（內部經 `project_paragraph` 呼叫 `*_projected_*`）
+    - `cursor.rs`：`HorizontalCursorMoveArgs`、`vertical_stop_at`/`horizontal_stop_at`（`pub(crate)`）、`PaneLayoutCache::cursor_start_unit_buf`/`move_cursor_vertical_rl`/`move_cursor_horizontal`（已消除 `#[allow(clippy::too_many_arguments)]`，並於 `step_cursor_cluster` 註記未來跳過 Ruby 標記接縫）
+    - `tests/`（`mod.rs`、`layout.rs`、`cache.rs`）：歸納原 `layout.rs` 內 `#[cfg(test)]` 之 `move_cursor_vertical_rl`/`move_cursor_horizontal` 參考函式與既有／新增單元測試
+- **同步調整呼叫端**：
+  - `momoji/src/writer/mod.rs`、`momoji/src/writer/viewport/{mod,window,overlay,prepare}.rs`（改自 `writer::layout` 匯入並沿用 `project_paragraph` + `*_projected_*` + 共用 `vertical_stop_at`/`horizontal_stop_at`）
+  - `momoji/src/app/keyboard.rs`（改用 `self.writer_typography()` 與 `HorizontalCursorMoveArgs`）
+- **棘輪更新（`momoji/tests/repo_hygiene.rs`）**：
+  - Check 13 `LEGACY_MAX_LINES_MOMOJI`（25 → 23 檔）：移除 `writer/layout.rs` (1069) 與 `writer/layout_cache.rs` (1469)；下修 `app/keyboard.rs` 803 → 802。
+  - Check 14 `MAX_TOO_MANY_ARGUMENTS_MOMOJI`（14 → 13）：移除 `writer/layout_cache.rs` (1)（`TOO_MANY_ARGUMENTS_ALLOWLIST` 10 → 9 檔）。
+- **交接注意事項（給 Phase 3B）**：
+  - 剩餘 5 個 `writer/` 超標檔：`writer/buffer.rs` (1420)、`writer/cjk_rules.rs` (845)、`writer/diff.rs` (1038，含待移除之 `LAST_INLINE_PERF` `thread_local!`)、`writer/paragraph_tree/mod.rs` (809) + `snapshot_diff.rs` (649)、`writer/wal.rs` (1216)。
+  - **對齊點**：
+    - `cjk_rules.rs`：`measure_single_paragraph`／`measure_text`／`compute_genko_grid` 後續可對接 `inline_text::ProjectedParagraph::visible_base_text`（Plain 模式下維持 `Cow::Borrowed` 零開銷）。
+    - `paragraph_tree/`：`DocHash`、`byte_len`、`split_span` 必須維持永遠讀取 raw bytes；僅統計欄位（未來 Ruby 啟用並升版 `.index.tsv` `v2` 時）可選擇經 `inline_text` 投影計算可見字數／格數。
+    - `diff.rs`：比對與高亮維持 raw-byte 座標對齊；未來啟用 Ruby 時可透過 `inline_text::ProjectedParagraph::visible_cluster_boundaries` 或 `runs()` 忽略標記範圍或將差異對應回 `raw_range`。
+
+### Phase 3B Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始
 - **變動檔案**：（完成後填寫）
-- **棘輪更新**：（完成後填寫；確認移除 `writer/diff.rs` 之 `LAST_INLINE_PERF`）
+- **棘輪更新**：（完成後填寫；確認移除 `writer/diff.rs` 之 `LAST_INLINE_PERF` 與剩餘 `writer/` 巨檔）
 - **交接注意事項**：（完成後填寫；確認 `DocHash`／`byte_len` 維持 raw bytes 且 `.index.tsv` 保持 `v1`）
 
 ### Phase 4 Handoff Notes（待執行）

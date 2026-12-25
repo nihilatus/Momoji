@@ -1,11 +1,12 @@
 use super::{LayoutConstraint, WriterTypography};
 use crate::kernel::TextMeasurer;
 use crate::writer::buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
-use crate::writer::cjk_rules::snap_to_cluster_boundary;
+use crate::writer::cjk_rules::{snap_to_cluster_boundary, DEFAULT_TYPESET_POLICY};
+use crate::writer::inline_text::project_paragraph;
 use crate::writer::layout::{
-    place_horizontal_paragraph, place_vertical_paragraph, ParagraphLayout, PhantomDeletionGap,
+    place_horizontal_projected_with_measurer, place_vertical_projected_with_policy, DynMeasurer,
+    HorizontalLayoutSpec, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
 };
-use crate::writer::layout_cache::PaneLayoutCache;
 use std::ops::Range;
 
 /// Neutral clause span DTO for transient inline overlays so `writer`
@@ -101,7 +102,7 @@ impl ParagraphPatch {
 }
 
 /// Splits patch text at `\r\n` / `\n` / lone `\r`, mirroring the paragraph
-/// scan in `writer/layout_cache.rs` (including a trailing empty sub-paragraph
+/// scan in `writer/layout/index.rs` (including a trailing empty sub-paragraph
 /// after a trailing line ending). The two merge flags drop a phantom empty
 /// sub when an inserted `\r`/`\n` actually merges with the neighbouring
 /// committed line ending into a single `\r\n` cluster in the composed text.
@@ -318,23 +319,29 @@ impl TransientOverlay {
             let mut sub_start_unit = 0usize;
             for range in ranges {
                 let sub_text = &text[range.clone()];
+                let projected = project_paragraph(sub_text);
                 let layout = match req.constraint {
                     LayoutConstraint::Vertical { rows_per_col } => {
-                        place_vertical_paragraph(sub_text, rows_per_col)
+                        place_vertical_projected_with_policy(
+                            &projected,
+                            rows_per_col,
+                            &DEFAULT_TYPESET_POLICY,
+                        )
                     }
-                    LayoutConstraint::Horizontal { max_width } => place_horizontal_paragraph(
-                        sub_text,
-                        max_width,
-                        typography.font_size_px,
-                        |cluster| {
-                            measurer.measure_text(
-                                cluster,
-                                typography.family,
-                                typography.font_size_px,
-                                typography.weight_level,
-                            )
-                        },
-                    ),
+                    LayoutConstraint::Horizontal { max_width } => {
+                        let mut dyn_measurer = DynMeasurer(measurer);
+                        place_horizontal_projected_with_measurer(
+                            &projected,
+                            HorizontalLayoutSpec {
+                                max_width,
+                                font_family: typography.family,
+                                font_size_px: typography.font_size_px,
+                                font_weight: typography.weight_level,
+                            },
+                            &DEFAULT_TYPESET_POLICY,
+                            &mut dyn_measurer,
+                        )
+                    }
                 };
                 let visual_units = layout.visual_units as usize;
                 subs.push(SubParagraph {

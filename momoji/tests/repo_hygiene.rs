@@ -1762,9 +1762,9 @@ const XTASK_MAX_PRODUCT_LINES: usize = 700;
 /// Legacy oversized production files under `momoji/src/` (path relative to
 /// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
 /// shrink and must be removed once a file drops to or below 600 product lines.
-const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 25] = [
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 23] = [
     ("app/display.rs", 1083),
-    ("app/keyboard.rs", 803),
+    ("app/keyboard.rs", 802),
     ("app/menu.rs", 762),
     ("app/persistence.rs", 1247),
     ("app/workspace.rs", 1427),
@@ -1784,8 +1784,6 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 25] = [
     ("writer/buffer.rs", 1420),
     ("writer/cjk_rules.rs", 845),
     ("writer/diff.rs", 1038),
-    ("writer/layout.rs", 1069),
-    ("writer/layout_cache.rs", 1469),
     ("writer/paragraph_tree/mod.rs", 809),
     ("writer/paragraph_tree/snapshot_diff.rs", 649),
     ("writer/wal.rs", 1216),
@@ -1878,11 +1876,12 @@ fn product_file_line_counts_stay_within_ratchet() {
 
 /// Non-test `momoji/src/` `clippy::too_many_arguments` allow/expect count.
 /// Note: `display/mod.rs:60` sits inside `#[cfg(test)] impl DisplayBackend for
-/// NullDisplay` and is excluded by item-level `mask_test_code`, leaving 14
-/// non-test production sites (down from 15 raw matches).
-const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 14;
+/// NullDisplay` and is excluded by item-level `mask_test_code`, leaving 13
+/// non-test production sites (down from 14 after Phase 3A replaced
+/// `move_cursor_horizontal`'s loose parameters with `HorizontalCursorMoveArgs`).
+const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 13;
 
-const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 10] = [
+const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 9] = [
     ("app/mod.rs", 1),
     ("display/fbdev/linux.rs", 1),
     ("display/mod.rs", 2),
@@ -1891,7 +1890,6 @@ const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 10] = [
     ("render/canvas.rs", 1),
     ("render/font.rs", 3),
     ("writer/drafts/recovery.rs", 1),
-    ("writer/layout_cache.rs", 1),
     ("writer/wal.rs", 2),
 ];
 

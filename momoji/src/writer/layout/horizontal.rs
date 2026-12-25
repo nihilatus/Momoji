@@ -1,0 +1,588 @@
+use super::model::{
+    paragraph_u32, HorizontalClusterStop, HorizontalLayoutSpec, HorizontalPlacement,
+    ParagraphLayout, ParagraphPlaced, PlacedHorizontalChar, PlacedHorizontalItem,
+};
+use crate::kernel::{TextMeasurer, WriterFontFamily};
+use crate::writer::cjk_rules::{
+    char_roles_for_cluster, is_breaking_space, next_word_unit_cluster_end, TypesetPolicy,
+    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END,
+    NO_LINE_START,
+};
+use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
+
+/// Adapter that allows generic `M: TextMeasurer + ?Sized` callers to pass
+/// `&mut dyn TextMeasurer` into the projected horizontal layout entry points.
+pub(crate) struct DynMeasurer<'a, M: TextMeasurer + ?Sized>(pub(crate) &'a mut M);
+
+impl<M: TextMeasurer + ?Sized> TextMeasurer for DynMeasurer<'_, M> {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        family: WriterFontFamily,
+        size_px: f32,
+        weight: i8,
+    ) -> f32 {
+        self.0.measure_text(text, family, size_px, weight)
+    }
+}
+
+/// Whole-text horizontal placement derived from the shared paragraph core
+/// (`place_horizontal_paragraph`); the paragraph stops are expanded into the
+/// legacy per-byte arrays, exactly like `place_vertical`.
+pub fn place_horizontal<F>(
+    content: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+) -> HorizontalPlacement
+where
+    F: FnMut(&str) -> f32,
+{
+    place_horizontal_with_policy(
+        content,
+        max_width,
+        font_size_px,
+        measure_cluster,
+        &DEFAULT_TYPESET_POLICY,
+    )
+}
+
+/// [`place_horizontal`] under an explicit [`TypesetPolicy`].
+pub fn place_horizontal_with_policy<F>(
+    content: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+    policy: &TypesetPolicy,
+) -> HorizontalPlacement
+where
+    F: FnMut(&str) -> f32,
+{
+    let layout = place_horizontal_paragraph_with_policy(
+        content,
+        max_width,
+        font_size_px,
+        measure_cluster,
+        policy,
+    );
+    let visual_units = layout.visual_units;
+    let ParagraphPlaced::Horizontal { placed, stops, .. } = layout.data else {
+        unreachable!("horizontal paragraph core produces horizontal placement")
+    };
+    let len = content.len();
+    let mut stop_lines = vec![0usize; len + 1];
+    let mut stop_x = vec![0.0f32; len + 1];
+    for (idx, stop) in stops.iter().enumerate() {
+        let start = stop.rel_byte as usize;
+        let end = stops
+            .get(idx + 1)
+            .map_or(len + 1, |next| next.rel_byte as usize);
+        for (line_slot, x_slot) in stop_lines[start..end]
+            .iter_mut()
+            .zip(&mut stop_x[start..end])
+        {
+            *line_slot = stop.local_line as usize;
+            *x_slot = stop.x;
+        }
+    }
+    HorizontalPlacement {
+        placed: placed
+            .into_iter()
+            .map(|item| PlacedHorizontalChar {
+                line: item.local_line as usize,
+                x: item.x,
+                w: item.w,
+                start_byte: item.rel_start_byte as usize,
+                end_byte: item.rel_end_byte as usize,
+            })
+            .collect(),
+        stop_lines,
+        stop_x,
+        total_lines: visual_units as usize,
+    }
+}
+
+fn horizontal_unit_starts(placed: &[PlacedHorizontalItem], visual_units: u32) -> Vec<u32> {
+    let mut starts = vec![0u32; visual_units as usize + 1];
+    for item in placed {
+        starts[item.local_line as usize + 1] += 1;
+    }
+    for idx in 1..starts.len() {
+        starts[idx] += starts[idx - 1];
+    }
+    starts
+}
+
+fn layout_horizontal_projected(
+    projected: &ProjectedParagraph<'_>,
+    max_width: f32,
+    font_size_px: f32,
+    collect: bool,
+    policy: &TypesetPolicy,
+    measure_cluster: &mut dyn FnMut(&str) -> f32,
+) -> ParagraphLayout {
+    debug_assert!(
+        projected.is_plain_identity(),
+        "Phase 3A horizontal layout expects Plain projection"
+    );
+    let para_body = projected.raw_text();
+    let safe_max_w = max_width.max(font_size_px.max(16.0));
+    let boundaries = projected.visible_cluster_boundaries();
+    let cluster_count = boundaries.len().saturating_sub(1);
+    let mut placed = Vec::with_capacity(if collect { cluster_count } else { 0 });
+    let mut stops = Vec::with_capacity(if collect { cluster_count + 1 } else { 0 });
+    let mut word_widths = Vec::new();
+
+    let mut line = 0usize;
+    let mut x = 0.0f32;
+    // Horizontal mirroring of the vertical kinsoku bookkeeping:
+    // overflow (hanging/forced) count, in-bounds character count,
+    // and push-out eligibility of the last in-bounds character.
+    let mut hanging_in_line = 0usize;
+    let mut line_real = 0usize;
+    let mut last_pushable = false;
+    let mut last_width = 0.0f32;
+    let mut idx = 0usize;
+    while idx < cluster_count {
+        let unit_end_idx = next_word_unit_cluster_end(para_body, &boundaries, idx);
+        let start = boundaries[idx];
+        let unit_end = boundaries[unit_end_idx];
+
+        if matches!(&para_body[start..unit_end], "\n" | "\r\n" | "\r") {
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+            }
+            line += 1;
+            x = 0.0;
+            hanging_in_line = 0;
+            line_real = 0;
+            last_pushable = false;
+            last_width = 0.0;
+            idx = unit_end_idx;
+            continue;
+        }
+
+        if is_breaking_space(para_body, start, unit_end) {
+            let cluster = &para_body[start..unit_end];
+            let width = measure_cluster(cluster)
+                .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_space_ratio);
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+                placed.push(PlacedHorizontalItem {
+                    local_line: paragraph_u32(line),
+                    x,
+                    w: width,
+                    rel_start_byte: paragraph_u32(start),
+                    rel_end_byte: paragraph_u32(unit_end),
+                });
+            }
+            x += width;
+            line_real += 1;
+            last_width = width;
+            last_pushable = false;
+            idx = unit_end_idx;
+            continue;
+        }
+
+        if unit_end_idx == idx + 1 {
+            let cluster = &para_body[start..unit_end];
+            let roles = char_roles_for_cluster(cluster);
+            let prohibited = policy.line_start_kinsoku && roles.contains(NO_LINE_START);
+            let width = measure_cluster(cluster)
+                .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_glyph_ratio);
+            let fits = x <= 0.0 || x + width <= safe_max_w;
+
+            if fits {
+                // Line-end kinsoku and inseparable pairs: when the
+                // next character would no longer fit on this line,
+                // break *before* this character so it is not
+                // stranded at the right edge.
+                let twin_ahead = policy.inseparable_pairs
+                    && roles.contains(INSEPARABLE)
+                    && idx + 1 < cluster_count
+                    && &para_body[boundaries[idx + 1]..boundaries[idx + 2]] == cluster
+                    && char_roles_for_cluster(&para_body[boundaries[idx + 1]..boundaries[idx + 2]])
+                        .contains(INSEPARABLE);
+                let next_is_newline = idx + 1 < cluster_count
+                    && matches!(
+                        &para_body[boundaries[idx + 1]..boundaries[idx + 2]],
+                        "\n" | "\r\n" | "\r"
+                    );
+                if x > 0.0
+                    && idx + 1 < cluster_count
+                    && ((policy.line_end_kinsoku
+                        && roles.contains(NO_LINE_END)
+                        && !next_is_newline)
+                        || twin_ahead)
+                    && safe_max_w >= width * 2.0
+                {
+                    let next_cluster = &para_body[boundaries[idx + 1]..boundaries[idx + 2]];
+                    let next_width = measure_cluster(next_cluster)
+                        .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_glyph_ratio);
+                    if x + width + next_width > safe_max_w {
+                        line += 1;
+                        x = 0.0;
+                        hanging_in_line = 0;
+                        line_real = 0;
+                    }
+                }
+                if collect {
+                    stops.push(HorizontalClusterStop {
+                        rel_byte: paragraph_u32(start),
+                        local_line: paragraph_u32(line),
+                        x,
+                    });
+                    placed.push(PlacedHorizontalItem {
+                        local_line: paragraph_u32(line),
+                        x,
+                        w: width,
+                        rel_start_byte: paragraph_u32(start),
+                        rel_end_byte: paragraph_u32(unit_end),
+                    });
+                }
+                x += width;
+                line_real += 1;
+                last_width = width;
+                last_pushable = !roles.contains(NO_LINE_START);
+                idx = unit_end_idx;
+                continue;
+            }
+
+            if prohibited {
+                let mut placed_overflow = false;
+                for _ in 0..2 {
+                    if x <= 0.0 || x + width <= safe_max_w {
+                        break;
+                    }
+                    let can_hang = roles.contains(HANGING_ALLOWED)
+                        && hanging_in_line < policy.max_hanging_chars;
+                    let (next_prohibited, next_can_hang_after) = if idx + 1 < cluster_count {
+                        let next_roles = char_roles_for_cluster(
+                            &para_body[boundaries[idx + 1]..boundaries[idx + 2]],
+                        );
+                        (
+                            policy.line_start_kinsoku && next_roles.contains(NO_LINE_START),
+                            policy.line_start_kinsoku
+                                && next_roles.contains(NO_LINE_START)
+                                && next_roles.contains(HANGING_ALLOWED)
+                                && hanging_in_line + 1 < policy.max_hanging_chars,
+                        )
+                    } else {
+                        (false, false)
+                    };
+                    let needs_push_out = !can_hang || (next_prohibited && !next_can_hang_after);
+                    if needs_push_out
+                        && policy.push_out_kinsoku
+                        && hanging_in_line == 0
+                        && line_real >= 2
+                        && last_pushable
+                    {
+                        if collect {
+                            let mut item =
+                                placed.pop().expect("push-out requires a placed character");
+                            debug_assert_eq!(item.local_line as usize, line);
+                            item.local_line = paragraph_u32(line + 1);
+                            item.x = 0.0;
+                            if let Some(stop) = stops.last_mut() {
+                                stop.local_line = paragraph_u32(line + 1);
+                                stop.x = 0.0;
+                            }
+                            placed.push(item);
+                        }
+                        line += 1;
+                        hanging_in_line = 0;
+                        x = last_width;
+                        line_real = 1;
+                        last_pushable = false;
+                        continue;
+                    }
+                    if can_hang {
+                        if collect {
+                            stops.push(HorizontalClusterStop {
+                                rel_byte: paragraph_u32(start),
+                                local_line: paragraph_u32(line),
+                                x,
+                            });
+                            placed.push(PlacedHorizontalItem {
+                                local_line: paragraph_u32(line),
+                                x,
+                                w: width,
+                                rel_start_byte: paragraph_u32(start),
+                                rel_end_byte: paragraph_u32(unit_end),
+                            });
+                        }
+                        hanging_in_line += 1;
+                        x += width;
+                        last_width = width;
+                        placed_overflow = true;
+                        break;
+                    }
+                    // Force a line break (all-prohibited input):
+                    // never loop and never emit an empty line.
+                    line += 1;
+                    x = 0.0;
+                    hanging_in_line = 0;
+                    line_real = 0;
+                    last_pushable = false;
+                    last_width = 0.0;
+                    break;
+                }
+                if placed_overflow {
+                    idx = unit_end_idx;
+                    continue;
+                }
+                // Fall through: place at the current x (line start
+                // after a forced break, or after the pushed-out
+                // character when it now fits).
+                if collect {
+                    stops.push(HorizontalClusterStop {
+                        rel_byte: paragraph_u32(start),
+                        local_line: paragraph_u32(line),
+                        x,
+                    });
+                    placed.push(PlacedHorizontalItem {
+                        local_line: paragraph_u32(line),
+                        x,
+                        w: width,
+                        rel_start_byte: paragraph_u32(start),
+                        rel_end_byte: paragraph_u32(unit_end),
+                    });
+                }
+                x += width;
+                line_real += 1;
+                last_width = width;
+                last_pushable = !roles.contains(NO_LINE_START);
+                idx = unit_end_idx;
+                continue;
+            }
+
+            // Ordinary wrap to the next line.
+            line += 1;
+            x = 0.0;
+            hanging_in_line = 0;
+            line_real = 0;
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+                placed.push(PlacedHorizontalItem {
+                    local_line: paragraph_u32(line),
+                    x,
+                    w: width,
+                    rel_start_byte: paragraph_u32(start),
+                    rel_end_byte: paragraph_u32(unit_end),
+                });
+            }
+            x += width;
+            line_real += 1;
+            last_width = width;
+            last_pushable = !roles.contains(NO_LINE_START);
+            idx = unit_end_idx;
+            continue;
+        }
+
+        word_widths.clear();
+        let mut word_width = 0.0f32;
+        for cluster_idx in idx..unit_end_idx {
+            let cluster_start = boundaries[cluster_idx];
+            let cluster_end = boundaries[cluster_idx + 1];
+            let width = measure_cluster(&para_body[cluster_start..cluster_end])
+                .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_word_ratio);
+            word_widths.push(width);
+            word_width += width;
+        }
+        if x > 0.0 && x + word_width > safe_max_w && word_width <= safe_max_w {
+            line += 1;
+            x = 0.0;
+            hanging_in_line = 0;
+            line_real = 0;
+            last_width = 0.0;
+        }
+        for (offset, &width) in word_widths.iter().enumerate() {
+            let cluster_start = boundaries[idx + offset];
+            let cluster_end = boundaries[idx + offset + 1];
+            if x > 0.0 && x + width > safe_max_w {
+                line += 1;
+                x = 0.0;
+                hanging_in_line = 0;
+                line_real = 0;
+            }
+            if collect {
+                stops.push(HorizontalClusterStop {
+                    rel_byte: paragraph_u32(cluster_start),
+                    local_line: paragraph_u32(line),
+                    x,
+                });
+                placed.push(PlacedHorizontalItem {
+                    local_line: paragraph_u32(line),
+                    x,
+                    w: width,
+                    rel_start_byte: paragraph_u32(cluster_start),
+                    rel_end_byte: paragraph_u32(cluster_end),
+                });
+            }
+            x += width;
+            line_real += 1;
+            last_width = width;
+        }
+        // A multi-cluster Western word is never split by a later
+        // Japanese push-out: its last character is not pushable.
+        last_pushable = false;
+        idx = unit_end_idx;
+    }
+
+    if collect {
+        stops.push(HorizontalClusterStop {
+            rel_byte: paragraph_u32(para_body.len()),
+            local_line: paragraph_u32(line),
+            x,
+        });
+    }
+    let visual_units = paragraph_u32(line + 1);
+    let unit_starts = if collect {
+        horizontal_unit_starts(&placed, visual_units)
+    } else {
+        Vec::new()
+    };
+    ParagraphLayout {
+        visual_units,
+        data: ParagraphPlaced::Horizontal {
+            placed,
+            unit_starts,
+            stops,
+        },
+        annotations: None,
+    }
+}
+
+/// Lays out one projected paragraph horizontally using a dynamic [`TextMeasurer`].
+pub fn place_horizontal_projected_with_measurer(
+    projected: &ProjectedParagraph<'_>,
+    spec: HorizontalLayoutSpec,
+    policy: &TypesetPolicy,
+    measurer: &mut dyn TextMeasurer,
+) -> ParagraphLayout {
+    let mut measure = |cluster: &str| {
+        measurer.measure_text(
+            cluster,
+            spec.font_family,
+            spec.font_size_px,
+            spec.font_weight,
+        )
+    };
+    layout_horizontal_projected(
+        projected,
+        spec.max_width,
+        spec.font_size_px,
+        true,
+        policy,
+        &mut measure,
+    )
+}
+
+/// Lays out one paragraph body without incorporating its trailing line ending.
+pub fn place_horizontal_paragraph<F: FnMut(&str) -> f32>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+) -> ParagraphLayout {
+    place_horizontal_paragraph_with_policy(
+        para_body,
+        max_width,
+        font_size_px,
+        measure_cluster,
+        &DEFAULT_TYPESET_POLICY,
+    )
+}
+
+/// [`place_horizontal_paragraph`] under an explicit [`TypesetPolicy`].
+pub fn place_horizontal_paragraph_with_policy<F: FnMut(&str) -> f32>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    mut measure_cluster: F,
+    policy: &TypesetPolicy,
+) -> ParagraphLayout {
+    let projected = project_paragraph(para_body);
+    layout_horizontal_projected(
+        &projected,
+        max_width,
+        font_size_px,
+        true,
+        policy,
+        &mut measure_cluster,
+    )
+}
+
+/// Computes only the exact line count for a projected paragraph using a dynamic [`TextMeasurer`].
+pub fn measure_horizontal_projected_units_with_measurer(
+    projected: &ProjectedParagraph<'_>,
+    spec: HorizontalLayoutSpec,
+    policy: &TypesetPolicy,
+    measurer: &mut dyn TextMeasurer,
+) -> u32 {
+    let mut measure = |cluster: &str| {
+        measurer.measure_text(
+            cluster,
+            spec.font_family,
+            spec.font_size_px,
+            spec.font_weight,
+        )
+    };
+    layout_horizontal_projected(
+        projected,
+        spec.max_width,
+        spec.font_size_px,
+        false,
+        policy,
+        &mut measure,
+    )
+    .visual_units
+}
+
+/// Computes only the exact line count, without allocating placed items or cursor stops.
+pub fn measure_horizontal_paragraph_units<F: FnMut(&str) -> f32>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    measure_cluster: F,
+) -> u32 {
+    measure_horizontal_paragraph_units_with_policy(
+        para_body,
+        max_width,
+        font_size_px,
+        measure_cluster,
+        &DEFAULT_TYPESET_POLICY,
+    )
+}
+
+/// [`measure_horizontal_paragraph_units`] under an explicit policy.
+pub fn measure_horizontal_paragraph_units_with_policy<F: FnMut(&str) -> f32>(
+    para_body: &str,
+    max_width: f32,
+    font_size_px: f32,
+    mut measure_cluster: F,
+    policy: &TypesetPolicy,
+) -> u32 {
+    let projected = project_paragraph(para_body);
+    layout_horizontal_projected(
+        &projected,
+        max_width,
+        font_size_px,
+        false,
+        policy,
+        &mut measure_cluster,
+    )
+    .visual_units
+}

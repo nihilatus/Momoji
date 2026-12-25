@@ -4,7 +4,7 @@ mod window;
 
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
 use crate::writer::cjk_rules::{page_step_next, page_step_prev, DEFAULT_TYPESET_METRICS};
-use crate::writer::layout_cache::{LayoutKey, PaneLayoutCache, ViewportAnchor};
+use crate::writer::layout::{LayoutKey, PaneLayoutCache, ViewportAnchor};
 
 pub use overlay::{
     InlineClauseSpan, InlineOverlayInput, ParagraphPatch, SubParagraph, TransientOverlay,

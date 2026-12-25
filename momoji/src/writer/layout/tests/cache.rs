@@ -1,11 +1,14 @@
-use super::*;
-use crate::writer::buffer::DocumentEditKind;
-use crate::writer::cjk_rules::grapheme_boundaries;
-use crate::writer::layout::{
+use super::super::cache::{MAX_CACHED_ITEMS, SHORT_DOCUMENT_MAX_BYTES};
+use super::super::index::scan_paragraph_span;
+use super::super::*;
+use super::{
     move_cursor_horizontal as reference_move_horizontal,
-    move_cursor_vertical_rl as reference_move_vertical, place_horizontal, place_vertical,
-    HorizontalPlacement, PlacedHorizontalChar, PlacedVerticalChar, VerticalPlacement,
+    move_cursor_vertical_rl as reference_move_vertical,
 };
+use crate::kernel::{TextMeasurer, WriterFontFamily};
+use crate::writer::buffer::{DocumentEditKind, WriterDocumentBuffer};
+use crate::writer::cjk_rules::grapheme_boundaries;
+use std::time::Duration;
 
 /// Placeholder measurer for cache tests (one font-size advance per
 /// grapheme cluster). Cache and full-text references share it, so
@@ -262,12 +265,14 @@ fn cached_cursor_navigation_matches_reference_at_every_cluster_stop() {
             buf.move_cursor(cursor, false);
             let actual = cache.move_cursor_horizontal(
                 &buf,
-                90.0,
-                WriterFontFamily::Mincho,
-                22.0,
-                0,
+                HorizontalCursorMoveArgs {
+                    max_width: 90.0,
+                    font_family: WriterFontFamily::Mincho,
+                    font_size_px: 22.0,
+                    font_weight: 0,
+                    dir: key,
+                },
                 &mut fonts,
-                key,
             );
             let mut reference_fonts = TestTextMeasurer;
             let expected = reference_move_horizontal(text, cursor, 90.0, 22.0, key, |cluster| {
@@ -313,12 +318,14 @@ fn unmeasured_backward_cross_paragraph_navigation_matches_reference() {
     let mut fonts = TestTextMeasurer;
     let actual = horizontal_cache.move_cursor_horizontal(
         &horizontal_buf,
-        60.0,
-        WriterFontFamily::Mincho,
-        22.0,
-        0,
+        HorizontalCursorMoveArgs {
+            max_width: 60.0,
+            font_family: WriterFontFamily::Mincho,
+            font_size_px: 22.0,
+            font_weight: 0,
+            dir: CursorMoveDirection::Up,
+        },
         &mut fonts,
-        CursorMoveDirection::Up,
     );
     let mut reference_fonts = TestTextMeasurer;
     let expected = reference_move_horizontal(

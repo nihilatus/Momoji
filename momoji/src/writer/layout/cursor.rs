@@ -1,0 +1,288 @@
+use super::cache::PaneLayoutCache;
+use super::model::{
+    CursorMoveDirection, HorizontalClusterStop, LayoutKey, ParagraphPlaced, VerticalClusterStop,
+};
+use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
+use crate::writer::buffer::WriterDocumentBuffer;
+
+/// Bundled parameters for [`PaneLayoutCache::move_cursor_horizontal`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizontalCursorMoveArgs {
+    pub max_width: f32,
+    pub font_family: WriterFontFamily,
+    pub font_size_px: f32,
+    pub font_weight: i8,
+    pub dir: CursorMoveDirection,
+}
+
+impl HorizontalCursorMoveArgs {
+    pub fn layout_key(self) -> LayoutKey {
+        LayoutKey::horizontal(
+            self.max_width,
+            self.font_family,
+            self.font_size_px,
+            self.font_weight,
+        )
+    }
+}
+
+pub(crate) fn vertical_stop_at(
+    stops: &[VerticalClusterStop],
+    rel_byte: usize,
+) -> VerticalClusterStop {
+    *find_stop(stops, rel_byte, |stop| stop.rel_byte)
+}
+
+pub(crate) fn horizontal_stop_at(
+    stops: &[HorizontalClusterStop],
+    rel_byte: usize,
+) -> HorizontalClusterStop {
+    *find_stop(stops, rel_byte, |stop| stop.rel_byte)
+}
+
+impl PaneLayoutCache {
+    pub(crate) fn cursor_start_unit_buf<M: TextMeasurer + ?Sized>(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        cursor_byte: usize,
+        units_per_page: usize,
+        measurer: &mut M,
+    ) -> usize {
+        let key = self.layout_key.expect("layout key must be initialized");
+        let cursor = buf.snap_to_cluster_boundary_at(cursor_byte.min(buf.byte_len()));
+        let (para_idx, para_start) = self.byte_to_para(cursor);
+        let local_unit = {
+            let layout = self.ensure_paragraph_layout_buf(buf, para_idx, measurer);
+            match &layout.data {
+                ParagraphPlaced::Vertical { stops, .. } => {
+                    debug_assert_eq!(key.direction, WritingDirection::VerticalRl);
+                    vertical_stop_at(stops, cursor - para_start).local_col as usize
+                }
+                ParagraphPlaced::Horizontal { stops, .. } => {
+                    debug_assert_eq!(key.direction, WritingDirection::Horizontal);
+                    horizontal_stop_at(stops, cursor - para_start).local_line as usize
+                }
+            }
+        };
+        let cursor_unit = self.paragraph_info(para_idx).unwrap().para_start_unit + local_unit;
+        cursor_unit.saturating_sub(units_per_page.max(1).saturating_sub(1))
+    }
+
+    fn sync_and_locate_cursor(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        key: LayoutKey,
+        clamped_cursor: usize,
+    ) -> (usize, usize, usize) {
+        self.set_layout_key(key);
+        self.sync_with_buffer(buf);
+        let cursor = buf.snap_to_cluster_boundary_at(clamped_cursor);
+        let (para_idx, para_start) = self.byte_to_para(cursor);
+        (cursor, para_idx, para_start)
+    }
+
+    pub fn move_cursor_vertical_rl(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        rows_per_col: usize,
+        dir: CursorMoveDirection,
+    ) -> usize {
+        let clamped = buf.cursor().min(buf.byte_len());
+        match dir {
+            CursorMoveDirection::Up => step_cursor_cluster(buf, clamped, false),
+            CursorMoveDirection::Down => step_cursor_cluster(buf, clamped, true),
+            CursorMoveDirection::Right | CursorMoveDirection::Left => {
+                let (cursor, para_idx, para_start) =
+                    self.sync_and_locate_cursor(buf, LayoutKey::vertical(rows_per_col), clamped);
+                let rel_cursor = cursor - para_start;
+                let (current_unit, current_pos, current_units) = {
+                    let layout = self.ensure_vertical_paragraph_layout_buf(buf, para_idx);
+                    let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
+                        unreachable!("vertical key produces vertical layout")
+                    };
+                    let stop = vertical_stop_at(stops, rel_cursor);
+                    (
+                        stop.local_col as usize,
+                        stop.row as usize,
+                        layout.visual_units as usize,
+                    )
+                };
+                // Vertical RL: Left advances to the next column, Right goes back.
+                let forward = dir == CursorMoveDirection::Left;
+                let Some((target_para, target_unit)) =
+                    adjacent_paragraph_unit(self, para_idx, current_unit, current_units, forward)
+                else {
+                    return cursor;
+                };
+                let target_start = self.paragraph_info(target_para).unwrap().para_start_byte;
+                let layout = self.ensure_vertical_paragraph_layout_buf(buf, target_para);
+                let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
+                    unreachable!("vertical key produces vertical layout")
+                };
+                let target_unit = target_unit.resolve(layout.visual_units as usize);
+                nearest_stop_byte(
+                    stops.iter().map(|stop| {
+                        (
+                            stop.local_col as usize,
+                            stop.row as usize,
+                            stop.rel_byte as usize,
+                        )
+                    }),
+                    target_start,
+                    target_unit,
+                    current_pos,
+                    cursor,
+                    usize::MAX,
+                    |a, b| a.abs_diff(b),
+                )
+            }
+        }
+    }
+
+    pub fn move_cursor_horizontal<M: TextMeasurer + ?Sized>(
+        &mut self,
+        buf: &WriterDocumentBuffer,
+        args: HorizontalCursorMoveArgs,
+        measurer: &mut M,
+    ) -> usize {
+        let clamped = buf.cursor().min(buf.byte_len());
+        match args.dir {
+            CursorMoveDirection::Left => step_cursor_cluster(buf, clamped, false),
+            CursorMoveDirection::Right => step_cursor_cluster(buf, clamped, true),
+            CursorMoveDirection::Up | CursorMoveDirection::Down => {
+                let (cursor, para_idx, para_start) =
+                    self.sync_and_locate_cursor(buf, args.layout_key(), clamped);
+                let rel_cursor = cursor - para_start;
+                let (current_unit, current_pos, current_units) = {
+                    let layout = self.ensure_paragraph_layout_buf(buf, para_idx, measurer);
+                    let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
+                        unreachable!("horizontal key produces horizontal layout")
+                    };
+                    let stop = horizontal_stop_at(stops, rel_cursor);
+                    (
+                        stop.local_line as usize,
+                        stop.x,
+                        layout.visual_units as usize,
+                    )
+                };
+                let forward = args.dir == CursorMoveDirection::Down;
+                let Some((target_para, target_unit)) =
+                    adjacent_paragraph_unit(self, para_idx, current_unit, current_units, forward)
+                else {
+                    return cursor;
+                };
+                let target_start = self.paragraph_info(target_para).unwrap().para_start_byte;
+                let layout = self.ensure_paragraph_layout_buf(buf, target_para, measurer);
+                let ParagraphPlaced::Horizontal { stops, .. } = &layout.data else {
+                    unreachable!("horizontal key produces horizontal layout")
+                };
+                let target_unit = target_unit.resolve(layout.visual_units as usize);
+                nearest_stop_byte(
+                    stops
+                        .iter()
+                        .map(|stop| (stop.local_line as usize, stop.x, stop.rel_byte as usize)),
+                    target_start,
+                    target_unit,
+                    current_pos,
+                    cursor,
+                    f32::MAX,
+                    |a, b| (a - b).abs(),
+                )
+            }
+        }
+    }
+}
+
+fn find_stop<T>(stops: &[T], rel_byte: usize, stop_rel_byte: impl Fn(&T) -> u32) -> &T {
+    match stops.binary_search_by_key(&(rel_byte as u32), stop_rel_byte) {
+        Ok(idx) => &stops[idx],
+        Err(insertion) => &stops[insertion.saturating_sub(1)],
+    }
+}
+
+/// Steps one grapheme cluster backward or forward.
+///
+/// Future Ruby activation seam: pass the paragraph through
+/// `inline_text::ProjectedParagraph::snap_raw_offset_to_editable` here so
+/// inline movement skips Ruby delimiters/readings while still entering base text.
+fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forward: bool) -> usize {
+    let cursor = buf.snap_to_cluster_boundary_at(clamped_cursor);
+    if forward {
+        if cursor < buf.byte_len() {
+            buf.next_cluster_end_at(cursor)
+        } else {
+            buf.byte_len()
+        }
+    } else if cursor > 0 {
+        buf.prev_cluster_start_at(cursor)
+    } else {
+        0
+    }
+}
+
+fn nearest_stop_byte<Pos, Dist>(
+    stops: impl IntoIterator<Item = (usize, Pos, usize)>,
+    target_start: usize,
+    target_unit: usize,
+    current_pos: Pos,
+    fallback: usize,
+    mut best_dist: Dist,
+    mut distance: impl FnMut(Pos, Pos) -> Dist,
+) -> usize
+where
+    Pos: Copy,
+    Dist: PartialOrd,
+{
+    let mut best_stop = fallback;
+    for (unit, pos, rel_byte) in stops {
+        if unit == target_unit {
+            let dist = distance(pos, current_pos);
+            if dist < best_dist {
+                best_dist = dist;
+                best_stop = target_start + rel_byte;
+            }
+        }
+    }
+    best_stop
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetUnit {
+    Exact(usize),
+    Last,
+}
+
+impl TargetUnit {
+    fn resolve(self, exact_units: usize) -> usize {
+        match self {
+            Self::Exact(unit) => unit.min(exact_units.saturating_sub(1)),
+            Self::Last => exact_units.saturating_sub(1),
+        }
+    }
+}
+
+fn adjacent_paragraph_unit(
+    cache: &PaneLayoutCache,
+    para_idx: usize,
+    current_unit: usize,
+    current_units: usize,
+    forward: bool,
+) -> Option<(usize, TargetUnit)> {
+    if forward {
+        if current_unit + 1 < current_units {
+            Some((para_idx, TargetUnit::Exact(current_unit + 1)))
+        } else if para_idx + 1 < cache.total_paras() {
+            Some((para_idx + 1, TargetUnit::Exact(0)))
+        } else {
+            None
+        }
+    } else if current_unit > 0 {
+        Some((para_idx, TargetUnit::Exact(current_unit - 1)))
+    } else if para_idx > 0 {
+        // The previous paragraph may still be an underestimate. Resolve its
+        // final unit only after the caller has materialized the exact layout.
+        Some((para_idx - 1, TargetUnit::Last))
+    } else {
+        None
+    }
+}

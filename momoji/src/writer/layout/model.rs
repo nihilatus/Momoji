@@ -1,0 +1,342 @@
+use crate::kernel::{WriterFontFamily, WritingDirection};
+use crate::writer::cjk_rules::snap_to_cluster_boundary;
+use std::borrow::Cow;
+
+/// Default Ruby reading font scale relative to the base glyph size.
+pub const DEFAULT_RUBY_FONT_SCALE: f32 = 0.5;
+
+/// Direction of a cursor movement request, decoupled from hardware key
+/// codes so the writer layout core never depends on the IME/input layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorMoveDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Bundled horizontal layout parameters for projected paragraph layout APIs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizontalLayoutSpec {
+    pub max_width: f32,
+    pub font_family: WriterFontFamily,
+    pub font_size_px: f32,
+    pub font_weight: i8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayoutKey {
+    pub direction: WritingDirection,
+    pub font_family: WriterFontFamily,
+    pub font_size_px: u16,
+    pub font_weight: i8,
+    /// Vertical: rows per column. Horizontal: exact `f32::to_bits()` max width.
+    pub constraint_bits: u32,
+    /// Reserved Ruby font-size scale in permille (`0` = disabled / Plain mode).
+    pub ruby_scale_permille: u16,
+}
+
+impl LayoutKey {
+    pub fn vertical(rows_per_col: usize) -> Self {
+        Self {
+            direction: WritingDirection::VerticalRl,
+            // Vertical layout does not measure glyphs, so normalize irrelevant key fields.
+            font_family: WriterFontFamily::Mincho,
+            font_size_px: 0,
+            font_weight: 0,
+            constraint_bits: u32::try_from(rows_per_col.max(1)).unwrap_or(u32::MAX),
+            ruby_scale_permille: 0,
+        }
+    }
+
+    pub fn horizontal(
+        max_width: f32,
+        font_family: WriterFontFamily,
+        font_size_px: f32,
+        font_weight: i8,
+    ) -> Self {
+        Self {
+            direction: WritingDirection::Horizontal,
+            font_family,
+            font_size_px: font_size_px.max(0.0).round().min(u16::MAX as f32) as u16,
+            font_weight,
+            constraint_bits: max_width.to_bits(),
+            ruby_scale_permille: 0,
+        }
+    }
+
+    /// Returns the optional Ruby font-size multiplier, or `None` when disabled.
+    pub fn ruby_font_scale(self) -> Option<f32> {
+        if self.ruby_scale_permille == 0 {
+            None
+        } else {
+            Some(self.ruby_scale_permille as f32 / 1000.0)
+        }
+    }
+
+    /// Returns a copy of this key with an explicit optional Ruby font-size scale.
+    pub fn with_ruby_scale(mut self, scale: Option<f32>) -> Self {
+        self.ruby_scale_permille = match scale {
+            Some(value) if value.is_finite() && value > 0.0 => {
+                (value * 1000.0).round().clamp(1.0, u16::MAX as f32) as u16
+            }
+            _ => 0,
+        };
+        self
+    }
+
+    pub fn horizontal_spec(self) -> HorizontalLayoutSpec {
+        debug_assert_eq!(self.direction, WritingDirection::Horizontal);
+        HorizontalLayoutSpec {
+            max_width: self.max_width(),
+            font_family: self.font_family,
+            font_size_px: self.font_size(),
+            font_weight: self.font_weight,
+        }
+    }
+
+    pub(super) fn rows_per_col(self) -> usize {
+        debug_assert_eq!(self.direction, WritingDirection::VerticalRl);
+        self.constraint_bits as usize
+    }
+
+    pub(super) fn max_width(self) -> f32 {
+        debug_assert_eq!(self.direction, WritingDirection::Horizontal);
+        f32::from_bits(self.constraint_bits)
+    }
+
+    pub(super) fn font_size(self) -> f32 {
+        self.font_size_px as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewportAnchor {
+    pub para_id: u64,
+    pub para_idx_hint: usize,
+    pub local_unit: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParagraphInfo {
+    pub para_id: u64,
+    pub para_version: u64,
+    pub para_start_byte: usize,
+    pub para_body_end_byte: usize,
+    pub para_end_byte: usize,
+    pub para_start_unit: usize,
+    pub visual_units: usize,
+    pub is_exact: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitParaLocation {
+    pub para_idx: usize,
+    pub para_start_byte: usize,
+    pub para_start_unit: usize,
+    pub local_unit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedVerticalChar {
+    pub col: usize,
+    pub row: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
+impl PlacedVerticalChar {
+    pub fn as_str<'a>(&self, content: &'a str) -> &'a str {
+        &content[self.start_byte..self.end_byte]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerticalPlacement {
+    pub placed: Vec<PlacedVerticalChar>,
+    pub stop_cols: Vec<usize>,
+    pub stop_rows: Vec<usize>,
+    pub total_cols: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedHorizontalChar {
+    pub line: usize,
+    pub x: f32,
+    pub w: f32,
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
+impl PlacedHorizontalChar {
+    pub fn as_str<'a>(&self, content: &'a str) -> &'a str {
+        &content[self.start_byte..self.end_byte]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HorizontalPlacement {
+    pub placed: Vec<PlacedHorizontalChar>,
+    pub stop_lines: Vec<usize>,
+    pub stop_x: Vec<f32>,
+    pub total_lines: usize,
+}
+
+/// Purely visual placeholder for deleted text during two-stage deferred reflow.
+/// Keeps tail characters at their original pixel coordinates until deletion pauses,
+/// preventing overlapping E-Ink GC16 ghosting.
+#[derive(Debug, Clone)]
+pub struct PhantomDeletionGap {
+    pub anchor_byte: usize,
+    pub hidden_text: String,
+    pub cursor_at_gap_end: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PhantomLayoutView<'a> {
+    pub layout_content: Cow<'a, str>,
+    pub layout_cursor_byte: usize,
+    pub hidden_start_byte: usize,
+    pub hidden_end_byte: usize,
+}
+
+impl<'a> PhantomLayoutView<'a> {
+    pub fn build(content: &'a str, cursor_byte: usize, gap: Option<&PhantomDeletionGap>) -> Self {
+        let safe_cursor = snap_to_cluster_boundary(content, cursor_byte.min(content.len()));
+        let Some(gap) = gap.filter(|g| !g.hidden_text.is_empty()) else {
+            return Self {
+                layout_content: Cow::Borrowed(content),
+                layout_cursor_byte: safe_cursor,
+                hidden_start_byte: usize::MAX,
+                hidden_end_byte: usize::MAX,
+            };
+        };
+        let anchor = snap_to_cluster_boundary(content, gap.anchor_byte.min(content.len()));
+        let hidden_len = gap.hidden_text.len();
+        let mut layout_content = String::with_capacity(content.len().saturating_add(hidden_len));
+        layout_content.push_str(&content[..anchor]);
+        layout_content.push_str(&gap.hidden_text);
+        layout_content.push_str(&content[anchor..]);
+
+        let layout_cursor =
+            if safe_cursor > anchor || (safe_cursor == anchor && gap.cursor_at_gap_end) {
+                safe_cursor + hidden_len
+            } else {
+                safe_cursor
+            };
+
+        Self {
+            layout_content: Cow::Owned(layout_content),
+            layout_cursor_byte: layout_cursor,
+            hidden_start_byte: anchor,
+            hidden_end_byte: anchor + hidden_len,
+        }
+    }
+
+    pub fn has_gap(&self) -> bool {
+        self.hidden_start_byte < self.hidden_end_byte
+            && self.hidden_end_byte <= self.layout_content.len()
+    }
+
+    pub fn is_hidden(&self, byte_idx: usize) -> bool {
+        self.has_gap() && byte_idx >= self.hidden_start_byte && byte_idx < self.hidden_end_byte
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerticalClusterStop {
+    pub rel_byte: u32,
+    pub local_col: u32,
+    pub row: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizontalClusterStop {
+    pub rel_byte: u32,
+    pub local_line: u32,
+    pub x: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedVerticalItem {
+    pub local_col: u32,
+    pub row: u32,
+    pub rel_start_byte: u32,
+    pub rel_end_byte: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedHorizontalItem {
+    pub local_line: u32,
+    pub x: f32,
+    pub w: f32,
+    pub rel_start_byte: u32,
+    pub rel_end_byte: u32,
+}
+
+/// Reserved placement entry for a future Ruby / side-note annotation attached
+/// to a single column (vertical) or line (horizontal).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedRubyAnnotation {
+    pub local_unit: u32,
+    pub axis_start: f32,
+    pub axis_end: f32,
+    pub font_scale: f32,
+    pub base_start_byte: u32,
+    pub base_end_byte: u32,
+    pub ruby_start_byte: u32,
+    pub ruby_end_byte: u32,
+}
+
+/// Optional side-annotation track attached to [`ParagraphLayout`].
+/// Stays `None` in Plain mode for zero heap allocation and zero per-item bloat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationTrack {
+    pub font_scale: f32,
+    pub rubies: Vec<PlacedRubyAnnotation>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParagraphPlaced {
+    Vertical {
+        placed: Vec<PlacedVerticalItem>,
+        /// `placed[unit_starts[u]..unit_starts[u + 1]]` belongs to column `u`.
+        unit_starts: Vec<u32>,
+        stops: Vec<VerticalClusterStop>,
+    },
+    Horizontal {
+        placed: Vec<PlacedHorizontalItem>,
+        /// `placed[unit_starts[u]..unit_starts[u + 1]]` belongs to line `u`.
+        unit_starts: Vec<u32>,
+        stops: Vec<HorizontalClusterStop>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParagraphLayout {
+    pub visual_units: u32,
+    pub data: ParagraphPlaced,
+    /// Optional Ruby / side-annotation track (`None` in Phase 3A Plain mode).
+    pub annotations: Option<Box<AnnotationTrack>>,
+}
+
+impl ParagraphLayout {
+    pub fn has_annotations(&self) -> bool {
+        self.annotations.is_some()
+    }
+
+    pub fn annotations(&self) -> Option<&AnnotationTrack> {
+        self.annotations.as_deref()
+    }
+
+    pub(super) fn item_count(&self) -> usize {
+        match &self.data {
+            ParagraphPlaced::Vertical { placed, .. } => placed.len(),
+            ParagraphPlaced::Horizontal { placed, .. } => placed.len(),
+        }
+    }
+}
+
+pub(super) fn paragraph_u32(value: usize) -> u32 {
+    u32::try_from(value).expect("a paragraph layout exceeds the 32-bit document limit")
+}

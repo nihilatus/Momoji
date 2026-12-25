@@ -2,8 +2,8 @@ pub mod buffer;
 pub mod cjk_rules;
 pub mod diff;
 pub mod drafts;
+pub mod inline_text;
 pub mod layout;
-pub mod layout_cache;
 pub mod paragraph_tree;
 pub(crate) mod save_worker;
 pub mod viewport;
@@ -36,22 +36,28 @@ pub use drafts::{
     WalReconcileEvent,
 };
 
+pub use inline_text::{
+    project_paragraph, project_paragraph_with_mode, InlineProjectionMode, InlineRun,
+    ProjectedParagraph,
+};
 pub use layout::{
     measure_horizontal_paragraph_units, measure_horizontal_paragraph_units_with_policy,
-    measure_vertical_paragraph_units, measure_vertical_paragraph_units_with_policy,
+    measure_horizontal_projected_units_with_measurer, measure_vertical_paragraph_units,
+    measure_vertical_paragraph_units_with_policy, measure_vertical_projected_units_with_policy,
     place_horizontal, place_horizontal_paragraph, place_horizontal_paragraph_with_policy,
-    place_horizontal_with_policy, place_vertical, place_vertical_paragraph,
-    place_vertical_paragraph_with_policy, place_vertical_with_policy, CursorMoveDirection,
-    HorizontalClusterStop, ParagraphLayout, ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView,
-    PlacedHorizontalItem, PlacedVerticalItem, VerticalClusterStop,
+    place_horizontal_projected_with_measurer, place_horizontal_with_policy, place_vertical,
+    place_vertical_paragraph, place_vertical_paragraph_with_policy,
+    place_vertical_projected_with_policy, place_vertical_with_policy, AnnotationTrack,
+    CursorMoveDirection, HorizontalClusterStop, HorizontalCursorMoveArgs, HorizontalLayoutSpec,
+    LayoutKey, PaneLayoutCache, ParagraphInfo, ParagraphLayout, ParagraphPlaced,
+    PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem, PlacedRubyAnnotation,
+    PlacedVerticalItem, UnitParaLocation, VerticalClusterStop, ViewportAnchor,
+    DEFAULT_RUBY_FONT_SCALE,
 };
 /// Whole-text cursor movement is a test-only reference; production movement
 /// uses `PaneLayoutCache::move_cursor_*`.
 #[cfg(test)]
 pub use layout::{move_cursor_horizontal, move_cursor_vertical_rl};
-pub use layout_cache::{
-    LayoutKey, PaneLayoutCache, ParagraphInfo, UnitParaLocation, ViewportAnchor,
-};
 pub use viewport::{
     prepare_visible_window, virtual_para_start_unit, virtual_total_units, virtual_unit_to_para,
     BodyGeometry, BodyInsets, InlineClauseSpan, InlineOverlayInput, LayoutConstraint,

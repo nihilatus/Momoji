@@ -8,7 +8,7 @@ use crate::ime::{ImeKeyOutcome, ImePhase};
 use crate::input::KeyboardLifecycle;
 use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
 use crate::ui::MenuTab;
-use crate::writer::{CursorMoveDirection, PhantomDeletionGap};
+use crate::writer::{CursorMoveDirection, HorizontalCursorMoveArgs, PhantomDeletionGap};
 use std::time::Duration;
 
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
@@ -569,17 +569,14 @@ impl WriterApp {
                     // Hoist Copy config values before the call: the layout
                     // cache receiver and the fonts-capturing measurer borrow
                     // other fields mutably in the same expression.
-                    let direction = self.config().direction;
-                    let font_family = self.config().font_family;
-                    let font_size_px = self.config().font_size_px as f32;
-                    let font_weight = self.config().font_weight;
+                    let typography = self.writer_typography();
                     let cursor_dir = match arrow_key {
                         KeyCode::Up => CursorMoveDirection::Up,
                         KeyCode::Down => CursorMoveDirection::Down,
                         KeyCode::Left => CursorMoveDirection::Left,
                         _ => CursorMoveDirection::Right,
                     };
-                    let target = match direction {
+                    let target = match typography.direction {
                         WritingDirection::VerticalRl => self.workspace.panes[pane_idx]
                             .layout_cache
                             .move_cursor_vertical_rl(
@@ -591,12 +588,14 @@ impl WriterApp {
                             .layout_cache
                             .move_cursor_horizontal(
                                 &self.workspace.documents[doc_idx].buffer,
-                                horizontal_max_width,
-                                font_family,
-                                font_size_px,
-                                font_weight,
+                                HorizontalCursorMoveArgs {
+                                    max_width: horizontal_max_width,
+                                    font_family: typography.family,
+                                    font_size_px: typography.font_size_px,
+                                    font_weight: typography.weight_level,
+                                    dir: cursor_dir,
+                                },
                                 &mut self.fonts,
-                                cursor_dir,
                             ),
                     };
                     self.doc_buffer_mut().move_cursor(target, stroke.shift)

@@ -6,11 +6,13 @@ use super::window::{
 use super::{BodyGeometry, BodyInsets, LayoutConstraint, WriterTypography, WriterViewport};
 use crate::kernel::{RectF, TextMeasurer, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
+use crate::writer::cjk_rules::DEFAULT_TYPESET_POLICY;
+use crate::writer::inline_text::project_paragraph;
 use crate::writer::layout::{
-    place_horizontal_paragraph, place_vertical_paragraph, HorizontalClusterStop, ParagraphLayout,
-    ParagraphPlaced, PhantomDeletionGap, VerticalClusterStop,
+    horizontal_stop_at, place_horizontal_projected_with_measurer,
+    place_vertical_projected_with_policy, vertical_stop_at, DynMeasurer, HorizontalLayoutSpec,
+    PaneLayoutCache, ParagraphLayout, ParagraphPlaced, PhantomDeletionGap,
 };
-use crate::writer::layout_cache::PaneLayoutCache;
 use std::ops::{Range, RangeInclusive};
 
 #[derive(Debug, Clone, Copy)]
@@ -59,20 +61,6 @@ pub struct WindowPrepInput<'a> {
     pub buf: &'a WriterDocumentBuffer,
     pub inline: Option<InlineOverlayInput<'a>>,
     pub phantom_gap: Option<&'a PhantomDeletionGap>,
-}
-
-fn vertical_stop_at(stops: &[VerticalClusterStop], rel_byte: usize) -> VerticalClusterStop {
-    match stops.binary_search_by_key(&(rel_byte as u32), |stop| stop.rel_byte) {
-        Ok(idx) => stops[idx],
-        Err(insertion) => stops[insertion.saturating_sub(1)],
-    }
-}
-
-fn horizontal_stop_at(stops: &[HorizontalClusterStop], rel_byte: usize) -> HorizontalClusterStop {
-    match stops.binary_search_by_key(&(rel_byte as u32), |stop| stop.rel_byte) {
-        Ok(idx) => stops[idx],
-        Err(insertion) => stops[insertion.saturating_sub(1)],
-    }
 }
 
 /// Synchronizes `cache`, builds any transient IME/phantom overlay, converges
@@ -221,23 +209,29 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
         if cache.cached_paragraph_layout(para_idx).is_none() {
             let info = cache.paragraph_info(para_idx).unwrap();
             let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
+            let projected = project_paragraph(&body);
             let layout = match geometry.constraint {
                 LayoutConstraint::Vertical { rows_per_col } => {
-                    place_vertical_paragraph(&body, rows_per_col)
+                    place_vertical_projected_with_policy(
+                        &projected,
+                        rows_per_col,
+                        &DEFAULT_TYPESET_POLICY,
+                    )
                 }
-                LayoutConstraint::Horizontal { max_width } => place_horizontal_paragraph(
-                    &body,
-                    max_width,
-                    typography.font_size_px,
-                    |cluster| {
-                        measurer.measure_text(
-                            cluster,
-                            typography.family,
-                            typography.font_size_px,
-                            typography.weight_level,
-                        )
-                    },
-                ),
+                LayoutConstraint::Horizontal { max_width } => {
+                    let mut dyn_measurer = DynMeasurer(measurer);
+                    place_horizontal_projected_with_measurer(
+                        &projected,
+                        HorizontalLayoutSpec {
+                            max_width,
+                            font_family: typography.family,
+                            font_size_px: typography.font_size_px,
+                            font_weight: typography.weight_level,
+                        },
+                        &DEFAULT_TYPESET_POLICY,
+                        &mut dyn_measurer,
+                    )
+                }
             };
             overflow_layouts.push((para_idx, layout));
         }

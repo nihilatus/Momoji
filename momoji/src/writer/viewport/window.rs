@@ -2,7 +2,7 @@ use super::overlay::TransientOverlay;
 use super::{max_carry_units_for_page, FollowAnchor, WriterViewport};
 use crate::kernel::TextMeasurer;
 use crate::writer::buffer::WriterDocumentBuffer;
-use crate::writer::layout_cache::{PaneLayoutCache, UnitParaLocation, ViewportAnchor};
+use crate::writer::layout::{PaneLayoutCache, UnitParaLocation, ViewportAnchor};
 
 #[derive(Debug, Clone, Copy)]
 pub struct AutoFollowTarget {

@@ -1,4 +1,9 @@
-use super::*;
+use super::super::*;
+use super::{move_cursor_horizontal, move_cursor_vertical_rl, valid_cursor_stops};
+use crate::writer::cjk_rules::{
+    grapheme_boundaries, next_cluster_end, TypesetPolicy, DEFAULT_TYPESET_POLICY,
+};
+use std::borrow::Cow;
 
 fn reference_valid_cursor_stops(content: &str) -> Vec<usize> {
     let mut stops = Vec::with_capacity(content.chars().count() + 1);
@@ -660,4 +665,71 @@ fn vertical_hanging_eof_cursor_sits_below_period() {
     let next = p.placed.iter().find(|c| c.as_str(broken) == "え").unwrap();
     assert_eq!((next.col, next.row), (1, 0));
     assert_eq!(p.total_cols, 2);
+}
+
+#[test]
+fn projected_entry_points_and_ruby_scale_seams_stay_plain() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::inline_text::project_paragraph;
+
+    let text = "吾輩は猫である。hello world";
+    let projected = project_paragraph(text);
+
+    let v_proj = place_vertical_projected_with_policy(&projected, 6, &DEFAULT_TYPESET_POLICY);
+    let v_para = place_vertical_paragraph(text, 6);
+    assert_eq!(v_proj, v_para);
+    assert!(!v_proj.has_annotations());
+    assert!(v_proj.annotations().is_none());
+    assert_eq!(
+        measure_vertical_projected_units_with_policy(&projected, 6, &DEFAULT_TYPESET_POLICY),
+        v_para.visual_units
+    );
+
+    let spec = HorizontalLayoutSpec {
+        max_width: 120.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let mut measurer = |cluster: &str, _: WriterFontFamily, size: f32, _: i8| {
+        if cluster.is_ascii() {
+            size * 0.5
+        } else {
+            size
+        }
+    };
+    let h_proj = place_horizontal_projected_with_measurer(
+        &projected,
+        spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let h_para = place_horizontal_paragraph(text, 120.0, 20.0, |cluster| {
+        if cluster.is_ascii() {
+            10.0
+        } else {
+            20.0
+        }
+    });
+    assert_eq!(h_proj, h_para);
+    assert!(!h_proj.has_annotations());
+    assert!(h_proj.annotations().is_none());
+    assert_eq!(
+        measure_horizontal_projected_units_with_measurer(
+            &projected,
+            spec,
+            &DEFAULT_TYPESET_POLICY,
+            &mut measurer,
+        ),
+        h_para.visual_units
+    );
+
+    let base_key = LayoutKey::vertical(10);
+    assert_eq!(base_key.ruby_scale_permille, 0);
+    assert_eq!(base_key.ruby_font_scale(), None);
+    let ruby_key = base_key.with_ruby_scale(Some(DEFAULT_RUBY_FONT_SCALE));
+    assert_eq!(ruby_key.ruby_scale_permille, 500);
+    assert_eq!(ruby_key.ruby_font_scale(), Some(0.5));
+    assert_eq!(ruby_key.with_ruby_scale(None), base_key);
+    assert_eq!(ruby_key.with_ruby_scale(Some(0.0)), base_key);
 }

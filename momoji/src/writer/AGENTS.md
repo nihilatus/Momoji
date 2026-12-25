@@ -20,10 +20,12 @@
 - Apply the root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) grapheme contract through `cjk_rules.rs`; do not add local cursor or grid-boundary logic that bypasses it.
 - The single `char_roles` classification drives kinsoku, hanging punctuation, inseparable pairs, small-kana and upper-right shifts, and vertical rotation. Extend roles there — never duplicate character lists that can drift apart. The variation-selector predicate has its sole definition in `sys_util` and is re-exported here.
 
-## 4. Layout Parity & Measurer Decoupling
+## 4. Layout Parity, Inline Projection & Measurer Decoupling
 
 - Measure text only through `kernel::TextMeasurer` (implemented directly by `render::SwashFontEngine`). This module must not depend on `render`, `config`, or `ime` — the allowlist is solely `dep_rule()` in [`momoji/tests/arch_deps.rs`](../../../momoji/tests/arch_deps.rs); do not copy it here.
-- Production cursor movement uses `PaneLayoutCache::move_cursor_*`. The whole-text `move_cursor_horizontal` / `move_cursor_vertical_rl` are test-only references. Cached and uncached paths share the paragraph core and must never diverge on kinsoku / Western-word rules — keep whole-text adapters thin wrappers over that core.
+- `inline_text.rs` is the sole per-paragraph inline-annotation / future-Ruby projection layer (`InlineRun::Plain` / reserved `InlineRun::Ruby`, aligned to paragraph-relative raw bytes). **`DocHash`, `byte_len`, and `\n` paragraph splitting must always operate on normalized raw bytes and never pass through `inline_text`.** `.index.tsv` (`# momoji-draft-index-v1`) stays at `v1` until Ruby syntax is actually activated and alters visible counts (then bump to `v2`).
+- `layout/` consolidates the former `layout.rs` and `layout_cache.rs` into focused submodules (`model`, `vertical`, `horizontal`, `index`, `index_edit`, `cache`, `cursor`), reserving optional `AnnotationTrack` and `LayoutKey::ruby_scale_permille` seams (`None` / `0` in Plain mode) with zero heap allocation.
+- Production cursor movement uses `PaneLayoutCache::move_cursor_*` (with `HorizontalCursorMoveArgs`) in `layout/cursor.rs`. The whole-text `move_cursor_horizontal` / `move_cursor_vertical_rl` in `layout/tests/` are test-only references. Cached and uncached paths share the projected paragraph core and must never diverge on kinsoku / Western-word rules — keep whole-text adapters thin wrappers over that core.
 - The vertical path never measures glyphs: it passes no measurer (the `VerticalNoopMeasurer` placeholder is never invoked). Do not wire glyph measuring into vertical layout.
 
 ## 5. Save-Worker Execution Boundary
