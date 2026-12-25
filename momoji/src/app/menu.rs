@@ -2,8 +2,8 @@ use super::keymap::InputContext;
 use super::{PaneId, RefreshMode, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
-use crate::ime::WritingDirection;
-use crate::render::{native_touch_to_logical, RectF};
+use crate::kernel::{RectF, WritingDirection};
+use crate::render::native_touch_to_logical;
 use crate::ui::{
     bt_badge_rect, compute_outline_geometry, compute_split_geometry, hit_test_outline,
     hit_test_overlay_menu, hit_test_pairing_dialog, hit_test_recovery_dialog, menu_trigger_rect,

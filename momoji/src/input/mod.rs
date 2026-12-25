@@ -5,7 +5,7 @@ mod sysfs;
 mod touch;
 mod watcher;
 
-use crate::ime::HardwareKeyStroke;
+use crate::kernel::HardwareKeyStroke;
 
 #[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use discovery::{
@@ -16,8 +16,7 @@ pub use discovery::{
 pub use evdev::{parse_input_event_16, parse_input_event_24, RawEvdevEvent};
 #[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use keyboard::{linux_keycode_to_ime, KeyboardStateMachine};
-pub use sysfs::SysfsKeyboardNode;
-pub(crate) use sysfs::{describe_sysfs_input_devices, has_uhid_keyboard, uhid_keyboard_nodes};
+pub use sysfs::SysfsHidProbe;
 pub use touch::{TouchCalibration, TouchStateMachine};
 #[allow(unused_imports)] // public re-export surface for other modules and tests
 pub use watcher::{spawn_input_watchers, PowerKeyStateMachine};

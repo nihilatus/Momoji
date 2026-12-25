@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::ScreenOrientation;
+use crate::kernel::ScreenOrientation;
 
 #[test]
 fn orientation_projection_and_touch_inverse_match() {

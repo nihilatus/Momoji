@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn dbus_call_bounded_rejects_cancelled_and_expired_deadline_without_spawning() {
-    let mut backend = MtkBluedroidBackend::new();
+    let mut backend = MtkBluedroidBackend::new(Arc::new(NoopHidProbe));
     let cancel = Arc::new(AtomicBool::new(true));
     backend.attach_cancel_flag(Arc::clone(&cancel));
 

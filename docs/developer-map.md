@@ -8,15 +8,17 @@
 
 | 模組 | 負責 | 不負責（邊界） | 先讀 |
 | :--- | :--- | :--- | :--- |
+| `kernel`（`momoji/src/kernel/`） | Layer 0 純領域型別與核心 Trait：`ScreenOrientation`、`RectF`、`WritingDirection`、`WriterFontFamily`（不含檔名）、字級／字重常數與 helper、`PhysicalKeyboardLayout`、`SpaceWidthMode`、`VerticalImeArrowMode`、`KeyCode`、`HardwareKeyStroke`、`ImePrefs`、`TextMeasurer`、`SysfsKeyboardNode`、`HidProbe`／`NoopHidProbe` | 零內部模組依賴、零 I/O、零可變全域狀態 | [refactor-roadmap.md](refactor-roadmap.md) |
+| `assets`（`momoji/src/assets/mod.rs`） | Layer 1 純宣告式 Manifest：`AssetId`（含 `ALL`）、`AssetSpec`、子目錄與魔數常數（`KDMD`/`KDCN`）、`font_file_name`、`path_under_base`／`path_under_assets` | 不呼叫任何上層領域引擎、不做檔案驗證或載入（由 `main.rs` 窮舉呼叫 strict loader） | [refactor-roadmap.md](refactor-roadmap.md) |
 | `sys_util`（`momoji/src/sys_util.rs`） | 原子寫入（`write_atomic_with`／`write_atomic_bytes`）、`sync_dir`、env 名稱 registry／解析、時區診斷／核心時區同步（`sync_kernel_timezone_to_localtime`）與 perf 格式化 | 不做領域策略、不持有狀態、不產生 UI 文案 | [environment.md](environment.md) |
 | `display` | `/dev/fb0` 與 MTK `hwtcon`：`EinkDisplay::draw_gray`、`Waveform`、`DisplayError`、UAPI 結構與 ioctl | 不排版面、不量字、不管前光；只接收已投影的原生像素 | [display/AGENTS.md](../momoji/src/display/AGENTS.md)、[硬體 SSOT §4](hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
-| `ime` | 無 UI、無硬體的日文轉換核心：`JapaneseImeController::handle_key`、`ImePrefs` 型別、Mozc mmap 辭典（`KkcDictionary`）與 Viterbi 轉換、使用者辭典與學習字頻 | 不存設定值（值由 `AppConfig.ime` 擁有）、不排程存檔、不畫候選字列、不解 evdev 碼、不直接編輯文件 | [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
+| `ime` | 無 UI、無硬體的日文轉換核心：`JapaneseImeController::handle_key`、Mozc mmap 辭典（`KkcDictionary`）與 Viterbi 轉換、使用者辭典與學習字頻 | 不定義或擁有 `ImePrefs`（型別在 `kernel`，值由 `AppConfig.ime` 擁有）、不排程存檔、不畫候選字列、不解 evdev 碼、不直接編輯文件 | [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
 | `hardware`（單檔 `momoji/src/hardware.rs`） | `KoboHardware`：前光（設定／休眠／喚醒／還原）、`DeviceState`／`BatteryTelemetry` 讀取、`suspend_to_ram()` | 不碰 framebuffer、不決定退出時機（主迴圈讀狀態後決策） | [硬體 SSOT §4](hardware/kobo-clara-bw.md#4-display-frontlight-power--suspend) |
-| `config` | `AppConfig`：`momoji.conf` 手寫解析（runtime `load_file`＋diagnostics、strict `load_file_strict`、`save_file`）、畫面與字型預設、擁有 `ImePrefs` 值 | 不套用前光（呼叫端向 `hardware` 寫）、不實作 IME 行為；runtime 容錯但 simulator fixtures 嚴格失敗 | — |
-| `input` | 背景執行緒讀 evdev：`spawn_input_watchers`、`InputEvent` 協定、觸控校正、sysfs 裝置探測、Linux keycode → `KeyCode`（`linux_keycode_to_ime`）、電源鍵 | 不配對藍牙（`bluetooth` 單向依賴本模組）、不詮釋快捷鍵語意、不支援 USB OTG（明確非目標） | [input/AGENTS.md](../momoji/src/input/AGENTS.md)、[硬體 SSOT §3](hardware/kobo-clara-bw.md#3-input--evdev--virtual-input-nodes) |
-| `render` | 邏輯畫布 `GrayCanvas`、互逆座標變換（`project_to_native`／`native_touch_to_logical`）、`plan_dirty_rects` 髒矩形規劃、`SwashFontEngine` 字型載入與描畫 | 不做文件排版（`writer` 經 `TextMeasurer` trait 量測，不依賴本模組）、不發 ioctl、不定義 widget 版面 | — |
-| `bluetooth` | `BluetoothService` 背景 worker 與 `BtCommand`／`BtEvent` 協定、MTK Bluedroid 後端（雙軌 D-Bus，細節見子模組 `AGENTS.md`）、重連狀態機、鍵盤配對判別 | 不畫配對對話框（`ui` 消費 `BtDeviceRow`／`PairingPrompt`）、不碰 app 狀態、不用標準 BlueZ 假設 | [bluetooth/AGENTS.md](../momoji/src/bluetooth/AGENTS.md)、[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus) |
-| `writer` | 文件模型與持久化核心：`WriterDocumentBuffer`（編輯／復原）、段落樹、排版與游標移動（`layout`＋`PaneLayoutCache`）、`cjk_rules` 字簇與禁則、`DraftRepository` 與 WAL／復舊候選、背景存檔 worker | 不描像素、不發顯示更新、不排程何時存檔（`app` 負責） | [writer/AGENTS.md](../momoji/src/writer/AGENTS.md) |
+| `config` | `AppConfig`：`momoji.conf` 手寫解析（runtime `load_file`＋diagnostics、strict `load_file_strict`、`save_file`）、畫面與字型預設、擁有 `kernel::ImePrefs` 值 | 不套用前光（呼叫端向 `hardware` 寫）、不實作 IME 行為；runtime 容錯但 simulator fixtures 嚴格失敗 | — |
+| `input` | 背景執行緒讀 evdev：`spawn_input_watchers`、`InputEvent` 協定、觸控校正、sysfs 裝置探測與 `SysfsHidProbe`（實作 `kernel::HidProbe`）、Linux keycode → `kernel::KeyCode`（`linux_keycode_to_ime`）、電源鍵 | 不配對藍牙（`bluetooth` 僅透過注入的 `kernel::HidProbe` 查詢，不再直接依賴本模組）、不詮釋快捷鍵語意、不支援 USB OTG（明確非目標） | [input/AGENTS.md](../momoji/src/input/AGENTS.md)、[硬體 SSOT §3](hardware/kobo-clara-bw.md#3-input--evdev--virtual-input-nodes) |
+| `render` | 邏輯畫布 `GrayCanvas`、互逆座標變換（`project_to_native`／`native_touch_to_logical`）、`plan_dirty_rects` 髒矩形規劃、`SwashFontEngine` 字型載入與描畫（直接實作 `kernel::TextMeasurer`） | 不做文件排版、不依賴 `config` 或 `writer`、不發 ioctl、不定義 widget 版面 | — |
+| `bluetooth` | `BluetoothService` 背景 worker 與 `BtCommand`／`BtEvent` 協定、MTK Bluedroid 後端（雙軌 D-Bus，細節見子模組 `AGENTS.md`）、重連狀態機、鍵盤配對判別 | 不直接依賴 `input`（透過注入之 `kernel::HidProbe` 探測 live HID 節點）、不畫配對對話框（`ui` 消費 `BtDeviceRow`／`PairingPrompt`）、不碰 app 狀態、不用標準 BlueZ 假設 | [bluetooth/AGENTS.md](../momoji/src/bluetooth/AGENTS.md)、[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus) |
+| `writer` | 文件模型與持久化核心：`WriterDocumentBuffer`（編輯／復原）、段落樹、排版與游標移動（`layout`＋`PaneLayoutCache`）、`cjk_rules` 字簇與禁則、`DraftRepository` 與 WAL／復舊候選、背景存檔 worker | 不依賴 `render`／`config`／`ime`（共用型別與 `TextMeasurer` 在 `kernel`）、不描像素、不發顯示更新、不排程何時存檔（`app` 負責） | [writer/AGENTS.md](../momoji/src/writer/AGENTS.md) |
 | `ui` | 純檢視層：`writer_view`、`overlay_menu` 各分頁、大綱／分割／差分、配對與復舊對話框、休眠畫面 | 不持有狀態（狀態在 `app`）、不得依賴 `app`／`display`／`hardware`／`input`、不存檔 | — |
 | `app` | 唯一編排層：`WriterApp` 狀態機、鍵盤分派（`handle_key_stroke`）、觸控處理、workspace 模式、計時器（`tick_timers`）、存檔沖刷、復舊流程、`render_and_flush` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
 
@@ -125,7 +127,7 @@ NickelMenu: Momoji / Momoji Debug
 | evdev 讀取、熱插拔、觸控校正 | `momoji/src/input/watcher.rs`、`momoji/src/input/discovery.rs`、`momoji/src/input/sysfs.rs`、`momoji/src/input/touch.rs` | 事件統一經 `InputEvent` |
 | 前光參數、電池遙測、suspend 底層 | `momoji/src/hardware.rs` | 安全上限與順序以硬體 SSOT §4 為準，本文件不重抄 |
 | 存檔、復舊、WAL、原子寫入 | `momoji/src/app/persistence.rs`、`momoji/src/writer/drafts/mod.rs`、`momoji/src/writer/wal.rs`、`momoji/src/sys_util.rs` | 持久寫入走 `sys_util` 原子 helper 或指定唯一路徑（草稿唯一寫入路徑／WAL，見 writer AGENTS §1），由 repo_hygiene 直接寫入門禁限制；暫存檔與持久路徑規則見根 AGENTS.md §3 |
-| 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `ime::ImePrefs`，值存於 `AppConfig.ime` |
+| 新增設定項目 | `momoji/src/config.rs`（`AppConfig`） | IME 相關偏好型別在 `kernel::ImePrefs`，值存於 `AppConfig.ime` |
 | 主迴圈節奏、事件合併、退出碼、效能監控 | `momoji/src/main.rs`、`momoji/src/app/timers.rs`、`momoji/src/app/perf.rs` | 睡眠編排在 `run_sleep_cycle`；定時器子系統在 `tick_timers`；`PerfIdleMonitor` 與 frame perf 記錄在 `app/perf.rs` |
 | 新增／修改測試 | 單元測試與模組同置於 `tests.rs` 或 `tests/`；整合測試在 `momoji/tests/` | 跨模組門禁在 `momoji/tests/arch_deps.rs`、`momoji/tests/repo_hygiene.rs` |
 | 環境變數、資產 preflight、探針模式 | `momoji/src/main.rs`（`--check-assets`／`--probe-hw`／`--probe-wal`、base-dir policy）、`momoji/src/sys_util.rs` 的 env registry／解析 | preflight 不得觸碰 fbdev／D-Bus／使用者資料；`--probe-wal` 在寫入前強制隔離 absolute home；env 名稱一律用 `ENV_*` constant 並登記，完整介面見 [environment.md](environment.md)，由 `repo_hygiene` 強制同步 |
@@ -140,9 +142,11 @@ NickelMenu: Momoji / Momoji Debug
 | SSOT | [momoji/tests/arch_deps.rs 的 `dep_rule()`](../momoji/tests/arch_deps.rs) | 依賴邊界唯一清單；新增頂層模組須在此註冊 |
 | SSOT | [AGENTS.md](../AGENTS.md) 與各子模組 `AGENTS.md` | 產品與品質規則 |
 | SSOT | [`xtask/src/verify.rs`](../xtask/src/verify.rs) 開頭 header | 驗證分層（`--fast`／`--host`／`--ci`）、資產下載政策、涵蓋範圍回報規則 |
+| SSOT | `momoji/src/kernel/` | 跨層純值型別與核心 Trait（`ImePrefs`、`WritingDirection`、`WriterFontFamily`、`ScreenOrientation`、`RectF`、`KeyCode`、`HardwareKeyStroke`、`TextMeasurer`、`SysfsKeyboardNode`、`HidProbe`） |
+| SSOT | `momoji/src/assets/mod.rs` | 純宣告式資產 Manifest（`AssetId`、`AssetSpec`、相對路徑、必填標記、`KDMD`/`KDCN` 魔數） |
 | SSOT | `momoji/src/sys_util.rs` | 原子寫入 helper、`sync_dir`（目錄同步容錯的唯一實作）、`ENV_*`／`ENV_VAR_REGISTRY` 與 env 布林解析的唯一實作 |
 | SSOT | `momoji/src/writer/cjk_rules.rs` | 字簇邊界、禁則、排版量測常數的唯一定義處 |
-| SSOT | `momoji/src/config.rs` 的 `AppConfig` | 設定值的擁有者；`ime::ImePrefs` 是型別定義，值存於 `AppConfig.ime` |
+| SSOT | `momoji/src/config.rs` 的 `AppConfig` | 設定值的擁有者；`kernel::ImePrefs` 是型別定義，值存於 `AppConfig.ime` |
 | SSOT | `momoji/src/ime/mozc_dict.rs`＋`momoji/src/ime/user_dict.rs`＋`xtask/src/main.rs` 建置端 | Mozc 二進位格式（KDMD/KDCN）與 POS 跨模組契約，規則見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
 | SSOT | `momoji/src/display/hwtcon.rs`、`momoji/src/display/fbdev/mod.rs` | ioctl 碼、UAPI 結構佈局、波形常數（不可變，見 display/AGENTS.md） |
 | SSOT | `momoji/src/input/sysfs.rs`、`momoji/src/input/discovery.rs`、`momoji/src/input/mod.rs` | 裝置探測集中處與鍵盤判別基準常數的定義處 |

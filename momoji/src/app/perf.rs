@@ -1,6 +1,6 @@
 use super::{FramePerfBreakdown, TickPerfBreakdown};
 use crate::hardware::{BatteryTelemetry, DeviceState, KoboHardware};
-use crate::ime::{HardwareKeyStroke, KeyCode};
+use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::sys_util::{perf_us_display, PerfMs};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};

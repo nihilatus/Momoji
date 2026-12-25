@@ -1,10 +1,10 @@
 use super::layout::{draw_bar, draw_button, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
-use crate::config::{
-    font_weight_jp_label, WriterFontFamily, FONT_SIZE_DEFAULT_PX, FONT_SIZE_MAX_PX,
+use crate::kernel::{
+    font_weight_jp_label, RectF, WriterFontFamily, FONT_SIZE_DEFAULT_PX, FONT_SIZE_MAX_PX,
     FONT_SIZE_MIN_PX, FONT_SIZE_STEP_PX, FONT_WEIGHT_DEFAULT, FONT_WEIGHT_MAX, FONT_WEIGHT_MIN,
 };
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::render::{GrayCanvas, SwashFontEngine};
 
 const SIZE_ROW_OFFSET: f32 = 170.0;
 const WEIGHT_ROW_OFFSET: f32 = 286.0;

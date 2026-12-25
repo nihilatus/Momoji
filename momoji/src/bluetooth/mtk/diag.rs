@@ -192,11 +192,11 @@ pub(super) fn log_wmt_kernel_tail() {
     }
 }
 
-pub(super) fn log_input_devices(tag: &str) {
+pub(super) fn log_input_devices(tag: &str, hid_probe: &dyn crate::kernel::HidProbe) {
     eprintln!(
         "[bt-mtk] {} inputs: [{}]",
         tag,
-        crate::input::describe_sysfs_input_devices()
+        hid_probe.describe_sysfs_input_devices()
     );
 }
 

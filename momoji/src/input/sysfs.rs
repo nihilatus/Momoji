@@ -1,12 +1,23 @@
+use crate::kernel::{HidProbe, SysfsKeyboardNode};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-#[derive(Debug, Clone)]
-pub struct SysfsKeyboardNode {
-    pub name: String,
-    pub uniq: Option<String>,
-    pub phys: Option<String>,
-    pub sysfs_path: PathBuf,
+/// Sole `/sys/class/input` implementation of [`HidProbe`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SysfsHidProbe;
+
+impl HidProbe for SysfsHidProbe {
+    fn has_uhid_keyboard(&self) -> bool {
+        has_uhid_keyboard()
+    }
+
+    fn uhid_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode> {
+        uhid_keyboard_nodes()
+    }
+
+    fn describe_sysfs_input_devices(&self) -> String {
+        describe_sysfs_input_devices()
+    }
 }
 
 pub(super) fn parse_event_index(name: &str) -> Option<usize> {
@@ -136,11 +147,11 @@ pub(super) fn sysfs_probe_keyboard_in(class_input: &Path, idx: usize) -> bool {
     input_caps_have_keyboard(&ev_cap, &key_cap)
 }
 
-pub(crate) fn has_uhid_keyboard() -> bool {
+fn has_uhid_keyboard() -> bool {
     !uhid_keyboard_nodes().is_empty()
 }
 
-pub(crate) fn uhid_keyboard_nodes() -> Vec<SysfsKeyboardNode> {
+fn uhid_keyboard_nodes() -> Vec<SysfsKeyboardNode> {
     uhid_keyboard_nodes_from_roots(Path::new("/sys"), Path::new("/dev/input"))
 }
 
@@ -176,7 +187,7 @@ fn uhid_keyboard_nodes_from_roots(sysfs_root: &Path, device_root: &Path) -> Vec<
     nodes
 }
 
-pub(crate) fn describe_sysfs_input_devices() -> String {
+fn describe_sysfs_input_devices() -> String {
     describe_sysfs_input_devices_from_sysfs(Path::new("/sys"))
 }
 

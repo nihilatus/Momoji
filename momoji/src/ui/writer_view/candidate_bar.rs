@@ -1,8 +1,8 @@
 use super::status_bar::menu_trigger_rect;
 use super::STATUS_BAR_HEIGHT;
-use crate::config::WriterFontFamily;
 use crate::ime::KkcCandidate;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use std::ops::RangeInclusive;
 
 #[derive(Debug, Clone)]

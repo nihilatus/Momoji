@@ -28,5 +28,5 @@
 
 ## 5. Module Boundaries & Explicit Non-Goals
 
-- **One-way dependency**: `bluetooth/` depends on this module; this module must never depend back on `bluetooth/`.
+- **Decoupled HID probing**: `input/sysfs.rs` remains the sole `/sys/class/input` SSOT implementing `kernel::HidProbe` (`SysfsHidProbe`). `bluetooth/` receives `Arc<dyn HidProbe>` from `main.rs` and must never depend directly on `input/`; this module must never depend on `bluetooth/`.
 - **No USB OTG Host support**: Kobo Clara BW hardware does not support USB OTG Host (see `kobo-clara-bw.md` §5). **Never implement wired USB OTG keyboards or software Host-mode switching.**

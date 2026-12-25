@@ -429,13 +429,7 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
 
     let mut batches = 0;
     while cache.has_unmeasured() {
-        assert!(cache.refine_batch_buf(
-            &buf,
-            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| fonts
-                .measure_text(s, fam, sz, wt),
-            11,
-            Duration::from_secs(60)
-        ));
+        assert!(cache.refine_batch_buf(&buf, &mut fonts, 11, Duration::from_secs(60)));
         resolve_cached_start_unit(
             &mut viewport,
             &cache,
@@ -553,9 +547,7 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
             while refined_cache.has_unmeasured() {
                 assert!(refined_cache.refine_batch_buf(
                     &buf,
-                    &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                        refine_fonts.measure_text(s, fam, sz, wt)
-                    },
+                    &mut refine_fonts,
                     512,
                     Duration::from_secs(60)
                 ));
@@ -612,14 +604,7 @@ fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
     cache.set_layout_key(LayoutKey::vertical(6));
     cache.sync_with_buffer(&buf);
     while cache.has_unmeasured() {
-        cache.refine_batch_buf(
-            &buf,
-            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                fonts.measure_text(s, fam, sz, wt)
-            },
-            512,
-            Duration::from_secs(60),
-        );
+        cache.refine_batch_buf(&buf, &mut fonts, 512, Duration::from_secs(60));
     }
 
     let idle = idle_ime();
@@ -2240,14 +2225,7 @@ fn refresh_after_layout_refinement_preserves_follow_anchor_and_epoch_change_inva
 
     // Refine earlier paragraphs; follow_anchor must stay locked to the exact same paragraph id.
     while cache.has_unmeasured() {
-        cache.refine_batch_buf(
-            &buf,
-            &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                fonts.measure_text(s, fam, sz, wt)
-            },
-            32,
-            Duration::from_secs(60),
-        );
+        cache.refine_batch_buf(&buf, &mut fonts, 32, Duration::from_secs(60));
         viewport.refresh_after_layout_refinement(&cache);
         let anchor_now = viewport.follow_anchor.expect("follow_anchor kept");
         assert_eq!(anchor_now.anchor.para_id, anchor_para_id);

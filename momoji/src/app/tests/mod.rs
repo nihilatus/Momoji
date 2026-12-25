@@ -70,7 +70,10 @@ pub(super) fn test_app_with_native(
         ime,
         DraftRepository::open(root.join("drafts")),
         SwashFontEngine::empty(),
-        BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+        BluetoothService::spawn(
+            Box::new(TestBluetoothBackend),
+            std::sync::Arc::new(crate::kernel::NoopHidProbe),
+        ),
         DeviceState {
             brightness: 0,
             warmth: 0,
@@ -91,8 +94,8 @@ pub(super) fn stop_test_app(mut app: WriterApp, sandbox: TestSandbox) {
     drop(sandbox);
 }
 
-pub(super) fn ctrl_stroke(key: crate::ime::KeyCode) -> crate::ime::HardwareKeyStroke {
-    crate::ime::HardwareKeyStroke::with_mods(key, false, true, false)
+pub(super) fn ctrl_stroke(key: crate::kernel::KeyCode) -> crate::kernel::HardwareKeyStroke {
+    crate::kernel::HardwareKeyStroke::with_mods(key, false, true, false)
 }
 
 pub(super) fn open_dual_dirty_app(tag: &str) -> (WriterApp, TestSandbox, String, String) {
@@ -117,22 +120,22 @@ pub(super) fn open_dual_dirty_app(tag: &str) -> (WriterApp, TestSandbox, String,
     (app, root, primary_id, "other.txt".to_string())
 }
 
-pub(super) fn ctrl_g() -> crate::ime::HardwareKeyStroke {
-    ctrl_stroke(crate::ime::KeyCode::G)
+pub(super) fn ctrl_g() -> crate::kernel::HardwareKeyStroke {
+    ctrl_stroke(crate::kernel::KeyCode::G)
 }
 
-pub(super) fn alt_stroke(key: crate::ime::KeyCode) -> crate::ime::HardwareKeyStroke {
-    crate::ime::HardwareKeyStroke::with_mods(key, false, false, true)
+pub(super) fn alt_stroke(key: crate::kernel::KeyCode) -> crate::kernel::HardwareKeyStroke {
+    crate::kernel::HardwareKeyStroke::with_mods(key, false, false, true)
 }
 
 pub(super) fn logical_to_native_tap(
-    orientation: crate::config::ScreenOrientation,
+    orientation: crate::kernel::ScreenOrientation,
     native_w: usize,
     native_h: usize,
     lx: f32,
     ly: f32,
 ) -> (u16, u16) {
-    use crate::config::ScreenOrientation;
+    use crate::kernel::ScreenOrientation;
     let lx = lx.round() as usize;
     let ly = ly.round() as usize;
     let (nx, ny) = match orientation {

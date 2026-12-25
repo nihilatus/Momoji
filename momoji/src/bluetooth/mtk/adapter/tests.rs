@@ -1,8 +1,10 @@
 use super::*;
+use crate::kernel::NoopHidProbe;
+use std::sync::Arc;
 
 #[test]
 fn resolve_managed_devices_preserves_duplicate_raw_names_and_restores_known_names() {
-    let mut backend = MtkBluedroidBackend::new();
+    let mut backend = MtkBluedroidBackend::new(Arc::new(NoopHidProbe));
     let initial_sample = momoji_test_support::fixture_text(
         "bluetooth/managed_objects/duplicate_momoji_jis__paired.dbus.txt",
     );

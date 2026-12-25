@@ -1,7 +1,6 @@
 use super::super::compute_menu_layout;
 use super::*;
-use crate::config::ScreenOrientation;
-use crate::ime::{ImePrefs, WritingDirection};
+use crate::kernel::{ImePrefs, ScreenOrientation, WritingDirection};
 use crate::writer::DraftSummary;
 
 fn test_state(drafts: Vec<DraftSummary>, open_in_secondary: bool) -> OverlayMenuState {

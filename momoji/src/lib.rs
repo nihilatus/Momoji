@@ -2,12 +2,14 @@
 compile_error!("Momoji only supports Linux hosts and targets.");
 
 pub mod app;
+pub mod assets;
 pub mod bluetooth;
 pub mod config;
 pub mod display;
 pub mod hardware;
 pub mod ime;
 pub mod input;
+pub mod kernel;
 pub mod render;
 pub mod sys_util;
 pub mod ui;

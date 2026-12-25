@@ -1,5 +1,5 @@
-use momoji::config::ScreenOrientation;
 use momoji::display::Waveform;
+use momoji::kernel::ScreenOrientation;
 use momoji::render::native_touch_to_logical;
 use std::fs::{self, File};
 use std::io::BufWriter;

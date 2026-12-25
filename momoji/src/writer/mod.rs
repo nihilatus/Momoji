@@ -42,7 +42,7 @@ pub use layout::{
     place_horizontal_with_policy, place_vertical, place_vertical_paragraph,
     place_vertical_paragraph_with_policy, place_vertical_with_policy, CursorMoveDirection,
     HorizontalClusterStop, ParagraphLayout, ParagraphPlaced, PhantomDeletionGap, PhantomLayoutView,
-    PlacedHorizontalItem, PlacedVerticalItem, TextMeasurer, VerticalClusterStop,
+    PlacedHorizontalItem, PlacedVerticalItem, VerticalClusterStop,
 };
 /// Whole-text cursor movement is a test-only reference; production movement
 /// uses `PaneLayoutCache::move_cursor_*`.

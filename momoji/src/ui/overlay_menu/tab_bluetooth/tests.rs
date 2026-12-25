@@ -1,6 +1,5 @@
 use super::*;
-use crate::config::{ScreenOrientation, WriterFontFamily};
-use crate::ime::{ImePrefs, WritingDirection};
+use crate::kernel::{ImePrefs, ScreenOrientation, WriterFontFamily, WritingDirection};
 use crate::ui::MenuTab;
 
 #[test]

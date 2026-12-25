@@ -1,9 +1,9 @@
 use super::{PaneDrawStamp, PaneId, PaneState, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
 use crate::bluetooth::PairingPrompt;
-use crate::config::{ScreenOrientation, WriterFontFamily};
 use crate::display::{DisplayBackend, Waveform};
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
-use crate::render::{plan_dirty_rects, GrayCanvas, RectF};
+use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily};
+use crate::render::{plan_dirty_rects, GrayCanvas};
 use crate::ui::writer_view::{
     compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
     render_writer_body_cached, WriterBodyInput, WriterFrameInput, WriterTypography,

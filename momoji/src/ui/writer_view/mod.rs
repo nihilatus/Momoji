@@ -5,9 +5,9 @@ mod status_bar;
 mod vertical;
 mod viewport;
 
-use crate::config::WriterFontFamily;
-use crate::ime::{ImeRenderState, KkcCandidate, WritingDirection};
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::ime::{ImeRenderState, KkcCandidate};
+use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{
     AbsoluteClauseSpan, LayoutKey, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
     WriterDocumentBuffer, DEFAULT_TYPESET_METRICS,
@@ -169,13 +169,7 @@ pub fn render_writer_body_cached(
             LayoutConstraint::Horizontal { max_width },
         ),
     };
-    cache.sync_and_prepare(
-        buf,
-        key,
-        &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-            fonts.measure_text(s, fam, sz, wt)
-        },
-    );
+    cache.sync_and_prepare(buf, key, fonts);
     let overlay = viewport::TransientOverlay::build(input, constraint, cache, fonts);
     let selection = if ime.is_composing() {
         None

@@ -1,43 +1,4 @@
-use crate::config::ScreenOrientation;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RectF {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-}
-
-impl RectF {
-    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        Self {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-
-    pub fn width(self) -> f32 {
-        (self.right - self.left).max(0.0)
-    }
-
-    pub fn height(self) -> f32 {
-        (self.bottom - self.top).max(0.0)
-    }
-
-    pub fn center_x(self) -> f32 {
-        (self.left + self.right) * 0.5
-    }
-
-    pub fn center_y(self) -> f32 {
-        (self.top + self.bottom) * 0.5
-    }
-
-    pub fn contains(self, x: f32, y: f32) -> bool {
-        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
-    }
-}
+use crate::kernel::{RectF, ScreenOrientation};
 
 /// 8-bit grayscale logical framebuffer (`0x00` = pure black, `0xFF` = pure white).
 pub struct GrayCanvas {

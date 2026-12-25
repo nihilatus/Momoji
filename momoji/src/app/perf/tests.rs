@@ -1,5 +1,5 @@
 use super::*;
-use crate::ime::{HardwareKeyStroke, KeyCode};
+use crate::kernel::{HardwareKeyStroke, KeyCode};
 
 #[test]
 fn parse_proc_interrupts_counts_total_and_timer_irqs() {

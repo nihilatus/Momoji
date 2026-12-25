@@ -4,8 +4,9 @@ use super::keymap::{
 };
 use super::{RefreshMode, WriterApp};
 use crate::bluetooth::BtCommand;
-use crate::ime::{HardwareKeyStroke, ImeKeyOutcome, ImePhase, KeyCode, WritingDirection};
+use crate::ime::{ImeKeyOutcome, ImePhase};
 use crate::input::KeyboardLifecycle;
+use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
 use crate::ui::MenuTab;
 use crate::writer::{CursorMoveDirection, PhantomDeletionGap};
 use std::time::Duration;
@@ -594,12 +595,7 @@ impl WriterApp {
                                 font_family,
                                 font_size_px,
                                 font_weight,
-                                &mut |s: &str,
-                                      fam: crate::config::WriterFontFamily,
-                                      sz: f32,
-                                      wt: i8| {
-                                    self.fonts.measure_text(s, fam, sz, wt)
-                                },
+                                &mut self.fonts,
                                 cursor_dir,
                             ),
                     };

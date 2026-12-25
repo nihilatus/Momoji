@@ -3,6 +3,7 @@ use momoji::app::perf::{
     PerfIdleMonitor,
 };
 use momoji::app::{ExitReason, RefreshMode, WriterApp};
+use momoji::assets::{AssetId, ASSETS_SUBDIR, FONTS_SUBDIR};
 use momoji::bluetooth::mtk::MtkBluedroidBackend;
 use momoji::bluetooth::{bt_power_off_on_suspend_enabled, BluetoothService, BtCommand, SuspendAck};
 use momoji::config::AppConfig;
@@ -13,7 +14,9 @@ use momoji::ime::{
 };
 use momoji::input::{
     find_existing_keyboard, print_input_probe_report, spawn_input_watchers, InputEvent,
+    SysfsHidProbe,
 };
+use momoji::kernel::HidProbe;
 use momoji::render::SwashFontEngine;
 use momoji::sys_util::{self, duration_us, perf_debug_enabled, perf_us_display, PerfMs};
 use momoji::writer::DraftRepository;
@@ -169,17 +172,16 @@ fn base_dir_or_exit(requirement: BaseDirRequirement) -> PathBuf {
     })
 }
 
-fn load_dictionary(ime_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {
-    let dict_path = ime_dir.join("momoji_mozc.bin");
-    let conn_path = ime_dir.join("momoji_conn.bin");
-    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).map_err(|error| {
+fn load_dictionary(base_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {
+    let dict_path = AssetId::MozcDict.path_under_base(base_dir);
+    let conn_path = AssetId::MozcConn.path_under_base(base_dir);
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).map_err(|e| {
         io::Error::new(
-            error.kind(),
+            e.kind(),
             format!(
-                "required Mozc assets {} and {}: {}",
+                "required Mozc assets {} and {}: {e}",
                 dict_path.display(),
-                conn_path.display(),
-                error
+                conn_path.display()
             ),
         )
     })?;
@@ -190,11 +192,29 @@ fn load_dictionary(ime_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + 
     Ok(Box::new(dict))
 }
 
+fn exit_missing_required_asset(error: &io::Error) -> ! {
+    eprintln!("[assets] Cannot start Momoji: {error}");
+    eprintln!("[assets] Install the full momoji-release package; no asset fallback is allowed");
+    std::process::exit(1);
+}
+
 /// Validates production assets without opening fbdev, input devices, D-Bus, or
 /// any persistent user-data files. NickelMenu runs this before terminating Nickel.
+#[deny(clippy::wildcard_enum_match_arm)]
 fn validate_required_assets(base_dir: &Path) -> io::Result<()> {
-    SwashFontEngine::load_from_dir_strict(&base_dir.join("assets/fonts"))?;
-    load_dictionary(&base_dir.join("assets/ime"))?;
+    let mut mozc_ok = false;
+    for id in AssetId::ALL.into_iter().filter(|id| id.spec().required) {
+        match id {
+            AssetId::FontMincho | AssetId::FontGothic | AssetId::FontKyokasho => {
+                SwashFontEngine::validate_font_file(&id.path_under_base(base_dir))?;
+            }
+            AssetId::MozcDict | AssetId::MozcConn if !mozc_ok => {
+                load_dictionary(base_dir)?;
+                mozc_ok = true;
+            }
+            AssetId::MozcDict | AssetId::MozcConn => {}
+        }
+    }
     Ok(())
 }
 
@@ -497,9 +517,8 @@ fn main() {
         let base_dir = base_dir_or_exit(BaseDirRequirement::DefaultAllowed);
         if let Err(error) = validate_required_assets(&base_dir) {
             eprintln!(
-                "[assets] Required asset validation failed for {}: {}",
-                base_dir.display(),
-                error
+                "[assets] Required asset validation failed for {}: {error}",
+                base_dir.display()
             );
             eprintln!(
                 "[assets] Install the full momoji-release package; momoji-update has no assets"
@@ -519,13 +538,10 @@ fn main() {
     let startup_t0 = perf_enabled.then(Instant::now);
 
     let t_fb = perf_enabled.then(Instant::now);
-    let fb = match EinkDisplay::open() {
-        Ok(f) => f,
-        Err(error) => {
-            eprintln!("[display] Failed to initialize framebuffer: {}", error);
-            std::process::exit(1);
-        }
-    };
+    let fb = EinkDisplay::open().unwrap_or_else(|e| {
+        eprintln!("[display] Failed to initialize framebuffer: {e}");
+        std::process::exit(1);
+    });
     let fb_open_us = t_fb.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let mut hw = KoboHardware::detect();
@@ -535,20 +551,17 @@ fn main() {
         hw.print_probe_report();
         print_input_probe_report(fb.width, fb.height);
         let time_layout = sys_util::time_layout_snapshot();
-        let fmt_opt = |value: Option<i64>| {
-            value
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "unavailable".to_string())
-        };
-        let libc_wall = time_layout
-            .libc_wall
-            .map(|wall| {
+        let fmt_opt =
+            |v: Option<i64>| v.map_or_else(|| "unavailable".to_string(), |x| x.to_string());
+        let libc_wall = time_layout.libc_wall.map_or_else(
+            || "unavailable".into(),
+            |w| {
                 format!(
                     "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-                    wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second
+                    w.year, w.month, w.day, w.hour, w.minute, w.second
                 )
-            })
-            .unwrap_or_else(|| "unavailable".to_string());
+            },
+        );
         println!(
             "[probe-time] epoch_secs={} epoch_nanos={} libc_offset_secs={} libc_wall={} kernel_tz_minuteswest={} kernel_offset_secs={} tz_env={} etc_localtime={} diagnosis={}",
             time_layout.epoch_secs,
@@ -588,29 +601,13 @@ fn main() {
     let device_state = hw.read_state();
 
     let t_fonts = perf_enabled.then(Instant::now);
-    let fonts = match SwashFontEngine::load_from_dir_strict(&base_dir.join("assets/fonts")) {
-        Ok(fonts) => fonts,
-        Err(error) => {
-            eprintln!("[assets] Cannot start Momoji: {}", error);
-            eprintln!(
-                "[assets] Install the full momoji-release package; no asset fallback is allowed"
-            );
-            std::process::exit(1);
-        }
-    };
+    let fonts_dir = base_dir.join(ASSETS_SUBDIR).join(FONTS_SUBDIR);
+    let fonts = SwashFontEngine::load_from_dir_strict(&fonts_dir)
+        .unwrap_or_else(|e| exit_missing_required_asset(&e));
     let fonts_us = t_fonts.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_dict = perf_enabled.then(Instant::now);
-    let dict = match load_dictionary(&base_dir.join("assets/ime")) {
-        Ok(dict) => dict,
-        Err(error) => {
-            eprintln!("[assets] Cannot start Momoji: {}", error);
-            eprintln!(
-                "[assets] Install the full momoji-release package; no asset fallback is allowed"
-            );
-            std::process::exit(1);
-        }
-    };
+    let dict = load_dictionary(&base_dir).unwrap_or_else(|e| exit_missing_required_asset(&e));
     let dict_us = t_dict.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_user_dict = perf_enabled.then(Instant::now);
@@ -624,13 +621,16 @@ fn main() {
     let drafts_open_us = t_drafts.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_bt = perf_enabled.then(Instant::now);
-    let bt = BluetoothService::spawn(Box::new(MtkBluedroidBackend::new()));
+    let hid_probe: Arc<dyn HidProbe> = Arc::new(SysfsHidProbe);
+    let backend = Box::new(MtkBluedroidBackend::new(Arc::clone(&hid_probe)));
+    let bt = BluetoothService::spawn(backend, hid_probe);
     let bt_spawn_us = t_bt.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let initial_kb_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());
     schedule_startup_bluetooth(&bt, &config, existing_keyboard);
 
     let t_app_new = perf_enabled.then(Instant::now);
+    let (w, h) = (fb.width as usize, fb.height as usize);
     let mut app = WriterApp::new(
         config,
         config_path,
@@ -639,25 +639,19 @@ fn main() {
         fonts,
         bt,
         device_state,
-        fb.width as usize,
-        fb.height as usize,
+        w,
+        h,
     );
     let app_new_us = t_app_new.map(|t| duration_us(t.elapsed())).unwrap_or(0);
     // Real device loop uses background autosave; tests keep sync determinism.
     app.enable_async_autosave();
     app.set_active_keyboard_name(initial_kb_name);
 
-    // SAFETY: `request_termination` is an `extern "C"` signal handler whose body only
-    // performs an async-signal-safe atomic store on `TERMINATION_REQUESTED`.
+    // SAFETY: `request_termination` only performs an async-signal-safe atomic store.
     unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            request_termination as *const () as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGINT,
-            request_termination as *const () as libc::sighandler_t,
-        );
+        let handler = request_termination as *const () as libc::sighandler_t;
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
     }
 
     // Initial full-screen render

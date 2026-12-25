@@ -22,7 +22,7 @@
 
 ## 4. Layout Parity & Measurer Decoupling
 
-- Measure text only through the writer-owned `TextMeasurer` trait. This module must not depend on `render` — the allowlist is solely `dep_rule()` in [`momoji/tests/arch_deps.rs`](../../../momoji/tests/arch_deps.rs); do not copy it here.
+- Measure text only through `kernel::TextMeasurer` (implemented directly by `render::SwashFontEngine`). This module must not depend on `render`, `config`, or `ime` — the allowlist is solely `dep_rule()` in [`momoji/tests/arch_deps.rs`](../../../momoji/tests/arch_deps.rs); do not copy it here.
 - Production cursor movement uses `PaneLayoutCache::move_cursor_*`. The whole-text `move_cursor_horizontal` / `move_cursor_vertical_rl` are test-only references. Cached and uncached paths share the paragraph core and must never diverge on kinsoku / Western-word rules — keep whole-text adapters thin wrappers over that core.
 - The vertical path never measures glyphs: it passes no measurer (the `VerticalNoopMeasurer` placeholder is never invoked). Do not wire glyph measuring into vertical layout.
 

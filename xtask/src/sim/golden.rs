@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use momoji::config::WriterFontFamily;
+use momoji::assets::AssetId;
 use sha2::{Digest, Sha256};
 
 /// FNV-1a 64-bit hash over `data` (change detection, not security).
@@ -30,18 +30,15 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
 /// every bundled font plus the two Mozc dictionary binaries — the
 /// same file set `find_missing_assets` requires.
 pub fn asset_fingerprint(assets_dir: &Path) -> Result<String, String> {
-    let mut files: Vec<(String, PathBuf)> = WriterFontFamily::ALL
+    let files: Vec<(String, PathBuf)> = AssetId::ALL
         .iter()
-        .map(|fam| {
+        .map(|&id| {
             (
-                format!("fonts/{}", fam.asset_file()),
-                assets_dir.join("fonts").join(fam.asset_file()),
+                id.spec().asset_relative_path.to_string(),
+                id.path_under_assets(assets_dir),
             )
         })
         .collect();
-    for name in ["momoji_mozc.bin", "momoji_conn.bin"] {
-        files.push((format!("ime/{name}"), assets_dir.join("ime").join(name)));
-    }
     let mut hasher = Sha256::new();
     for (rel, path) in &files {
         hasher.update(rel.as_bytes());

@@ -23,7 +23,10 @@ fn defer_current_recovery_protects_deferred_tmp_when_editing_and_saving_same_dra
         ime,
         DraftRepository::open(&drafts_dir),
         SwashFontEngine::empty(),
-        BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+        BluetoothService::spawn(
+            Box::new(TestBluetoothBackend),
+            std::sync::Arc::new(crate::kernel::NoopHidProbe),
+        ),
         DeviceState {
             brightness: 0,
             warmth: 0,

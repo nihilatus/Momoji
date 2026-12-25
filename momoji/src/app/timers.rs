@@ -150,9 +150,7 @@ impl WriterApp {
             .layout_cache
             .refine_batch_buf(
                 &self.workspace.documents[doc_idx].buffer,
-                &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                    self.fonts.measure_text(s, fam, sz, wt)
-                },
+                &mut self.fonts,
                 256,
                 Duration::from_millis(3),
             );
@@ -175,9 +173,7 @@ impl WriterApp {
                 &self.workspace.documents[doc_idx].buffer,
                 pane_cursor,
                 units_per_page,
-                &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                    self.fonts.measure_text(s, fam, sz, wt)
-                },
+                &mut self.fonts,
             );
         self.workspace.panes[pane_idx]
             .viewport

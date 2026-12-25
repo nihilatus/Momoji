@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn same_draft_secondary_cursor_translates_through_head_and_tail_edits() {
-    use crate::ime::KeyCode;
+    use crate::kernel::KeyCode;
 
     let (mut app, root) = test_app("split_same_doc_two_edits");
     let initial = format!("{}MID{}", "a".repeat(50), "b".repeat(50));
@@ -48,7 +48,7 @@ fn same_draft_secondary_cursor_translates_through_head_and_tail_edits() {
 
 #[test]
 fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("split_same_doc_cursors");
     // NFD kana cluster must survive translation at grapheme boundaries.
@@ -204,7 +204,7 @@ fn secondary_opening_same_draft_id_shares_one_document_instance() {
 
 #[test]
 fn dual_dirty_documents_save_on_ctrl_s_and_background_worker_rotates() {
-    use crate::ime::KeyCode;
+    use crate::kernel::KeyCode;
 
     let (mut app, root, primary_id, other_id) = open_dual_dirty_app("dual_ctrl_s");
     let primary_path = root.root().join("drafts").join(&primary_id);
@@ -296,7 +296,7 @@ fn dual_dirty_confirm_exit_blocks_on_any_save_failure_then_second_confirm_exits(
 #[test]
 fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
     use crate::hardware::KoboHardware;
-    use crate::ime::KeyCode;
+    use crate::kernel::KeyCode;
     use crate::ui::MenuTouchAction;
 
     let (mut app, root) = test_app("single_mode_evict_boot");
@@ -415,7 +415,8 @@ fn toggling_split_off_blocks_when_distinct_secondary_save_fails() {
 
 #[test]
 fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
-    use crate::ime::{HardwareKeyStroke, ImePhase, KeyCode};
+    use crate::ime::ImePhase;
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("read_only_pane");
     app.drafts
@@ -493,7 +494,7 @@ fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
 #[test]
 fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     use crate::hardware::KoboHardware;
-    use crate::ime::{KeyCode, WritingDirection};
+    use crate::kernel::{KeyCode, WritingDirection};
 
     let (mut app, root) = test_app("split_touch_routing");
     let long_primary = "primary ".repeat(400);

@@ -1,5 +1,5 @@
 use super::has_keyboard_for_device;
-use crate::input::SysfsKeyboardNode;
+use crate::kernel::SysfsKeyboardNode;
 use std::path::PathBuf;
 
 fn keyboard_node(name: &str, uniq: Option<&str>) -> SysfsKeyboardNode {

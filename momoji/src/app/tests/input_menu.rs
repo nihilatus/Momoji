@@ -81,7 +81,7 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
     use crate::hardware::KoboHardware;
     use crate::ui::{compute_outline_geometry, OutlineGeometry};
 
-    use crate::config::ScreenOrientation;
+    use crate::kernel::ScreenOrientation;
     let (mut app, root) = test_app_with_native(
         "outline_touch",
         AppConfig {
@@ -224,7 +224,7 @@ fn status_screen_renders_multiline_blank_lines_and_empty_messages() {
 fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
     use crate::display::NullDisplay;
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
     use std::sync::{Arc, Mutex};
 
     let (mut app, root) = test_app("pairing_modal_ack");
@@ -280,7 +280,7 @@ fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
 fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
     use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
     use crate::hardware::KoboHardware;
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
     use crate::ui::{hit_test_pairing_dialog, PairingDialogAction};
     use std::sync::{Arc, Mutex};
 
@@ -390,7 +390,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
 
 #[test]
 fn non_default_ime_prefs_take_effect_on_startup_without_manual_sync() {
-    use crate::ime::{
+    use crate::kernel::{
         HardwareKeyStroke, ImePrefs, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
     };
 
@@ -418,7 +418,7 @@ fn non_default_ime_prefs_take_effect_on_startup_without_manual_sync() {
 
 #[test]
 fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("keyboard_toggle_dirty");
     assert!(app.config().ime.japanese_mode);
@@ -452,9 +452,9 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
 #[test]
 fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
     use crate::hardware::KoboHardware;
-    use crate::ime::{
-        HardwareKeyStroke, ImePhase, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
-        VerticalImeArrowMode,
+    use crate::ime::ImePhase;
+    use crate::kernel::{
+        HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
     };
     use crate::ui::MenuTouchAction;
 
@@ -636,9 +636,12 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
         ime,
         DraftRepository::open(root.root().join("drafts")),
         SwashFontEngine::empty(),
-        BluetoothService::spawn(Box::new(CountingBluetoothBackend {
-            refresh_calls: Arc::clone(&refresh_calls),
-        })),
+        BluetoothService::spawn(
+            Box::new(CountingBluetoothBackend {
+                refresh_calls: Arc::clone(&refresh_calls),
+            }),
+            Arc::new(crate::kernel::NoopHidProbe),
+        ),
         DeviceState {
             brightness: 0,
             warmth: 0,
@@ -712,7 +715,7 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
 #[test]
 fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
     use crate::bluetooth::BtDeviceRow;
-    use crate::input::SysfsKeyboardNode;
+    use crate::kernel::SysfsKeyboardNode;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 

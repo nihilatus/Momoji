@@ -19,14 +19,16 @@ use momoji_test_support::rust_lex::strip_comments_and_strings;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-const TOP_LEVEL_MODULES: [&str; 11] = [
+const TOP_LEVEL_MODULES: [&str; 13] = [
     "app",
+    "assets",
     "bluetooth",
     "config",
     "display",
     "hardware",
     "ime",
     "input",
+    "kernel",
     "render",
     "sys_util",
     "ui",
@@ -45,17 +47,27 @@ const TOP_LEVEL_MODULES: [&str; 11] = [
 /// Panics if `source` has no explicit arm.
 fn dep_rule(source: &str) -> &'static [&'static str] {
     match source {
+        "kernel" => &[],
         "sys_util" => &[],
-        "display" => &["sys_util"],
-        "ime" | "hardware" => &["sys_util"],
-        "config" | "input" => &["sys_util", "ime"],
-        "render" => &["sys_util", "config"],
-        "bluetooth" => &["sys_util", "input"],
-        // `writer` deliberately excludes `render`: layout measures text
-        // through the writer-owned `TextMeasurer` trait instead.
-        "writer" => &["sys_util", "config", "ime"],
-        "ui" => &["sys_util", "ime", "config", "render", "writer", "bluetooth"],
+        "assets" => &["kernel", "sys_util"],
+        "display" | "hardware" => &["sys_util"],
+        "input" | "bluetooth" | "config" => &["kernel", "sys_util"],
+        "ime" | "render" => &["kernel", "sys_util", "assets"],
+        // `writer` deliberately excludes `render`, `config`, and `ime`:
+        // pure shared types and `TextMeasurer` live in `kernel`.
+        "writer" => &["kernel", "sys_util"],
+        "ui" => &[
+            "kernel",
+            "sys_util",
+            "assets",
+            "ime",
+            "config",
+            "render",
+            "writer",
+            "bluetooth",
+        ],
         "app" => &[
+            "kernel",
             "sys_util",
             "ime",
             "config",
@@ -649,12 +661,46 @@ mod parser_tests {
 
     #[test]
     fn allowlist_rules_lock_core_modules_to_declared_edges() {
+        assert_eq!(dep_rule("kernel"), &[] as &[&str]);
         assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
-        assert_eq!(dep_rule("ime"), &["sys_util"]);
+        assert_eq!(dep_rule("assets"), &["kernel", "sys_util"]);
+        assert_eq!(dep_rule("ime"), &["kernel", "sys_util", "assets"]);
 
-        // `ime` may only depend on itself and `sys_util`.
+        // `kernel` may only depend on itself (no cross-module edges).
+        assert!(!is_forbidden_edge("kernel", "kernel"));
+        for target in [
+            "sys_util",
+            "assets",
+            "ime",
+            "config",
+            "render",
+            "writer",
+            "input",
+            "bluetooth",
+            "ui",
+            "app",
+        ] {
+            assert!(
+                is_forbidden_edge("kernel", target),
+                "kernel -> {target} must be forbidden"
+            );
+        }
+
+        // `assets` may only depend on `kernel` and `sys_util`.
+        assert!(!is_forbidden_edge("assets", "kernel"));
+        assert!(!is_forbidden_edge("assets", "sys_util"));
+        for target in ["ime", "render", "writer", "config", "ui", "app"] {
+            assert!(
+                is_forbidden_edge("assets", target),
+                "assets -> {target} must be forbidden"
+            );
+        }
+
+        // `ime` may only depend on itself, `kernel`, `sys_util`, and `assets`.
         assert!(!is_forbidden_edge("ime", "ime"));
+        assert!(!is_forbidden_edge("ime", "kernel"));
         assert!(!is_forbidden_edge("ime", "sys_util"));
+        assert!(!is_forbidden_edge("ime", "assets"));
         for target in ["writer", "render", "config", "app", "ui", "bluetooth"] {
             assert!(
                 is_forbidden_edge("ime", target),
@@ -665,6 +711,8 @@ mod parser_tests {
         // `sys_util` may only depend on itself (no cross-module edges).
         assert!(!is_forbidden_edge("sys_util", "sys_util"));
         for target in [
+            "kernel",
+            "assets",
             "ime",
             "config",
             "render",
@@ -684,45 +732,59 @@ mod parser_tests {
     fn allowlist_violation_message_lists_allowed_modules() {
         assert_eq!(
             violation_message("ime", "writer").as_deref(),
-            Some("violates allowlist: ime -> writer (allowed: [\"sys_util\"])")
+            Some("violates allowlist: ime -> writer (allowed: [\"kernel\", \"sys_util\", \"assets\"])")
         );
         assert_eq!(
             violation_message("sys_util", "ime").as_deref(),
             Some("violates allowlist: sys_util -> ime (allowed: [])")
+        );
+        assert_eq!(
+            violation_message("kernel", "sys_util").as_deref(),
+            Some("violates allowlist: kernel -> sys_util (allowed: [])")
         );
         assert_eq!(violation_message("ime", "ime"), None);
         assert_eq!(violation_message("ime", "sys_util"), None);
         assert_eq!(violation_message("sys_util", "sys_util"), None);
         assert_eq!(
             violation_message("writer", "app").as_deref(),
-            Some(
-                "violates allowlist: writer -> app (allowed: [\"sys_util\", \"config\", \"ime\"])"
-            )
+            Some("violates allowlist: writer -> app (allowed: [\"kernel\", \"sys_util\"])")
         );
         assert_eq!(
             violation_message("writer", "render").as_deref(),
-            Some("violates allowlist: writer -> render (allowed: [\"sys_util\", \"config\", \"ime\"])")
+            Some("violates allowlist: writer -> render (allowed: [\"kernel\", \"sys_util\"])")
         );
     }
 
     #[test]
     fn allowlist_rules_cover_every_module() {
+        assert_eq!(dep_rule("kernel"), &[] as &[&str]);
         assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
+        assert_eq!(dep_rule("assets"), &["kernel", "sys_util"]);
         assert_eq!(dep_rule("display"), &["sys_util"]);
-        assert_eq!(dep_rule("ime"), &["sys_util"]);
+        assert_eq!(dep_rule("ime"), &["kernel", "sys_util", "assets"]);
         assert_eq!(dep_rule("hardware"), &["sys_util"]);
-        assert_eq!(dep_rule("config"), &["sys_util", "ime"]);
-        assert_eq!(dep_rule("input"), &["sys_util", "ime"]);
-        assert_eq!(dep_rule("render"), &["sys_util", "config"]);
-        assert_eq!(dep_rule("bluetooth"), &["sys_util", "input"]);
-        assert_eq!(dep_rule("writer"), &["sys_util", "config", "ime"]);
+        assert_eq!(dep_rule("config"), &["kernel", "sys_util"]);
+        assert_eq!(dep_rule("input"), &["kernel", "sys_util"]);
+        assert_eq!(dep_rule("render"), &["kernel", "sys_util", "assets"]);
+        assert_eq!(dep_rule("bluetooth"), &["kernel", "sys_util"]);
+        assert_eq!(dep_rule("writer"), &["kernel", "sys_util"]);
         assert_eq!(
             dep_rule("ui"),
-            &["sys_util", "ime", "config", "render", "writer", "bluetooth"]
+            &[
+                "kernel",
+                "sys_util",
+                "assets",
+                "ime",
+                "config",
+                "render",
+                "writer",
+                "bluetooth",
+            ]
         );
         assert_eq!(
             dep_rule("app"),
             &[
+                "kernel",
                 "sys_util",
                 "ime",
                 "config",
@@ -738,21 +800,24 @@ mod parser_tests {
 
         assert!(is_forbidden_edge("bluetooth", "app"));
         assert!(is_forbidden_edge("bluetooth", "ui"));
-        assert!(!is_forbidden_edge("bluetooth", "input"));
+        assert!(is_forbidden_edge("bluetooth", "input"));
+        assert!(!is_forbidden_edge("bluetooth", "kernel"));
         assert!(!is_forbidden_edge("bluetooth", "sys_util"));
 
         assert!(is_forbidden_edge("input", "app"));
         assert!(is_forbidden_edge("input", "bluetooth"));
         assert!(is_forbidden_edge("input", "ui"));
-        assert!(!is_forbidden_edge("input", "ime"));
+        assert!(is_forbidden_edge("input", "ime"));
+        assert!(!is_forbidden_edge("input", "kernel"));
 
         assert!(is_forbidden_edge("writer", "app"));
         assert!(is_forbidden_edge("writer", "bluetooth"));
         assert!(is_forbidden_edge("writer", "ui"));
-        // `writer -> render` is locked out by the allowlist.
+        // `writer -> render`, `writer -> config`, and `writer -> ime` are locked out.
         assert!(is_forbidden_edge("writer", "render"));
-        assert!(!is_forbidden_edge("writer", "config"));
-        assert!(!is_forbidden_edge("writer", "ime"));
+        assert!(is_forbidden_edge("writer", "config"));
+        assert!(is_forbidden_edge("writer", "ime"));
+        assert!(!is_forbidden_edge("writer", "kernel"));
 
         assert!(is_forbidden_edge("ui", "app"));
         assert!(is_forbidden_edge("ui", "display"));
@@ -769,8 +834,11 @@ mod parser_tests {
             assert!(is_forbidden_edge(source, "ui"), "{source} -> ui");
             assert!(is_forbidden_edge(source, "writer"), "{source} -> writer");
         }
-        assert!(!is_forbidden_edge("render", "config"));
-        assert!(!is_forbidden_edge("config", "ime"));
+        assert!(is_forbidden_edge("render", "config"));
+        assert!(is_forbidden_edge("config", "ime"));
+        assert!(!is_forbidden_edge("render", "assets"));
+        assert!(!is_forbidden_edge("render", "kernel"));
+        assert!(!is_forbidden_edge("config", "kernel"));
         assert!(!is_forbidden_edge("app", "ui"));
     }
 

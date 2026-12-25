@@ -53,7 +53,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | 階段 | 狀態 | 範圍 | 核心驗收指標 |
 | :--- | :---: | :--- | :--- |
 | **Phase 0：先架護欄** | `[x]` | 強化 `tests/support/src/rust_lex.rs`（item-level `#[cfg(test)]` 遮罩與產品行數計算）與 `momoji/tests/repo_hygiene.rs`（新增產品行數棘輪、`too_many_arguments` 棘輪、`kernel/`/`sys_util/`/`ui/` 可變全域狀態禁令）；不動業務邏輯。 | `cargo xtask verify` 全綠；棘輪基線鎖定並記錄於下方 Handoff Notes。 |
-| **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[ ]` | 建立 `kernel/` 移入跨層純型別、`SysfsKeyboardNode`/`HidProbe` 與 `TextMeasurer`（`SwashFontEngine` 實作之）；建立 Layer 1 `assets/` 集中 `WriterFontFamily::asset_file` 等 Manifest。 | `arch_deps.rs` 移除 `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`。 |
+| **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[x]` | 建立 `kernel/` 移入跨層純型別、`SysfsKeyboardNode`/`HidProbe` 與 `TextMeasurer`（`SwashFontEngine` 實作之）；建立 Layer 1 `assets/` 集中 `WriterFontFamily::asset_file` 等 Manifest。 | `arch_deps.rs` 移除 `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`（另順帶移除 `writer -> config`、`render -> config`）。 |
 | **Phase 2：淨化 `ui` 與 `sys_util`** | `[ ]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport.rs`；`app/display/frame_prep.rs` 產出 `PreparedPaneFrame`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
 | **Phase 3：拆解 `writer/` 並建立 Ruby 前置管線** | `[ ]` | 拆分 `writer/` 8 個超標檔至 ≤ 600 產品行；移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；導入 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes）與旁註軌道欄位預留。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI`；編輯、禁則、WAL、diff 測試全綠。 |
 | **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[ ]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
@@ -87,11 +87,39 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - `LEGACY_MAX_LINES_*`、`TOO_MANY_ARGUMENTS_ALLOWLIST`、`MUTABLE_GLOBAL_STATE_ALLOWLIST` 均會在檔案縮小或移除違規後提示 stale entry，請隨階段主動收緊。
   - Phase 0 僅跑 `cargo xtask verify`（`--fast` 層），尚未跑 real-asset workspace 測試與模擬器（本輪未動任何業務邏輯）。
 
-### Phase 1 Handoff Notes（待執行）
-- **狀態**：`[ ]` 未開始
-- **變動檔案**：（完成後填寫）
-- **棘輪更新**：（完成後填寫）
-- **交接注意事項**：（完成後填寫）
+### Phase 1 Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（建立 Layer 0 `kernel/` 與 Layer 1 `assets/`，切斷 6 條跨層依賴邊；未提前進行 Phase 2 `ui` 改造或 Phase 3 `writer` 拆檔）。
+- **新增模組與公開介面**：
+  - `momoji/src/kernel/`（Layer 0，零內部依賴、零 I/O、零可變狀態；已加入 `STATE_FREE_TOP_MODULES`）：
+    - `geometry.rs`：`ScreenOrientation`、`RectF`
+    - `typography.rs`：`WritingDirection`、`WriterFontFamily`（不含檔名規則）、`FONT_SIZE_*`、`FONT_WEIGHT_*`、`clamp_font_size`、`clamp_font_weight`、`font_weight_variable_axis`、`font_weight_jp_label`、`TextMeasurer` trait（含測試用閉包 blanket impl）
+    - `input.rs`：`PhysicalKeyboardLayout`、`SpaceWidthMode`、`VerticalImeArrowMode`、`KeyCode`、`HardwareKeyStroke`、`ImePrefs`
+    - `hid.rs`：`SysfsKeyboardNode`、`HidProbe` trait、`NoopHidProbe`
+  - `momoji/src/assets/mod.rs`（Layer 1，純宣告式 Manifest，依賴僅限 `kernel`、`sys_util`）：
+    - `ASSETS_SUBDIR`、`FONTS_SUBDIR`、`IME_SUBDIR`、`MOZC_DICT_MAGIC`、`MOZC_DICT_VERSION`、`MOZC_CONN_MAGIC`
+    - `AssetSpec`、`AssetId`（含 `ALL`，順序鎖定與 `golden-manifest.txt` 一致）、`AssetId::from_font_family`、`AssetId::spec`（`#[deny(clippy::wildcard_enum_match_arm)]`）、`path_under_base`、`path_under_assets`、`font_asset_spec`、`font_file_name`
+- **已移除的依賴邊（`momoji/tests/arch_deps.rs::dep_rule`）**：
+  - `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`
+  - 額外一併切斷：`writer -> config`、`render -> config`（`SwashFontEngine` 直接實作 `kernel::TextMeasurer`，`render/font.rs` 透過 `assets::font_file_name` 與 `kernel::clamp_font_weight`／`font_weight_variable_axis` 解除對 `config` 依賴）
+- **其餘關鍵接線**：
+  - `momoji/src/input/sysfs.rs` 保留為 `/sys/class/input` 唯一 SSOT，新增 `SysfsHidProbe` 實作 `kernel::HidProbe`，於 `main.rs` 注入 `MtkBluedroidBackend` 與 `BluetoothService::spawn`。
+  - `momoji/src/render/font.rs` 新增 `SwashFontEngine::validate_font_file`（保留 `"required font "` 錯誤前綴）與 `impl TextMeasurer for SwashFontEngine`；`app/timers.rs`、`app/keyboard.rs` 與 `ui/writer_view/{mod,horizontal,vertical,viewport}.rs` 等處的 `TextMeasurer` 橋接閉包已移除並改傳 `&mut self.fonts`／`fonts`。
+  - `momoji/src/main.rs::validate_required_assets` 與 `xtask/src/sim/mod.rs::find_missing_assets` 皆對 `AssetId::ALL` 迭代並檢查 `id.spec().required`；`validate_required_assets` 加上 `#[deny(clippy::wildcard_enum_match_arm)]`。
+  - 所有搬移型別皆已移除舊模組路徑 re-export，呼叫端統一自 `kernel::*` 匯入。
+- **棘輪更新（`LEGACY_MAX_LINES_MOMOJI`／`LEGACY_MAX_LINES_XTASK`，無任一上限上調、無檔案跌破 600 行）**：
+  - `app/keyboard.rs`: 807 → 803
+  - `bluetooth/mtk/connect.rs`: 767 → 766
+  - `ime/controller.rs`: 1180 → 1119
+  - `main.rs`: 957 → 951
+  - `render/font.rs`: 760 → 755
+  - `ui/writer_view/viewport.rs`: 836 → 831
+  - `writer/layout.rs`: 1099 → 1069
+  - `writer/layout_cache.rs`: 1475 → 1474
+  - `xtask/src/sim/harness.rs`: 1118 → 1117
+- **交接注意事項（給 Phase 2）**：
+  - `render -> config` 與 `writer -> config` 已清除，Phase 2 只需專注移除 `sys_util.rs` 的 `PERF_BODY_RENDER`、搬遷 `WriterViewport`／`BodyInsets`／`pre_materialize_visible_window` 至 `writer/viewport.rs`、建立 `app/display/frame_prep.rs`（`PreparedPaneFrame`），並將 `ui` 改為純唯讀輸入且切斷 `ui -> bluetooth`。
+  - `render/font.rs` 內的 `load_fonts` 與 `resolve_font` 已整理好以符合行數上限，但仍屬 Phase 5 拆分目標（755 行）。
+  - `bluetooth/service.rs` 維持 1002 產品行（`#[cfg(test)]` 內的修改不影響產品行數）。
 
 ### Phase 2 Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始

@@ -1760,29 +1760,29 @@ const XTASK_MAX_PRODUCT_LINES: usize = 700;
 /// shrink and must be removed once a file drops to or below 600 product lines.
 const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 26] = [
     ("app/display.rs", 1089),
-    ("app/keyboard.rs", 807),
+    ("app/keyboard.rs", 803),
     ("app/menu.rs", 762),
     ("app/persistence.rs", 1247),
     ("app/workspace.rs", 1427),
     ("bluetooth/agent.rs", 1452),
     ("bluetooth/mtk/adapter.rs", 671),
-    ("bluetooth/mtk/connect.rs", 767),
+    ("bluetooth/mtk/connect.rs", 766),
     ("bluetooth/service.rs", 1002),
     ("hardware.rs", 1146),
-    ("ime/controller.rs", 1180),
+    ("ime/controller.rs", 1119),
     // Static homophone table; locked here until Phase 4 lexicon extraction.
     ("ime/homophone_notes.rs", 848),
     ("ime/user_dict.rs", 943),
     ("input/watcher.rs", 661),
-    ("main.rs", 957),
-    ("render/font.rs", 760),
+    ("main.rs", 951),
+    ("render/font.rs", 755),
     ("sys_util.rs", 890),
-    ("ui/writer_view/viewport.rs", 836),
+    ("ui/writer_view/viewport.rs", 831),
     ("writer/buffer.rs", 1420),
     ("writer/cjk_rules.rs", 845),
     ("writer/diff.rs", 1038),
-    ("writer/layout.rs", 1099),
-    ("writer/layout_cache.rs", 1475),
+    ("writer/layout.rs", 1069),
+    ("writer/layout_cache.rs", 1474),
     ("writer/paragraph_tree/mod.rs", 809),
     ("writer/paragraph_tree/snapshot_diff.rs", 649),
     ("writer/wal.rs", 1216),
@@ -1792,7 +1792,7 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 26] = [
 /// `xtask/src/` -> maximum allowed non-test product lines).
 const LEGACY_MAX_LINES_XTASK: [(&str, usize); 3] = [
     ("ime_eval.rs", 1642),
-    ("sim/harness.rs", 1118),
+    ("sim/harness.rs", 1117),
     ("sim/replay.rs", 1190),
 ];
 
@@ -2196,7 +2196,7 @@ fn pure_and_view_layers_ban_mutable_global_state() {
         }
     }
 
-    for required in ["sys_util", "ui"] {
+    for required in ["kernel", "sys_util", "ui"] {
         assert!(
             scanned_modules.contains(required),
             "expected state-free module `{required}` to be scanned"

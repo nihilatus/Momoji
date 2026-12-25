@@ -1,5 +1,5 @@
-use crate::config::{ScreenOrientation, WriterFontFamily};
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{GENKO_COLS, GENKO_LINES_PER_SHEET};
 
 /// Fixed horizontal orientation used for the blank manuscript sleep screen
@@ -562,7 +562,7 @@ mod tests {
         let mincho_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../target/momoji-assets")
             .join("fonts")
-            .join(WriterFontFamily::Mincho.asset_file());
+            .join(crate::assets::font_file_name(WriterFontFamily::Mincho));
         if !mincho_path.is_file() {
             if require_real_assets {
                 panic!(
@@ -582,7 +582,7 @@ mod tests {
                 "sleep imprint glyph {:?} (U+{:04X}) must exist in {}",
                 ch,
                 ch as u32,
-                WriterFontFamily::Mincho.asset_file()
+                crate::assets::font_file_name(WriterFontFamily::Mincho)
             );
         }
     }

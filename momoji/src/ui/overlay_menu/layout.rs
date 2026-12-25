@@ -1,6 +1,6 @@
 use super::MenuTab;
-use crate::config::WriterFontFamily;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 
 pub struct MenuLayout {
     pub card: RectF,

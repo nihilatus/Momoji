@@ -3,14 +3,14 @@ use crate::sim::harness::{
 };
 use momoji::app::{ExitReason, RefreshMode};
 use momoji::bluetooth::{BtDeviceRow, PairingPrompt, PairingPromptKind, PairingUiAction};
-use momoji::config::{ScreenOrientation, WriterFontFamily};
 use momoji::display::Waveform;
 use momoji::hardware::HardwareBackend;
-use momoji::ime::{
-    HardwareKeyStroke, ImePhase, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
-    VerticalImeArrowMode, WritingDirection,
+use momoji::ime::ImePhase;
+use momoji::input::KeyboardLifecycle;
+use momoji::kernel::{
+    HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
+    SysfsKeyboardNode, VerticalImeArrowMode, WriterFontFamily, WritingDirection,
 };
-use momoji::input::{KeyboardLifecycle, SysfsKeyboardNode};
 use momoji::ui::{
     compute_pairing_dialog_layout, compute_recovery_dialog_layout, menu_trigger_rect, MenuTab,
     MenuTouchAction,

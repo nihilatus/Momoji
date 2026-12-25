@@ -10,7 +10,7 @@
 
 ## 2. Single Source of Truth for `ImePrefs` (No Duplicate Caches)
 
-- `japanese_mode`, `keyboard_layout`, `space_width_mode`, and `vertical_arrow_mode` are defined centrally in `ime::ImePrefs` and owned solely by `AppConfig.ime`.
+- `japanese_mode`, `keyboard_layout`, `space_width_mode`, and `vertical_arrow_mode` are defined centrally in `kernel::ImePrefs` (no re-export in `ime`) and owned solely by `AppConfig.ime`.
 - `JapaneseImeController` remains stateless with respect to preferences, reading and writing toggles exclusively via `handle_key(..., &mut ImePrefs, ...)`.
 - Route all preference changes through `WriterApp::update_config` to maintain dirty tracking (flush uncommitted preedit text before switching back to alphanumeric mode from the menu). **Never cache preference fields redundantly in the controller or UI.**
 

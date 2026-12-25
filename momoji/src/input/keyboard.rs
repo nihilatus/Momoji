@@ -1,5 +1,5 @@
 use super::{RawEvdevEvent, EV_KEY};
-use crate::ime::{HardwareKeyStroke, KeyCode};
+use crate::kernel::{HardwareKeyStroke, KeyCode};
 
 const KEY_LEFTSHIFT: u16 = 42;
 const KEY_RIGHTSHIFT: u16 = 54;

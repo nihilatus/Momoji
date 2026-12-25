@@ -3,7 +3,7 @@ use super::*;
 use crate::app::DISPLAY_RETRY_BACKOFFS_MS;
 use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
 use crate::display::{DisplayBackend, DisplayError, Waveform};
-use crate::ime::{HardwareKeyStroke, KeyCode};
+use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::render::dirty_rect::NativeDirtyRect;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -419,9 +419,10 @@ fn pairing_modal_does_not_ack_rendered_when_display_submit_fails() {
 
 #[test]
 fn split_portrait_render_skip_inactive_and_menu_close_leaves_no_ghost() {
-    use crate::config::{AppConfig, ScreenOrientation};
+    use crate::config::AppConfig;
     use crate::hardware::KoboHardware;
-    use crate::ime::WritingDirection;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
     use crate::ui::{compute_split_geometry, MenuTouchAction};
 
     let config = AppConfig {
@@ -498,8 +499,9 @@ fn split_portrait_render_skip_inactive_and_menu_close_leaves_no_ghost() {
 
 #[test]
 fn split_large_font_edge_punctuation_and_selection_never_pollute_other_pane() {
-    use crate::config::{AppConfig, ScreenOrientation};
-    use crate::ime::WritingDirection;
+    use crate::config::AppConfig;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
     use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
 
     let config = AppConfig {
@@ -571,8 +573,9 @@ fn split_large_font_edge_punctuation_and_selection_never_pollute_other_pane() {
 
 #[test]
 fn split_landscape_and_vertical_render_primary_placement() {
-    use crate::config::{AppConfig, ScreenOrientation};
-    use crate::ime::WritingDirection;
+    use crate::config::AppConfig;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
     use crate::ui::compute_split_geometry;
 
     let config = AppConfig {
@@ -630,16 +633,16 @@ fn split_landscape_and_vertical_render_primary_placement() {
 
 #[test]
 fn split_same_doc_primary_typing_redraws_inactive_pane() {
-    use crate::config::{AppConfig, ScreenOrientation};
-    use crate::ime::{HardwareKeyStroke, KeyCode, WritingDirection};
+    use crate::config::AppConfig;
+    use crate::kernel::{HardwareKeyStroke, KeyCode, ScreenOrientation, WritingDirection};
     use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
 
     let config = AppConfig {
         orientation: ScreenOrientation::Portrait0,
         direction: WritingDirection::Horizontal,
-        ime: crate::ime::ImePrefs {
+        ime: crate::kernel::ImePrefs {
             japanese_mode: false,
-            ..crate::ime::ImePrefs::default()
+            ..crate::kernel::ImePrefs::default()
         },
         ..AppConfig::default()
     };
@@ -686,8 +689,8 @@ fn split_same_doc_primary_typing_redraws_inactive_pane() {
 
 #[test]
 fn split_focus_switch_leaves_no_phantom_or_ime_ghost() {
-    use crate::config::{AppConfig, ScreenOrientation};
-    use crate::ime::{HardwareKeyStroke, KeyCode, WritingDirection};
+    use crate::config::AppConfig;
+    use crate::kernel::{HardwareKeyStroke, KeyCode, ScreenOrientation, WritingDirection};
     use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
 
     let config = AppConfig {
@@ -763,8 +766,9 @@ fn split_focus_switch_leaves_no_phantom_or_ime_ghost() {
 
 #[test]
 fn split_secondary_document_change_redraws_region() {
-    use crate::config::{AppConfig, ScreenOrientation};
-    use crate::ime::WritingDirection;
+    use crate::config::AppConfig;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
     use crate::ui::{compute_split_geometry, SPLIT_TITLE_HEIGHT};
 
     let config = AppConfig {
@@ -829,9 +833,10 @@ fn normal_typing_stays_asynchronous_without_wait_for_complete() {
 
 #[test]
 fn outline_render_portrait_selection_focus_and_menu_no_ghost() {
-    use crate::config::{AppConfig, ScreenOrientation};
+    use crate::config::AppConfig;
     use crate::hardware::KoboHardware;
-    use crate::ime::WritingDirection;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
     use crate::ui::{compute_outline_geometry, MenuTouchAction};
 
     let config = AppConfig {
@@ -919,8 +924,9 @@ fn outline_render_portrait_selection_focus_and_menu_no_ghost() {
 
 #[test]
 fn outline_render_all_screen_shapes_directions_and_empty_state() {
-    use crate::config::{AppConfig, ScreenOrientation};
-    use crate::ime::WritingDirection;
+    use crate::config::AppConfig;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
     use crate::ui::compute_outline_geometry;
 
     let mut doc = String::new();
@@ -1011,8 +1017,7 @@ fn outline_render_all_screen_shapes_directions_and_empty_state() {
 
 #[test]
 fn sleep_screen_is_invariant_across_orientations_and_directions() {
-    use crate::config::{ScreenOrientation, WriterFontFamily};
-    use crate::ime::WritingDirection;
+    use crate::kernel::{ScreenOrientation, WriterFontFamily, WritingDirection};
 
     let (mut app, root) = test_app("sleep_screen_invariant");
     let baseline = app.render_sleep_screen();

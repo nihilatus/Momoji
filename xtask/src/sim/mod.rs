@@ -8,7 +8,7 @@ mod scenarios;
 
 use golden::GoldenContext;
 use harness::{ScenarioResult, SimAssets, SimRenderOptions};
-use momoji::config::WriterFontFamily;
+use momoji::assets::AssetId;
 use momoji::ime::MozcMmapDictionary;
 use scenarios::all_scenarios;
 use std::fmt::Write as _;
@@ -135,17 +135,11 @@ fn parse_args(args: &[String]) -> Result<Option<SimConfig>, String> {
 
 fn find_missing_assets(assets_dir: &Path) -> Vec<PathBuf> {
     let mut missing = Vec::new();
-    let fonts_dir = assets_dir.join("fonts");
-    for fam in WriterFontFamily::ALL {
-        let p = fonts_dir.join(fam.asset_file());
-        let ok = fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false);
-        if !ok {
-            missing.push(p);
+    for id in AssetId::ALL {
+        if !id.spec().required {
+            continue;
         }
-    }
-    let ime_dir = assets_dir.join("ime");
-    for file in ["momoji_mozc.bin", "momoji_conn.bin"] {
-        let p = ime_dir.join(file);
+        let p = id.path_under_assets(assets_dir);
         let ok = fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false);
         if !ok {
             missing.push(p);
@@ -157,8 +151,8 @@ fn find_missing_assets(assets_dir: &Path) -> Vec<PathBuf> {
 fn load_sim_assets(assets_dir: &Path, allow_empty: bool) -> Result<SimAssets, String> {
     let missing = find_missing_assets(assets_dir);
     if missing.is_empty() {
-        let dict_path = assets_dir.join("ime/momoji_mozc.bin");
-        let conn_path = assets_dir.join("ime/momoji_conn.bin");
+        let dict_path = AssetId::MozcDict.path_under_assets(assets_dir);
+        let conn_path = AssetId::MozcConn.path_under_assets(assets_dir);
         let dict = MozcMmapDictionary::open(&dict_path, &conn_path).map_err(|e| {
             format!(
                 "failed to open Mozc dictionary under {}: {}",

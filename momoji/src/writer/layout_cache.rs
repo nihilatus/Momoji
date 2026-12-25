@@ -1,11 +1,10 @@
-use crate::config::WriterFontFamily;
-use crate::ime::WritingDirection;
+use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::sys_util::LruCache;
 use crate::writer::buffer::{translate_position_through_edit, BufferEdit, WriterDocumentBuffer};
 use crate::writer::layout::{
     measure_horizontal_paragraph_units, measure_vertical_paragraph_units,
     place_horizontal_paragraph, place_vertical_paragraph, CursorMoveDirection, ParagraphLayout,
-    ParagraphPlaced, TextMeasurer,
+    ParagraphPlaced,
 };
 use std::time::{Duration, Instant};
 

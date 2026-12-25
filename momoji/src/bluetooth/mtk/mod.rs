@@ -15,6 +15,9 @@ use crate::bluetooth::{
     AutoReconnectOutcome, BluetoothBackend, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
     PairingSink, WakeHealthReport, BT_STATUS_IDLE,
 };
+use crate::kernel::HidProbe;
+#[cfg(test)]
+use crate::kernel::NoopHidProbe;
 use dbus_cli::{dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;
@@ -88,16 +91,11 @@ pub struct MtkBluedroidBackend {
     pub(super) agent_error: Option<String>,
     pub(super) introspected: bool,
     pub(super) device_introspected: bool,
-}
-
-impl Default for MtkBluedroidBackend {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub(super) hid_probe: Arc<dyn HidProbe>,
 }
 
 impl MtkBluedroidBackend {
-    pub fn new() -> Self {
+    pub fn new(hid_probe: Arc<dyn HidProbe>) -> Self {
         Self {
             powered: false,
             scanning: false,
@@ -113,6 +111,7 @@ impl MtkBluedroidBackend {
             agent_error: None,
             introspected: false,
             device_introspected: false,
+            hid_probe,
         }
     }
 
@@ -120,7 +119,7 @@ impl MtkBluedroidBackend {
     pub(super) fn with_bt_config_path(bt_config_path: PathBuf) -> Self {
         Self {
             bt_config_path,
-            ..Self::new()
+            ..Self::new(Arc::new(NoopHidProbe))
         }
     }
 
@@ -269,7 +268,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
         let evdev_deadline = deadline.min(Instant::now() + Duration::from_millis(1_500));
         while Instant::now() < evdev_deadline && !self.is_cancelled() {
-            if !crate::input::has_uhid_keyboard() {
+            if !self.hid_probe.has_uhid_keyboard() {
                 break;
             }
             let step = evdev_deadline
@@ -280,7 +279,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
             }
             std::thread::sleep(step);
         }
-        if !self.is_cancelled() && crate::input::has_uhid_keyboard() {
+        if !self.is_cancelled() && self.hid_probe.has_uhid_keyboard() {
             eprintln!("[bt-suspend] Timed out waiting for evdev keyboard removal");
         }
 

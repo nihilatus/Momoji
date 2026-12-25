@@ -1,5 +1,6 @@
 use super::*;
 use crate::bluetooth::{ConnectOutcome, WakeHealthReport};
+use crate::kernel::NoopHidProbe;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 
@@ -89,7 +90,7 @@ fn test_worker(outcome: AutoReconnectOutcome) -> (BtWorker, Arc<AtomicUsize>) {
             scan_poll_interval: SCAN_POLL_INTERVAL,
             last_devices: Vec::new(),
             reconnect: ReconnectState::default(),
-            keyboard_nodes_fn: Box::new(uhid_keyboard_nodes),
+            keyboard_nodes_fn: Box::new(Vec::new),
         },
         reconnect_calls,
     )
@@ -192,7 +193,7 @@ fn connect_publishes_resolved_mac_instead_of_requested_mac() {
     let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
     backend.connect_mac = Some("11:22:33:44:55:66".into());
     let reconnect_mac = Arc::clone(&backend.reconnect_mac);
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
 
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -231,7 +232,7 @@ fn bond_invalid_stops_auto_reconnect_and_emits_event() {
         mac: "AA:BB:CC:DD:EE:FF".into(),
         reason: "AuthenticationFailed".into(),
     });
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::AutoReconnect {
         mac: "AA:BB:CC:DD:EE:FF".into(),
         fallback_name: Some("Momoji JIS KB".into()),
@@ -321,7 +322,7 @@ fn on_wake_schedules_two_seconds_and_prepare_suspend_preserves_target() {
 fn prepare_suspend_acknowledges_and_on_wake_runs_health_check() {
     let (backend, _, wake_calls, suspend_calls) =
         FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     assert_eq!(
         svc.prepare_suspend(Duration::from_secs(2)),
         SuspendAck::Acked
@@ -348,7 +349,7 @@ fn pairing_prompt_enriches_device_name_confirms_cancels_and_clears_on_connect() 
         is_hid_candidate: true,
         is_keyboard_hint: true,
     }];
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::Refresh);
 
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -451,7 +452,7 @@ fn prepare_suspend_ack_timeout_drops_stale_suspend_after_wake() {
         release_rx: Some(release_rx),
     });
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::Refresh);
     entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -488,7 +489,7 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
         release_rx: Some(release_rx),
     });
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     let ctrl = Arc::clone(&svc.ctrl);
     svc.send(BtCommand::Refresh);
     entered_rx
@@ -531,7 +532,7 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
         release_rx: Some(c_release_rx),
     });
 
-    let mut svc2 = BluetoothService::spawn(Box::new(backend2));
+    let mut svc2 = BluetoothService::spawn(Box::new(backend2), Arc::new(NoopHidProbe));
     let ctrl2 = Arc::clone(&svc2.ctrl);
     svc2.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
     c_entered_rx
@@ -574,7 +575,7 @@ fn cancel_op_supersedes_queued_connect_even_while_worker_busy() {
         release_rx: Some(release_rx),
     });
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::Refresh);
     entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -620,7 +621,7 @@ fn suspended_worker_ignores_stray_evdev_disconnect_until_wake() {
         FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
     let refresh_calls = Arc::clone(&backend.refresh_calls);
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::SetReconnectTarget {
         mac: Some("AA:BB:CC:DD:EE:FF".into()),
         name: Some("KB".into()),
@@ -670,7 +671,7 @@ fn prepare_suspend_is_idempotent_and_cancels_pairing_prompt_without_losing_targe
         FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
     let reconnect_mac = Arc::clone(&backend.reconnect_mac);
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     let actions: Arc<Mutex<Vec<PairingUiAction>>> = Arc::new(Mutex::new(Vec::new()));
     let actions_cb = Arc::clone(&actions);
     let sink = svc.pairing_sink();
@@ -876,7 +877,7 @@ fn shutdown_waits_for_worker_exit() {
     let dropped = Arc::new(AtomicBool::new(false));
     backend.dropped = Some(Arc::clone(&dropped));
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     let ack = svc.shutdown(Duration::from_secs(2));
     assert_eq!(ack, SuspendAck::Acked);
     assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
@@ -897,7 +898,7 @@ fn auto_reconnect_publishes_powered_and_connecting_status_before_blocking_connec
         release_rx: Some(release_rx),
     });
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::AutoReconnect {
         mac: "AA:BB:CC:DD:EE:FF".into(),
         fallback_name: Some("MOBO KB".into()),
@@ -927,7 +928,7 @@ fn late_reader_attached_set_reconnect_target_preserves_freshly_connected_mac() {
     let (backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
     let reconnect_mac = Arc::clone(&backend.reconnect_mac);
 
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
     svc.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut connected = false;
@@ -966,7 +967,7 @@ fn late_reader_attached_set_reconnect_target_preserves_freshly_connected_mac() {
 fn unexpected_evdev_disconnect_re_enables_discoverable_for_reconnect() {
     let (backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
     let disc_calls = Arc::clone(&backend.ensure_discoverable_calls);
-    let mut svc = BluetoothService::spawn(Box::new(backend));
+    let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
 
     svc.send(BtCommand::SetReconnectTarget {
         mac: Some("AA:BB:CC:DD:EE:FF".into()),

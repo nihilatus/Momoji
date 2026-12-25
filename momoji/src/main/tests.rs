@@ -150,8 +150,8 @@ fn trim_tmp_log_handles_non_utf8_bytes() {
 
 #[test]
 fn soft_sleep_tracks_keyboard_lifecycle_and_wakes_only_on_power_key() {
-    use momoji::ime::{HardwareKeyStroke, KeyCode};
     use momoji::input::KeyboardLifecycle;
+    use momoji::kernel::{HardwareKeyStroke, KeyCode};
 
     let mut active_keyboard_name = None;
 
@@ -254,7 +254,7 @@ impl momoji::bluetooth::BluetoothBackend for StartupTestBackend {
 fn startup_bluetooth_adopts_existing_uhid_keyboard_without_auto_reconnect() {
     use momoji::bluetooth::BtDeviceRow;
     use momoji::bluetooth::BtEvent;
-    use momoji::input::SysfsKeyboardNode;
+    use momoji::kernel::SysfsKeyboardNode;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 

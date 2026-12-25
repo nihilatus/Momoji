@@ -9,12 +9,7 @@ pub mod suffix_supp;
 pub mod user_dict;
 pub mod viterbi;
 
-pub use controller::{
-    ImeKeyOutcome, ImePhase, ImePrefs, ImeRenderState, JapaneseImeController, WritingDirection,
-};
-pub use key_layout::{
-    HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
-};
+pub use controller::{ImeKeyOutcome, ImePhase, ImeRenderState, JapaneseImeController};
 pub use mozc_dict::{EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary};
 pub use user_dict::{LearningSaveSnapshot, UserDictionaryStore};
 pub use viterbi::{KkcCandidate, ViterbiKkcEngine};

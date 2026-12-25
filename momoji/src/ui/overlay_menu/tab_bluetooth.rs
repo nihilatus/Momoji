@@ -1,8 +1,8 @@
 use super::layout::{draw_button, pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::bluetooth::{BtDeviceRow, BT_STATUS_IDLE};
-use crate::config::WriterFontFamily;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use std::collections::HashMap;
 
 const DEVICES_PER_PAGE: usize = 4;

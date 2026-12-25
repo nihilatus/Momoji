@@ -1,10 +1,11 @@
 use super::{LayoutConstraint, WriterBodyInput};
+use crate::kernel::TextMeasurer;
 use crate::render::SwashFontEngine;
 use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::{
     page_step_next, page_step_prev, place_horizontal_paragraph, place_vertical_paragraph,
-    AbsoluteClauseSpan, LayoutKey, PaneLayoutCache, ParagraphLayout, TextMeasurer,
-    UnitParaLocation, ViewportAnchor, WriterDocumentBuffer,
+    AbsoluteClauseSpan, LayoutKey, PaneLayoutCache, ParagraphLayout, UnitParaLocation,
+    ViewportAnchor, WriterDocumentBuffer,
 };
 use std::ops::Range;
 
@@ -338,13 +339,7 @@ impl TransientOverlay {
         for para_idx in affected {
             let info = cache.paragraph_info(para_idx)?;
             let committed_units = cache
-                .ensure_paragraph_layout_buf(
-                    buf,
-                    para_idx,
-                    &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                        fonts.measure_text(s, fam, sz, wt)
-                    },
-                )
+                .ensure_paragraph_layout_buf(buf, para_idx, fonts)
                 .visual_units as usize;
             let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
             let body: &str = &body_cow;

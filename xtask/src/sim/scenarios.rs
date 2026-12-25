@@ -129,7 +129,7 @@ fn run_07(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions)
 mod tests {
     use super::*;
     use crate::sim::image::{unproject_native_to_logical, write_grayscale_png, write_rgb_png};
-    use momoji::config::ScreenOrientation;
+    use momoji::kernel::ScreenOrientation;
     use momoji::render::GrayCanvas;
     use momoji_test_support::TestSandbox;
     use std::fs;

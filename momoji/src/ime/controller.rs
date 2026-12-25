@@ -1,7 +1,4 @@
-use crate::ime::key_layout::{
-    resolve_printable_char, HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
-    VerticalImeArrowMode,
-};
+use crate::ime::key_layout::resolve_printable_char;
 use crate::ime::mozc_dict::PosRole;
 use crate::ime::romaji;
 use crate::ime::user_dict::MOZC_POS_GENERAL_NOUN;
@@ -9,68 +6,10 @@ use crate::ime::viterbi::{
     hiragana_to_half_katakana, hiragana_to_katakana, to_full_width_ascii, BunsetsuClause,
     CandidateMeta, KkcCandidate, LearnedMorpheme, ViterbiKkcEngine,
 };
+use crate::kernel::{
+    HardwareKeyStroke, ImePrefs, KeyCode, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
+};
 use std::ops::RangeInclusive;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WritingDirection {
-    Horizontal,
-    VerticalRl,
-}
-
-impl WritingDirection {
-    pub fn jp_short(self) -> &'static str {
-        match self {
-            Self::Horizontal => "横",
-            Self::VerticalRl => "縦",
-        }
-    }
-
-    pub fn as_conf_str(self) -> &'static str {
-        match self {
-            Self::Horizontal => "horizontal",
-            Self::VerticalRl => "vertical",
-        }
-    }
-
-    pub fn from_conf_str(s: &str) -> Option<Self> {
-        if s.trim().eq_ignore_ascii_case("horizontal") {
-            Some(Self::Horizontal)
-        } else if s.trim().eq_ignore_ascii_case("vertical") {
-            Some(Self::VerticalRl)
-        } else {
-            None
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImePrefs {
-    pub japanese_mode: bool,
-    pub keyboard_layout: PhysicalKeyboardLayout,
-    pub space_width_mode: SpaceWidthMode,
-    pub vertical_arrow_mode: VerticalImeArrowMode,
-}
-
-impl Default for ImePrefs {
-    fn default() -> Self {
-        Self {
-            japanese_mode: true,
-            keyboard_layout: PhysicalKeyboardLayout::Us,
-            space_width_mode: SpaceWidthMode::GenkoFullWidth,
-            vertical_arrow_mode: VerticalImeArrowMode::StandardIme,
-        }
-    }
-}
-
-impl ImePrefs {
-    pub fn mode_badge(self) -> &'static str {
-        if self.japanese_mode {
-            "あ"
-        } else {
-            "A"
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImePhase {

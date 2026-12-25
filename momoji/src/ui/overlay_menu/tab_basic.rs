@@ -1,8 +1,7 @@
 use super::layout::{draw_bar, draw_button, pair_row_rects, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
-use crate::config::{ScreenOrientation, WriterFontFamily};
-use crate::ime::WritingDirection;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily, WritingDirection};
+use crate::render::{GrayCanvas, SwashFontEngine};
 
 const WARMTH_ROW_OFFSET: f32 = 116.0;
 const DIRECTION_ROW_OFFSET: f32 = 232.0;

@@ -452,7 +452,7 @@ fn policy_switches_disable_kinsoku_and_hanging() {
 
 #[test]
 fn pane_layout_cache_matches_place_on_kinsoku_text() {
-    use crate::config::WriterFontFamily;
+    use crate::kernel::WriterFontFamily;
     use crate::writer::{LayoutKey, PaneLayoutCache, WriterDocumentBuffer};
 
     let text = "あいう。」えおかき。";
@@ -531,7 +531,7 @@ fn pane_layout_cache_matches_place_on_kinsoku_text() {
 
 #[test]
 fn line_end_bracket_before_newline_makes_no_empty_unit() {
-    use crate::config::WriterFontFamily;
+    use crate::kernel::WriterFontFamily;
     use crate::writer::{LayoutKey, PaneLayoutCache, WriterDocumentBuffer};
 
     let content = "あい「\nう";

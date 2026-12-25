@@ -1,7 +1,8 @@
 use super::*;
 use crate::bluetooth::reconnect::ReconnectState;
-use crate::input::SysfsKeyboardNode;
+use crate::kernel::{NoopHidProbe, SysfsKeyboardNode};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Default)]
 struct FakePostPairAclRetryOps {
@@ -62,7 +63,7 @@ impl PostPairAclRetryOps for FakePostPairAclRetryOps {
 
 #[test]
 fn duplicate_name_devices_keep_raw_name_across_query_connect_outcome_rpa_and_adoption() {
-    let mut backend = MtkBluedroidBackend::new();
+    let mut backend = MtkBluedroidBackend::new(Arc::new(NoopHidProbe));
     let sample = momoji_test_support::fixture_text(
         "bluetooth/managed_objects/duplicate_momoji_jis__paired.dbus.txt",
     );

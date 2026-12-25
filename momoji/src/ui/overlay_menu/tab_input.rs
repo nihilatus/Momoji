@@ -1,7 +1,8 @@
 use super::layout::{draw_button, pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
-use crate::config::WriterFontFamily;
-use crate::ime::{PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode};
+use crate::kernel::{
+    PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily,
+};
 use crate::render::{GrayCanvas, SwashFontEngine};
 
 const ROW_STRIDE: f32 = 102.0;

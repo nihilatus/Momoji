@@ -4,7 +4,8 @@ use crate::app::persistence::FlushOptions;
 
 #[test]
 fn ctrl_g_outline_lifecycle_and_focus_rules() {
-    use crate::ime::{HardwareKeyStroke, ImePhase, KeyCode};
+    use crate::ime::ImePhase;
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("outline_lifecycle");
     let doc = "# 一\n本文一\n# 二\n本文二\n# 三\n本文三";
@@ -97,7 +98,7 @@ fn ctrl_g_outline_lifecycle_and_focus_rules() {
 
 #[test]
 fn outline_enter_jump_uses_start_byte_across_lone_cr() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("outline_cr_bridge");
     // Lone '\r' inside a paragraph: ParagraphTree keeps one
@@ -135,7 +136,7 @@ fn outline_enter_jump_uses_start_byte_across_lone_cr() {
 
 #[test]
 fn outline_alt_arrows_move_sections_and_respect_guards() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("outline_alt_move");
     let original = "# 第一章\n本文一\n## 1-1\n本文1-1\n## 1-2\n本文1-2\n\
@@ -214,7 +215,7 @@ fn outline_alt_arrows_move_sections_and_respect_guards() {
 
 #[test]
 fn outline_alt_down_to_trailing_newline_last_chapter_follows_selection() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     // Regression (Phase 4B review P0): the document ends with
     // '\n', so the last chapter's section includes the terminal
@@ -253,8 +254,8 @@ fn outline_alt_down_to_trailing_newline_last_chapter_follows_selection() {
 
 #[test]
 fn outline_focused_ctrl_o_and_ctrl_l_still_switch_screen() {
-    use crate::config::ScreenOrientation;
-    use crate::ime::WritingDirection;
+    use crate::kernel::ScreenOrientation;
+    use crate::kernel::WritingDirection;
 
     let (mut app, root) = test_app("outline_ctrl_ol");
     app.doc_buffer_mut()
@@ -266,7 +267,7 @@ fn outline_focused_ctrl_o_and_ctrl_l_still_switch_screen() {
     // orientation changes and the outline stays open + focused.
     let before_orientation: ScreenOrientation = app.config().orientation;
     assert_eq!(
-        app.handle_key_stroke(ctrl_stroke(crate::ime::KeyCode::O)),
+        app.handle_key_stroke(ctrl_stroke(crate::kernel::KeyCode::O)),
         RefreshMode::ForceFull
     );
     assert_ne!(app.config().orientation, before_orientation);
@@ -276,7 +277,7 @@ fn outline_focused_ctrl_o_and_ctrl_l_still_switch_screen() {
     // Ctrl+L toggles writing direction the same way.
     let before_direction = app.config().direction;
     assert_eq!(
-        app.handle_key_stroke(ctrl_stroke(crate::ime::KeyCode::L)),
+        app.handle_key_stroke(ctrl_stroke(crate::kernel::KeyCode::L)),
         RefreshMode::ForceFull
     );
     assert_ne!(app.config().direction, before_direction);
@@ -300,7 +301,7 @@ fn outline_focused_ctrl_o_and_ctrl_l_still_switch_screen() {
 
 #[test]
 fn outline_and_split_are_mutually_exclusive_with_save_guard() {
-    use crate::ime::KeyCode;
+    use crate::kernel::KeyCode;
 
     let (mut app, root, _primary_id, other_id) = open_dual_dirty_app("outline_mutex");
     let blocker = root
@@ -343,7 +344,7 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
 
 #[test]
 fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     // --- Missing .bak first: notice, no mode change, no error. ---
     let (mut app, root) = test_app("ctrl_b_missing_bak");
@@ -516,7 +517,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
 
 #[test]
 fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
-    use crate::ime::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
     use crate::writer::{diff_kind_at, DiffKind};
 
     let (mut app, root) = test_app("split_diff_navigation");
@@ -730,7 +731,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
 
 #[test]
 fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
-    use crate::ime::KeyCode;
+    use crate::kernel::KeyCode;
     use crate::writer::DiffKind;
 
     // Phase 4C review P0 regression: jumping to a pure Deleted hunk

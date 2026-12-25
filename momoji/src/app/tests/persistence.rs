@@ -522,7 +522,10 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
         ime,
         DraftRepository::open(&drafts_dir),
         SwashFontEngine::empty(),
-        BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+        BluetoothService::spawn(
+            Box::new(TestBluetoothBackend),
+            std::sync::Arc::new(crate::kernel::NoopHidProbe),
+        ),
         DeviceState {
             brightness: 0,
             warmth: 0,
@@ -645,7 +648,10 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         ime,
         DraftRepository::open(&drafts_dir),
         SwashFontEngine::empty(),
-        BluetoothService::spawn(Box::new(TestBluetoothBackend)),
+        BluetoothService::spawn(
+            Box::new(TestBluetoothBackend),
+            std::sync::Arc::new(crate::kernel::NoopHidProbe),
+        ),
         DeviceState {
             brightness: 0,
             warmth: 0,

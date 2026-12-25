@@ -1,6 +1,5 @@
-use crate::config::WriterFontFamily;
-use crate::ime::WritingDirection;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
 
 /// Phase 4A split-screen constants: title bar height and divider thickness.

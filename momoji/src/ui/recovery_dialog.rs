@@ -1,5 +1,5 @@
-use crate::config::WriterFontFamily;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{format_genko_sheets, RecoveryCandidate, RecoveryKind};
 use std::cmp::Ordering;
 

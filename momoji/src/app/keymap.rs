@@ -11,7 +11,8 @@
 //! still executes them via `handle_key`.
 
 use super::WriterApp;
-use crate::ime::{HardwareKeyStroke, ImePhase, KeyCode, WritingDirection};
+use crate::ime::ImePhase;
+use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
 
 /// Single source of truth for keyboard/touch focus priority.
 ///

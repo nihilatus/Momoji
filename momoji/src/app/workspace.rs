@@ -14,7 +14,7 @@
 //! pane's cursor is translated through `BufferEdit`s (see
 //! `WriterApp::sync_pane_with_document`).
 
-use crate::render::RectF;
+use crate::kernel::RectF;
 use crate::ui::WriterViewport;
 use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{

@@ -110,15 +110,17 @@ impl MozcMmapDictionary {
     }
 
     fn from_backings(dict: ByteBacking, conn: ByteBacking) -> io::Result<Self> {
+        use crate::assets::{MOZC_CONN_MAGIC, MOZC_DICT_MAGIC, MOZC_DICT_VERSION};
+
         let d = dict.as_slice();
-        if d.len() < HEADER_BYTES || &d[0..4] != b"KDMD" {
+        if d.len() < HEADER_BYTES || &d[0..4] != MOZC_DICT_MAGIC {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid KDMD dictionary header",
             ));
         }
         let version = read_u32_le(d, 4);
-        if version != 1 {
+        if version != MOZC_DICT_VERSION {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unsupported KDMD version {}", version),
@@ -148,7 +150,7 @@ impl MozcMmapDictionary {
         }
 
         let c = conn.as_slice();
-        if c.len() < 8 || &c[0..4] != b"KDCN" {
+        if c.len() < 8 || &c[0..4] != MOZC_CONN_MAGIC {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid KDCN connection matrix header",

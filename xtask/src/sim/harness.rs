@@ -11,11 +11,10 @@ use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, Waveform};
 use momoji::hardware::{DeviceState, HardwareBackend};
 use momoji::ime::{
-    HardwareKeyStroke, ImePhase, JapaneseImeController, KeyCode, KkcDictionary,
-    PhysicalKeyboardLayout, UserDictionaryStore, ViterbiKkcEngine,
+    ImePhase, JapaneseImeController, KkcDictionary, UserDictionaryStore, ViterbiKkcEngine,
 };
-use momoji::input::SysfsKeyboardNode;
-use momoji::render::{logical_to_native_touch, RectF, SwashFontEngine};
+use momoji::kernel::{HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SysfsKeyboardNode};
+use momoji::render::{logical_to_native_touch, SwashFontEngine};
 use momoji::ui::{compute_menu_layout, hit_test_overlay_menu, MenuTouchAction};
 use momoji::writer::{format_genko_sheets, DraftRepository};
 use momoji_test_support::TestSandbox;
@@ -509,7 +508,7 @@ impl SimSession {
         mode
     }
 
-    pub fn tap_rect_center(&mut self, rect: RectF) -> RefreshMode {
+    pub fn tap_rect_center(&mut self, rect: momoji::kernel::RectF) -> RefreshMode {
         self.tap_logical(rect.center_x(), rect.center_y())
     }
 

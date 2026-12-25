@@ -4,7 +4,8 @@ use super::viewport::{
     virtual_total_units, virtual_unit_to_para, AutoFollowTarget, VisibleWindowRequest,
 };
 use super::{CachedRenderCtx, ParagraphDrawCtx, ParagraphSlice};
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::RectF;
+use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{
     map_for_vertical, vertical_glyph_offset, DiffKind, ParagraphPlaced, VerticalClusterStop,
     DEFAULT_TYPESET_METRICS,
@@ -97,13 +98,7 @@ pub(super) fn render_vertical_cached(
                 stop.row as usize,
             )
         } else {
-            let layout = cache.ensure_paragraph_layout_buf(
-                buf,
-                cursor_para,
-                &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                    fonts.measure_text(s, fam, sz, wt)
-                },
-            );
+            let layout = cache.ensure_paragraph_layout_buf(buf, cursor_para, fonts);
             let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
                 unreachable!()
             };
@@ -115,9 +110,7 @@ pub(super) fn render_vertical_cached(
         cache,
         buf,
         overlay,
-        &mut |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-            fonts.measure_text(s, fam, sz, wt)
-        },
+        fonts,
         VisibleWindowRequest {
             cursor_para,
             cursor_sub_start_unit,
@@ -195,13 +188,7 @@ pub(super) fn render_vertical_cached(
             }
         } else {
             let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = {
-                let mut measurer =
-                    |s: &str, fam: crate::config::WriterFontFamily, sz: f32, wt: i8| {
-                        fonts.measure_text(s, fam, sz, wt)
-                    };
-                cache.ensure_paragraph_layout_buf(buf, para_idx, &mut measurer)
-            };
+            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
             let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
             let mark = para_diff_mark(buf, ctx.diff, info.para_start_byte, body_cow.len(), true);
             let slice = ParagraphSlice {

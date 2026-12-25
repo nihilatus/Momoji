@@ -1,5 +1,5 @@
 use super::GrayCanvas;
-use crate::config::ScreenOrientation;
+use crate::kernel::ScreenOrientation;
 
 fn reference_project(
     canvas: &GrayCanvas,

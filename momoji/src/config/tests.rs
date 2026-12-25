@@ -1,4 +1,5 @@
 use super::*;
+use crate::kernel::FONT_SIZE_MAX_PX;
 
 #[test]
 fn config_string_filters_line_breaks_from_string_values() {

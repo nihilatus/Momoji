@@ -9,9 +9,10 @@ mod tab_text;
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::bluetooth::BtDeviceRow;
-use crate::config::{AppConfig, ScreenOrientation, WriterFontFamily};
-use crate::ime::{
-    ImePrefs, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WritingDirection,
+use crate::config::AppConfig;
+use crate::kernel::{
+    ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode, VerticalImeArrowMode,
+    WriterFontFamily, WritingDirection,
 };
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::DraftSummary;

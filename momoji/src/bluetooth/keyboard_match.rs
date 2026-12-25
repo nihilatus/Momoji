@@ -1,4 +1,4 @@
-use crate::input::SysfsKeyboardNode;
+use crate::kernel::SysfsKeyboardNode;
 
 pub(super) fn has_keyboard_for_device(
     target_mac: &str,

@@ -440,7 +440,7 @@ fn strict_font_loader_rejects_missing_and_malformed_assets() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let font_path = root.join(WriterFontFamily::Mincho.asset_file());
+    let font_path = root.join(crate::assets::font_file_name(WriterFontFamily::Mincho));
 
     let missing = match SwashFontEngine::load_from_dir_strict(&root) {
         Err(error) => error,

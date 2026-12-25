@@ -15,7 +15,6 @@ use super::{
 };
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, BtDeviceRow, ConnectOutcome};
-use crate::input::{has_uhid_keyboard, uhid_keyboard_nodes};
 use std::collections::HashSet;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -251,7 +250,7 @@ impl PostPairAclRetryOps for MtkPostPairAclRetry<'_> {
             self.connect_timeout_ms,
         )?;
         let _ = log_device_props("post-connect-retry", self.target_path);
-        log_input_devices("post-connect-retry");
+        log_input_devices("post-connect-retry", self.backend.hid_probe.as_ref());
         Ok(())
     }
 
@@ -527,10 +526,10 @@ impl MtkBluedroidBackend {
             let has_hid = props.contains(UUID_CLASSIC_HID) || props.contains(UUID_BLE_HOGP);
             eprintln!("[bt-mtk] post-connect HID UUID present={}", has_hid);
         }
-        log_input_devices("post-connect");
+        log_input_devices("post-connect", self.hid_probe.as_ref());
         let mut kbd_ready =
             self.wait_for_live_hid_keyboard_for(&target_mac, Duration::from_secs(4));
-        let has_unverified_uhid_keyboard = !kbd_ready && has_uhid_keyboard();
+        let has_unverified_uhid_keyboard = !kbd_ready && self.hid_probe.has_uhid_keyboard();
         let retry_result = {
             let mut retry = MtkPostPairAclRetry {
                 backend: self,
@@ -582,7 +581,7 @@ impl MtkBluedroidBackend {
                 self.status_text = "接続を中止しました".to_string();
                 return Err(ConnectError::Cancelled);
             }
-            if !has_uhid_keyboard() {
+            if !self.hid_probe.has_uhid_keyboard() {
                 if !self.is_cancelled() {
                     let disconnect = dbus_call_cancellable(
                         &target_path,
@@ -630,7 +629,7 @@ impl MtkBluedroidBackend {
             .filter(|device| device.connected)
             .map(|device| (device.mac.clone(), device.name.clone()))
             .collect();
-        let keyboard_nodes = uhid_keyboard_nodes();
+        let keyboard_nodes = self.hid_probe.uhid_keyboard_nodes();
         has_keyboard_for_device(mac, &connected_devices, &keyboard_nodes)
     }
 
@@ -661,7 +660,7 @@ impl MtkBluedroidBackend {
             );
             return AutoReconnectOutcome::AlreadyActive;
         }
-        if has_uhid_keyboard() {
+        if self.hid_probe.has_uhid_keyboard() {
             eprintln!("[bt-mtk] Stale/zombie uhid detected; proceeding with reconnect");
         }
         if self.is_cancelled() {

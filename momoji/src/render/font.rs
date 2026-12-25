@@ -1,5 +1,8 @@
-use crate::config::{clamp_font_weight, font_weight_variable_axis, WriterFontFamily};
-use crate::render::canvas::{GrayCanvas, RectF};
+use crate::assets::font_file_name;
+use crate::kernel::{
+    clamp_font_weight, font_weight_variable_axis, RectF, TextMeasurer, WriterFontFamily,
+};
+use crate::render::canvas::GrayCanvas;
 use crate::sys_util::{is_variation_selector, ByteBacking, LruCache};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -338,57 +341,42 @@ impl SwashFontEngine {
 
     fn read_valid_font(path: &Path) -> io::Result<ByteBacking> {
         let backing = ByteBacking::mmap_file(path)?;
-        if FontRef::from_index(backing.as_slice(), 0).is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid OpenType/TrueType font",
-            ));
+        if FontRef::from_index(backing.as_slice(), 0).is_some() {
+            return Ok(backing);
         }
-        Ok(backing)
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid OpenType/TrueType font",
+        ))
     }
 
-    /// Best-effort loader for tests and the explicit asset-free simulator path.
-    /// Production startup uses `load_from_dir_strict` so missing assets cannot
-    /// silently degrade into placeholder glyphs.
-    pub fn load_from_dir(fonts_dir: &Path) -> Self {
-        let mut font_data = HashMap::new();
-        for family in WriterFontFamily::ALL {
-            let path = fonts_dir.join(family.asset_file());
-            match Self::read_valid_font(&path) {
-                Ok(backing) => {
-                    eprintln!(
-                        "[font] Loaded {} ({} KB)",
-                        family.asset_file(),
-                        backing.as_slice().len() / 1024
-                    );
-                    font_data.insert(family, backing);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "[font] Warning: could not load font {}: {}",
-                        path.display(),
-                        error
-                    );
-                }
-            }
-        }
-        Self::with_font_data(font_data)
+    pub fn validate_font_file(path: &Path) -> io::Result<()> {
+        let err = |e: io::Error| {
+            io::Error::new(e.kind(), format!("required font {}: {e}", path.display()))
+        };
+        Self::read_valid_font(path).map(|_| ()).map_err(err)
     }
 
-    /// Loads every required production font and rejects missing or malformed files.
-    pub fn load_from_dir_strict(fonts_dir: &Path) -> io::Result<Self> {
+    fn load_fonts(fonts_dir: &Path, strict: bool) -> io::Result<Self> {
         let mut font_data = HashMap::new();
         for family in WriterFontFamily::ALL {
-            let path = fonts_dir.join(family.asset_file());
-            let backing = Self::read_valid_font(&path).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("required font {}: {}", path.display(), error),
-                )
-            })?;
+            let name = font_file_name(family);
+            let path = fonts_dir.join(name);
+            let backing = match Self::read_valid_font(&path) {
+                Ok(b) => b,
+                Err(e) if strict => {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("required font {}: {e}", path.display()),
+                    ));
+                }
+                Err(e) => {
+                    eprintln!("[font] Warning: could not load {}: {e}", path.display());
+                    continue;
+                }
+            };
             eprintln!(
-                "[font] Loaded {} ({} KB)",
-                family.asset_file(),
+                "[font] Loaded {name} ({} KB)",
                 backing.as_slice().len() / 1024
             );
             font_data.insert(family, backing);
@@ -396,10 +384,15 @@ impl SwashFontEngine {
         Ok(Self::with_font_data(font_data))
     }
 
+    pub fn load_from_dir(fonts_dir: &Path) -> Self {
+        Self::load_fonts(fonts_dir, false).expect("best-effort font loading never returns Err")
+    }
+
+    pub fn load_from_dir_strict(fonts_dir: &Path) -> io::Result<Self> {
+        Self::load_fonts(fonts_dir, true)
+    }
+
     pub fn empty() -> Self {
-        // Zero-capacity caches: an empty engine must not preallocate the
-        // 16k/4k-slot LRU tables that `load_from_dir` reserves. The caches
-        // still grow on demand and evict at the same `MAX_*` limits.
         Self {
             font_data: HashMap::new(),
             scale_ctx: ScaleContext::new(),
@@ -553,16 +546,22 @@ impl SwashFontEngine {
         advance
     }
 
+    fn resolve_font(
+        font_data: &HashMap<WriterFontFamily, ByteBacking>,
+        family: WriterFontFamily,
+    ) -> Option<(WriterFontFamily, FontRef<'_>)> {
+        let resolved = font_data
+            .contains_key(&family)
+            .then_some(family)
+            .or_else(|| font_data.keys().next().copied())?;
+        Some((
+            resolved,
+            FontRef::from_index(font_data[&resolved].as_slice(), 0)?,
+        ))
+    }
+
     fn compute_advance(&self, family: WriterFontFamily, size_px: u16, glyph: ResolvedGlyph) -> f32 {
-        let resolved_family = if self.font_data.contains_key(&family) {
-            family
-        } else if let Some(&fallback) = self.font_data.keys().next() {
-            fallback
-        } else {
-            return fallback_placeholder_advance(glyph.ch, size_px as f32);
-        };
-        let bytes = self.font_data[&resolved_family].as_slice();
-        let Some(font_ref) = FontRef::from_index(bytes, 0) else {
+        let Some((_, font_ref)) = Self::resolve_font(&self.font_data, family) else {
             return fallback_placeholder_advance(glyph.ch, size_px as f32);
         };
         scaled_glyph_advance(&font_ref, glyph, size_px as f32)
@@ -623,16 +622,7 @@ impl SwashFontEngine {
         glyph: ResolvedGlyph,
         rotate90: bool,
     ) -> CachedGlyph {
-        let resolved_family = if self.font_data.contains_key(&family) {
-            family
-        } else if let Some(&fallback) = self.font_data.keys().next() {
-            fallback
-        } else {
-            return fallback_placeholder_glyph(glyph.ch, size_px as f32);
-        };
-
-        let bytes = self.font_data[&resolved_family].as_slice();
-        let Some(font_ref) = FontRef::from_index(bytes, 0) else {
+        let Some((resolved_family, font_ref)) = Self::resolve_font(&self.font_data, family) else {
             return fallback_placeholder_glyph(glyph.ch, size_px as f32);
         };
 
@@ -650,14 +640,7 @@ impl SwashFontEngine {
 
         let embolden = if !resolved_family.is_variable_weight() && weight > -2 {
             // Smooth optical stroke thickening for static fonts (Klee One)
-            match weight {
-                -1 => fsize * 0.004,
-                0 => fsize * 0.008,
-                1 => fsize * 0.014,
-                2 => fsize * 0.020,
-                3 => fsize * 0.028,
-                _ => fsize * 0.036,
-            }
+            fsize * [0.004, 0.008, 0.014, 0.020, 0.028, 0.036][(weight + 1).clamp(0, 5) as usize]
         } else {
             0.0
         };
@@ -715,40 +698,52 @@ impl SwashFontEngine {
     }
 }
 
-fn fallback_placeholder_advance(ch: char, size_px: f32) -> f32 {
-    if ch.is_whitespace() {
-        return if ch == '\u{3000}' {
-            size_px
-        } else {
-            size_px * 0.35
-        };
+impl TextMeasurer for SwashFontEngine {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        family: WriterFontFamily,
+        size_px: f32,
+        weight: i8,
+    ) -> f32 {
+        SwashFontEngine::measure_text(self, text, family, size_px, weight)
     }
-    let w = (size_px * if ch.is_ascii() { 0.55 } else { 0.85 })
-        .round()
-        .max(4.0) as usize;
-    (w as f32) + 2.0
+}
+
+fn fallback_placeholder_size(ch: char, size_px: f32) -> usize {
+    let scale = if ch.is_ascii() { 0.55 } else { 0.85 };
+    (size_px * scale).round().max(4.0) as usize
+}
+
+fn fallback_placeholder_advance(ch: char, size_px: f32) -> f32 {
+    match ch {
+        '\u{3000}' => size_px,
+        c if c.is_whitespace() => size_px * 0.35,
+        c => (fallback_placeholder_size(c, size_px) as f32) + 2.0,
+    }
 }
 
 fn fallback_placeholder_glyph(ch: char, size_px: f32) -> CachedGlyph {
+    let advance = fallback_placeholder_advance(ch, size_px);
     if ch.is_whitespace() {
         return CachedGlyph {
             width: 0,
             height: 0,
             left: 0,
             top: 0,
-            advance: fallback_placeholder_advance(ch, size_px),
+            advance,
             bitmap: Vec::new(),
         };
     }
-    let w = (size_px * if ch.is_ascii() { 0.55 } else { 0.85 })
-        .round()
-        .max(4.0) as usize;
-    let h = (size_px * 0.75).round().max(4.0) as usize;
-    let mut bmp = vec![0u8; w * h];
+    let (w, h) = (
+        fallback_placeholder_size(ch, size_px),
+        (size_px * 0.75).round().max(4.0) as usize,
+    );
+    let mut bitmap = vec![0u8; w * h];
     for y in 0..h {
         for x in 0..w {
             if x == 0 || x + 1 == w || y == 0 || y + 1 == h {
-                bmp[y * w + x] = 255;
+                bitmap[y * w + x] = 255;
             }
         }
     }
@@ -757,8 +752,8 @@ fn fallback_placeholder_glyph(ch: char, size_px: f32) -> CachedGlyph {
         height: h,
         left: 1,
         top: (h as i32) - 1,
-        advance: fallback_placeholder_advance(ch, size_px),
-        bitmap: bmp,
+        advance,
+        bitmap,
     }
 }
 

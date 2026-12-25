@@ -10,8 +10,8 @@
 //!   the available height, a 2px pure-black horizontal divider, then
 //!   the editor below.
 
-use crate::config::WriterFontFamily;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
 use crate::writer::OutlineEntry;
 use unicode_segmentation::UnicodeSegmentation;

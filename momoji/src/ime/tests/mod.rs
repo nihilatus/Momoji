@@ -6,6 +6,10 @@ mod viterbi_learning;
 
 use super::*;
 use crate::ime::mozc_dict::{DictToken, PosRole};
+use crate::kernel::{
+    HardwareKeyStroke, ImePrefs, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
+    VerticalImeArrowMode, WritingDirection,
+};
 
 pub(super) struct MockDict {
     pub(super) entries: Vec<DictToken>,

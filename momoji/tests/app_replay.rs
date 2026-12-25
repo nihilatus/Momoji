@@ -7,10 +7,10 @@ use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, Waveform};
 use momoji::hardware::{DeviceState, HardwareBackend};
 use momoji::ime::{
-    EmptyKkcDictionary, HardwareKeyStroke, JapaneseImeController, KeyCode, UserDictionaryStore,
-    ViterbiKkcEngine,
+    EmptyKkcDictionary, JapaneseImeController, UserDictionaryStore, ViterbiKkcEngine,
 };
-use momoji::input::{KeyboardLifecycle, SysfsKeyboardNode};
+use momoji::input::KeyboardLifecycle;
+use momoji::kernel::{HardwareKeyStroke, KeyCode, SysfsKeyboardNode};
 use momoji::render::dirty_rect::NativeDirtyRect;
 use momoji::render::{logical_to_native_touch, SwashFontEngine};
 use momoji::ui::{MenuTab, MenuTouchAction};

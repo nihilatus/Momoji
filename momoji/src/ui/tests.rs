@@ -1,7 +1,7 @@
 use super::*;
 use crate::bluetooth::BtDeviceRow;
-use crate::config::{ScreenOrientation, WriterFontFamily};
-use crate::ime::{ImePrefs, KkcCandidate, WritingDirection};
+use crate::ime::KkcCandidate;
+use crate::kernel::{ImePrefs, ScreenOrientation, WriterFontFamily, WritingDirection};
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::overlay_menu::compute_menu_layout;
 use crate::writer::{DraftSummary, RecoveryCandidate, RecoveryKind};
@@ -603,7 +603,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     // tags and the 差分なし status notice.
     {
         use crate::ime::{ImePhase, ImeRenderState};
-        use crate::render::RectF;
+        use crate::kernel::RectF;
         use crate::writer::{diff_paragraph_trees, ParagraphTree, WriterDocumentBuffer};
 
         let left_text = "共通行\n旧行\n変更前の文です\n末尾行";

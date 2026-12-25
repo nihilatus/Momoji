@@ -3,7 +3,7 @@ use super::{
     AutoReconnectOutcome, BluetoothBackend, BtCommand, BtDeviceRow, BtEvent, BtStatusSnapshot,
     PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction, SuspendAck,
 };
-use crate::input::{uhid_keyboard_nodes, SysfsKeyboardNode};
+use crate::kernel::{HidProbe, SysfsKeyboardNode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -706,8 +706,8 @@ pub struct BluetoothService {
 }
 
 impl BluetoothService {
-    pub fn spawn(backend: Box<dyn BluetoothBackend>) -> Self {
-        Self::spawn_inner(backend, Box::new(uhid_keyboard_nodes))
+    pub fn spawn(backend: Box<dyn BluetoothBackend>, hid_probe: Arc<dyn HidProbe>) -> Self {
+        Self::spawn_inner(backend, Box::new(move || hid_probe.uhid_keyboard_nodes()))
     }
 
     pub fn spawn_with_keyboard_nodes<F>(
@@ -732,11 +732,7 @@ impl BluetoothService {
         backend: Box<dyn BluetoothBackend>,
         scan_poll_interval: Duration,
     ) -> Self {
-        Self::spawn_inner_with_scan_poll_interval(
-            backend,
-            Box::new(uhid_keyboard_nodes),
-            scan_poll_interval,
-        )
+        Self::spawn_inner_with_scan_poll_interval(backend, Box::new(Vec::new), scan_poll_interval)
     }
 
     fn spawn_inner_with_scan_poll_interval(

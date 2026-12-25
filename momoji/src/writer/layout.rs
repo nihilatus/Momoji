@@ -1,4 +1,3 @@
-use crate::config::WriterFontFamily;
 use crate::writer::cjk_rules::{
     char_roles_for_cluster, grapheme_boundaries, is_breaking_space, next_word_unit_cluster_end,
     snap_to_cluster_boundary, TypesetPolicy, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
@@ -16,35 +15,6 @@ pub enum CursorMoveDirection {
     Down,
     Left,
     Right,
-}
-
-/// Glyph measuring needed by horizontal layout, decoupled from the concrete
-/// font engine. Callers pass a closure (blanket impl below) capturing their
-/// engine, which avoids both an orphan-rule-violating `writer` impl on the
-/// engine type and a reverse `render -> writer` dependency.
-pub trait TextMeasurer {
-    fn measure_text(
-        &mut self,
-        text: &str,
-        family: WriterFontFamily,
-        size_px: f32,
-        weight: i8,
-    ) -> f32;
-}
-
-impl<F> TextMeasurer for F
-where
-    F: FnMut(&str, WriterFontFamily, f32, i8) -> f32,
-{
-    fn measure_text(
-        &mut self,
-        text: &str,
-        family: WriterFontFamily,
-        size_px: f32,
-        weight: i8,
-    ) -> f32 {
-        self(text, family, size_px, weight)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

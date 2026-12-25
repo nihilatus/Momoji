@@ -1,6 +1,6 @@
 use crate::bluetooth::{PairingPrompt, PairingPromptKind};
-use crate::config::WriterFontFamily;
-use crate::render::{GrayCanvas, RectF, SwashFontEngine};
+use crate::kernel::{RectF, WriterFontFamily};
+use crate::render::{GrayCanvas, SwashFontEngine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingDialogAction {
