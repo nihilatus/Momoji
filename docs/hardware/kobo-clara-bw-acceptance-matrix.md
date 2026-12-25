@@ -130,7 +130,7 @@ Unicode 案例以 grapheme cluster 的視覺結果與保存後文字比對為準
 
 ### 3.4 大稿
 
-`accept-large.txt` 必須大於 `momoji/src/writer/wal.rs` 的 `WAL_MIN_FILE_BYTES`，並含多個 Markdown 章節及唯一結尾：
+`accept-large.txt` 必須大於 `momoji/src/writer/wal/mod.rs` 的 `WAL_MIN_FILE_BYTES`，並含多個 Markdown 章節及唯一結尾：
 
 ```text
 # 第一章

@@ -1,5 +1,9 @@
 use super::*;
+use crate::writer::paragraph_tree::{ByteReplaceOp, DocHash};
 use crate::writer::ParagraphTree;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_drafts_dir(tag: &str) -> PathBuf {
@@ -51,19 +55,19 @@ fn build_two_frame_wal(tag: &str) -> (PathBuf, PathBuf, String, String) {
     let (after1_text, after1_tree) = apply_ops_to_text(&base_text, &ops1);
     let (after1_len, after1_hash, after1_visible, after1_genko) = frame_after(&after1_tree);
     let wal_ops1: Vec<WalOp> = ops1.iter().cloned().map(WalOp::Replace).collect();
-    let total1 = append_wal_frame(
-        &drafts_dir,
+    let total1 = append_wal_frame(&AppendWalFrameArgs {
+        drafts_dir: &drafts_dir,
         draft_id,
-        WAL_EPOCH,
-        base_len,
-        base_hash,
-        1,
-        &wal_ops1,
-        after1_len,
-        after1_hash,
-        after1_visible,
-        after1_genko,
-    )
+        wal_epoch: WAL_EPOCH,
+        base_byte_len: base_len,
+        base_doc_hash: base_hash,
+        lsn: 1,
+        ops: &wal_ops1,
+        after_byte_len: after1_len,
+        after_doc_hash: after1_hash,
+        after_visible_chars: after1_visible,
+        after_genko_cells: after1_genko,
+    })
     .unwrap();
     assert!(total1 > WAL_HEADER_LEN as u64);
 
@@ -76,19 +80,19 @@ fn build_two_frame_wal(tag: &str) -> (PathBuf, PathBuf, String, String) {
     let (after2_text, after2_tree) = apply_ops_to_text(&after1_text, &ops2);
     let (after2_len, after2_hash, after2_visible, after2_genko) = frame_after(&after2_tree);
     let wal_ops2: Vec<WalOp> = ops2.iter().cloned().map(WalOp::Replace).collect();
-    append_wal_frame(
-        &drafts_dir,
+    append_wal_frame(&AppendWalFrameArgs {
+        drafts_dir: &drafts_dir,
         draft_id,
-        WAL_EPOCH,
-        base_len,
-        base_hash,
-        2,
-        &wal_ops2,
-        after2_len,
-        after2_hash,
-        after2_visible,
-        after2_genko,
-    )
+        wal_epoch: WAL_EPOCH,
+        base_byte_len: base_len,
+        base_doc_hash: base_hash,
+        lsn: 2,
+        ops: &wal_ops2,
+        after_byte_len: after2_len,
+        after_doc_hash: after2_hash,
+        after_visible_chars: after2_visible,
+        after_genko_cells: after2_genko,
+    })
     .unwrap();
     let wal_path = wal_file_path(&drafts_dir, draft_id);
     (drafts_dir, wal_path, base_text, after2_text)
@@ -181,19 +185,19 @@ fn apply_rejects_tampered_after_hash_and_bad_ops() {
         hi: after_hash.hi,
     };
     let wal_ops: Vec<WalOp> = ops.iter().cloned().map(WalOp::Replace).collect();
-    append_wal_frame(
-        &drafts_dir,
-        "note.txt",
-        WAL_EPOCH,
-        base_len,
-        base_hash,
-        1,
-        &wal_ops,
-        after_len,
-        wrong_hash,
-        visible,
-        genko,
-    )
+    append_wal_frame(&AppendWalFrameArgs {
+        drafts_dir: &drafts_dir,
+        draft_id: "note.txt",
+        wal_epoch: WAL_EPOCH,
+        base_byte_len: base_len,
+        base_doc_hash: base_hash,
+        lsn: 1,
+        ops: &wal_ops,
+        after_byte_len: after_len,
+        after_doc_hash: wrong_hash,
+        after_visible_chars: visible,
+        after_genko_cells: genko,
+    })
     .unwrap();
     let parsed = read_wal_file(&wal_file_path(&drafts_dir, "note.txt")).unwrap();
     let mut tree = ParagraphTree::from_str(base_text);
@@ -251,19 +255,19 @@ fn apply_rejects_tampered_after_hash_and_bad_ops() {
 #[test]
 fn append_beyond_first_frame_requires_existing_wal() {
     let drafts_dir = temp_drafts_dir("missing");
-    let result = append_wal_frame(
-        &drafts_dir,
-        "note.txt",
-        WAL_EPOCH,
-        0,
-        DocHash::default(),
-        2,
-        &[],
-        0,
-        DocHash::default(),
-        0,
-        0,
-    );
+    let result = append_wal_frame(&AppendWalFrameArgs {
+        drafts_dir: &drafts_dir,
+        draft_id: "note.txt",
+        wal_epoch: WAL_EPOCH,
+        base_byte_len: 0,
+        base_doc_hash: DocHash::default(),
+        lsn: 2,
+        ops: &[],
+        after_byte_len: 0,
+        after_doc_hash: DocHash::default(),
+        after_visible_chars: 0,
+        after_genko_cells: 0,
+    });
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
     let _ = fs::remove_dir_all(&drafts_dir);
 }
@@ -284,17 +288,17 @@ fn slab_frame(
     let (after_len, after_hash, visible, genko) = frame_after(after_tree);
     let encoded =
         encode_wal_frame(epoch, lsn, wal_ops, after_len, after_hash, visible, genko).unwrap();
-    write_slab_frame(
+    write_slab_frame(&WriteSlabFrameArgs {
         drafts_dir,
-        "note.txt",
-        epoch,
-        cap,
-        base_len,
-        base_hash,
-        &encoded,
+        draft_id: "note.txt",
+        wal_epoch: epoch,
+        slab_capacity: cap,
+        base_byte_len: base_len,
+        base_doc_hash: base_hash,
+        encoded_frame: &encoded,
         write_offset,
-        initialize,
-    )
+        initialize_slab: initialize,
+    })
     .unwrap()
 }
 
@@ -588,17 +592,17 @@ fn swap_blocks_op_roundtrip_and_validation() {
     .unwrap();
     // 56 frame header + 4 op_count + 41 swap op + 8 trailer.
     assert_eq!(encoded.len(), 56 + 4 + 41 + 8);
-    write_slab_frame(
-        &drafts_dir,
-        "note.txt",
-        1,
-        128 * 1024,
-        base_tree.byte_len() as u64,
-        base_tree.doc_hash(),
-        &encoded,
-        WAL_DATA_OFFSET,
-        true,
-    )
+    write_slab_frame(&WriteSlabFrameArgs {
+        drafts_dir: &drafts_dir,
+        draft_id: "note.txt",
+        wal_epoch: 1,
+        slab_capacity: 128 * 1024,
+        base_byte_len: base_tree.byte_len() as u64,
+        base_doc_hash: base_tree.doc_hash(),
+        encoded_frame: &encoded,
+        write_offset: WAL_DATA_OFFSET,
+        initialize_slab: true,
+    })
     .unwrap();
     let parsed = read_wal_file(&wal_file_path(&drafts_dir, "note.txt")).unwrap();
     assert_eq!(parsed.frames.len(), 1);

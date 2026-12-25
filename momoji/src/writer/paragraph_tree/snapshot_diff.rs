@@ -1,7 +1,5 @@
 use super::*;
-use crate::writer::cjk_rules::TextMetrics;
 use std::collections::HashMap;
-use std::io;
 use std::sync::Arc;
 
 /// One sequential byte replacement: applying ops in order (each op's
@@ -545,105 +543,48 @@ impl SnapshotDiffer {
     }
 }
 
-impl DocumentSnapshot {
-    pub fn byte_len(&self) -> usize {
-        self.root.summary().bytes
+pub(super) fn diff_snapshots(
+    old_root: &Arc<TreeNode>,
+    new_root: &Arc<TreeNode>,
+    max_inserted_bytes: usize,
+) -> SnapshotDiff {
+    if Arc::ptr_eq(old_root, new_root) {
+        return SnapshotDiff::Identical;
     }
-
-    pub fn summary(&self) -> TreeSummary {
-        *self.root.summary()
+    let mut differ = SnapshotDiffer {
+        max_inserted_bytes,
+        inserted_total: 0,
+        visited: 0,
+        spans: Vec::new(),
+        aborted: false,
+    };
+    let old_slice = [old_root.clone()];
+    let new_slice = [new_root.clone()];
+    differ.run(&old_slice, &new_slice, 0, 0);
+    if differ.aborted {
+        return SnapshotDiff::TooLarge;
     }
-
-    pub fn doc_hash(&self) -> DocHash {
-        self.root.summary().doc_hash()
+    if differ.spans.is_empty() {
+        return SnapshotDiff::Identical;
     }
-
-    /// Computes the minimal sequential byte replacements transforming
-    /// this snapshot into `next`, walking only changed CoW subtrees
-    /// (`Arc::ptr_eq` pruning). Returns [`SnapshotDiff::TooLarge`]
-    /// when the visited-node or inserted-byte budgets are exceeded —
-    /// callers must fall back to a full compaction write in that case.
-    pub(crate) fn diff_to(
-        &self,
-        next: &DocumentSnapshot,
-        max_inserted_bytes: usize,
-    ) -> SnapshotDiff {
-        if Arc::ptr_eq(&self.root, &next.root) {
-            return SnapshotDiff::Identical;
-        }
-        let mut differ = SnapshotDiffer {
-            max_inserted_bytes,
-            inserted_total: 0,
-            visited: 0,
-            spans: Vec::new(),
-            aborted: false,
-        };
-        let old_slice = [self.root.clone()];
-        let new_slice = [next.root.clone()];
-        differ.run(&old_slice, &new_slice, 0, 0);
-        if differ.aborted {
+    let mut ops = Vec::with_capacity(differ.spans.len());
+    let mut prev_old_end = 0usize;
+    let mut prev_new_end = 0usize;
+    for span in differ.spans {
+        if span.old_start < prev_old_end || span.new_start < prev_new_end {
             return SnapshotDiff::TooLarge;
         }
-        if differ.spans.is_empty() {
-            return SnapshotDiff::Identical;
-        }
-        let mut ops = Vec::with_capacity(differ.spans.len());
-        let mut prev_old_end = 0usize;
-        let mut prev_new_end = 0usize;
-        for span in differ.spans {
-            if span.old_start < prev_old_end || span.new_start < prev_new_end {
-                return SnapshotDiff::TooLarge;
-            }
-            prev_old_end = span.old_end;
-            prev_new_end = span.new_end;
-            ops.push(ByteReplaceOp {
-                start_byte: u64::try_from(span.new_start).unwrap_or(u64::MAX),
-                old_len: u64::try_from(span.old_end - span.old_start).unwrap_or(u64::MAX),
-                inserted: span.inserted,
-            });
-        }
-        if ops.is_empty() {
-            SnapshotDiff::Identical
-        } else {
-            SnapshotDiff::Ops(ops)
-        }
+        prev_old_end = span.old_end;
+        prev_new_end = span.new_end;
+        ops.push(ByteReplaceOp {
+            start_byte: u64::try_from(span.new_start).unwrap_or(u64::MAX),
+            old_len: u64::try_from(span.old_end - span.old_start).unwrap_or(u64::MAX),
+            inserted: span.inserted,
+        });
     }
-
-    pub fn text_metrics(&self) -> TextMetrics {
-        let s = self.root.summary();
-        TextMetrics {
-            utf8_bytes: s.bytes,
-            grapheme_count: s.grapheme_count,
-            visible_grapheme_count: s.visible_grapheme_count,
-            genko_cells: s.genko_cells,
-            genko_lines: s.genko_lines,
-        }
-    }
-
-    pub fn write_to<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
-        write_snapshot_node(&self.root, writer)
-    }
-
-    pub fn chunks(&self) -> SnapshotChunks<'_> {
-        SnapshotChunks {
-            stack: vec![&self.root],
-        }
-    }
-
-    pub fn first_title_preview(&self, file_name: &str) -> String {
-        // Scan only leading paragraphs until the first non-blank title line.
-        for chunk in self.chunks() {
-            for line in chunk.lines() {
-                let candidate = line.trim_start_matches(['#', ' ', '\t', '\u{3000}']).trim();
-                if !candidate.is_empty() {
-                    return truncate_title(candidate);
-                }
-            }
-        }
-        let base = file_name
-            .strip_suffix(".md")
-            .or_else(|| file_name.strip_suffix(".txt"))
-            .unwrap_or(file_name);
-        truncate_title(base)
+    if ops.is_empty() {
+        SnapshotDiff::Identical
+    } else {
+        SnapshotDiff::Ops(ops)
     }
 }

@@ -579,19 +579,19 @@ fn write_append_wal(dir: &Path, id: &str, base: &str, inserted: &str) {
     }];
     let metrics = after_tree.text_metrics();
     let wal_ops: Vec<wal::WalOp> = ops.into_iter().map(wal::WalOp::Replace).collect();
-    wal::append_wal_frame(
-        dir,
-        id,
-        wal::WAL_EPOCH,
-        base_tree.byte_len() as u64,
-        base_tree.doc_hash(),
-        1,
-        &wal_ops,
-        after_tree.byte_len() as u64,
-        after_tree.doc_hash(),
-        u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),
-        u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX),
-    )
+    wal::append_wal_frame(&wal::AppendWalFrameArgs {
+        drafts_dir: dir,
+        draft_id: id,
+        wal_epoch: wal::WAL_EPOCH,
+        base_byte_len: base_tree.byte_len() as u64,
+        base_doc_hash: base_tree.doc_hash(),
+        lsn: 1,
+        ops: &wal_ops,
+        after_byte_len: after_tree.byte_len() as u64,
+        after_doc_hash: after_tree.doc_hash(),
+        after_visible_chars: u32::try_from(metrics.visible_grapheme_count).unwrap_or(u32::MAX),
+        after_genko_cells: u32::try_from(metrics.genko_cells).unwrap_or(u32::MAX),
+    })
     .unwrap();
 }
 

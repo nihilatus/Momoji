@@ -1,4 +1,5 @@
 use super::*;
+use crate::writer::cjk_rules;
 
 fn assert_metrics_match_text(buf: &WriterDocumentBuffer) {
     assert_eq!(buf.text_metrics(), cjk_rules::measure_text(&buf.text()));

@@ -1,0 +1,29 @@
+mod grapheme;
+mod metrics;
+mod roles;
+mod word;
+
+/// Unicode Variation Selector (SVS / IVS) predicate (single
+/// definition lives in `sys_util` and is shared with `render`).
+pub use crate::sys_util::is_variation_selector;
+pub use grapheme::{
+    grapheme_boundaries, grapheme_count, next_cluster_end, prev_cluster_start,
+    snap_to_cluster_boundary, truncate_graphemes_with_ellipsis,
+};
+pub use metrics::{
+    compute_genko_grid, compute_page_numbers, format_genko_sheets, measure_projected_paragraph,
+    measure_single_paragraph, measure_text, page_step_next, page_step_prev, SingleParagraphMetrics,
+    TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET,
+};
+pub use roles::{
+    char_roles, char_roles_for_cluster, is_line_start_prohibited, map_for_vertical,
+    vertical_glyph_offset, CharRoles, TypesetMetrics, TypesetPolicy, VerticalGlyph,
+    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END,
+    NO_LINE_START, ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
+};
+pub use word::{
+    detect_heading_level, is_breaking_space, is_western_word_char, next_word_unit_cluster_end,
+};
+
+#[cfg(test)]
+mod tests;

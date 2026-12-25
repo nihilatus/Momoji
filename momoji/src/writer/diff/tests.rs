@@ -1,5 +1,7 @@
 use super::*;
+use crate::writer::paragraph_tree::ParagraphTree;
 use std::time::Instant;
+use unicode_segmentation::UnicodeSegmentation;
 
 fn tree(text: &str) -> ParagraphTree {
     ParagraphTree::from_str(text)
@@ -335,4 +337,91 @@ fn diff_million_char_scale_performance_sanity() {
     assert_eq!(diff_kind_at(&hunks, true, 100), Some(DiffKind::Modified));
     assert_eq!(diff_kind_at(&hunks, false, 5_000), Some(DiffKind::Inserted));
     assert_eq!(diff_kind_at(&hunks, true, 9_999), Some(DiffKind::Deleted));
+}
+
+#[test]
+fn inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs() {
+    use crate::writer::inline_text::{InlineProjectionMode, InlineRun, ProjectedParagraph};
+
+    let ((l, r), stats) = diff_paragraph_inline_with_stats("あいう", "あいXう");
+    assert!(l.is_empty());
+    assert_eq!(r, vec!["あい".len().."あいX".len()]);
+    assert_eq!(stats.left_clusters, 3);
+    assert_eq!(stats.right_clusters, 4);
+    assert_eq!(stats.left_rem, 0);
+    assert_eq!(stats.right_rem, 1);
+    assert!(!stats.degraded);
+
+    let cache = InlineDiffCache::new();
+    let cached = cache.get_or_compute_with_stats((1, 2, 3, 4, 5, 6), || {
+        let (ranges, s) = diff_paragraph_inline_with_stats("あいう", "あいXう");
+        (ranges, Some(s))
+    });
+    assert_eq!(cached, (l, r));
+
+    // Same visible base text with different Ruby reading -> no inline diff.
+    let left_raw = "｜漢字《かんじ》後";
+    let right_raw = "｜漢字《かな》後";
+    fn build_proj<'a>(raw: &'a str, reading: &str) -> ProjectedParagraph<'a> {
+        let base_start = "｜".len();
+        let base_end = base_start + "漢字".len();
+        let ruby_start = base_end + "《".len();
+        let ruby_end = ruby_start + reading.len();
+        let raw_end = ruby_end + "》".len();
+        ProjectedParagraph::from_runs(
+            raw,
+            InlineProjectionMode::Plain,
+            vec![
+                InlineRun::Ruby {
+                    raw_range: 0..raw_end,
+                    base_range: base_start..base_end,
+                    ruby_range: ruby_start..ruby_end,
+                },
+                InlineRun::Plain {
+                    raw_range: raw_end..raw.len(),
+                },
+            ],
+        )
+    }
+    let (lp, rp) = diff_projected_paragraph_inline(
+        &build_proj(left_raw, "かんじ"),
+        &build_proj(right_raw, "かな"),
+    );
+    assert!(lp.is_empty() && rp.is_empty());
+
+    // Changed character across a Ruby boundary produces separate raw ranges
+    // without highlighting the Ruby markup/reading bytes.
+    let left_changed = "｜漢《かん》後";
+    let right_changed = "｜新《しん》改";
+    fn build_single<'a>(raw: &'a str, base: &str, reading: &str) -> ProjectedParagraph<'a> {
+        let base_start = "｜".len();
+        let base_end = base_start + base.len();
+        let ruby_start = base_end + "《".len();
+        let ruby_end = ruby_start + reading.len();
+        let raw_end = ruby_end + "》".len();
+        ProjectedParagraph::from_runs(
+            raw,
+            InlineProjectionMode::Plain,
+            vec![
+                InlineRun::Ruby {
+                    raw_range: 0..raw_end,
+                    base_range: base_start..base_end,
+                    ruby_range: ruby_start..ruby_end,
+                },
+                InlineRun::Plain {
+                    raw_range: raw_end..raw.len(),
+                },
+            ],
+        )
+    }
+    let (lp, rp) = diff_projected_paragraph_inline(
+        &build_single(left_changed, "漢", "かん"),
+        &build_single(right_changed, "新", "しん"),
+    );
+    assert_eq!(lp.len(), 2);
+    assert_eq!(rp.len(), 2);
+    assert_eq!(&left_changed[lp[0].clone()], "漢");
+    assert_eq!(&left_changed[lp[1].clone()], "後");
+    assert_eq!(&right_changed[rp[0].clone()], "新");
+    assert_eq!(&right_changed[rp[1].clone()], "改");
 }

@@ -1,5 +1,5 @@
 use crate::writer::{
-    diff_hunk_index_at, diff_paragraph_inline, map_para_across_diff, DiffHunk, DiffKind,
+    diff_hunk_index_at, diff_paragraph_inline_with_stats, map_para_across_diff, DiffHunk, DiffKind,
     InlineDiffCache, InlineDiffKey, ParaMeta, ParagraphTree, WriterDocumentBuffer,
 };
 use std::ops::Range;
@@ -95,16 +95,19 @@ pub(super) fn para_diff_mark(
             // The compute closure fetches paragraph bodies lazily, so a
             // cache hit skips both B-tree body lookups as well as the LCS.
             let compute = || {
-                diff_paragraph_inline(
+                diff_paragraph_inline_with_stats(
                     left_tree.paragraph_body(left_para),
                     right_tree.paragraph_body(right_para),
                 )
             };
             let (left_ranges, right_ranges) = match diff.inline_cache {
                 Some(cache) => {
-                    cache.get_or_compute(inline_diff_key(left_meta, right_meta), compute)
+                    cache.get_or_compute_with_stats(inline_diff_key(left_meta, right_meta), || {
+                        let (ranges, stats) = compute();
+                        (ranges, Some(stats))
+                    })
                 }
-                None => compute(),
+                None => compute().0,
             };
             let ranges = if diff.from_left {
                 &left_ranges

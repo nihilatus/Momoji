@@ -16,20 +16,21 @@ pub use cjk_rules::detect_heading_level;
 #[allow(unused_imports)] // public re-export surface for drafting callers and tests
 pub use cjk_rules::{
     char_roles, char_roles_for_cluster, compute_genko_grid, compute_page_numbers,
-    format_genko_sheets, map_for_vertical, measure_text, page_step_next, page_step_prev,
-    vertical_glyph_offset, CharRoles, TextMetrics, TypesetMetrics, TypesetPolicy, VerticalGlyph,
-    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, GENKO_CELLS_PER_SHEET, GENKO_COLS,
-    GENKO_LINES_PER_SHEET, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END, NO_LINE_START,
-    ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
+    format_genko_sheets, map_for_vertical, measure_projected_paragraph, measure_text,
+    page_step_next, page_step_prev, vertical_glyph_offset, CharRoles, TextMetrics, TypesetMetrics,
+    TypesetPolicy, VerticalGlyph, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
+    GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET, HANGING_ALLOWED, INSEPARABLE,
+    NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
 };
 pub use paragraph_tree::{
     DocHash, DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeSummary,
 };
 
 pub use diff::{
-    diff_hunk_index_at, diff_kind_at, diff_paragraph_inline, diff_paragraph_trees,
-    diff_paragraph_trees_timed, map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk,
-    DiffKind, DiffTreePerfStats, InlineDiffCache, InlineDiffKey, MAX_INLINE_DIFF_CLUSTERS,
+    diff_hunk_index_at, diff_kind_at, diff_paragraph_inline, diff_paragraph_inline_with_stats,
+    diff_paragraph_trees, diff_paragraph_trees_timed, diff_projected_paragraph_inline,
+    map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind, DiffTreePerfStats,
+    InlineDiffCache, InlineDiffKey, InlineDiffPerfStats, MAX_INLINE_DIFF_CLUSTERS,
 };
 pub use drafts::{
     DraftRepository, DraftSummary, DraftTreeRecord, RecoveryCandidate, RecoveryKind,

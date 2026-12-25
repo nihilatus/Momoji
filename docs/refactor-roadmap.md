@@ -22,7 +22,7 @@
 4. **全域狀態、文件雜湊與 Modal 語意不變量**
    - **可變全域／執行緒區域狀態禁令**：`kernel/`、`sys_util/`、`ui/` 嚴禁 `thread_local!`、`static mut` 與具內部可變性的 `static`（含 `Cell`／`RefCell`／`UnsafeCell`／`Mutex`／`RwLock`／`Atomic*`）。放行純唯讀單次初始化 `OnceLock<T>`（`T` 不可含內部可變性）。
      - `momoji/src/sys_util.rs` 的 `PERF_BODY_RENDER`（`thread_local!`）列為 **Phase 2 移除清單**。
-     - `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）列為 **Phase 3 移除清單**。
+     - `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）列為 **Phase 3 移除清單**。
    - **原稿雜湊與索引相容性**：`DocHash` 與 `byte_len` 嚴格對應正規化原稿 raw bytes，`inline_text` 投影不可介入；`.index.tsv`（`# momoji-draft-index-v1`）維持不變，直至未來正式啟用 Ruby 語法改變字數／格數統計時才升版為 `v2`。
    - **Modal 焦點穿透語意**：Phase 5 `ModalSurface` 的按鍵回傳必須區分 `Consumed`、`CloseOnly`、`CloseAndForward`，完整保留 `OverlayMenu` 優先序高於 `RecoveryModal` 且首鍵穿透給底層 `OutlineList`／`Editor` 的既有語意。
 
@@ -56,7 +56,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[x]` | 建立 `kernel/` 移入跨層純型別、`SysfsKeyboardNode`/`HidProbe` 與 `TextMeasurer`（`SwashFontEngine` 實作之）；建立 Layer 1 `assets/` 集中 `WriterFontFamily::asset_file` 等 Manifest。 | `arch_deps.rs` 移除 `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`（另順帶移除 `writer -> config`、`render -> config`）。 |
 | **Phase 2：淨化 `ui` 與 `sys_util`** | `[x]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport/`；`app/frame_prep.rs` 產出 `PreparedWindow`／`DiffRenderContext`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth` 與 `ui -> assets`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
 | **Phase 3A：Ruby 前置投影層與拆解 `layout`／`layout_cache`** | `[x]` | 建立 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes，`.index.tsv` 維持 `v1`）；整併拆分 `writer/layout.rs` 與 `writer/layout_cache.rs` 為 `writer/layout/`（7 子模組，均 ≤ 600 產品行）並消除 `move_cursor_horizontal` 多參數 allow。 | `writer/layout.rs` 與 `writer/layout_cache.rs` 退出 `LEGACY_MAX_LINES_MOMOJI`；`TOO_MANY_ARGUMENTS` 14 → 13；模擬器 7/7（35 幀）全綠。 |
-| **Phase 3B：拆解 `writer/` 其餘巨檔並接線 `inline_text`** | `[ ]` | 拆分 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/` 至 ≤ 600 產品行；移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；規劃 `cjk_rules`／`paragraph_tree`／`diff` 對接 `inline_text`。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI`；編輯、禁則、WAL、diff 測試全綠。 |
+| **Phase 3B：拆解 `writer/` 其餘巨檔並接線 `inline_text`** | `[x]` | 拆分 `writer/buffer.rs`、`wal.rs`、`diff.rs`、`cjk_rules.rs`、`paragraph_tree/` 至 ≤ 600 產品行；移除 `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；接線 `cjk_rules`／`diff` 至 `inline_text`（`DocHash`／`byte_len` 維持 raw bytes）。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI` 且納入 Check 15；Check 14 13 → 11；編輯、禁則、WAL、diff 測試全綠。 |
 | **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[ ]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
 | **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | 自 `momoji/src/main.rs` 抽離 `runtime/`（含 `runtime/preflight.rs`、事件迴圈與睡眠機）；拆分 `WriterApp` 子協調器與 `app/surfaces/`（`ModalSurface` 支援 `Consumed`/`CloseOnly`/`CloseAndForward`）；拆分 `bluetooth/agent.rs`、`bluetooth/service.rs`、`hardware.rs`、`input/watcher.rs`、`render/font.rs`；消滅 `too_many_arguments` 抑制。 | `momoji/src/main.rs` < 200 行；`runtime/` 睡眠流程具主機單元測試；全 `momoji/src/` 產品檔 ≤ 600 行。 |
 | **Phase 6：收緊門禁與精簡文件** | `[ ]` | 清空 `LEGACY_MAX_LINES_*` 與 `TOO_MANY_ARGUMENTS_ALLOWLIST`；關鍵分派 enum 啟用 `#[deny(clippy::wildcard_enum_match_arm)]`；精簡已自動化之規範文件，保留硬體與持久化鐵律。 | 完整 `prepare-assets` ＋ `cargo xtask verify --host`、模擬器 golden 與實機驗收全綠。 |
@@ -82,7 +82,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
     - 備註：原始文字搜尋共有 15 處，其中 `momoji/src/display/mod.rs:60` 位於 `#[cfg(test)] impl DisplayBackend for NullDisplay` 內，經 item-level `mask_test_code` 正確歸入測試碼排除。
   - **Check 15 可變全域／執行緒區域狀態禁令（`kernel/`、`sys_util/`、`ui/`）**：
     - 暫時豁免僅 **1 處**：`sys_util.rs` (1) 即 `PERF_BODY_RENDER`（`thread_local!`，將於 Phase 2 移除並清空豁免清單）。
-    - 另記錄 `momoji/src/writer/diff.rs` 內有 `LAST_INLINE_PERF`（`thread_local!`），列為 Phase 3 移除目標。
+    - 另記錄 `writer/diff.rs` 內有 `LAST_INLINE_PERF`（`thread_local!`），列為 Phase 3 移除目標。
 - **交接注意事項**：
   - `momoji/tests/repo_hygiene.rs` 的 `DIRECT_WRITE_ALLOWLIST` 具備 stale-entry 檢查，後續拆分 `writer/wal.rs`、`hardware.rs`、`main.rs` 時須同步更新。
   - `LEGACY_MAX_LINES_*`、`TOO_MANY_ARGUMENTS_ALLOWLIST`、`MUTABLE_GLOBAL_STATE_ALLOWLIST` 均會在檔案縮小或移除違規後提示 stale entry，請隨階段主動收緊。
@@ -141,7 +141,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - Check 16 新增 `ui_layer_forbids_mutable_business_or_cache_refs`（禁止 `ui/` 非測試碼出現 `&mut`／`&'a mut` 的 `WriterViewport`、`PaneLayoutCache`、`WriterDocumentBuffer`、`JapaneseImeController`、`DraftRepository`）。
   - Check 13 `LEGACY_MAX_LINES_MOMOJI`（26 → 25 檔）：移除 `ui/writer_view/viewport.rs`；下修 `app/display.rs` 1089 → 1083、`bluetooth/agent.rs` 1452 → 1451、`sys_util.rs` 890 → 869、`writer/layout_cache.rs` 1474 → 1469；`LEGACY_MAX_LINES_XTASK` 下修 `sim/harness.rs` 1117 → 1116。
 - **交接注意事項（給 Phase 3）**：
-  - Phase 3 可直接著手拆解 `writer/` 其餘超標檔（含 `writer/layout_cache.rs` 1469 行），並移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）。
+  - Phase 3 可直接著手拆解 `writer/` 其餘超標檔（含 `writer/layout_cache.rs` 1469 行），並移除 `writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）。
   - `writer/viewport/` 4 個子模組皆遠低於 600 行，Phase 3 導入 `inline_text.rs` 與旁註軌道欄位時可保持 `writer` 對 `ime` 零依賴（沿用 `InlineOverlayInput` 中性 DTO）。
   - 原定 `app/display/frame_prep.rs` 已落位為 `momoji/src/app/frame_prep.rs`，Phase 5 拆解 `app/display.rs` 時可沿用。
 
@@ -174,11 +174,34 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
     - `paragraph_tree/`：`DocHash`、`byte_len`、`split_span` 必須維持永遠讀取 raw bytes；僅統計欄位（未來 Ruby 啟用並升版 `.index.tsv` `v2` 時）可選擇經 `inline_text` 投影計算可見字數／格數。
     - `diff.rs`：比對與高亮維持 raw-byte 座標對齊；未來啟用 Ruby 時可透過 `inline_text::ProjectedParagraph::visible_cluster_boundaries` 或 `runs()` 忽略標記範圍或將差異對應回 `raw_range`。
 
-### Phase 3B Handoff Notes（待執行）
-- **狀態**：`[ ]` 未開始
-- **變動檔案**：（完成後填寫）
-- **棘輪更新**：（完成後填寫；確認移除 `writer/diff.rs` 之 `LAST_INLINE_PERF` 與剩餘 `writer/` 巨檔）
-- **交接注意事項**：（完成後填寫；確認 `DocHash`／`byte_len` 維持 raw bytes 且 `.index.tsv` 保持 `v1`）
+### Phase 3B Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（僅執行 Phase 3B；未動 Phase 4 的 `ime/` 或 `lexicon/`；未執行 `git commit`）。
+- **變動檔案**：
+  - **刪除舊單檔**：`writer/buffer.rs`、`writer/cjk_rules.rs`、`writer/diff.rs`、`writer/wal.rs`
+  - **新拆子模組（全數 ≤ 590 總行，皆 ≤ 600 產品行）**：
+    - `momoji/src/writer/buffer/`：`mod.rs` (464)、`history.rs` (298)、`edit.rs` (392)、`section.rs` (298)（`tests.rs` 補入 `use crate::writer::cjk_rules;`）
+    - `momoji/src/writer/cjk_rules/`：`mod.rs` (29)、`roles.rs` (304)、`grapheme.rs` (140)、`word.rs` (187)、`metrics.rs` (271)（`tests.rs` 新增 `measure_projected_paragraph_matches_plain_and_excludes_ruby_markup`）
+    - `momoji/src/writer/diff/`：`mod.rs` (121)、`tree.rs` (523)、`inline.rs` (225)、`cache.rs` (109)、`nav.rs` (142)（徹底移除 `LAST_INLINE_PERF` `thread_local!`，改由 `InlineDiffPerfStats` 顯式回傳；`tests.rs` 新增 `inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs`）
+    - `momoji/src/writer/paragraph_tree/`：`mod.rs` (126)、`hash.rs` (210)、`node.rs` (494)、`snapshot.rs` (71)、`snapshot_diff.rs` (590)、既有 `tree.rs` (360) 與 `stream.rs` (262)
+    - `momoji/src/writer/wal/`：`mod.rs` (111)、`format.rs` (330)、`storage.rs` (287)、`replay.rs` (394)、`probe.rs` (169)（二進位契約 `MMJWAL01`/`MMJWAL02`、CRC32 與損毀尾端即停語意零更動；以 `WriteSlabFrameArgs` 與 `#[cfg(test)] AppendWalFrameArgs` 消除 2 處 `too_many_arguments`）
+  - **接線與呼叫端更新**：`momoji/src/writer/mod.rs`（補齊 `measure_projected_paragraph`、`diff_paragraph_inline_with_stats`、`diff_projected_paragraph_inline`、`InlineDiffPerfStats` re-export）、`momoji/src/ui/writer_view/diff_marks.rs`（改呼 `get_or_compute_with_stats` ＋ `diff_paragraph_inline_with_stats`）、`momoji/src/writer/save_worker.rs`、`momoji/src/writer/drafts/recovery.rs`、`momoji/src/writer/drafts/tests.rs`、`momoji/src/writer/wal/tests.rs`
+  - **門禁與文件**：`momoji/tests/repo_hygiene.rs`、`momoji/src/writer/AGENTS.md`、`docs/developer-map.md`、`docs/hardware/kobo-clara-bw-acceptance-matrix.md`、`docs/refactor-roadmap.md`
+- **`inline_text` 接線與紅線確認**：
+  - `cjk_rules/metrics.rs`：`measure_projected_paragraph`／`measure_single_paragraph`／`compute_genko_grid`／`measure_text` 皆透過 `inline_text::project_paragraph`（Plain 模式下為零配置 `Cow::Borrowed`）；`TextMetrics::utf8_bytes` 維持 raw `text.len()`。
+  - `diff/inline.rs`：`diff_projected_paragraph_inline_with_stats`／`diff_paragraph_inline_with_stats` 透過 `project_paragraph` 收集可見字簇與原始位元組偏移（並在未來 Ruby 模式下避免跨越非連續 `base_range` 高亮標記位元組）。
+  - `paragraph_tree/hash.rs` 與 `node.rs`：`DocHash`、`byte_len`、`content_hash`、`doc_hash_hi` 與 `\n` 分段完全不經 `inline_text`，嚴格對應正規化原稿 raw bytes；`.index.tsv`（`# momoji-draft-index-v1`）維持 `v1` 不升版。
+- **棘輪更新（`momoji/tests/repo_hygiene.rs`）**：
+  - Check 12 `DIRECT_WRITE_ALLOWLIST`（8 → 9 條）：以 `writer/wal/storage.rs`（4 needles，不含 `File::create(`）與 `writer/wal/probe.rs`（5 needles）取代原 `writer/wal.rs`。
+  - Check 13 `LEGACY_MAX_LINES_MOMOJI`（23 → 17 檔）：移除全部 6 個 `writer/` 條目（`buffer.rs`、`cjk_rules.rs`、`diff.rs`、`paragraph_tree/mod.rs`、`paragraph_tree/snapshot_diff.rs`、`wal.rs`），`writer/` 徹底脫離歷史巨檔清單。
+  - Check 14 `MAX_TOO_MANY_ARGUMENTS_MOMOJI`（13 → 11）：移除 `("writer/wal.rs", 2)`（allowlist 9 → 8 檔）。
+  - Check 15 `STATE_FREE_TOP_MODULES`：納入 `"writer"`（`["kernel", "sys_util", "ui", "writer"]`），全區鎖定零 `thread_local!`／`static mut`／內部可變 `static`。
+- **驗收結果**：
+  - `cargo xtask verify`（`--fast`）：PASS（fmt、host & ARMv7 Clippy `-D warnings`、14/14 `arch_deps`、42/42 `repo_hygiene`、tree-ban）。
+  - `cargo xtask verify --host`：PASS（45/45 Python packer tests、workspace tests 全過含 `momoji` lib 571 passed ＋ real-asset integration tests、7/7 simulator 35/35 frames golden match）。
+- **交接注意事項（給 Phase 4）**：
+  - `writer/` 全區已達成 ≤ 600 產品行且納入 Check 15；`LEGACY_MAX_LINES_MOMOJI` 剩餘 17 檔（`app/` 5、`bluetooth/` 4、`hardware.rs`、`ime/` 3 含 `homophone_notes.rs`、`input/watcher.rs`、`main.rs`、`render/font.rs`、`sys_util.rs`）。
+  - Phase 4 可直接著手獨立 `lexicon/`（`ByteBacking` mmap）與拆解 `ime/controller.rs` (1119)、`ime/user_dict.rs` (943)，並移除 `ime/homophone_notes.rs` (848) 暫時鎖定。
+  - `writer/wal/storage.rs` 的 `append_wal_frame` 與 `format.rs` 的 `encode_wal_header` 已收束為 `#[cfg(test)]` 僅供 `MMJWAL01` 舊格式測試 fixture 使用。
 
 ### Phase 4 Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始

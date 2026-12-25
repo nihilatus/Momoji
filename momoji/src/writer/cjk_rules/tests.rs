@@ -182,3 +182,68 @@ fn compute_page_numbers_reports_last_page_for_carried_over_tail_window() {
     assert_eq!(compute_page_numbers(0, 14, 1), (1, 1));
     assert_eq!(compute_page_numbers(0, 14, 14), (1, 1));
 }
+
+#[test]
+fn measure_projected_paragraph_matches_plain_and_excludes_ruby_markup() {
+    use crate::writer::inline_text::{
+        project_paragraph, InlineProjectionMode, InlineRun, ProjectedParagraph,
+    };
+
+    for (raw, nl_len) in [
+        ("", 0),
+        ("\n", 1),
+        ("\r\n", 2),
+        ("あいう", 0),
+        ("あいう\n", 1),
+        ("あいう\r\n", 2),
+        ("a\r\n", 2),
+        ("ab\r", 0),
+        ("\r", 0),
+        ("a1b2c\n", 1),
+    ] {
+        let body_len = raw.len() - nl_len as usize;
+        let projected = project_paragraph(&raw[..body_len]);
+        assert_eq!(
+            measure_projected_paragraph(&projected, &raw[body_len..], nl_len),
+            measure_single_paragraph(raw, nl_len),
+            "raw={raw:?} nl_len={nl_len}"
+        );
+    }
+
+    let raw = "前｜漢字《かんじ》後\n";
+    let body = &raw[..raw.len() - 1];
+    let pre_end = "前".len();
+    let raw_start = pre_end;
+    let base_start = raw_start + "｜".len();
+    let base_end = base_start + "漢字".len();
+    let ruby_start = base_end + "《".len();
+    let ruby_end = ruby_start + "かんじ".len();
+    let raw_end = ruby_end + "》".len();
+
+    let projected = ProjectedParagraph::from_runs(
+        body,
+        InlineProjectionMode::Plain,
+        vec![
+            InlineRun::Plain {
+                raw_range: 0..pre_end,
+            },
+            InlineRun::Ruby {
+                raw_range: raw_start..raw_end,
+                base_range: base_start..base_end,
+                ruby_range: ruby_start..ruby_end,
+            },
+            InlineRun::Plain {
+                raw_range: raw_end..body.len(),
+            },
+        ],
+    );
+    let m = measure_projected_paragraph(&projected, "\n", 1);
+    assert_eq!(m.visible_grapheme_count, 4); // 前漢字後
+    assert_eq!(m.grapheme_count, 5); // 前漢字後\n
+    assert_eq!(m.line_cells, 4);
+    assert_eq!(m.genko_cells, GENKO_COLS);
+    assert_eq!(m.genko_lines, 1);
+
+    // Raw byte length is never affected by inline_text projection.
+    assert_eq!(measure_text(raw).utf8_bytes, raw.len());
+}

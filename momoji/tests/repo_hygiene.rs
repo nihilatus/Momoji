@@ -48,9 +48,9 @@
 //!     oversized files may only shrink (`LEGACY_MAX_LINES_*`).
 //! 14. `clippy::too_many_arguments` allow/expect ratchet in non-test
 //!     `momoji/src/` (only shrinks; stale entries fail).
-//! 15. Pure and view layers (`kernel/`, `sys_util/`, `ui/`) ban
-//!     `thread_local!`, `static mut`, and `static` items containing
-//!     interior mutability (read-only `OnceLock<T>` is allowed).
+//! 15. Pure, writer, and view layers (`kernel/`, `sys_util/`, `ui/`,
+//!     `writer/`) ban `thread_local!`, `static mut`, and `static` items
+//!     containing interior mutability (read-only `OnceLock<T>` is allowed).
 //! 16. Pure view layer (`ui/`) forbids `&mut` references (including
 //!     lifetime-qualified `&'a mut`) to business/cache/viewport types
 //!     (`WriterViewport`, `PaneLayoutCache`, `WriterDocumentBuffer`,
@@ -1577,10 +1577,11 @@ const DIRECT_WRITE_NEEDLES: [&str; 7] = [
 /// with the exact needles each file may use. Reasons:
 /// - `sys_util.rs`: the atomic-write helpers themselves (`File::create`
 ///   staging + file `sync_all` + `rename` + tolerant `sync_dir`).
-/// - `writer/wal.rs`: the append-only WAL / slab contract (in-place frame
-///   writes with file sync, quarantine `rename`) plus the `--probe-wal`
-///   diagnostic writes. Never route WAL frames through whole-file atomic
-///   rewrites.
+/// - `writer/wal/storage.rs`: the append-only WAL / slab contract (in-place
+///   frame writes with file sync, quarantine `rename`). Never route WAL
+///   frames through whole-file atomic rewrites.
+/// - `writer/wal/probe.rs`: the `--probe-wal` diagnostic writes under
+///   `<drafts_dir>/.wal/.probe_tmp`.
 /// - `writer/drafts/mod.rs`: `write_snapshot_to_disk`, the sole draft
 ///   write path (staging create + `sync_all` + `rename` + `sync_dir`).
 /// - `writer/drafts/recovery.rs`: recovery adoption (`sync_all` of the
@@ -1593,13 +1594,22 @@ const DIRECT_WRITE_NEEDLES: [&str; 7] = [
 ///
 /// A new designated site requires a maintainer-approved allowlist entry
 /// with its reason (root AGENTS.md §5) — never widen an entry silently.
-const DIRECT_WRITE_ALLOWLIST: [(&str, &[&str]); 8] = [
+const DIRECT_WRITE_ALLOWLIST: [(&str, &[&str]); 9] = [
     (
         "sys_util.rs",
         &["File::create(", "fs::rename(", ".sync_all("],
     ),
     (
-        "writer/wal.rs",
+        "writer/wal/storage.rs",
+        &[
+            "OpenOptions::new(",
+            "fs::rename(",
+            ".sync_all(",
+            ".sync_data(",
+        ],
+    ),
+    (
+        "writer/wal/probe.rs",
         &[
             "File::create(",
             "OpenOptions::new(",
@@ -1762,7 +1772,7 @@ const XTASK_MAX_PRODUCT_LINES: usize = 700;
 /// Legacy oversized production files under `momoji/src/` (path relative to
 /// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
 /// shrink and must be removed once a file drops to or below 600 product lines.
-const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 23] = [
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 17] = [
     ("app/display.rs", 1083),
     ("app/keyboard.rs", 802),
     ("app/menu.rs", 762),
@@ -1781,12 +1791,6 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 23] = [
     ("main.rs", 951),
     ("render/font.rs", 755),
     ("sys_util.rs", 869),
-    ("writer/buffer.rs", 1420),
-    ("writer/cjk_rules.rs", 845),
-    ("writer/diff.rs", 1038),
-    ("writer/paragraph_tree/mod.rs", 809),
-    ("writer/paragraph_tree/snapshot_diff.rs", 649),
-    ("writer/wal.rs", 1216),
 ];
 
 /// Legacy oversized production files under `xtask/src/` (path relative to
@@ -1876,12 +1880,14 @@ fn product_file_line_counts_stay_within_ratchet() {
 
 /// Non-test `momoji/src/` `clippy::too_many_arguments` allow/expect count.
 /// Note: `display/mod.rs:60` sits inside `#[cfg(test)] impl DisplayBackend for
-/// NullDisplay` and is excluded by item-level `mask_test_code`, leaving 13
+/// NullDisplay` and is excluded by item-level `mask_test_code`, leaving 11
 /// non-test production sites (down from 14 after Phase 3A replaced
-/// `move_cursor_horizontal`'s loose parameters with `HorizontalCursorMoveArgs`).
-const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 13;
+/// `move_cursor_horizontal`'s loose parameters with `HorizontalCursorMoveArgs`
+/// and Phase 3B replaced `wal::write_slab_frame` / `append_wal_frame` loose
+/// parameters with `*Args` structs).
+const MAX_TOO_MANY_ARGUMENTS_MOMOJI: usize = 11;
 
-const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 9] = [
+const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 8] = [
     ("app/mod.rs", 1),
     ("display/fbdev/linux.rs", 1),
     ("display/mod.rs", 2),
@@ -1890,7 +1896,6 @@ const TOO_MANY_ARGUMENTS_ALLOWLIST: [(&str, usize); 9] = [
     ("render/canvas.rs", 1),
     ("render/font.rs", 3),
     ("writer/drafts/recovery.rs", 1),
-    ("writer/wal.rs", 2),
 ];
 
 fn paren_list_has_lint(chars: &[char], open_paren: usize, target_compact: &str) -> bool {
@@ -2018,7 +2023,7 @@ fn too_many_arguments_allows_stay_within_ratchet() {
 // 15. Mutable global / thread-local state ban in pure and view layers
 // ---------------------------------------------------------------------------
 
-const STATE_FREE_TOP_MODULES: [&str; 3] = ["kernel", "sys_util", "ui"];
+const STATE_FREE_TOP_MODULES: [&str; 4] = ["kernel", "sys_util", "ui", "writer"];
 
 /// Zero exemptions: `PERF_BODY_RENDER` was removed in Phase 2 (`docs/refactor-roadmap.md`).
 const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 0] = [];
@@ -2189,14 +2194,14 @@ fn pure_and_view_layers_ban_mutable_global_state() {
         if count > cap {
             violations.push(format!(
                 "{}: found {count} mutable global / thread-local state item(s) {found:?} \
-                 (cap {cap}); keep `kernel/`, `sys_util/`, and `ui/` free of mutable \
+                 (cap {cap}); keep `kernel/`, `sys_util/`, `ui/`, and `writer/` free of mutable \
                  globals (read-only `OnceLock<T>` is allowed; see docs/refactor-roadmap.md)",
                 file.display()
             ));
         }
     }
 
-    for required in ["kernel", "sys_util", "ui"] {
+    for required in ["kernel", "sys_util", "ui", "writer"] {
         assert!(
             scanned_modules.contains(required),
             "expected state-free module `{required}` to be scanned"

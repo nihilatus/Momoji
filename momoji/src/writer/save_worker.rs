@@ -273,17 +273,17 @@ fn execute_draft_part(part: DraftSavePart) -> DraftSaveDone {
                                     .checked_add(encoded.len() as u64)
                                     .is_some_and(|end| end <= slab_capacity) =>
                             {
-                                match wal::write_slab_frame(
-                                    &fallback_request.drafts_dir,
-                                    &draft_id,
-                                    active_epoch,
+                                match wal::write_slab_frame(&wal::WriteSlabFrameArgs {
+                                    drafts_dir: &fallback_request.drafts_dir,
+                                    draft_id: &draft_id,
+                                    wal_epoch: active_epoch,
                                     slab_capacity,
                                     base_byte_len,
                                     base_doc_hash,
-                                    &encoded,
+                                    encoded_frame: &encoded,
                                     write_offset,
                                     initialize_slab,
-                                ) {
+                                }) {
                                     Ok(new_write_offset) => Ok(DraftWriteOutcome::WalAppended {
                                         wal_epoch: active_epoch,
                                         new_lsn: next_lsn,

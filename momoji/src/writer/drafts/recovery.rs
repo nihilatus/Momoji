@@ -317,17 +317,17 @@ impl DraftRepository {
                 "emergency WAL frame does not fit in slab",
             ));
         }
-        let new_write_offset = wal::write_slab_frame(
-            &self.drafts_dir,
-            id,
-            active_epoch,
-            slab_capacity_used,
+        let new_write_offset = wal::write_slab_frame(&wal::WriteSlabFrameArgs {
+            drafts_dir: &self.drafts_dir,
+            draft_id: id,
+            wal_epoch: active_epoch,
+            slab_capacity: slab_capacity_used,
             base_byte_len,
             base_doc_hash,
-            &encoded,
+            encoded_frame: &encoded,
             write_offset,
             initialize_slab,
-        )?;
+        })?;
         Ok(Some((active_epoch, new_write_offset, slab_capacity_used)))
     }
 
