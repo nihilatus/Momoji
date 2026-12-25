@@ -3,23 +3,21 @@ mod diff_marks;
 mod horizontal;
 mod status_bar;
 mod vertical;
-mod viewport;
 
-use crate::ime::{ImeRenderState, KkcCandidate};
-use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
+use crate::ime::KkcCandidate;
+use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{
-    AbsoluteClauseSpan, LayoutKey, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
-    WriterDocumentBuffer, DEFAULT_TYPESET_METRICS,
+    virtual_para_start_unit, AbsoluteClauseSpan, BodyInsets, PaneLayoutCache, ParagraphLayout,
+    ParagraphPatch, PreparedWindow, WriterDocumentBuffer, WriterTypography, WriterViewport,
 };
 use diff_marks::ParaDiffMark;
 use std::ops::{Range, RangeInclusive};
-use viewport::ParagraphPatch;
 
 pub const STATUS_BAR_HEIGHT: f32 = 76.0;
-pub const MARGIN_H: f32 = 72.0;
-pub const MARGIN_TOP: f32 = 64.0;
-pub const MARGIN_BOTTOM_BASE: f32 = 48.0;
+pub const MARGIN_H: f32 = BodyInsets::DEFAULT.horizontal;
+pub const MARGIN_TOP: f32 = BodyInsets::DEFAULT.top;
+pub const MARGIN_BOTTOM_BASE: f32 = BodyInsets::DEFAULT.bottom;
 pub const MENU_TRIGGER_W: f32 = 160.0;
 
 pub(crate) use candidate_bar::render_candidate_bar;
@@ -29,42 +27,47 @@ pub use candidate_bar::{
 pub use diff_marks::DiffRenderContext;
 pub(crate) use status_bar::render_status_bar;
 pub use status_bar::{bt_badge_rect, menu_trigger_rect};
-pub use viewport::WriterViewport;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WriterTypography {
-    pub direction: WritingDirection,
-    pub family: WriterFontFamily,
-    pub font_size_px: f32,
-    pub weight_level: i8,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BodyRenderMetrics {
+    pub elapsed_us: u64,
+    pub calls: u32,
 }
 
+impl BodyRenderMetrics {
+    pub fn record_add(&mut self, other: Self) {
+        self.elapsed_us = self.elapsed_us.saturating_add(other.elapsed_us);
+        self.calls = self.calls.saturating_add(other.calls);
+    }
+
+    pub fn with_added_us(mut self, extra_us: u64) -> Self {
+        self.elapsed_us = self.elapsed_us.saturating_add(extra_us);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BodyRenderOutput {
+    pub metrics: BodyRenderMetrics,
+    pub candidate_bar: Option<CandidateBarLayout>,
+}
+
+/// Read-only snapshot passed to `render_writer_body`: all layout convergence
+/// and overlay assembly happen beforehand in `writer/viewport` + `app/frame_prep`.
 #[derive(Clone, Copy)]
-pub struct WriterFrameInput<'a> {
-    pub typography: WriterTypography,
+pub struct PreparedPaneFrame<'a> {
+    pub window: &'a PreparedWindow,
+    pub buf: &'a WriterDocumentBuffer,
+    pub cache: &'a PaneLayoutCache,
+    pub diff: Option<DiffRenderContext<'a>>,
+}
+
+/// Read-only snapshot passed to `render_writer_screen`.
+#[derive(Clone, Copy)]
+pub struct PreparedScreenFrame<'a> {
+    pub pane: PreparedPaneFrame<'a>,
+    pub viewport: &'a WriterViewport,
     pub model: &'a WriterRenderModel<'a>,
-    pub buf: &'a WriterDocumentBuffer,
-    pub ime: &'a ImeRenderState,
-    pub phantom_gap: Option<&'a PhantomDeletionGap>,
-    pub diff: Option<DiffRenderContext<'a>>,
-}
-
-/// Body-only rendering input: everything the text body needs, and
-/// nothing about the status/candidate bars (those belong to the
-/// full-screen caller, so split panes can render bodies directly).
-#[derive(Clone, Copy)]
-pub struct WriterBodyInput<'a> {
-    pub typography: WriterTypography,
-    pub buf: &'a WriterDocumentBuffer,
-    pub ime: &'a ImeRenderState,
-    pub phantom_gap: Option<&'a PhantomDeletionGap>,
-    pub diff: Option<DiffRenderContext<'a>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum LayoutConstraint {
-    Vertical { rows_per_col: usize },
-    Horizontal { max_width: f32 },
 }
 
 pub(crate) struct ParagraphDrawCtx {
@@ -85,15 +88,6 @@ pub(crate) struct ParagraphSlice<'a> {
     pub diff_mark: Option<&'a ParaDiffMark>,
 }
 
-pub(crate) struct CachedRenderCtx<'a> {
-    pub bounds: RectF,
-    pub typography: WriterTypography,
-    pub buf: &'a WriterDocumentBuffer,
-    pub overlay: Option<&'a viewport::TransientOverlay>,
-    pub selection: Option<Range<usize>>,
-    pub diff: Option<DiffRenderContext<'a>>,
-}
-
 #[derive(Clone, Copy)]
 pub struct WriterRenderModel<'a> {
     pub file_name: &'a str,
@@ -111,117 +105,129 @@ pub struct WriterRenderModel<'a> {
     pub selected_candidate_index: usize,
 }
 
-/// Rows per column for vertical layout under the shared metrics.
-/// At large font sizes, when the geometric slack below the last
-/// in-bounds row plus the bottom margin cannot fit one more cell,
-/// one row is reserved so a hanging punctuation mark (placed one
-/// row past the last in-bounds row) stays inside the body bounds
-/// instead of being clipped. Font sizes up to 48px always keep the
-/// legacy row count.
-pub(crate) fn vertical_rows_per_col(bounds_height: f32, font_size_px: f32) -> usize {
-    let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
-    let rows = ((bounds_height / cell_step_y).floor().max(1.0)) as usize;
-    let bottom_slack = (bounds_height - rows as f32 * cell_step_y) + MARGIN_BOTTOM_BASE;
-    if font_size_px > 48.0 && bottom_slack < cell_step_y {
-        rows.saturating_sub(1).max(1)
-    } else {
-        rows
+pub(super) enum VisibleParaEvent<'a> {
+    PatchSideBar {
+        para_start_unit: usize,
+        visual_units: usize,
+        mark: &'a ParaDiffMark,
+    },
+    Slice(&'a ParagraphSlice<'a>),
+}
+
+/// Shared paragraph traversal helper used by both vertical and horizontal
+/// body renderers without mutating the layout cache or viewport.
+pub(super) fn for_each_visible_para(
+    frame: &PreparedPaneFrame<'_>,
+    mut on_event: impl FnMut(VisibleParaEvent<'_>),
+) {
+    let window = frame.window;
+    let overlay = window.overlay.as_ref();
+    let end_unit = *window.visible_units.end();
+    let mut para_idx = window.first_para_idx;
+    while para_idx < frame.cache.total_paras() {
+        let para_start_unit = virtual_para_start_unit(frame.cache, overlay, para_idx);
+        if para_start_unit > end_unit {
+            break;
+        }
+        let info = frame.cache.paragraph_info(para_idx).unwrap();
+        if let Some(patch) = overlay.and_then(|o| o.patch_for_para(para_idx)) {
+            let mark = diff_marks::para_diff_mark(
+                frame.buf,
+                frame.diff,
+                info.para_start_byte,
+                info.para_body_end_byte - info.para_start_byte,
+                false,
+            );
+            if let Some(mark) = &mark {
+                on_event(VisibleParaEvent::PatchSideBar {
+                    para_start_unit,
+                    visual_units: patch.total_visual_units,
+                    mark,
+                });
+            }
+            for sub in &patch.subs {
+                let slice = ParagraphSlice {
+                    content: &patch.text[sub.byte_range.clone()],
+                    layout: &sub.layout,
+                    para_start_byte: info.para_start_byte + sub.byte_range.start,
+                    para_start_unit: para_start_unit + sub.sub_start_unit,
+                    patch_local_base: sub.byte_range.start,
+                    clause_spans: &patch.clause_spans,
+                    overlay: Some(patch),
+                    diff_mark: None,
+                };
+                on_event(VisibleParaEvent::Slice(&slice));
+            }
+        } else {
+            let layout = window.paragraph_layout(frame.cache, para_idx);
+            let body_cow = frame
+                .buf
+                .slice_cow(info.para_start_byte..info.para_body_end_byte);
+            let mark = diff_marks::para_diff_mark(
+                frame.buf,
+                frame.diff,
+                info.para_start_byte,
+                body_cow.len(),
+                true,
+            );
+            let slice = ParagraphSlice {
+                content: &body_cow,
+                layout,
+                para_start_byte: info.para_start_byte,
+                para_start_unit,
+                patch_local_base: 0,
+                clause_spans: &[],
+                overlay: None,
+                diff_mark: mark.as_ref(),
+            };
+            on_event(VisibleParaEvent::Slice(&slice));
+        }
+        para_idx += 1;
     }
 }
 
-/// Renders only the text body into `body_rect` of `canvas`: whitens
-/// exactly that rect, lays out with the usual margins inside it, and
-/// clips all body drawing to the rect so glyphs, cursors and selection
-/// shading can never paint outside the pane.
-pub fn render_writer_body_cached(
+/// Renders only the text body into `frame.window.body_rect` of `canvas`:
+/// whitens exactly that rect and clips all body drawing to it so glyphs,
+/// cursors, and selection shading can never paint outside the pane.
+pub fn render_writer_body(
     canvas: &mut GrayCanvas,
-    body_rect: RectF,
     fonts: &mut SwashFontEngine,
-    viewport: &mut WriterViewport,
-    cache: &mut PaneLayoutCache,
-    input: &WriterBodyInput<'_>,
-) {
+    frame: &PreparedPaneFrame<'_>,
+) -> BodyRenderOutput {
     let perf_t0 = crate::sys_util::perf_debug_enabled().then(std::time::Instant::now);
-    let typography = input.typography;
-    let buf = input.buf;
-    let ime = input.ime;
+    let body_rect = frame.window.body_rect;
     canvas.fill_rect(body_rect, 0xFF);
-    let bounds = RectF::new(
-        body_rect.left + MARGIN_H,
-        body_rect.top + MARGIN_TOP,
-        body_rect.right - MARGIN_H,
-        body_rect.bottom - MARGIN_BOTTOM_BASE,
-    );
-    let rows_per_col = vertical_rows_per_col(bounds.bottom - bounds.top, typography.font_size_px);
-    let max_width = (bounds.right - bounds.left).max(typography.font_size_px);
-    let (key, constraint) = match typography.direction {
-        WritingDirection::VerticalRl => (
-            LayoutKey::vertical(rows_per_col),
-            LayoutConstraint::Vertical { rows_per_col },
-        ),
-        WritingDirection::Horizontal => (
-            LayoutKey::horizontal(
-                max_width,
-                typography.family,
-                typography.font_size_px,
-                typography.weight_level,
-            ),
-            LayoutConstraint::Horizontal { max_width },
-        ),
-    };
-    cache.sync_and_prepare(buf, key, fonts);
-    let overlay = viewport::TransientOverlay::build(input, constraint, cache, fonts);
-    let selection = if ime.is_composing() {
-        None
-    } else {
-        buf.selection_range().map(|(start, end)| start..end)
-    };
-    let ctx = CachedRenderCtx {
-        bounds,
-        typography,
-        buf,
-        overlay: overlay.as_ref(),
-        selection,
-        diff: input.diff,
-    };
-    canvas.with_clip(body_rect, |canvas| match typography.direction {
-        WritingDirection::VerticalRl => {
-            vertical::render_vertical_cached(canvas, fonts, viewport, cache, &ctx)
-        }
-        WritingDirection::Horizontal => {
-            horizontal::render_horizontal_cached(canvas, fonts, viewport, cache, &ctx)
+    canvas.with_clip(body_rect, |canvas| {
+        match frame.window.typography.direction {
+            crate::kernel::WritingDirection::VerticalRl => {
+                vertical::render_vertical_body(canvas, fonts, frame)
+            }
+            crate::kernel::WritingDirection::Horizontal => {
+                horizontal::render_horizontal_body(canvas, fonts, frame)
+            }
         }
     });
-    if let Some(t0) = perf_t0 {
-        crate::sys_util::perf_record_body_render(t0.elapsed());
+    let elapsed_us = perf_t0
+        .map(|t0| crate::sys_util::duration_us(t0.elapsed()))
+        .unwrap_or(0);
+    BodyRenderOutput {
+        metrics: BodyRenderMetrics {
+            elapsed_us,
+            calls: 1,
+        },
+        candidate_bar: None,
     }
 }
 
-pub fn render_writer_screen_cached(
+pub fn render_writer_screen(
     canvas: &mut GrayCanvas,
     fonts: &mut SwashFontEngine,
-    viewport: &mut WriterViewport,
-    cache: &mut PaneLayoutCache,
-    input: &WriterFrameInput<'_>,
-) -> Option<CandidateBarLayout> {
-    let typography = input.typography;
-    let model = input.model;
-    let body_input = WriterBodyInput {
-        typography,
-        buf: input.buf,
-        ime: input.ime,
-        phantom_gap: input.phantom_gap,
-        diff: input.diff,
-    };
-    let body_rect = RectF::new(
-        0.0,
-        0.0,
-        canvas.width as f32,
-        canvas.height as f32 - STATUS_BAR_HEIGHT,
-    );
-    render_writer_body_cached(canvas, body_rect, fonts, viewport, cache, &body_input);
-
-    render_status_bar(canvas, fonts, viewport, typography.direction, model);
+    frame: &PreparedScreenFrame<'_>,
+) -> BodyRenderOutput {
+    let mut output = render_writer_body(canvas, fonts, &frame.pane);
+    let typography = frame.pane.window.typography;
+    let model = frame.model;
+    render_status_bar(canvas, fonts, frame.viewport, typography.direction, model);
     if model.show_candidate_bar && !model.candidates.is_empty() {
         let bar_layout = compute_candidate_bar_layout(
             canvas.width,
@@ -234,10 +240,9 @@ pub fn render_writer_screen_cached(
         if let Some(ref layout) = bar_layout {
             render_candidate_bar(canvas, fonts, layout);
         }
-        bar_layout
-    } else {
-        None
+        output.candidate_bar = bar_layout;
     }
+    output
 }
 
 #[cfg(test)]

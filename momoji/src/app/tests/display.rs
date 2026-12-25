@@ -1,9 +1,10 @@
 use super::super::*;
 use super::*;
 use crate::app::DISPLAY_RETRY_BACKOFFS_MS;
-use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+use crate::bluetooth::PairingUiAction;
 use crate::display::{DisplayBackend, DisplayError, Waveform};
 use crate::kernel::{HardwareKeyStroke, KeyCode};
+use crate::kernel::{PairingPrompt, PairingPromptKind};
 use crate::render::dirty_rect::NativeDirtyRect;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;

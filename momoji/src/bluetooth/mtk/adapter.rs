@@ -12,8 +12,8 @@ use super::{
     remaining_budget_ms, MtkBluedroidBackend, ADAPTER_POWER_SET_TIMEOUT_MS,
     BLUEDROID_ON_TIMEOUT_MS, MTK_POWER_SETTLE, POWER_OFF_CALL_TIMEOUT_MS,
 };
-use crate::bluetooth::agent::PairingAgent;
-use crate::bluetooth::{BtDeviceRow, BtStatusSnapshot, WakeHealthReport};
+use crate::bluetooth::{agent::PairingAgent, BtStatusSnapshot, WakeHealthReport};
+use crate::kernel::BtDeviceRow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::thread;

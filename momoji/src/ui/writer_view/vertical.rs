@@ -1,25 +1,12 @@
-use super::diff_marks::para_diff_mark;
-use super::viewport::{
-    pre_materialize_visible_window, resolve_cached_start_unit, virtual_para_start_unit,
-    virtual_total_units, virtual_unit_to_para, AutoFollowTarget, VisibleWindowRequest,
+use super::{
+    for_each_visible_para, ParagraphDrawCtx, ParagraphSlice, PreparedPaneFrame, VisibleParaEvent,
 };
-use super::{CachedRenderCtx, ParagraphDrawCtx, ParagraphSlice};
 use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{
-    map_for_vertical, vertical_glyph_offset, DiffKind, ParagraphPlaced, VerticalClusterStop,
+    map_for_vertical, vertical_glyph_offset, DiffKind, ParagraphPlaced, PreparedCursor,
     DEFAULT_TYPESET_METRICS,
 };
-
-pub(super) fn vertical_stop_at(
-    stops: &[VerticalClusterStop],
-    rel_byte: usize,
-) -> VerticalClusterStop {
-    match stops.binary_search_by_key(&(rel_byte as u32), |stop| stop.rel_byte) {
-        Ok(idx) => stops[idx],
-        Err(insertion) => stops[insertion.saturating_sub(1)],
-    }
-}
 
 fn draw_vertical_side_bar(
     canvas: &mut GrayCanvas,
@@ -66,146 +53,46 @@ fn draw_vertical_side_bar(
     }
 }
 
-pub(super) fn render_vertical_cached(
+pub(super) fn render_vertical_body(
     canvas: &mut GrayCanvas,
     fonts: &mut SwashFontEngine,
-    viewport: &mut super::WriterViewport,
-    cache: &mut crate::writer::PaneLayoutCache,
-    ctx: &CachedRenderCtx<'_>,
+    frame: &PreparedPaneFrame<'_>,
 ) {
-    let font_size_px = ctx.typography.font_size_px;
-    let buf = ctx.buf;
-    let overlay = ctx.overlay;
-    let bounds = ctx.bounds;
+    let window = frame.window;
+    let font_size_px = window.typography.font_size_px;
+    let bounds = window.bounds;
     let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
     let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
-    let rows_per_col = super::vertical_rows_per_col(bounds.bottom - bounds.top, font_size_px);
-    let cols_per_page = ((bounds.right - bounds.left) / col_step_x).floor().max(1.0) as usize;
-    viewport.last_rows_per_col = rows_per_col;
-
-    let safe_cursor = buf.snap_to_cluster_boundary_at(buf.cursor().min(buf.byte_len()));
-    let (cursor_para, cursor_para_start) = cache.byte_to_para(safe_cursor);
-    let (cursor_sub_start_unit, cursor_local_col, cursor_row) =
-        if let Some(patch) = overlay.and_then(|o| o.patch_for_para(cursor_para)) {
-            let (sub, rel_in_sub) = patch.sub_for_rel(patch.cursor_rel_byte);
-            let ParagraphPlaced::Vertical { stops, .. } = &sub.layout.data else {
-                unreachable!()
-            };
-            let stop = vertical_stop_at(stops, rel_in_sub);
-            (
-                sub.sub_start_unit,
-                sub.sub_start_unit + stop.local_col as usize,
-                stop.row as usize,
-            )
-        } else {
-            let layout = cache.ensure_paragraph_layout_buf(buf, cursor_para, fonts);
-            let ParagraphPlaced::Vertical { stops, .. } = &layout.data else {
-                unreachable!()
-            };
-            let stop = vertical_stop_at(stops, safe_cursor - cursor_para_start);
-            (0, stop.local_col as usize, stop.row as usize)
-        };
-    pre_materialize_visible_window(
-        viewport,
-        cache,
-        buf,
-        overlay,
-        fonts,
-        VisibleWindowRequest {
-            cursor_para,
-            cursor_sub_start_unit,
-            cursor_local_unit: cursor_local_col,
-            units_per_page: cols_per_page,
-        },
-    );
-    let para_base = virtual_para_start_unit(cache, overlay, cursor_para);
-    let cursor_para_start_unit = para_base + cursor_sub_start_unit;
-    let cursor_col = para_base + cursor_local_col;
-
-    let total_cols = virtual_total_units(cache, overlay).max(cursor_col + 1);
-    let cursor_start_col = cursor_col.saturating_sub(cols_per_page.saturating_sub(1));
-    viewport.last_total_units = total_cols;
-    viewport.last_units_per_page = cols_per_page;
-    viewport.last_cursor_start_unit = cursor_start_col;
-    let start_col = resolve_cached_start_unit(
-        viewport,
-        cache,
-        overlay,
-        total_cols,
-        AutoFollowTarget {
-            cursor_para_start_unit,
-            cursor_unit: cursor_col,
-            units_per_page: cols_per_page,
-        },
-    );
-    viewport.last_displayed_start_unit = start_col;
-    let end_col = start_col + cols_per_page - 1;
+    let start_col = *window.visible_units.start();
+    let end_col = *window.visible_units.end();
 
     let draw_ctx = ParagraphDrawCtx {
         bounds,
-        typography: ctx.typography,
-        selection: ctx.selection.clone(),
-        visible_units: start_col..=end_col,
+        typography: window.typography,
+        selection: window.selection.clone(),
+        visible_units: window.visible_units.clone(),
     };
 
-    let first = virtual_unit_to_para(cache, overlay, start_col);
-    let mut para_idx = first.para_idx;
-    while para_idx < cache.total_paras() {
-        let para_start_unit = virtual_para_start_unit(cache, overlay, para_idx);
-        if para_start_unit > end_col {
-            break;
+    for_each_visible_para(frame, |event| match event {
+        VisibleParaEvent::Slice(slice) => {
+            draw_vertical_paragraph_cached(canvas, fonts, slice, &draw_ctx);
         }
-        if let Some(patch) = overlay.and_then(|o| o.patch_for_para(para_idx)) {
-            let info = cache.paragraph_info(para_idx).unwrap();
-            let mark = para_diff_mark(
-                buf,
-                ctx.diff,
-                info.para_start_byte,
-                info.para_body_end_byte - info.para_start_byte,
-                false,
-            );
-            if let Some(mark) = &mark {
-                draw_vertical_side_bar(
-                    canvas,
-                    &draw_ctx,
-                    para_start_unit,
-                    patch.total_visual_units,
-                    mark.kind,
-                );
-            }
-            for sub in &patch.subs {
-                let slice = ParagraphSlice {
-                    content: &patch.text[sub.byte_range.clone()],
-                    layout: &sub.layout,
-                    para_start_byte: info.para_start_byte + sub.byte_range.start,
-                    para_start_unit: para_start_unit + sub.sub_start_unit,
-                    patch_local_base: sub.byte_range.start,
-                    clause_spans: &patch.clause_spans,
-                    overlay: Some(patch),
-                    diff_mark: None,
-                };
-                draw_vertical_paragraph_cached(canvas, fonts, &slice, &draw_ctx);
-            }
-        } else {
-            let info = cache.paragraph_info(para_idx).unwrap();
-            let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, fonts);
-            let body_cow = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
-            let mark = para_diff_mark(buf, ctx.diff, info.para_start_byte, body_cow.len(), true);
-            let slice = ParagraphSlice {
-                content: &body_cow,
-                layout,
-                para_start_byte: info.para_start_byte,
-                para_start_unit,
-                patch_local_base: 0,
-                clause_spans: &[],
-                overlay: None,
-                diff_mark: mark.as_ref(),
-            };
-            draw_vertical_paragraph_cached(canvas, fonts, &slice, &draw_ctx);
+        VisibleParaEvent::PatchSideBar {
+            para_start_unit,
+            visual_units,
+            mark,
+        } => {
+            draw_vertical_side_bar(canvas, &draw_ctx, para_start_unit, visual_units, mark.kind);
         }
-        para_idx += 1;
-    }
+    });
 
+    let PreparedCursor::Vertical {
+        col: cursor_col,
+        row: cursor_row,
+    } = window.cursor
+    else {
+        unreachable!("vertical window must carry vertical cursor");
+    };
     if cursor_col >= start_col && cursor_col <= end_col {
         let vis_col = cursor_col - start_col;
         let cx = bounds.right - (vis_col as f32) * col_step_x - col_step_x * 0.5;

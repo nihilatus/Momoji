@@ -1,7 +1,6 @@
 use momoji::app::{RefreshMode, WriterApp};
 use momoji::bluetooth::{
-    BluetoothBackend, BluetoothService, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
-    PairingPrompt, PairingPromptKind, PairingUiAction,
+    BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome, PairingUiAction,
 };
 use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, Waveform};
@@ -10,6 +9,7 @@ use momoji::ime::{
     EmptyKkcDictionary, JapaneseImeController, UserDictionaryStore, ViterbiKkcEngine,
 };
 use momoji::input::KeyboardLifecycle;
+use momoji::kernel::{BtDeviceRow, PairingPrompt, PairingPromptKind};
 use momoji::kernel::{HardwareKeyStroke, KeyCode, SysfsKeyboardNode};
 use momoji::render::dirty_rect::NativeDirtyRect;
 use momoji::render::{logical_to_native_touch, SwashFontEngine};

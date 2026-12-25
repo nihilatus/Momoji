@@ -2,7 +2,8 @@ use super::{
     register_agent_with_ops, AgentRegisterOps, BroadcastReply, PairingCoordinator, KOBO_AGENT_PATH,
     STALE_AGENT_PATHS,
 };
-use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
+use crate::bluetooth::{PairingSink, PairingUiAction};
+use crate::kernel::{PairingPrompt, PairingPromptKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;

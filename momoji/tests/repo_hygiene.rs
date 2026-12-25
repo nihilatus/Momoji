@@ -51,6 +51,10 @@
 //! 15. Pure and view layers (`kernel/`, `sys_util/`, `ui/`) ban
 //!     `thread_local!`, `static mut`, and `static` items containing
 //!     interior mutability (read-only `OnceLock<T>` is allowed).
+//! 16. Pure view layer (`ui/`) forbids `&mut` references (including
+//!     lifetime-qualified `&'a mut`) to business/cache/viewport types
+//!     (`WriterViewport`, `PaneLayoutCache`, `WriterDocumentBuffer`,
+//!     `JapaneseImeController`, `DraftRepository`).
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.
@@ -1758,13 +1762,13 @@ const XTASK_MAX_PRODUCT_LINES: usize = 700;
 /// Legacy oversized production files under `momoji/src/` (path relative to
 /// `momoji/src/` -> maximum allowed non-test product lines). Entries may only
 /// shrink and must be removed once a file drops to or below 600 product lines.
-const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 26] = [
-    ("app/display.rs", 1089),
+const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 25] = [
+    ("app/display.rs", 1083),
     ("app/keyboard.rs", 803),
     ("app/menu.rs", 762),
     ("app/persistence.rs", 1247),
     ("app/workspace.rs", 1427),
-    ("bluetooth/agent.rs", 1452),
+    ("bluetooth/agent.rs", 1451),
     ("bluetooth/mtk/adapter.rs", 671),
     ("bluetooth/mtk/connect.rs", 766),
     ("bluetooth/service.rs", 1002),
@@ -1776,13 +1780,12 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 26] = [
     ("input/watcher.rs", 661),
     ("main.rs", 951),
     ("render/font.rs", 755),
-    ("sys_util.rs", 890),
-    ("ui/writer_view/viewport.rs", 831),
+    ("sys_util.rs", 869),
     ("writer/buffer.rs", 1420),
     ("writer/cjk_rules.rs", 845),
     ("writer/diff.rs", 1038),
     ("writer/layout.rs", 1069),
-    ("writer/layout_cache.rs", 1474),
+    ("writer/layout_cache.rs", 1469),
     ("writer/paragraph_tree/mod.rs", 809),
     ("writer/paragraph_tree/snapshot_diff.rs", 649),
     ("writer/wal.rs", 1216),
@@ -1792,7 +1795,7 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 26] = [
 /// `xtask/src/` -> maximum allowed non-test product lines).
 const LEGACY_MAX_LINES_XTASK: [(&str, usize); 3] = [
     ("ime_eval.rs", 1642),
-    ("sim/harness.rs", 1117),
+    ("sim/harness.rs", 1116),
     ("sim/replay.rs", 1190),
 ];
 
@@ -2019,9 +2022,8 @@ fn too_many_arguments_allows_stay_within_ratchet() {
 
 const STATE_FREE_TOP_MODULES: [&str; 3] = ["kernel", "sys_util", "ui"];
 
-/// Temporary Phase 0 exemption: `PERF_BODY_RENDER` (`thread_local!` at
-/// `sys_util.rs:510`) is scheduled for removal in Phase 2 (`docs/refactor-roadmap.md`).
-const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 1] = [("sys_util.rs", 1)];
+/// Zero exemptions: `PERF_BODY_RENDER` was removed in Phase 2 (`docs/refactor-roadmap.md`).
+const MUTABLE_GLOBAL_STATE_ALLOWLIST: [(&str, usize); 0] = [];
 
 const INTERIOR_MUTABILITY_TYPES: [&str; 17] = [
     "Cell",
@@ -2222,6 +2224,104 @@ fn pure_and_view_layers_ban_mutable_global_state() {
 }
 
 // ---------------------------------------------------------------------------
+// 16. Pure view layer (`ui/`) forbids `&mut` business/cache/viewport refs
+// ---------------------------------------------------------------------------
+
+const FORBIDDEN_UI_MUT_TYPES: [&str; 5] = [
+    "WriterViewport",
+    "PaneLayoutCache",
+    "WriterDocumentBuffer",
+    "JapaneseImeController",
+    "DraftRepository",
+];
+
+/// Scans non-test code under `momoji/src/ui/` for `&mut` (or `&'a mut`)
+/// references targeting any type in `FORBIDDEN_UI_MUT_TYPES` (including
+/// module-qualified paths such as `crate::writer::PaneLayoutCache`).
+fn ui_forbidden_mut_ref_violations(source: &str) -> Vec<(usize, String)> {
+    let (_, stripped, _) = mask_test_code(source);
+    let chars: Vec<char> = stripped.chars().collect();
+    let len = chars.len();
+    let mut violations = Vec::new();
+    let mut i = 0usize;
+
+    while i < len {
+        if chars[i] != '&' {
+            i += 1;
+            continue;
+        }
+        let amp_pos = i;
+        let mut k = skip_whitespace(&chars, i + 1);
+        // Optional lifetime: `&'a mut ...`
+        if chars.get(k) == Some(&'\'') {
+            k += 1;
+            let (_, after_lt) = read_word(&chars, k);
+            k = skip_whitespace(&chars, after_lt);
+        }
+        let (mut_word, after_mut) = read_word(&chars, k);
+        if mut_word != "mut" {
+            i += 1;
+            continue;
+        }
+        let mut p = skip_whitespace(&chars, after_mut);
+        let mut last_seg = String::new();
+        loop {
+            let (seg, after_seg) = read_word(&chars, p);
+            if seg.is_empty() {
+                break;
+            }
+            last_seg = seg;
+            let next = skip_whitespace(&chars, after_seg);
+            if chars.get(next) == Some(&':') && chars.get(next + 1) == Some(&':') {
+                p = skip_whitespace(&chars, next + 2);
+                continue;
+            }
+            p = after_seg;
+            break;
+        }
+        if FORBIDDEN_UI_MUT_TYPES.contains(&last_seg.as_str()) {
+            violations.push((line_number_at(&chars, amp_pos), format!("&mut {last_seg}")));
+        }
+        i = p.max(amp_pos + 1);
+    }
+
+    violations
+}
+
+#[test]
+fn ui_layer_forbids_mutable_business_or_cache_refs() {
+    let src_root = src_root_path();
+    let ui_root = src_root.join("ui");
+    assert!(
+        ui_root.is_dir(),
+        "ui directory missing: {}",
+        ui_root.display()
+    );
+    let mut violations = Vec::new();
+    let mut scanned = 0usize;
+    for file in collect_src_rs_files(&ui_root) {
+        if is_dedicated_test_file(&file, &src_root) {
+            continue;
+        }
+        scanned += 1;
+        let found = ui_forbidden_mut_ref_violations(&read_text_file(&file));
+        for (line, hit) in found {
+            violations.push(format!(
+                "{}:{line} forbids `{hit}` inside `ui/`; pass immutable `&` snapshots prepared in `writer/viewport` + `app/frame_prep.rs` (docs/refactor-roadmap.md)",
+                file.display()
+            ));
+        }
+    }
+    assert!(
+        scanned > 0,
+        "expected non-test files under {}",
+        ui_root.display()
+    );
+    violations.sort();
+    assert_no_violations("ui read-only reference guard", &violations);
+}
+
+// ---------------------------------------------------------------------------
 // Parser unit tests
 // ---------------------------------------------------------------------------
 
@@ -2237,7 +2337,7 @@ mod parser_tests {
         mutable_global_state_violations, parse_toml_section_entries, relative_markdown_target,
         relative_path_components, relative_path_name_violations, strip_html_comments,
         text_hygiene_violations, too_many_arguments_allow_lines, toolchain_violations,
-        var_path_violations, zbus_violations, HashSet,
+        ui_forbidden_mut_ref_violations, var_path_violations, zbus_violations, HashSet,
     };
 
     #[test]
@@ -2872,6 +2972,35 @@ fn f<'a>(s: &'static mut str) -> &'static str { let _ = s; \"ok\" }
 static mut TEST_ONLY: usize = 0;
 ";
         assert!(mutable_global_state_violations(clean).is_empty());
+    }
+
+    #[test]
+    fn ui_forbidden_mut_ref_scan_flags_plain_lifetime_and_qualified_refs() {
+        let bad = "\
+fn a(v: &mut WriterViewport) {}
+fn b<'a>(c: &'a mut crate::writer::PaneLayoutCache) {}
+fn c(buf: &mut super::WriterDocumentBuffer) {}
+fn d(ime: &mut JapaneseImeController, repo: &mut DraftRepository) {}
+";
+        let hits = ui_forbidden_mut_ref_violations(bad);
+        assert_eq!(
+            hits,
+            vec![
+                (1, "&mut WriterViewport".to_string()),
+                (2, "&mut PaneLayoutCache".to_string()),
+                (3, "&mut WriterDocumentBuffer".to_string()),
+                (4, "&mut JapaneseImeController".to_string()),
+                (4, "&mut DraftRepository".to_string()),
+            ]
+        );
+
+        let clean = "\
+fn ok(canvas: &mut GrayCanvas, fonts: &mut SwashFontEngine, vp: &WriterViewport, cache: &PaneLayoutCache) {}
+// &mut WriterViewport in comment
+#[cfg(test)]
+fn t(v: &mut WriterViewport) {}
+";
+        assert!(ui_forbidden_mut_ref_violations(clean).is_empty());
     }
 
     #[test]

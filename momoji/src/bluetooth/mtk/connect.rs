@@ -14,10 +14,10 @@ use super::{
     COLD_BOOT_POLL_STEP, PAIR_TIMEOUT_MS, POST_DISCONNECT_SETTLE,
 };
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
-use crate::bluetooth::{AutoReconnectOutcome, BtDeviceRow, ConnectOutcome};
-use std::collections::HashSet;
-use std::thread;
+use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
+use crate::kernel::BtDeviceRow;
 use std::time::{Duration, Instant};
+use std::{collections::HashSet, thread};
 
 /// Typed error for the Pair/Connect flow inside `mtk/`, replacing control flow
 /// driven by matching Japanese UI text or re-scanning already-formatted,

@@ -6,48 +6,10 @@ mod service;
 
 pub use service::BluetoothService;
 
+use crate::kernel::{BtDeviceRow, PairingPrompt, BT_STATUS_IDLE};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PairingPromptKind {
-    /// SSP numeric comparison (`RequestConfirmation`): user verifies the 6-digit number on both
-    /// devices and confirms or cancels on Kobo.
-    ConfirmPasskey,
-    /// Legacy PIN or SSP passkey entry (`DisplayPinCode` / `DisplayPasskey`): user types the
-    /// displayed code on the physical Bluetooth keyboard and presses Enter.
-    EnterOnKeyboard,
-    /// Incoming service/device authorization (`RequestAuthorization`).
-    Authorizing,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairingPrompt {
-    pub id: u64,
-    pub kind: PairingPromptKind,
-    pub device_mac: String,
-    pub device_name: String,
-    pub code: Option<String>,
-    pub entered: Option<u16>,
-    pub summary: String,
-    pub confirmed_by_user: bool,
-}
-
-impl PairingPrompt {
-    /// Formats a 6-digit numeric code as `"123 456"` for readability on E-Ink.
-    pub fn formatted_code(&self) -> Option<String> {
-        let raw = self.code.as_deref()?.trim();
-        if raw.is_empty() {
-            return None;
-        }
-        if raw.len() == 6 && raw.chars().all(|c| c.is_ascii_digit()) {
-            Some(format!("{} {}", &raw[..3], &raw[3..]))
-        } else {
-            Some(raw.to_string())
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingUiAction {
@@ -58,8 +20,6 @@ pub enum PairingUiAction {
 }
 
 type PairingResponder = Arc<dyn Fn(PairingUiAction) + Send + Sync>;
-
-pub const BT_STATUS_IDLE: &str = "Bluetooth 待機中";
 
 fn bt_power_off_on_suspend_from_env(parsed: Option<bool>) -> bool {
     parsed.unwrap_or(true)
@@ -73,25 +33,6 @@ pub fn bt_power_off_on_suspend_enabled() -> bool {
     bt_power_off_on_suspend_from_env(crate::sys_util::env_bool(
         crate::sys_util::ENV_BT_POWER_OFF_ON_SUSPEND,
     ))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BtDeviceRow {
-    pub mac: String,
-    pub name: String,
-    pub paired: bool,
-    pub connected: bool,
-    pub is_hid_candidate: bool,
-    pub is_keyboard_hint: bool,
-}
-
-impl BtDeviceRow {
-    /// Returns `true` when `name` is just the device's MAC address (with `:` or `-` separators).
-    pub fn has_mac_like_name(&self) -> bool {
-        let norm_name = self.name.trim().replace('-', ":");
-        let norm_mac = self.mac.trim().replace('-', ":");
-        norm_name.eq_ignore_ascii_case(&norm_mac)
-    }
 }
 
 #[derive(Debug, Clone)]

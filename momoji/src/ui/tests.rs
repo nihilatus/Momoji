@@ -1,11 +1,59 @@
 use super::*;
-use crate::bluetooth::BtDeviceRow;
 use crate::ime::KkcCandidate;
-use crate::kernel::{ImePrefs, ScreenOrientation, WriterFontFamily, WritingDirection};
+use crate::kernel::{
+    BtDeviceRow, ImePrefs, RectF, ScreenOrientation, WriterFontFamily, WritingDirection,
+};
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::overlay_menu::compute_menu_layout;
-use crate::writer::{DraftSummary, RecoveryCandidate, RecoveryKind};
+use crate::writer::{
+    prepare_visible_window, BodyInsets, DraftSummary, PaneLayoutCache, RecoveryCandidate,
+    RecoveryKind, WindowPrepInput, WriterDocumentBuffer, WriterTypography, WriterViewport,
+};
 use std::path::PathBuf;
+
+fn render_test_screen(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    viewport: &mut WriterViewport,
+    cache: &mut PaneLayoutCache,
+    typography: WriterTypography,
+    model: &WriterRenderModel<'_>,
+    buf: &WriterDocumentBuffer,
+) -> BodyRenderOutput {
+    let body_rect = RectF::new(
+        0.0,
+        0.0,
+        canvas.width as f32,
+        canvas.height as f32 - STATUS_BAR_HEIGHT,
+    );
+    let window = prepare_visible_window(
+        viewport,
+        cache,
+        fonts,
+        &WindowPrepInput {
+            body_rect,
+            insets: BodyInsets::DEFAULT,
+            typography,
+            buf,
+            inline: None,
+            phantom_gap: None,
+        },
+    );
+    render_writer_screen(
+        canvas,
+        fonts,
+        &PreparedScreenFrame {
+            pane: PreparedPaneFrame {
+                window: &window,
+                buf,
+                cache,
+                diff: None,
+            },
+            viewport,
+            model,
+        },
+    )
+}
 
 #[test]
 fn overlay_menu_state_default_aligns_with_app_config_defaults() {
@@ -162,37 +210,27 @@ fn writer_screen_and_candidate_bar_render_without_panic() {
         candidates: &cands,
         selected_candidate_index: 0,
     };
-    let mut buf = crate::writer::WriterDocumentBuffer::new("吾輩は猫である。");
+    let mut buf = WriterDocumentBuffer::new("吾輩は猫である。");
     buf.move_cursor("吾輩は猫である。".len(), false);
-    let idle = crate::ime::ImeRenderState {
-        phase: crate::ime::ImePhase::Idle,
-        inline_text: String::new(),
-        inline_cursor_byte: 0,
-        clause_spans: Vec::new(),
-        active_candidates: Vec::new(),
-        selected_candidate_index: 0,
-    };
-    let mut cache = crate::writer::PaneLayoutCache::new();
-    let bar = render_writer_screen_cached(
+    let mut cache = PaneLayoutCache::new();
+    let output = render_test_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut cache,
-        &WriterFrameInput {
-            typography: WriterTypography {
-                direction: WritingDirection::VerticalRl,
-                family: WriterFontFamily::Mincho,
-                font_size_px: 44.0,
-                weight_level: 0,
-            },
-            model: &model,
-            buf: &buf,
-            ime: &idle,
-            phantom_gap: None,
-            diff: None,
+        WriterTypography {
+            direction: WritingDirection::VerticalRl,
+            family: WriterFontFamily::Mincho,
+            font_size_px: 44.0,
+            weight_level: 0,
         },
-    )
-    .expect("candidate bar layout should be produced");
+        &model,
+        &buf,
+    );
+    assert_eq!(output.metrics.calls, 1);
+    let bar = output
+        .candidate_bar
+        .expect("candidate bar layout should be produced");
     assert_eq!(bar.slots.len(), 2);
     assert!(bar.note_rect.is_some());
     assert_eq!(bar.note_text.as_deref(), Some("▶ 長さ・高さ・深さ・面積"));
@@ -287,7 +325,7 @@ fn recovery_dialog_renders_and_hit_tests_buttons() {
 
 #[test]
 fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
-    use crate::bluetooth::{PairingPrompt, PairingPromptKind};
+    use crate::kernel::{PairingPrompt, PairingPromptKind};
     use std::fs;
     use std::path::Path;
 
@@ -365,35 +403,22 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         candidates: &cands,
         selected_candidate_index: 0,
     };
-    let mut symbol_buf = crate::writer::WriterDocumentBuffer::new("吾輩は猫である。");
+    let mut symbol_buf = WriterDocumentBuffer::new("吾輩は猫である。");
     symbol_buf.move_cursor("吾輩は猫である。".len(), false);
-    let idle_symbol = crate::ime::ImeRenderState {
-        phase: crate::ime::ImePhase::Idle,
-        inline_text: String::new(),
-        inline_cursor_byte: 0,
-        clause_spans: Vec::new(),
-        active_candidates: Vec::new(),
-        selected_candidate_index: 0,
-    };
-    let mut symbol_cache = crate::writer::PaneLayoutCache::new();
-    render_writer_screen_cached(
+    let mut symbol_cache = PaneLayoutCache::new();
+    render_test_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut symbol_cache,
-        &WriterFrameInput {
-            typography: WriterTypography {
-                direction: WritingDirection::Horizontal,
-                family: WriterFontFamily::Gothic,
-                font_size_px: 44.0,
-                weight_level: 0,
-            },
-            model: &model_cand,
-            buf: &symbol_buf,
-            ime: &idle_symbol,
-            phantom_gap: None,
-            diff: None,
+        WriterTypography {
+            direction: WritingDirection::Horizontal,
+            family: WriterFontFamily::Gothic,
+            font_size_px: 44.0,
+            weight_level: 0,
         },
+        &model_cand,
+        &symbol_buf,
     );
 
     let model_status = WriterRenderModel {
@@ -403,24 +428,19 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         status_notice: Some("保存しました: draft_1.txt"),
         ..model_cand
     };
-    render_writer_screen_cached(
+    render_test_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut symbol_cache,
-        &WriterFrameInput {
-            typography: WriterTypography {
-                direction: WritingDirection::Horizontal,
-                family: WriterFontFamily::Gothic,
-                font_size_px: 44.0,
-                weight_level: 0,
-            },
-            model: &model_status,
-            buf: &symbol_buf,
-            ime: &idle_symbol,
-            phantom_gap: None,
-            diff: None,
+        WriterTypography {
+            direction: WritingDirection::Horizontal,
+            family: WriterFontFamily::Gothic,
+            font_size_px: 44.0,
+            weight_level: 0,
         },
+        &model_status,
+        &symbol_buf,
     );
 
     let model_bat = WriterRenderModel {
@@ -428,24 +448,19 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         is_charging: true,
         ..model_cand
     };
-    render_writer_screen_cached(
+    render_test_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut symbol_cache,
-        &WriterFrameInput {
-            typography: WriterTypography {
-                direction: WritingDirection::VerticalRl,
-                family: WriterFontFamily::Gothic,
-                font_size_px: 44.0,
-                weight_level: 0,
-            },
-            model: &model_bat,
-            buf: &symbol_buf,
-            ime: &idle_symbol,
-            phantom_gap: None,
-            diff: None,
+        WriterTypography {
+            direction: WritingDirection::VerticalRl,
+            family: WriterFontFamily::Gothic,
+            font_size_px: 44.0,
+            weight_level: 0,
         },
+        &model_bat,
+        &symbol_buf,
     );
 
     let drafts: Vec<DraftSummary> = (1..=6)
@@ -643,29 +658,49 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
                     selected_candidate_index: 0,
                 };
                 let mut pane_viewport = WriterViewport::default();
-                let mut pane_cache = crate::writer::PaneLayoutCache::new();
-                render_writer_screen_cached(
-                    &mut canvas,
-                    &mut fonts,
+                let mut pane_cache = PaneLayoutCache::new();
+                let body_rect = RectF::new(
+                    0.0,
+                    0.0,
+                    canvas.width as f32,
+                    canvas.height as f32 - STATUS_BAR_HEIGHT,
+                );
+                let window = prepare_visible_window(
                     &mut pane_viewport,
                     &mut pane_cache,
-                    &WriterFrameInput {
+                    &mut fonts,
+                    &WindowPrepInput {
+                        body_rect,
+                        insets: BodyInsets::DEFAULT,
                         typography: WriterTypography {
                             direction,
                             family: WriterFontFamily::Gothic,
                             font_size_px: 44.0,
                             weight_level: 0,
                         },
-                        model: &model,
                         buf: &buf,
-                        ime: &idle,
+                        inline: None,
                         phantom_gap: None,
-                        diff: Some(DiffRenderContext {
-                            hunks: &hunks,
-                            from_left,
-                            other_tree,
-                            inline_cache: None,
-                        }),
+                    },
+                );
+                let _ = &idle;
+                render_writer_screen(
+                    &mut canvas,
+                    &mut fonts,
+                    &PreparedScreenFrame {
+                        pane: PreparedPaneFrame {
+                            window: &window,
+                            buf: &buf,
+                            cache: &pane_cache,
+                            diff: Some(DiffRenderContext {
+                                hunks: &hunks,
+                                from_left,
+                                other_tree,
+                                inline_cache: None,
+                            }),
+                        },
+                        viewport: &pane_viewport,
+                        model: &model,
                     },
                 );
             }

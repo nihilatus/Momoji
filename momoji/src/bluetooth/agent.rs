@@ -16,15 +16,14 @@
 //!   rendering;
 //! * auto-authorizes the HID service.
 
-use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction};
-use std::fs::File;
-use std::future::poll_fn;
-use std::io::Read;
+use crate::bluetooth::{PairingSink, PairingUiAction};
+use crate::kernel::{PairingPrompt, PairingPromptKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fs::File, future::poll_fn, io::Read};
 use zbus::blocking::{connection, Connection, Proxy};
 use zbus::interface;
 use zbus::object_server::SignalEmitter;

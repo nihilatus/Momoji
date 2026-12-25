@@ -1,5 +1,5 @@
 use super::keyboard_match::has_keyboard_for_device;
-use super::BtDeviceRow;
+use crate::kernel::BtDeviceRow;
 use crate::kernel::SysfsKeyboardNode;
 use std::time::{Duration, Instant};
 

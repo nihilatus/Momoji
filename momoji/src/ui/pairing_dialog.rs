@@ -1,5 +1,4 @@
-use crate::bluetooth::{PairingPrompt, PairingPromptKind};
-use crate::kernel::{RectF, WriterFontFamily};
+use crate::kernel::{PairingPrompt, PairingPromptKind, RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,8 +1,86 @@
-use super::viewport::{max_carry_units_for_page, resolve_cached_start_unit, AutoFollowTarget};
 use super::*;
+use crate::ime::ImeRenderState;
+use crate::kernel::{WriterFontFamily, WritingDirection};
 use crate::render::font::ResolvedGlyph;
-use crate::writer::{place_horizontal, place_vertical, ParagraphTree, PhantomLayoutView};
+use crate::writer::viewport::{
+    max_carry_units_for_page, resolve_cached_start_unit, AutoFollowTarget,
+};
+use crate::writer::{
+    place_horizontal, place_vertical, prepare_visible_window, BodyInsets, InlineClauseSpan,
+    InlineOverlayInput, LayoutKey, ParagraphTree, PhantomDeletionGap, PhantomLayoutView,
+    WindowPrepInput, DEFAULT_TYPESET_METRICS,
+};
 use std::borrow::Cow;
+
+fn inline_from_ime<'a>(
+    ime: &'a ImeRenderState,
+    spans_out: &'a mut Vec<InlineClauseSpan>,
+) -> Option<InlineOverlayInput<'a>> {
+    if !ime.is_composing() {
+        return None;
+    }
+    spans_out.clear();
+    spans_out.extend(ime.clause_spans.iter().map(|s| InlineClauseSpan {
+        start_byte: s.start_byte,
+        end_byte: s.end_byte,
+        is_focused: s.is_focused,
+    }));
+    Some(InlineOverlayInput {
+        text: &ime.inline_text,
+        cursor_byte: ime.inline_cursor_byte,
+        clause_spans: spans_out.as_slice(),
+    })
+}
+
+struct TestFrameInput<'a> {
+    typography: WriterTypography,
+    model: &'a WriterRenderModel<'a>,
+    buf: &'a WriterDocumentBuffer,
+    ime: &'a ImeRenderState,
+    phantom_gap: Option<&'a PhantomDeletionGap>,
+    diff: Option<DiffRenderContext<'a>>,
+}
+
+fn prep_and_render_screen(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    viewport: &mut WriterViewport,
+    cache: &mut PaneLayoutCache,
+    input: &TestFrameInput<'_>,
+) -> BodyRenderOutput {
+    let body_rect = RectF::new(
+        0.0,
+        0.0,
+        canvas.width as f32,
+        canvas.height as f32 - STATUS_BAR_HEIGHT,
+    );
+    let mut spans = Vec::new();
+    let inline = inline_from_ime(input.ime, &mut spans);
+    let window = prepare_visible_window(
+        viewport,
+        cache,
+        fonts,
+        &WindowPrepInput {
+            body_rect,
+            insets: BodyInsets::DEFAULT,
+            typography: input.typography,
+            buf: input.buf,
+            inline,
+            phantom_gap: input.phantom_gap,
+        },
+    );
+    let frame = PreparedScreenFrame {
+        pane: PreparedPaneFrame {
+            window: &window,
+            buf: input.buf,
+            cache,
+            diff: input.diff,
+        },
+        viewport,
+        model: input.model,
+    };
+    render_writer_screen(canvas, fonts, &frame)
+}
 
 fn render_vertical_sample(fonts: &mut SwashFontEngine, text: &str) -> GrayCanvas {
     let mut canvas = GrayCanvas::new(1448, 1072);
@@ -27,12 +105,12 @@ fn render_vertical_sample(fonts: &mut SwashFontEngine, text: &str) -> GrayCanvas
     };
     let idle = idle_ime();
     let mut cache = PaneLayoutCache::new();
-    render_writer_screen_cached(
+    prep_and_render_screen(
         &mut canvas,
         fonts,
         &mut viewport,
         &mut cache,
-        &WriterFrameInput {
+        &TestFrameInput {
             typography: WriterTypography {
                 direction: WritingDirection::VerticalRl,
                 family: WriterFontFamily::Mincho,
@@ -248,12 +326,12 @@ fn assert_cached_transient_matches_composed_layout(
     let mut viewport = WriterViewport::default();
     let mut fonts = SwashFontEngine::empty();
     let mut cache = PaneLayoutCache::new();
-    render_writer_screen_cached(
+    prep_and_render_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut cache,
-        &WriterFrameInput {
+        &TestFrameInput {
             typography: WriterTypography {
                 direction,
                 family: WriterFontFamily::Mincho,
@@ -369,12 +447,12 @@ fn render_cached_only(
         candidates: &[],
         selected_candidate_index: 0,
     };
-    render_writer_screen_cached(
+    prep_and_render_screen(
         canvas,
         fonts,
         viewport,
         cache,
-        &WriterFrameInput {
+        &TestFrameInput {
             typography: WriterTypography {
                 direction,
                 family: WriterFontFamily::Mincho,
@@ -504,12 +582,12 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
             let mut cached_viewport = WriterViewport::default();
             let mut cached_fonts = SwashFontEngine::empty();
             let mut cache = PaneLayoutCache::new();
-            render_writer_screen_cached(
+            prep_and_render_screen(
                 &mut cached_canvas,
                 &mut cached_fonts,
                 &mut cached_viewport,
                 &mut cache,
-                &WriterFrameInput {
+                &TestFrameInput {
                     typography: WriterTypography {
                         direction,
                         family: WriterFontFamily::Mincho,
@@ -555,12 +633,12 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
             let mut refined_canvas = GrayCanvas::new(420, 360);
             let mut refined_viewport = WriterViewport::default();
             let mut refined_fonts = SwashFontEngine::empty();
-            render_writer_screen_cached(
+            prep_and_render_screen(
                 &mut refined_canvas,
                 &mut refined_fonts,
                 &mut refined_viewport,
                 &mut refined_cache,
-                &WriterFrameInput {
+                &TestFrameInput {
                     typography: WriterTypography {
                         direction,
                         family: WriterFontFamily::Mincho,
@@ -708,12 +786,12 @@ fn render_diff_pane(
         selected_candidate_index: 0,
     };
     let idle = idle_ime();
-    render_writer_screen_cached(
+    prep_and_render_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut cache,
-        &WriterFrameInput {
+        &TestFrameInput {
             typography: WriterTypography {
                 direction,
                 family: WriterFontFamily::Mincho,
@@ -1193,12 +1271,12 @@ fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
             let mut viewport = WriterViewport::default();
             viewport.set_manual_start_unit(0);
             let mut cache = PaneLayoutCache::new();
-            render_writer_screen_cached(
+            prep_and_render_screen(
                 &mut canvas,
                 &mut fonts,
                 &mut viewport,
                 &mut cache,
-                &WriterFrameInput {
+                &TestFrameInput {
                     typography: WriterTypography {
                         direction,
                         family: WriterFontFamily::Mincho,
@@ -1264,12 +1342,12 @@ fn render_probe_canvas(
     let mut fonts = SwashFontEngine::empty();
     let mut viewport = WriterViewport::default();
     let mut cache = PaneLayoutCache::new();
-    render_writer_screen_cached(
+    prep_and_render_screen(
         &mut canvas,
         &mut fonts,
         &mut viewport,
         &mut cache,
-        &WriterFrameInput {
+        &TestFrameInput {
             typography: WriterTypography {
                 direction,
                 family: WriterFontFamily::Mincho,
@@ -1530,12 +1608,12 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
         let mut fonts = SwashFontEngine::empty();
         let mut viewport = WriterViewport::default();
         let mut cache = PaneLayoutCache::new();
-        render_writer_screen_cached(
+        prep_and_render_screen(
             &mut canvas,
             &mut fonts,
             &mut viewport,
             &mut cache,
-            &WriterFrameInput {
+            &TestFrameInput {
                 typography: WriterTypography {
                     direction: WritingDirection::VerticalRl,
                     family: WriterFontFamily::Mincho,
@@ -1587,6 +1665,8 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
 
 #[test]
 fn vertical_rows_per_col_reserves_a_row_only_at_large_font_sizes() {
+    let vertical_rows_per_col =
+        |h: f32, font_size_px: f32| BodyInsets::DEFAULT.vertical_rows_per_col(h, font_size_px);
     let legacy = |bounds_height: f32, font_size_px: f32| {
         ((bounds_height / (font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio))
             .floor()
@@ -1618,7 +1698,7 @@ fn vertical_rows_per_col_reserves_a_row_only_at_large_font_sizes() {
     assert_eq!(vertical_rows_per_col(10.0, 72.0), 1, "never below one row");
 }
 
-#[allow(clippy::too_many_arguments)] // test helper forwards render_writer_body_cached inputs plus direction/font size
+#[allow(clippy::too_many_arguments)] // test helper forwards window-prep inputs plus direction/font size
 fn render_body_at(
     canvas: &mut GrayCanvas,
     body_rect: RectF,
@@ -1630,13 +1710,15 @@ fn render_body_at(
     buf: &WriterDocumentBuffer,
     ime: &ImeRenderState,
 ) {
-    render_writer_body_cached(
-        canvas,
-        body_rect,
-        fonts,
+    let mut spans = Vec::new();
+    let inline = inline_from_ime(ime, &mut spans);
+    let window = prepare_visible_window(
         viewport,
         cache,
-        &WriterBodyInput {
+        fonts,
+        &WindowPrepInput {
+            body_rect,
+            insets: BodyInsets::DEFAULT,
             typography: WriterTypography {
                 direction,
                 family: WriterFontFamily::Mincho,
@@ -1644,11 +1726,17 @@ fn render_body_at(
                 weight_level: 0,
             },
             buf,
-            ime,
+            inline,
             phantom_gap: None,
-            diff: None,
         },
     );
+    let frame = PreparedPaneFrame {
+        window: &window,
+        buf,
+        cache,
+        diff: None,
+    };
+    render_writer_body(canvas, fonts, &frame);
 }
 
 #[test]
@@ -1923,8 +2011,8 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
     let mut cache = PaneLayoutCache::new();
     let idle = idle_ime();
 
-    let rows_per_col =
-        vertical_rows_per_col(body_rect.height() - MARGIN_TOP - MARGIN_BOTTOM_BASE, 44.0);
+    let rows_per_col = BodyInsets::DEFAULT
+        .vertical_rows_per_col(body_rect.height() - MARGIN_TOP - MARGIN_BOTTOM_BASE, 44.0);
     let mut text = (0..11).map(|_| "あ\n").collect::<String>();
     text.push_str(&"あ".repeat(rows_per_col - 1));
     let buf = WriterDocumentBuffer::new(text);
@@ -2243,4 +2331,73 @@ fn refresh_after_layout_refinement_preserves_follow_anchor_and_epoch_change_inva
     assert_ne!(cache.index_epoch(), initial_epoch);
     viewport.refresh_after_layout_refinement(&cache);
     assert!(viewport.follow_anchor.is_none());
+}
+
+#[test]
+fn prepare_visible_window_materializes_evicted_exact_paragraph_for_read_only_render() {
+    // Enough paragraphs that materializing the tail evicts paragraph 0 from the
+    // 512-entry LRU while leaving paragraph 0 marked `is_exact = true`.
+    let text = (0..620)
+        .map(|idx| format!("段落{idx} あいうえお\n"))
+        .collect::<String>();
+    let mut buf = WriterDocumentBuffer::new(text);
+    buf.move_cursor(0, false);
+
+    let mut viewport = WriterViewport::default();
+    viewport.set_manual_start_unit(0);
+    let mut cache = PaneLayoutCache::new();
+    let mut fonts = SwashFontEngine::empty();
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0);
+    let typography = WriterTypography {
+        direction: WritingDirection::VerticalRl,
+        family: WriterFontFamily::Mincho,
+        font_size_px: 44.0,
+        weight_level: 0,
+    };
+
+    cache.set_layout_key(
+        crate::writer::BodyGeometry::compute(body_rect, typography, BodyInsets::DEFAULT).layout_key,
+    );
+    cache.sync_with_buffer(&buf);
+    let _ = cache.ensure_paragraph_layout_buf(&buf, 0, &mut fonts);
+    assert!(cache.paragraph_info(0).unwrap().is_exact);
+    assert!(cache.cached_paragraph_layout(0).is_some());
+
+    // Materialize >512 later paragraphs to force LRU eviction of paragraph 0.
+    for para_idx in 1..620 {
+        let _ = cache.ensure_paragraph_layout_buf(&buf, para_idx, &mut fonts);
+    }
+    assert!(cache.paragraph_info(0).unwrap().is_exact);
+    assert!(
+        cache.cached_paragraph_layout(0).is_none(),
+        "test precondition: para 0 must be evicted from LRU while still exact"
+    );
+
+    // `prepare_visible_window` must re-materialize para 0 so read-only render succeeds.
+    let window = prepare_visible_window(
+        &mut viewport,
+        &mut cache,
+        &mut fonts,
+        &WindowPrepInput {
+            body_rect,
+            insets: BodyInsets::DEFAULT,
+            typography,
+            buf: &buf,
+            inline: None,
+            phantom_gap: None,
+        },
+    );
+    let mut canvas = GrayCanvas::new(1072, 1372);
+    let output = render_writer_body(
+        &mut canvas,
+        &mut fonts,
+        &PreparedPaneFrame {
+            window: &window,
+            buf: &buf,
+            cache: &cache,
+            diff: None,
+        },
+    );
+    assert_eq!(output.metrics.calls, 1);
+    assert!(canvas.pixels.iter().any(|&p| p != 0xFF));
 }

@@ -6,6 +6,7 @@ pub mod layout;
 pub mod layout_cache;
 pub mod paragraph_tree;
 pub(crate) mod save_worker;
+pub mod viewport;
 pub mod wal;
 
 pub use buffer::{
@@ -50,6 +51,12 @@ pub use layout::{
 pub use layout::{move_cursor_horizontal, move_cursor_vertical_rl};
 pub use layout_cache::{
     LayoutKey, PaneLayoutCache, ParagraphInfo, UnitParaLocation, ViewportAnchor,
+};
+pub use viewport::{
+    prepare_visible_window, virtual_para_start_unit, virtual_total_units, virtual_unit_to_para,
+    BodyGeometry, BodyInsets, InlineClauseSpan, InlineOverlayInput, LayoutConstraint,
+    ParagraphPatch, PreparedCursor, PreparedWindow, SubParagraph, TransientOverlay,
+    TransientOverlayRequest, WindowPrepInput, WriterTypography, WriterViewport,
 };
 
 #[cfg(test)]

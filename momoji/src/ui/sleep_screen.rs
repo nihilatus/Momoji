@@ -562,7 +562,7 @@ mod tests {
         let mincho_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../target/momoji-assets")
             .join("fonts")
-            .join(crate::assets::font_file_name(WriterFontFamily::Mincho));
+            .join("NotoSerifJP-VF.ttf");
         if !mincho_path.is_file() {
             if require_real_assets {
                 panic!(
@@ -582,7 +582,7 @@ mod tests {
                 "sleep imprint glyph {:?} (U+{:04X}) must exist in {}",
                 ch,
                 ch as u32,
-                crate::assets::font_file_name(WriterFontFamily::Mincho)
+                "NotoSerifJP-VF.ttf"
             );
         }
     }

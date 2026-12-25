@@ -54,7 +54,7 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
 | :--- | :---: | :--- | :--- |
 | **Phase 0：先架護欄** | `[x]` | 強化 `tests/support/src/rust_lex.rs`（item-level `#[cfg(test)]` 遮罩與產品行數計算）與 `momoji/tests/repo_hygiene.rs`（新增產品行數棘輪、`too_many_arguments` 棘輪、`kernel/`/`sys_util/`/`ui/` 可變全域狀態禁令）；不動業務邏輯。 | `cargo xtask verify` 全綠；棘輪基線鎖定並記錄於下方 Handoff Notes。 |
 | **Phase 1：下沉 `kernel/` 與抽出 `assets/`** | `[x]` | 建立 `kernel/` 移入跨層純型別、`SysfsKeyboardNode`/`HidProbe` 與 `TextMeasurer`（`SwashFontEngine` 實作之）；建立 Layer 1 `assets/` 集中 `WriterFontFamily::asset_file` 等 Manifest。 | `arch_deps.rs` 移除 `writer -> ime`、`input -> ime`、`config -> ime`、`bluetooth -> input`（另順帶移除 `writer -> config`、`render -> config`）。 |
-| **Phase 2：淨化 `ui` 與 `sys_util`** | `[ ]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport.rs`；`app/display/frame_prep.rs` 產出 `PreparedPaneFrame`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
+| **Phase 2：淨化 `ui` 與 `sys_util`** | `[x]` | 移除 `sys_util.rs` 的 `PERF_BODY_RENDER`（清零 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）；`WriterViewport`/`BodyInsets`/`pre_materialize_visible_window` 移入 `writer/viewport/`；`app/frame_prep.rs` 產出 `PreparedWindow`／`DiffRenderContext`；`ui` 改純唯讀輸入並切斷 `ui -> bluetooth` 與 `ui -> assets`。 | `ui` 無 `&mut` 業務／快取參數；`sys_util`/`ui` 零可變全域豁免；模擬器與繪圖測試全綠。 |
 | **Phase 3：拆解 `writer/` 並建立 Ruby 前置管線** | `[ ]` | 拆分 `writer/` 8 個超標檔至 ≤ 600 產品行；移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）；導入 `writer/inline_text.rs`（`Plain` 模式 100% 相容，`DocHash`／`byte_len` 維持 raw bytes）與旁註軌道欄位預留。 | `writer/` 全數退出 `LEGACY_MAX_LINES_MOMOJI`；編輯、禁則、WAL、diff 測試全綠。 |
 | **Phase 4：獨立 `lexicon/` 與拆解 `ime/`** | `[ ]` | 拆分 `ime/controller.rs`、`ime/user_dict.rs`；建立 `lexicon/`（`ByteBacking` mmap）與查詢介面，透過 trait 反轉與 `ime` 解耦，移除 `ime/homophone_notes.rs` 暫時鎖定。 | `ime` 與 `lexicon` 互不依賴；`KDMD`/`KDCN` 與 `ime-eval` 基準不退化。 |
 | **Phase 5：解構 `app/`、`main.rs` 與驅動巨檔** | `[ ]` | 自 `momoji/src/main.rs` 抽離 `runtime/`（含 `runtime/preflight.rs`、事件迴圈與睡眠機）；拆分 `WriterApp` 子協調器與 `app/surfaces/`（`ModalSurface` 支援 `Consumed`/`CloseOnly`/`CloseAndForward`）；拆分 `bluetooth/agent.rs`、`bluetooth/service.rs`、`hardware.rs`、`input/watcher.rs`、`render/font.rs`；消滅 `too_many_arguments` 抑制。 | `momoji/src/main.rs` < 200 行；`runtime/` 睡眠流程具主機單元測試；全 `momoji/src/` 產品檔 ≤ 600 行。 |
@@ -121,11 +121,28 @@ Layer 6  runtime/  +  main.rs           事件主迴圈、睡眠機、runtime/pr
   - `render/font.rs` 內的 `load_fonts` 與 `resolve_font` 已整理好以符合行數上限，但仍屬 Phase 5 拆分目標（755 行）。
   - `bluetooth/service.rs` 維持 1002 產品行（`#[cfg(test)]` 內的修改不影響產品行數）。
 
-### Phase 2 Handoff Notes（待執行）
-- **狀態**：`[ ]` 未開始
-- **變動檔案**：（完成後填寫）
-- **棘輪更新**：（完成後填寫；預計清空 `MUTABLE_GLOBAL_STATE_ALLOWLIST`）
-- **交接注意事項**：（完成後填寫）
+### Phase 2 Handoff Notes（已完成）
+- **狀態**：`[x]` 完成（未開新分支，未提前進行 Phase 3 `writer` 其餘巨檔拆分或 Phase 5 `app/` 大拆；已同步切斷 `ui -> bluetooth` 與 `ui -> assets`）。
+- **關鍵介面與新模組**：
+  - `momoji/src/kernel/bluetooth.rs`：下沉純顯示 DTO（`BtDeviceRow`、`PairingPrompt`、`PairingPromptKind`、`BT_STATUS_IDLE`），由 `kernel/mod.rs` re-export；`bluetooth/mod.rs` 不再保留舊 re-export。
+  - `momoji/src/writer/viewport/`（拆為 4 個 ≤ 600 行子模組，取代原 `ui/writer_view/viewport.rs`）：
+    - `mod.rs`：`BodyInsets`（`DEFAULT` 頁邊距與 `vertical_rows_per_col`）、`WriterTypography`、`LayoutConstraint`、`BodyGeometry`、`FollowAnchor`、`WriterViewport`（含 `refresh_after_layout_refinement`）
+    - `overlay.rs`：中性 IME DTO（`InlineClauseSpan`、`InlineOverlayInput`、`TransientOverlayRequest`）、`SubParagraph`、`ParagraphPatch`、`TransientOverlay`
+    - `window.rs`：虛擬座標換算、`AutoFollowTarget`、`pre_materialize_visible_window`、`resolve_cached_start_unit`
+    - `prepare.rs`：`PreparedCursor`、`PreparedWindow`（含 `paragraph_layout` 與 `overflow_layouts` 防 LRU 逐出 panic）、`WindowPrepInput`、`prepare_visible_window`
+  - `momoji/src/writer/layout_cache.rs`：新增唯讀 `cached_paragraph_layout(&self, para_idx)` 並移除未使用的 `para_info`。
+  - `momoji/src/app/frame_prep.rs`（避免擴大 `app/display.rs`）：`PanePrepRequest`、`single_pane_body_rect`、`prepare_pane_window`（回傳 `(PreparedWindow, prep_us)`）、`build_pane_diff_context(&Workspace, PaneId)`、`WriterApp::writer_typography`。
+  - `momoji/src/ui/writer_view/`：`render_writer_body(&mut GrayCanvas, &mut SwashFontEngine, &PreparedPaneFrame)` 與 `render_writer_screen(&mut GrayCanvas, &mut SwashFontEngine, &PreparedScreenFrame)` 改純唯讀輸入，並明確回傳 `BodyRenderOutput { metrics: BodyRenderMetrics, candidate_bar }`（取代 `sys_util::PERF_BODY_RENDER`）。
+- **已移除的依賴邊（`momoji/tests/arch_deps.rs::dep_rule`）**：
+  - `ui -> bluetooth`、`ui -> assets`（`ui` 允許清單縮減為 `["kernel", "sys_util", "ime", "config", "render", "writer"]`）。
+- **棘輪更新（`momoji/tests/repo_hygiene.rs`）**：
+  - Check 15 `MUTABLE_GLOBAL_STATE_ALLOWLIST` **清零**（`sys_util.rs` 之 `PERF_BODY_RENDER` 移除；`kernel/`、`sys_util/`、`ui/` 全區 `thread_local!` 歸零）。
+  - Check 16 新增 `ui_layer_forbids_mutable_business_or_cache_refs`（禁止 `ui/` 非測試碼出現 `&mut`／`&'a mut` 的 `WriterViewport`、`PaneLayoutCache`、`WriterDocumentBuffer`、`JapaneseImeController`、`DraftRepository`）。
+  - Check 13 `LEGACY_MAX_LINES_MOMOJI`（26 → 25 檔）：移除 `ui/writer_view/viewport.rs`；下修 `app/display.rs` 1089 → 1083、`bluetooth/agent.rs` 1452 → 1451、`sys_util.rs` 890 → 869、`writer/layout_cache.rs` 1474 → 1469；`LEGACY_MAX_LINES_XTASK` 下修 `sim/harness.rs` 1117 → 1116。
+- **交接注意事項（給 Phase 3）**：
+  - Phase 3 可直接著手拆解 `writer/` 其餘超標檔（含 `writer/layout_cache.rs` 1469 行），並移除 `momoji/src/writer/diff.rs` 的 `LAST_INLINE_PERF`（`thread_local!`）。
+  - `writer/viewport/` 4 個子模組皆遠低於 600 行，Phase 3 導入 `inline_text.rs` 與旁註軌道欄位時可保持 `writer` 對 `ime` 零依賴（沿用 `InlineOverlayInput` 中性 DTO）。
+  - 原定 `app/display/frame_prep.rs` 已落位為 `momoji/src/app/frame_prep.rs`，Phase 5 拆解 `app/display.rs` 時可沿用。
 
 ### Phase 3 Handoff Notes（待執行）
 - **狀態**：`[ ]` 未開始

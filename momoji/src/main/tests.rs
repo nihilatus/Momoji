@@ -205,7 +205,7 @@ struct StartupTestBackend {
     refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
     reconnect_calls: Arc<std::sync::atomic::AtomicUsize>,
     reconnect_target: ReconnectTargetSlot,
-    devices: Vec<momoji::bluetooth::BtDeviceRow>,
+    devices: Vec<momoji::kernel::BtDeviceRow>,
 }
 
 impl momoji::bluetooth::BluetoothBackend for StartupTestBackend {
@@ -252,8 +252,8 @@ impl momoji::bluetooth::BluetoothBackend for StartupTestBackend {
 
 #[test]
 fn startup_bluetooth_adopts_existing_uhid_keyboard_without_auto_reconnect() {
-    use momoji::bluetooth::BtDeviceRow;
     use momoji::bluetooth::BtEvent;
+    use momoji::kernel::BtDeviceRow;
     use momoji::kernel::SysfsKeyboardNode;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;

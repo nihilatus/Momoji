@@ -29,3 +29,7 @@
 ## 5. Save-Worker Execution Boundary
 
 - `save_worker.rs` is a single background thread that owns no editor state: at most one `SaveJob` is in flight, its parts execute draft → learning → config, and each part reports its own `io::Result` via one `SaveJobDone`. Callers gate submission on `is_busy()` and drain completions before any synchronous save or draft switch. When to save is `app/persistence.rs` policy; this module only executes.
+
+## 6. Viewport & Window Preparation (`viewport/`)
+
+- `viewport/` owns `WriterViewport`, `BodyInsets` (shared page-margin geometry so `writer` and `ui` derive identical `rows_per_col` / `max_width`), `TransientOverlay` (neutral `InlineOverlayInput` / `InlineClauseSpan` DTOs so `writer` never depends on `ime`), and `prepare_visible_window`, which converges the visible layout window and materializes every visible non-overlay paragraph (with `overflow_layouts` fallback if LRU item-cap eviction triggers) before read-only `ui/` rendering.

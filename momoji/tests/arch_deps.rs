@@ -56,16 +56,7 @@ fn dep_rule(source: &str) -> &'static [&'static str] {
         // `writer` deliberately excludes `render`, `config`, and `ime`:
         // pure shared types and `TextMeasurer` live in `kernel`.
         "writer" => &["kernel", "sys_util"],
-        "ui" => &[
-            "kernel",
-            "sys_util",
-            "assets",
-            "ime",
-            "config",
-            "render",
-            "writer",
-            "bluetooth",
-        ],
+        "ui" => &["kernel", "sys_util", "ime", "config", "render", "writer"],
         "app" => &[
             "kernel",
             "sys_util",
@@ -770,16 +761,7 @@ mod parser_tests {
         assert_eq!(dep_rule("writer"), &["kernel", "sys_util"]);
         assert_eq!(
             dep_rule("ui"),
-            &[
-                "kernel",
-                "sys_util",
-                "assets",
-                "ime",
-                "config",
-                "render",
-                "writer",
-                "bluetooth",
-            ]
+            &["kernel", "sys_util", "ime", "config", "render", "writer",]
         );
         assert_eq!(
             dep_rule("app"),
@@ -820,6 +802,8 @@ mod parser_tests {
         assert!(!is_forbidden_edge("writer", "kernel"));
 
         assert!(is_forbidden_edge("ui", "app"));
+        assert!(is_forbidden_edge("ui", "assets"));
+        assert!(is_forbidden_edge("ui", "bluetooth"));
         assert!(is_forbidden_edge("ui", "display"));
         assert!(is_forbidden_edge("ui", "hardware"));
         assert!(is_forbidden_edge("ui", "input"));

@@ -8,11 +8,10 @@ mod tab_text;
 #[allow(unused_imports)] // public re-export kept for menu layout callers and tests
 pub use layout::{compute_menu_layout, MenuLayout};
 
-use crate::bluetooth::BtDeviceRow;
 use crate::config::AppConfig;
 use crate::kernel::{
-    ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode, VerticalImeArrowMode,
-    WriterFontFamily, WritingDirection,
+    BtDeviceRow, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
+    VerticalImeArrowMode, WriterFontFamily, WritingDirection,
 };
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::DraftSummary;

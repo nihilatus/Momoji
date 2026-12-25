@@ -1,5 +1,5 @@
 use super::{pair_completion, PairCompletion};
-use crate::bluetooth::BtDeviceRow;
+use crate::kernel::BtDeviceRow;
 use std::collections::HashSet;
 
 fn device(mac: &str, paired: bool) -> BtDeviceRow {

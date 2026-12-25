@@ -1,9 +1,9 @@
 use super::reconnect::{ReconnectState, RetrySchedule};
 use super::{
-    AutoReconnectOutcome, BluetoothBackend, BtCommand, BtDeviceRow, BtEvent, BtStatusSnapshot,
-    PairingPrompt, PairingPromptKind, PairingSink, PairingUiAction, SuspendAck,
+    AutoReconnectOutcome, BluetoothBackend, BtCommand, BtEvent, BtStatusSnapshot, PairingSink,
+    PairingUiAction, SuspendAck,
 };
-use crate::kernel::{HidProbe, SysfsKeyboardNode};
+use crate::kernel::{BtDeviceRow, HidProbe, PairingPrompt, PairingPromptKind, SysfsKeyboardNode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;

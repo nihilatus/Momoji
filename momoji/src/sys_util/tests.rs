@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_test_dir(tag: &str) -> PathBuf {
@@ -144,21 +145,6 @@ fn perf_ms_formats_microseconds_with_integer_math() {
     );
     assert_eq!(perf_us_display(1_005).to_string(), "1.005ms");
     assert_eq!(duration_us(Duration::from_micros(9_876)), 9_876);
-}
-
-#[test]
-fn perf_body_render_accumulator_tracks_and_resets() {
-    perf_reset_body_render();
-    assert_eq!(perf_take_body_render(), (0, 0));
-
-    perf_record_body_render(Duration::from_micros(120));
-    perf_record_body_render(Duration::from_micros(380));
-    assert_eq!(perf_take_body_render(), (500, 2));
-    assert_eq!(perf_take_body_render(), (0, 0));
-
-    perf_record_body_render(Duration::from_micros(75));
-    perf_reset_body_render();
-    assert_eq!(perf_take_body_render(), (0, 0));
 }
 
 #[test]

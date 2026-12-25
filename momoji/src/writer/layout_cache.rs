@@ -794,14 +794,15 @@ impl ParagraphLru {
         self.inner.len()
     }
 
-    fn contains_version(&self, para_id: u64, para_version: u64) -> bool {
+    fn peek(&self, para_id: u64, para_version: u64) -> Option<&ParagraphLayout> {
         self.inner
             .peek(&para_id)
-            .is_some_and(|cached| cached.para_version == para_version)
+            .filter(|cached| cached.para_version == para_version)
+            .map(|cached| &cached.layout)
     }
 
     fn get(&mut self, para_id: u64, para_version: u64) -> Option<&ParagraphLayout> {
-        if !self.contains_version(para_id, para_version) {
+        if self.peek(para_id, para_version).is_none() {
             self.remove(para_id);
             return None;
         }
@@ -1008,15 +1009,9 @@ impl PaneLayoutCache {
         self.index.as_ref()?.paragraph_info(para_idx)
     }
 
-    pub fn para_info(&self, para_idx: usize) -> Option<(u64, usize, usize, usize, u32)> {
+    pub fn cached_paragraph_layout(&self, para_idx: usize) -> Option<&ParagraphLayout> {
         let info = self.paragraph_info(para_idx)?;
-        Some((
-            info.para_id,
-            info.para_start_byte,
-            info.para_body_end_byte,
-            info.para_start_unit,
-            info.visual_units as u32,
-        ))
+        self.lru.peek(info.para_id, info.para_version)
     }
 
     pub fn byte_to_para(&self, byte_offset: usize) -> (usize, usize) {
@@ -1086,7 +1081,7 @@ impl PaneLayoutCache {
         let info = self
             .paragraph_info(para_idx)
             .expect("visible paragraph index must exist");
-        let cache_hit = self.lru.contains_version(info.para_id, info.para_version);
+        let cache_hit = self.lru.peek(info.para_id, info.para_version).is_some();
         if cache_hit {
             return self.lru.get(info.para_id, info.para_version).unwrap();
         }

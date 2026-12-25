@@ -12,12 +12,13 @@ pub use parser::parse_managed_objects;
 
 use crate::bluetooth::agent::PairingAgent;
 use crate::bluetooth::{
-    AutoReconnectOutcome, BluetoothBackend, BtDeviceRow, BtStatusSnapshot, ConnectOutcome,
-    PairingSink, WakeHealthReport, BT_STATUS_IDLE,
+    AutoReconnectOutcome, BluetoothBackend, BtStatusSnapshot, ConnectOutcome, PairingSink,
+    WakeHealthReport,
 };
 use crate::kernel::HidProbe;
 #[cfg(test)]
 use crate::kernel::NoopHidProbe;
+use crate::kernel::{BtDeviceRow, BT_STATUS_IDLE};
 use dbus_cli::{dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;

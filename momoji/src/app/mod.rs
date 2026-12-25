@@ -1,5 +1,6 @@
 mod diff_mode;
 mod display;
+mod frame_prep;
 mod keyboard;
 mod keymap;
 mod menu;

@@ -1,7 +1,7 @@
-use super::{WriterRenderModel, WriterViewport, MENU_TRIGGER_W, STATUS_BAR_HEIGHT};
+use super::{WriterRenderModel, MENU_TRIGGER_W, STATUS_BAR_HEIGHT};
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
 use crate::render::{GrayCanvas, SwashFontEngine};
-use crate::writer::{compute_page_numbers, format_genko_sheets};
+use crate::writer::{compute_page_numbers, format_genko_sheets, WriterViewport};
 
 pub fn menu_trigger_rect(logical_w: usize, logical_h: usize) -> RectF {
     let w = logical_w as f32;

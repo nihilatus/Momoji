@@ -222,9 +222,10 @@ fn status_screen_renders_multiline_blank_lines_and_empty_messages() {
 
 #[test]
 fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
-    use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+    use crate::bluetooth::PairingUiAction;
     use crate::display::NullDisplay;
     use crate::kernel::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{PairingPrompt, PairingPromptKind};
     use std::sync::{Arc, Mutex};
 
     let (mut app, root) = test_app("pairing_modal_ack");
@@ -278,9 +279,10 @@ fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
 
 #[test]
 fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
-    use crate::bluetooth::{PairingPrompt, PairingPromptKind, PairingUiAction};
+    use crate::bluetooth::PairingUiAction;
     use crate::hardware::KoboHardware;
     use crate::kernel::{HardwareKeyStroke, KeyCode};
+    use crate::kernel::{PairingPrompt, PairingPromptKind};
     use crate::ui::{hit_test_pairing_dialog, PairingDialogAction};
     use std::sync::{Arc, Mutex};
 
@@ -714,7 +716,7 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
 
 #[test]
 fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
-    use crate::bluetooth::BtDeviceRow;
+    use crate::kernel::BtDeviceRow;
     use crate::kernel::SysfsKeyboardNode;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

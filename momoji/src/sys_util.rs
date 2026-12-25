@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
 use std::fmt;
@@ -505,26 +504,6 @@ pub fn perf_us_display(us: u64) -> PerfMs {
 
 pub fn duration_us(d: Duration) -> u64 {
     u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
-}
-
-thread_local! {
-    static PERF_BODY_RENDER: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
-}
-
-pub fn perf_reset_body_render() {
-    PERF_BODY_RENDER.with(|cell| cell.set((0, 0)));
-}
-
-pub fn perf_record_body_render(elapsed: Duration) {
-    let us = duration_us(elapsed);
-    PERF_BODY_RENDER.with(|cell| {
-        let (sum, count) = cell.get();
-        cell.set((sum.saturating_add(us), count.saturating_add(1)));
-    });
-}
-
-pub fn perf_take_body_render() -> (u64, u32) {
-    PERF_BODY_RENDER.with(|cell| cell.replace((0, 0)))
 }
 
 /// Broken-down wall-clock fields from `libc::localtime_r` (diagnostic only).

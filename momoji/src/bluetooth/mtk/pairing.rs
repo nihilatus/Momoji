@@ -9,7 +9,7 @@ use super::parser::{
 use super::{
     MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
 };
-use crate::bluetooth::BtDeviceRow;
+use crate::kernel::BtDeviceRow;
 use std::collections::HashSet;
 use std::path::Path;
 use std::thread;

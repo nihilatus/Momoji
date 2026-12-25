@@ -1,18 +1,20 @@
+use super::frame_prep::{
+    build_pane_diff_context, prepare_pane_window, single_pane_body_rect, PanePrepRequest,
+};
 use super::{PaneDrawStamp, PaneId, PaneState, RefreshMode, WriterApp, DISPLAY_RETRY_BACKOFFS_MS};
-use crate::bluetooth::PairingPrompt;
 use crate::display::{DisplayBackend, Waveform};
 use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
-use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily};
+use crate::kernel::{PairingPrompt, RectF, ScreenOrientation, WriterFontFamily};
 use crate::render::{plan_dirty_rects, GrayCanvas};
 use crate::ui::writer_view::{
     compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
-    render_writer_body_cached, WriterBodyInput, WriterFrameInput, WriterTypography,
 };
 use crate::ui::{
     compute_outline_geometry, compute_split_geometry, render_outline_panel, render_overlay_menu,
     render_pairing_dialog, render_recovery_dialog, render_sleep_screen_native,
-    render_split_title_bar, render_writer_screen_cached, SplitGeometry, WriterRenderModel,
-    SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
+    render_split_title_bar, render_writer_body, render_writer_screen, BodyRenderMetrics,
+    PreparedPaneFrame, PreparedScreenFrame, SplitGeometry, WriterRenderModel, SPLIT_TITLE_HEIGHT,
+    STATUS_BAR_HEIGHT,
 };
 use crate::writer::compute_page_numbers;
 use std::time::{Duration, Instant};
@@ -93,6 +95,7 @@ pub(super) struct DisplayState {
     last_flush_perf: Option<FlushPerfBreakdown>,
     last_frame_perf: Option<FramePerfBreakdown>,
     last_preserve_inactive: Option<bool>,
+    frame_body_metrics: BodyRenderMetrics,
 }
 
 impl DisplayState {
@@ -116,7 +119,20 @@ impl DisplayState {
             last_flush_perf: None,
             last_frame_perf: None,
             last_preserve_inactive: None,
+            frame_body_metrics: BodyRenderMetrics::default(),
         }
+    }
+
+    fn reset_body_metrics(&mut self) {
+        self.frame_body_metrics = BodyRenderMetrics::default();
+    }
+
+    fn record_body_metrics(&mut self, metrics: BodyRenderMetrics) {
+        self.frame_body_metrics.record_add(metrics);
+    }
+
+    fn take_body_metrics(&mut self) -> BodyRenderMetrics {
+        std::mem::take(&mut self.frame_body_metrics)
     }
 
     /// Clears split-preservation tracking so re-entering split (or any
@@ -582,18 +598,18 @@ impl WriterApp {
             self.render_and_flush_inner(fb, mode);
             return;
         }
-        crate::sys_util::perf_reset_body_render();
+        self.display.reset_body_metrics();
         self.display.last_flush_perf = None;
         self.display.last_preserve_inactive = None;
         let t0 = Instant::now();
         self.render_and_flush_inner(fb, mode);
         let total_us = crate::sys_util::duration_us(t0.elapsed());
-        let (body_us, body_calls) = crate::sys_util::perf_take_body_render();
+        let body_metrics = self.display.take_body_metrics();
         let flush = self.display.last_flush_perf.take().unwrap_or_default();
         self.display.last_frame_perf = Some(FramePerfBreakdown {
             total_us,
-            body_us,
-            body_calls,
+            body_us: body_metrics.elapsed_us,
+            body_calls: body_metrics.calls,
             project_us: flush.project_us,
             dirty_us: flush.dirty_us,
             extract_us: flush.extract_us,
@@ -646,26 +662,35 @@ impl WriterApp {
         );
 
         let phantom_owned = self.workspace.panes[active_pane_idx].phantom_gap.clone();
-        let input = WriterFrameInput {
-            typography: WriterTypography {
-                direction: self.config().direction,
-                family: self.config().font_family,
-                font_size_px: self.config().font_size_px as f32,
-                weight_level: self.config().font_weight,
-            },
-            model: &model,
+        let req = PanePrepRequest {
+            body_rect: single_pane_body_rect(lw, lh),
+            typography: self.writer_typography(),
             buf: &self.workspace.documents[active_doc_idx].buffer,
             ime: &ime_state,
             phantom_gap: phantom_owned.as_ref(),
-            diff: None,
         };
-        self.last_candidate_bar = render_writer_screen_cached(
-            &mut self.display.logical_canvas,
+        let pane = &mut self.workspace.panes[active_pane_idx];
+        let (window, prep_us) = prepare_pane_window(
+            &mut pane.viewport,
+            &mut pane.layout_cache,
             &mut self.fonts,
-            &mut self.workspace.panes[active_pane_idx].viewport,
-            &mut self.workspace.panes[active_pane_idx].layout_cache,
-            &input,
+            &req,
         );
+        let frame = PreparedScreenFrame {
+            pane: PreparedPaneFrame {
+                window: &window,
+                buf: req.buf,
+                cache: &pane.layout_cache,
+                diff: None,
+            },
+            viewport: &pane.viewport,
+            model: &model,
+        };
+        let output =
+            render_writer_screen(&mut self.display.logical_canvas, &mut self.fonts, &frame);
+        self.display
+            .record_body_metrics(output.metrics.with_added_us(prep_us));
+        self.last_candidate_bar = output.candidate_bar;
 
         self.render_overlays_and_flush(fb, mode, active_pairing_prompt.as_ref());
     }
@@ -758,62 +783,31 @@ impl WriterApp {
                 selected_candidate_index: 0,
             }
         };
-        let direction = self.config().direction;
-        let font_family = self.config().font_family;
-        let font_size_px = self.config().font_size_px as f32;
-        let font_weight = self.config().font_weight;
-        // Phase 4C: only an active split-diff pane carries a diff context
-        // (Secondary = left/baseline, Primary = right/current); every
-        // other render passes `None` and is pixel-identical to before.
-        let diff_ctx = if self.is_split_diff_active() {
+        if self.is_split_diff_active() {
             self.ensure_diff_cache();
-            let (from_left, other_doc_id) = if pane_id == PaneId::Secondary {
-                (true, self.pane(PaneId::Primary).document_id)
-            } else {
-                (false, self.pane(PaneId::Secondary).document_id)
-            };
-            self.workspace
-                .document_index(other_doc_id)
-                .and_then(|other_idx| {
-                    // Field-level borrow of `mode` only, so the mutable
-                    // pane borrows in the render call below stay disjoint.
-                    match &self.workspace.mode {
-                        super::WorkspaceMode::Split { diff: Some(state) } => {
-                            Some(crate::ui::DiffRenderContext {
-                                hunks: &state.cache.hunks,
-                                from_left,
-                                other_tree: self.workspace.documents[other_idx]
-                                    .buffer
-                                    .paragraph_tree(),
-                                inline_cache: Some(&state.cache.inline_cache),
-                            })
-                        }
-                        _ => None,
-                    }
-                })
-        } else {
-            None
-        };
-        let input = WriterBodyInput {
-            typography: WriterTypography {
-                direction,
-                family: font_family,
-                font_size_px,
-                weight_level: font_weight,
-            },
+        }
+        let req = PanePrepRequest {
+            body_rect,
+            typography: self.writer_typography(),
             buf: &self.workspace.documents[doc_idx].buffer,
             ime: &ime_pane,
             phantom_gap: phantom_owned.as_ref(),
-            diff: diff_ctx,
         };
-        render_writer_body_cached(
-            &mut self.display.logical_canvas,
-            body_rect,
-            &mut self.fonts,
+        let (window, prep_us) = prepare_pane_window(
             &mut self.workspace.panes[pane_idx].viewport,
             &mut self.workspace.panes[pane_idx].layout_cache,
-            &input,
+            &mut self.fonts,
+            &req,
         );
+        let frame = PreparedPaneFrame {
+            window: &window,
+            buf: req.buf,
+            cache: &self.workspace.panes[pane_idx].layout_cache,
+            diff: build_pane_diff_context(&self.workspace, pane_id),
+        };
+        let output = render_writer_body(&mut self.display.logical_canvas, &mut self.fonts, &frame);
+        self.display
+            .record_body_metrics(output.metrics.with_added_us(prep_us));
 
         if let Some((cursor, anchor)) = restore {
             self.workspace.documents[doc_idx]

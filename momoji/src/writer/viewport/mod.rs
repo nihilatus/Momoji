@@ -1,0 +1,255 @@
+mod overlay;
+mod prepare;
+mod window;
+
+use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
+use crate::writer::cjk_rules::{page_step_next, page_step_prev, DEFAULT_TYPESET_METRICS};
+use crate::writer::layout_cache::{LayoutKey, PaneLayoutCache, ViewportAnchor};
+
+pub use overlay::{
+    InlineClauseSpan, InlineOverlayInput, ParagraphPatch, SubParagraph, TransientOverlay,
+    TransientOverlayRequest,
+};
+pub use prepare::{prepare_visible_window, PreparedCursor, PreparedWindow, WindowPrepInput};
+use window::{has_manual_mode, resolve_manual_start_unit};
+pub use window::{
+    resolve_cached_start_unit, virtual_para_start_unit, virtual_total_units, virtual_unit_to_para,
+    AutoFollowTarget,
+};
+
+/// Shared page margins around a writer body rect so layout preparation
+/// (`writer/viewport`) and view rendering (`ui/writer_view`) derive
+/// identical `rows_per_col` / `max_width` constraints.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyInsets {
+    pub horizontal: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl BodyInsets {
+    pub const DEFAULT: Self = Self {
+        horizontal: 72.0,
+        top: 64.0,
+        bottom: 48.0,
+    };
+
+    pub fn text_bounds(self, body_rect: RectF) -> RectF {
+        RectF::new(
+            body_rect.left + self.horizontal,
+            body_rect.top + self.top,
+            body_rect.right - self.horizontal,
+            body_rect.bottom - self.bottom,
+        )
+    }
+
+    /// Rows per column for vertical layout under the shared metrics.
+    /// At large font sizes, when the geometric slack below the last
+    /// in-bounds row plus the bottom margin cannot fit one more cell,
+    /// one row is reserved so a hanging punctuation mark (placed one
+    /// row past the last in-bounds row) stays inside the body bounds
+    /// instead of being clipped. Font sizes up to 48px always keep the
+    /// legacy row count.
+    pub fn vertical_rows_per_col(self, bounds_height: f32, font_size_px: f32) -> usize {
+        let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+        let rows = ((bounds_height / cell_step_y).floor().max(1.0)) as usize;
+        let bottom_slack = (bounds_height - rows as f32 * cell_step_y) + self.bottom;
+        if font_size_px > 48.0 && bottom_slack < cell_step_y {
+            rows.saturating_sub(1).max(1)
+        } else {
+            rows
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WriterTypography {
+    pub direction: WritingDirection,
+    pub family: WriterFontFamily,
+    pub font_size_px: f32,
+    pub weight_level: i8,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum LayoutConstraint {
+    Vertical { rows_per_col: usize },
+    Horizontal { max_width: f32 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BodyGeometry {
+    pub bounds: RectF,
+    pub rows_per_col: usize,
+    pub max_width: f32,
+    pub units_per_page: usize,
+    pub layout_key: LayoutKey,
+    pub constraint: LayoutConstraint,
+}
+
+impl BodyGeometry {
+    pub fn compute(body_rect: RectF, typography: WriterTypography, insets: BodyInsets) -> Self {
+        let bounds = insets.text_bounds(body_rect);
+        let rows_per_col =
+            insets.vertical_rows_per_col(bounds.bottom - bounds.top, typography.font_size_px);
+        let max_width = (bounds.right - bounds.left).max(typography.font_size_px);
+        let (units_per_page, layout_key, constraint) = match typography.direction {
+            WritingDirection::VerticalRl => {
+                let col_step_x =
+                    typography.font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+                let cols = ((bounds.right - bounds.left) / col_step_x).floor().max(1.0) as usize;
+                (
+                    cols,
+                    LayoutKey::vertical(rows_per_col),
+                    LayoutConstraint::Vertical { rows_per_col },
+                )
+            }
+            WritingDirection::Horizontal => {
+                let line_step_y =
+                    typography.font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
+                let lines = ((bounds.bottom - bounds.top) / line_step_y)
+                    .floor()
+                    .max(1.0) as usize;
+                (
+                    lines,
+                    LayoutKey::horizontal(
+                        max_width,
+                        typography.family,
+                        typography.font_size_px,
+                        typography.weight_level,
+                    ),
+                    LayoutConstraint::Horizontal { max_width },
+                )
+            }
+        };
+        Self {
+            bounds,
+            rows_per_col,
+            max_width,
+            units_per_page,
+            layout_key,
+            constraint,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowAnchor {
+    pub index_epoch: u64,
+    pub layout_key: Option<LayoutKey>,
+    pub units_per_page: usize,
+    pub anchor: ViewportAnchor,
+}
+
+pub fn max_carry_units_for_page(units_per_page: usize) -> usize {
+    units_per_page / 5
+}
+
+pub struct WriterViewport {
+    pub manual_start_unit: Option<usize>,
+    pub last_total_units: usize,
+    pub last_units_per_page: usize,
+    pub last_cursor_start_unit: usize,
+    pub last_displayed_start_unit: usize,
+    pub last_rows_per_col: usize,
+    pub last_horizontal_max_width: f32,
+    pub manual_anchor: Option<ViewportAnchor>,
+    pub pending_manual_unit: Option<usize>,
+    pub follow_anchor: Option<FollowAnchor>,
+}
+
+impl Default for WriterViewport {
+    fn default() -> Self {
+        Self {
+            manual_start_unit: None,
+            last_total_units: 1,
+            last_units_per_page: 1,
+            last_cursor_start_unit: 0,
+            last_displayed_start_unit: 0,
+            last_rows_per_col: 18,
+            last_horizontal_max_width: 900.0,
+            manual_anchor: None,
+            pending_manual_unit: None,
+            follow_anchor: None,
+        }
+    }
+}
+
+impl WriterViewport {
+    pub fn is_browsing(&self) -> bool {
+        self.manual_start_unit.is_some()
+    }
+
+    pub fn page_prev(&mut self) -> bool {
+        let cur = self
+            .manual_start_unit
+            .unwrap_or(self.last_displayed_start_unit);
+        let next = page_step_prev(cur, self.last_units_per_page);
+        if next == cur && self.manual_start_unit.is_some() {
+            return false;
+        }
+        self.manual_start_unit = Some(next);
+        self.pending_manual_unit = Some(next);
+        true
+    }
+
+    pub fn page_next(&mut self) -> bool {
+        let cur = self
+            .manual_start_unit
+            .unwrap_or(self.last_displayed_start_unit);
+        let max_start = self
+            .last_total_units
+            .saturating_sub(self.last_units_per_page);
+        if cur > max_start {
+            return false;
+        }
+        let next = page_step_next(cur, self.last_units_per_page, self.last_total_units);
+        if next == cur && self.manual_start_unit.is_some() {
+            return false;
+        }
+        self.manual_start_unit = Some(next);
+        self.pending_manual_unit = Some(next);
+        true
+    }
+
+    pub fn reset_to_cursor(&mut self) -> bool {
+        self.manual_anchor = None;
+        self.pending_manual_unit = None;
+        self.manual_start_unit.take().is_some()
+    }
+
+    pub fn clear_follow_anchor(&mut self) {
+        self.follow_anchor = None;
+    }
+
+    pub fn set_manual_start_unit(&mut self, unit: usize) {
+        self.manual_start_unit = Some(unit);
+        self.pending_manual_unit = Some(unit);
+        self.manual_anchor = None;
+    }
+
+    pub fn refresh_after_layout_refinement(&mut self, cache: &PaneLayoutCache) {
+        let total_units = cache.total_units();
+        self.last_total_units = total_units;
+        let max_start = total_units.saturating_sub(self.last_units_per_page.max(1));
+        if has_manual_mode(self) {
+            if let Some(start) =
+                resolve_manual_start_unit(self, cache, None, total_units, self.last_units_per_page)
+            {
+                self.last_displayed_start_unit = start;
+                return;
+            }
+        }
+        if let Some(mut saved) = self.follow_anchor {
+            if saved.index_epoch == cache.index_epoch() {
+                if let Some((start, resolved_anchor)) = cache.resolve_anchor(saved.anchor) {
+                    saved.anchor = resolved_anchor;
+                    self.follow_anchor = Some(saved);
+                    self.last_displayed_start_unit = start.min(total_units.saturating_sub(1));
+                    return;
+                }
+            }
+            self.follow_anchor = None;
+        }
+        self.last_displayed_start_unit = self.last_cursor_start_unit.min(max_start);
+    }
+}

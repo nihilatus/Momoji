@@ -33,3 +33,4 @@
 
 - Apply the logical/native coordinate contract in root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) at app rendering and hit-testing boundaries; do not introduce ad-hoc coordinate conversions.
 - When extending render inputs, pass an owned snapshot (as `PaneRenderSnapshot` does) so the render model never borrows `WriterApp` across canvas/font mutation.
+- `app/frame_prep.rs` converts `ImeRenderState` into neutral `writer::InlineOverlayInput` DTOs, drives `writer::prepare_visible_window`, and builds `DiffRenderContext` by borrowing only `&Workspace` before calling the pure read-only `ui::render_writer_body` / `ui::render_writer_screen` APIs.

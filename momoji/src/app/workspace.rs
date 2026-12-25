@@ -15,11 +15,11 @@
 //! `WriterApp::sync_pane_with_document`).
 
 use crate::kernel::RectF;
-use crate::ui::WriterViewport;
 use crate::writer::wal::{WAL_DATA_OFFSET, WAL_MIN_FILE_BYTES};
 use crate::writer::{
     translate_position_through_edit, DiffHunk, DocHash, DocumentSnapshot, InlineDiffCache,
     OutlineEntry, PaneLayoutCache, ParagraphTree, PhantomDeletionGap, WriterDocumentBuffer,
+    WriterViewport,
 };
 use std::time::Instant;
 

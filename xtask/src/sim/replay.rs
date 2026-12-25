@@ -2,14 +2,15 @@ use crate::sim::harness::{
     RecordedDrawCall, ScenarioResult, SimAssets, SimRenderOptions, SimSession, NATIVE_H, NATIVE_W,
 };
 use momoji::app::{ExitReason, RefreshMode};
-use momoji::bluetooth::{BtDeviceRow, PairingPrompt, PairingPromptKind, PairingUiAction};
+use momoji::bluetooth::PairingUiAction;
 use momoji::display::Waveform;
 use momoji::hardware::HardwareBackend;
 use momoji::ime::ImePhase;
 use momoji::input::KeyboardLifecycle;
 use momoji::kernel::{
-    HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
-    SysfsKeyboardNode, VerticalImeArrowMode, WriterFontFamily, WritingDirection,
+    BtDeviceRow, HardwareKeyStroke, KeyCode, PairingPrompt, PairingPromptKind,
+    PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode, SysfsKeyboardNode,
+    VerticalImeArrowMode, WriterFontFamily, WritingDirection,
 };
 use momoji::ui::{
     compute_pairing_dialog_layout, compute_recovery_dialog_layout, menu_trigger_rect, MenuTab,
@@ -18,11 +19,10 @@ use momoji::ui::{
 use momoji_test_support::replay::{
     load_checkpoint_manifest, load_replay_steps, CheckpointManifestEntry, ReplayOp,
 };
-use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{collections::HashMap, fs};
 
 fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
     if cond {
