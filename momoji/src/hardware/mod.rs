@@ -16,7 +16,10 @@ use detect::{
     detect_brightness_axis_at, detect_lm3630a_backend_at, detect_warmth_axis_at, AxisOverrides,
 };
 #[cfg(test)]
-use lm3630a::{lm3630a_mix, write_lm3630a_ordered, Lm3630aChannelPaths, Lm3630aWriteSpec};
+use lm3630a::{
+    infer_warmth_pct, lm3630a_mix, snapshot_lm3630a_raw, write_lm3630a_ordered,
+    Lm3630aChannelPaths, Lm3630aWriteSpec,
+};
 #[cfg(test)]
 use power::read_sysfs_int;
 

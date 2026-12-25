@@ -229,6 +229,7 @@ fn mmap_open_and_optional_loading_roundtrip_and_composite_fallback() {
 #[test]
 fn rejects_corrupt_headers_overflows_and_truncation() {
     assert!(checked_layout_add(usize::MAX, 1).is_err());
+    assert!(checked_layout_add(isize::MAX as usize, 1).is_err());
     assert!(checked_layout_mul(usize::MAX, 2).is_err());
     assert!(u32_to_safe_usize(0).is_ok());
 
@@ -299,14 +300,101 @@ fn malformed_offsets_and_invalid_utf8_never_panic() {
     let store = LexiconStore::from_bytes(bad_member_range).expect("header still valid");
     assert!(store.lookup_synonyms("測る").is_empty());
 
-    // Corrupt UTF-8 bytes in blob.
+    // Corrupt UTF-8 bytes in non-key fields while keeping headword/reading valid
+    // so lookup actually hits entry 0 and enters `decode_entry` / `blob_str`.
     let blob_off = HEADER_BYTES
         + ENTRY_STRIDE
         + READING_INDEX_STRIDE
         + SYNONYM_GROUP_STRIDE
         + SYNONYM_MEMBER_STRIDE;
-    let mut bad_utf8 = valid;
-    bad_utf8[blob_off] = 0xFF;
-    let store = LexiconStore::from_bytes(bad_utf8).expect("header still valid");
+    let brief_off = read_u32_in(&valid, HEADER_BYTES + 16).unwrap() as usize;
+    let mut bad_brief_utf8 = valid.clone();
+    bad_brief_utf8[blob_off + brief_off] = 0xFF;
+    let store = LexiconStore::from_bytes(bad_brief_utf8).expect("header still valid");
+    assert_eq!(
+        store.entry_key_bytes(0),
+        Some(("測る".as_bytes(), "はかる".as_bytes()))
+    );
+    assert!(store.decode_entry(0).is_none());
     assert!(store.lookup_entries("測る").is_empty());
+    assert!(store.lookup_by_reading("はかる").is_empty());
+    assert_eq!(store.lookup_brief_note("はかる", "測る"), None);
+
+    let def_off = read_u32_in(&valid, HEADER_BYTES + 24).unwrap() as usize;
+    let mut bad_def_utf8 = valid;
+    bad_def_utf8[blob_off + def_off] = 0xFF;
+    let store = LexiconStore::from_bytes(bad_def_utf8).expect("header still valid");
+    assert_eq!(
+        store.entry_key_bytes(0),
+        Some(("測る".as_bytes(), "はかる".as_bytes()))
+    );
+    assert!(store.decode_entry(0).is_none());
+    assert!(store.lookup_entries("測る").is_empty());
+    assert!(store.lookup_synonyms("測る").is_empty());
+}
+
+#[test]
+fn u32_to_safe_usize_enforces_32bit_isize_limit() {
+    const MAX_ISIZE_32: usize = 0x7FFF_FFFF;
+    assert_eq!(
+        u32_to_safe_usize_with_limit(0x7FFF_FFFF, MAX_ISIZE_32).unwrap(),
+        0x7FFF_FFFF
+    );
+    assert_eq!(
+        u32_to_safe_usize_with_limit(0x8000_0000, MAX_ISIZE_32)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        u32_to_safe_usize_with_limit(u32::MAX, MAX_ISIZE_32)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+
+    #[cfg(target_pointer_width = "32")]
+    {
+        assert_eq!(u32_to_safe_usize(0x7FFF_FFFF).unwrap(), 0x7FFF_FFFF);
+        assert_eq!(
+            u32_to_safe_usize(0x8000_0000).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            u32_to_safe_usize(u32::MAX).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
+#[test]
+fn blob_str_rejects_invalid_utf8_and_out_of_bounds_ranges() {
+    let entries = [FixtureEntry {
+        headword: "測る",
+        reading: "はかる",
+        brief_note: "長さ",
+        definition: "定義",
+        synonym_group_id: Some(0),
+    }];
+    let groups = [FixtureGroup {
+        label: "測定",
+        members: &["測る"],
+    }];
+    let mut bytes = build_mmlx_fixture(&entries, &groups);
+    let h_off = read_u32_in(&bytes, HEADER_BYTES).unwrap();
+    let h_len = read_u32_in(&bytes, HEADER_BYTES + 4).unwrap();
+    let b_off = read_u32_in(&bytes, HEADER_BYTES + 16).unwrap();
+    let b_len = read_u32_in(&bytes, HEADER_BYTES + 20).unwrap();
+    let blob_off = HEADER_BYTES
+        + ENTRY_STRIDE
+        + READING_INDEX_STRIDE
+        + SYNONYM_GROUP_STRIDE
+        + SYNONYM_MEMBER_STRIDE;
+    bytes[blob_off + b_off as usize] = 0xFF;
+
+    let store = LexiconStore::from_bytes(bytes).expect("header still valid");
+    assert_eq!(store.blob_str(h_off, h_len), Some("測る"));
+    assert!(store.blob_slice(b_off, b_len).is_some());
+    assert_eq!(store.blob_str(b_off, b_len), None);
+    assert_eq!(store.blob_str(u32::MAX, 1), None);
 }

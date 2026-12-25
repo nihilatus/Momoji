@@ -576,3 +576,155 @@ fn read_battery_telemetry_reads_voltage_current_and_handles_missing_files() {
         }
     );
 }
+
+#[test]
+fn lm3630a_snapshot_and_write_guards_enforce_combined_current_budget() {
+    let assert_safe_budget = |led: i32, leda: i32, ledb: i32| {
+        assert_eq!(led, 100);
+        assert!(leda > 0 && leda <= 251, "unexpected leda={leda}");
+        assert!(ledb > 0 && ledb <= 254, "unexpected ledb={ledb}");
+        assert!(
+            relative_total_current(leda, ledb) <= 1.08,
+            "current={} for ({leda}, {ledb})",
+            relative_total_current(leda, ledb)
+        );
+    };
+
+    // snapshot_lm3630a_raw: over-budget symmetric and asymmetric inputs are scaled down
+    // while preserving color-temperature ratio.
+    let over_sym = FrontlightSnapshot {
+        brightness_pct: 100,
+        brightness_raw: Some(100),
+        warmth_pct: 50,
+        warmth_raw: None,
+        led_raw: Some(100),
+        leda_raw: Some(251),
+        ledb_raw: Some(254),
+    };
+    let (led, leda, ledb) = snapshot_lm3630a_raw(over_sym, 255, 255);
+    assert_safe_budget(led, leda, ledb);
+    assert_eq!(infer_warmth_pct(leda, ledb), infer_warmth_pct(251, 254));
+
+    let over_asym = FrontlightSnapshot {
+        leda_raw: Some(251),
+        ledb_raw: Some(230),
+        ..over_sym
+    };
+    let (led, leda, ledb) = snapshot_lm3630a_raw(over_asym, 255, 255);
+    assert_safe_budget(led, leda, ledb);
+    assert_eq!(infer_warmth_pct(leda, ledb), infer_warmth_pct(251, 230));
+
+    // Already-safe snapshots are preserved verbatim.
+    for (b_led, safe_a, safe_b) in [(80, 226, 229), (50, 180, 185)] {
+        let safe = FrontlightSnapshot {
+            brightness_pct: b_led as u8,
+            brightness_raw: Some(b_led),
+            warmth_pct: infer_warmth_pct(safe_a, safe_b),
+            warmth_raw: None,
+            led_raw: Some(b_led),
+            leda_raw: Some(safe_a),
+            ledb_raw: Some(safe_b),
+        };
+        assert!(relative_total_current(safe_a, safe_b) <= 1.08);
+        assert_eq!(
+            snapshot_lm3630a_raw(safe, 255, 255),
+            (b_led, safe_a, safe_b)
+        );
+    }
+
+    // Off snapshot stays (0, 0, 0) even with retained over-budget channels.
+    let off = FrontlightSnapshot {
+        brightness_pct: 0,
+        brightness_raw: Some(0),
+        led_raw: Some(0),
+        ..over_sym
+    };
+    assert_eq!(snapshot_lm3630a_raw(off, 255, 255), (0, 0, 0));
+
+    // write_lm3630a_ordered: over-budget write is clamped, safe write stays exact, led==0 turns off.
+    let paths = Lm3630aChannelPaths {
+        led: Path::new("led"),
+        leda: Path::new("leda"),
+        ledb: Path::new("ledb"),
+    };
+    let mut writes = Vec::new();
+    assert!(write_lm3630a_ordered(
+        Lm3630aChannelPaths { ..paths },
+        Lm3630aWriteSpec {
+            current_led: 0,
+            target_led: 100,
+            target_leda: 251,
+            target_ledb: 254,
+            force_led: true,
+        },
+        |path, value| {
+            writes.push((path.to_string_lossy().into_owned(), value));
+            Ok(())
+        },
+    ));
+    assert_eq!(writes.len(), 3);
+    assert_eq!(writes[0].0, "led");
+    assert_eq!(writes[1].0, "leda");
+    assert_eq!(writes[2].0, "ledb");
+    assert_safe_budget(writes[0].1, writes[1].1, writes[2].1);
+
+    writes.clear();
+    assert!(write_lm3630a_ordered(
+        Lm3630aChannelPaths { ..paths },
+        Lm3630aWriteSpec {
+            current_led: 0,
+            target_led: 80,
+            target_leda: 226,
+            target_ledb: 229,
+            force_led: true,
+        },
+        |path, value| {
+            writes.push((path.to_string_lossy().into_owned(), value));
+            Ok(())
+        },
+    ));
+    assert_eq!(
+        writes,
+        [
+            ("led".into(), 80),
+            ("leda".into(), 226),
+            ("ledb".into(), 229)
+        ]
+    );
+
+    writes.clear();
+    assert!(write_lm3630a_ordered(
+        paths,
+        Lm3630aWriteSpec {
+            current_led: 100,
+            target_led: 0,
+            target_leda: 251,
+            target_ledb: 254,
+            force_led: true,
+        },
+        |path, value| {
+            writes.push((path.to_string_lossy().into_owned(), value));
+            Ok(())
+        },
+    ));
+    assert_eq!(
+        writes,
+        [("leda".into(), 0), ("ledb".into(), 0), ("led".into(), 0)]
+    );
+
+    // resume_frontlight with over-budget initial snapshot writes <= 1.08.
+    let sandbox_resume = TestSandbox::new("hw_resume_budget");
+    let mut hw = lm_hardware(sandbox_resume.root(), 100, 251, 254);
+    let snap = hw.suspend_frontlight();
+    hw.resume_frontlight(snap);
+    let (led, leda, ledb) = hw.read_lm3630a_raw().expect("lm3630a raw");
+    assert_safe_budget(led, leda, ledb);
+
+    // restore_initial_frontlight with over-budget startup state writes <= 1.08.
+    let sandbox_restore = TestSandbox::new("hw_restore_budget");
+    let mut hw = lm_hardware(sandbox_restore.root(), 100, 251, 254);
+    hw.set_frontlight(Some(40), Some(30));
+    hw.restore_initial_frontlight();
+    let (led, leda, ledb) = hw.read_lm3630a_raw().expect("lm3630a raw");
+    assert_safe_budget(led, leda, ledb);
+}

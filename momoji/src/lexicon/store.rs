@@ -380,20 +380,24 @@ fn read_u32_in(buf: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes(arr))
 }
 
-fn u32_to_safe_usize(value: u32) -> io::Result<usize> {
+fn u32_to_safe_usize_with_limit(value: u32, max_isize: usize) -> io::Result<usize> {
     let out = usize::try_from(value).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "MMLX length exceeds platform address space",
         )
     })?;
-    if out > isize::MAX as usize {
+    if out > max_isize {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "MMLX length exceeds slice maximum",
         ));
     }
     Ok(out)
+}
+
+fn u32_to_safe_usize(value: u32) -> io::Result<usize> {
+    u32_to_safe_usize_with_limit(value, isize::MAX as usize)
 }
 
 fn checked_layout_add(a: usize, b: usize) -> io::Result<usize> {

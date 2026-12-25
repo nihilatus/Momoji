@@ -20,9 +20,9 @@
 //!   character counts, genkō grids, line breaking, and golden frames remain
 //!   100% bit-identical to pre-Phase-3A behavior.
 
-use crate::writer::cjk_rules::{
-    grapheme_boundaries, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary,
-};
+#[cfg(test)]
+use crate::writer::cjk_rules::grapheme_boundaries;
+use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start, snap_to_cluster_boundary};
 use std::borrow::Cow;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -482,14 +482,19 @@ impl<'a> ProjectedParagraph<'a> {
         Some(self.normalize_deletion_range(target.raw_start..target.raw_end))
     }
 
-    /// Returns Extended Grapheme Cluster boundaries in paragraph-relative raw
-    /// byte offsets for the visible base text, always ending with `raw_text.len()`.
+    /// Returns editable cursor-stop offsets aligned with
+    /// [`Self::snap_raw_offset_to_editable`] and [`Self::step_editable_cluster`],
+    /// always ending with `raw_text.len()`.
     ///
-    /// NOTE: These offsets are cursor-stop positions only. In non-plain
-    /// projections consecutive entries may span skipped markup/reading bytes,
-    /// so callers MUST NOT slice `&raw_text[b[i]..b[i + 1]]`; use
-    /// [`Self::visible_segments`] or [`Self::visible_clusters`] instead.
-    pub fn visible_cluster_boundaries(&self) -> Vec<usize> {
+    /// NOTE: These are cursor-stop positions, NOT cluster slice end offsets:
+    /// for a trailing Ruby span like `｜漢字《かんじ》` (`raw.len() == 24`),
+    /// the last cluster in [`Self::visible_clusters`] ends at `9`, whereas the
+    /// trailing cursor stop here is `24`. In non-plain projections consecutive
+    /// entries may span skipped markup/reading bytes, so callers MUST NOT slice
+    /// `&raw_text[b[i]..b[i + 1]]`; use [`Self::visible_segments`] or
+    /// [`Self::visible_clusters`] instead.
+    #[cfg(test)]
+    fn visible_cluster_boundaries(&self) -> Vec<usize> {
         if self.is_plain_identity() {
             return grapheme_boundaries(self.raw_text);
         }
@@ -828,6 +833,166 @@ mod tests {
         let eb_proj = make_single_ruby(empty_base, "前", "", "るび", "後");
         assert_eq!(eb_proj.snap_raw_offset_to_editable(3), 18);
         assert_eq!(eb_proj.step_editable_cluster(0, true), Some(18));
+    }
+
+    #[test]
+    fn trailing_and_ruby_only_paragraphs_lock_cluster_spans_snapping_and_deletion() {
+        // Ruby-only paragraph: `｜漢字《かんじ》` (len 24, base 3..9, ruby 12..21).
+        let only = "｜漢字《かんじ》";
+        assert_eq!(only.len(), 24);
+        let only_proj = make_single_ruby(only, "", "漢字", "かんじ", "");
+        let only_clusters = only_proj.visible_clusters();
+        assert_eq!(
+            only_clusters,
+            vec![
+                VisibleCluster {
+                    raw_start: 3,
+                    raw_end: 6,
+                    text: "漢"
+                },
+                VisibleCluster {
+                    raw_start: 6,
+                    raw_end: 9,
+                    text: "字"
+                },
+            ]
+        );
+        // Trailing cursor stop is raw_text.len() (24), distinct from last cluster raw_end (9).
+        assert_eq!(only_clusters.last().unwrap().raw_end, 9);
+        assert_eq!(only_proj.visible_cluster_boundaries(), vec![3, 6, 24]);
+
+        for (raw_off, expected) in [
+            (0, 3),
+            (2, 3),
+            (3, 3),
+            (6, 6),
+            (9, 24),
+            (12, 24),
+            (21, 24),
+            (24, 24),
+            (999, 24),
+        ] {
+            assert_eq!(
+                only_proj.snap_raw_offset_to_editable(raw_off),
+                expected,
+                "only snap({raw_off})"
+            );
+        }
+
+        let mut cur = only_proj.snap_raw_offset_to_editable(0);
+        assert_eq!(cur, 3);
+        let mut forward = vec![cur];
+        while let Some(next) = only_proj.step_editable_cluster(cur, true) {
+            forward.push(next);
+            cur = next;
+        }
+        assert_eq!(forward, vec![3, 6, 24]);
+        assert_eq!(only_proj.step_editable_cluster(24, true), None);
+
+        let mut backward = vec![24usize];
+        cur = 24;
+        while let Some(prev) = only_proj.step_editable_cluster(cur, false) {
+            backward.push(prev);
+            cur = prev;
+        }
+        assert_eq!(backward, vec![24, 6, 3]);
+        assert_eq!(only_proj.step_editable_cluster(3, false), None);
+
+        assert_eq!(only_proj.backspace_deletion_range(24), Some(6..9));
+        assert_eq!(only_proj.backspace_deletion_range(9), Some(6..9));
+        assert_eq!(only_proj.backspace_deletion_range(6), Some(3..6));
+        assert_eq!(only_proj.backspace_deletion_range(3), None);
+        assert_eq!(only_proj.backspace_deletion_range(0), None);
+        assert_eq!(only_proj.forward_delete_range(0), Some(3..6));
+        assert_eq!(only_proj.forward_delete_range(3), Some(3..6));
+        assert_eq!(only_proj.forward_delete_range(6), Some(6..9));
+        assert_eq!(only_proj.forward_delete_range(9), None);
+        assert_eq!(only_proj.forward_delete_range(24), None);
+        assert_eq!(only_proj.normalize_deletion_range(6..24), 6..9);
+        assert_eq!(only_proj.normalize_deletion_range(3..24), 0..24);
+        assert_eq!(only_proj.normalize_deletion_range(9..24), 24..24);
+        assert_eq!(only_proj.normalize_deletion_range(0..3), 0..0);
+
+        // Trailing-Ruby paragraph: `前｜漢字《かんじ》` (len 27, plain 0..3, ruby 3..27, base 6..12).
+        let trailing = "前｜漢字《かんじ》";
+        assert_eq!(trailing.len(), 27);
+        let trailing_proj = make_single_ruby(trailing, "前", "漢字", "かんじ", "");
+        let trailing_clusters = trailing_proj.visible_clusters();
+        assert_eq!(
+            trailing_clusters,
+            vec![
+                VisibleCluster {
+                    raw_start: 0,
+                    raw_end: 3,
+                    text: "前"
+                },
+                VisibleCluster {
+                    raw_start: 6,
+                    raw_end: 9,
+                    text: "漢"
+                },
+                VisibleCluster {
+                    raw_start: 9,
+                    raw_end: 12,
+                    text: "字"
+                },
+            ]
+        );
+        assert_eq!(trailing_clusters.last().unwrap().raw_end, 12);
+        assert_eq!(
+            trailing_proj.visible_cluster_boundaries(),
+            vec![0, 6, 9, 27]
+        );
+
+        for (raw_off, expected) in [(0, 0), (3, 6), (6, 6), (9, 9), (12, 27), (15, 27), (27, 27)] {
+            assert_eq!(
+                trailing_proj.snap_raw_offset_to_editable(raw_off),
+                expected,
+                "trailing snap({raw_off})"
+            );
+        }
+
+        let mut forward = vec![0usize];
+        cur = 0;
+        while let Some(next) = trailing_proj.step_editable_cluster(cur, true) {
+            forward.push(next);
+            cur = next;
+        }
+        assert_eq!(forward, vec![0, 6, 9, 27]);
+        assert_eq!(trailing_proj.step_editable_cluster(27, true), None);
+
+        let mut backward = vec![27usize];
+        cur = 27;
+        while let Some(prev) = trailing_proj.step_editable_cluster(cur, false) {
+            backward.push(prev);
+            cur = prev;
+        }
+        assert_eq!(backward, vec![27, 9, 6, 0]);
+        assert_eq!(trailing_proj.step_editable_cluster(0, false), None);
+
+        assert_eq!(trailing_proj.backspace_deletion_range(27), Some(9..12));
+        assert_eq!(trailing_proj.backspace_deletion_range(12), Some(9..12));
+        assert_eq!(trailing_proj.backspace_deletion_range(9), Some(6..9));
+        assert_eq!(trailing_proj.backspace_deletion_range(6), Some(0..3));
+        assert_eq!(trailing_proj.backspace_deletion_range(0), None);
+        assert_eq!(trailing_proj.forward_delete_range(0), Some(0..3));
+        assert_eq!(trailing_proj.forward_delete_range(3), Some(6..9));
+        assert_eq!(trailing_proj.forward_delete_range(6), Some(6..9));
+        assert_eq!(trailing_proj.forward_delete_range(9), Some(9..12));
+        assert_eq!(trailing_proj.forward_delete_range(12), None);
+        assert_eq!(trailing_proj.forward_delete_range(27), None);
+        assert_eq!(trailing_proj.normalize_deletion_range(9..27), 9..12);
+        assert_eq!(trailing_proj.normalize_deletion_range(6..27), 3..27);
+        assert_eq!(trailing_proj.normalize_deletion_range(0..6), 0..3);
+        assert_eq!(trailing_proj.normalize_deletion_range(12..27), 27..27);
+
+        // Single-cluster trailing Ruby: `前｜漢《かん》` (len 21, plain 0..3, ruby 3..21, base 6..9).
+        let single_trailing = "前｜漢《かん》";
+        assert_eq!(single_trailing.len(), 21);
+        let single_proj = make_single_ruby(single_trailing, "前", "漢", "かん", "");
+        assert_eq!(single_proj.backspace_deletion_range(21), Some(3..21));
+        assert_eq!(single_proj.forward_delete_range(6), Some(3..21));
+        assert_eq!(single_proj.forward_delete_range(21), None);
     }
 
     #[test]
