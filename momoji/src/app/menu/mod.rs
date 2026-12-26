@@ -150,19 +150,21 @@ impl WriterApp {
 
     pub fn set_menu_open(&mut self, open: bool) {
         if open {
-            self.teardown_transient_modes(TeardownReason::MenuOpen);
+            let _ = self.teardown_transient_modes(TeardownReason::MenuOpen);
         }
         self.menu.set_open(open);
     }
 
-    pub(in crate::app) fn open_menu_default(&mut self) {
-        self.teardown_transient_modes(TeardownReason::MenuOpen);
+    pub(in crate::app) fn open_menu_default(&mut self) -> bool {
+        let closed_overlay = self.teardown_transient_modes(TeardownReason::MenuOpen);
         self.menu.open_default();
+        closed_overlay
     }
 
-    pub(in crate::app) fn open_menu_tab(&mut self, tab: MenuTab) {
-        self.teardown_transient_modes(TeardownReason::MenuOpen);
+    pub(in crate::app) fn open_menu_tab(&mut self, tab: MenuTab) -> bool {
+        let closed_overlay = self.teardown_transient_modes(TeardownReason::MenuOpen);
         self.menu.open_tab(tab);
+        closed_overlay
     }
 
     pub fn active_tab(&self) -> MenuTab {

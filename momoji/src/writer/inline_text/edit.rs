@@ -47,6 +47,8 @@ pub(crate) fn classify_cluster(cluster: &str) -> WordCharClass {
     if (0x4E00..=0x9FFF).contains(&cp)
         || (0x3400..=0x4DBF).contains(&cp)
         || (0x20000..=0x2EBEF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || matches!(ch, '々' | '〆' | '〇')
     {
         return WordCharClass::Kanji;
     }
@@ -416,7 +418,7 @@ pub fn plan_forward_delete(
     Some(plan_deletion(projected, pos..next))
 }
 
-fn is_plain_cluster(projected: &ProjectedParagraph<'_>, raw_start: usize) -> bool {
+pub(crate) fn is_plain_cluster(projected: &ProjectedParagraph<'_>, raw_start: usize) -> bool {
     for run in projected.runs() {
         if let InlineRun::Ruby { base_range, .. } = run {
             if raw_start >= base_range.start && raw_start < base_range.end {

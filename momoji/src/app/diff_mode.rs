@@ -186,7 +186,7 @@ impl WriterApp {
         let distinct = self.workspace.is_split()
             && self.pane(PaneId::Primary).document_id != self.pane(PaneId::Secondary).document_id;
         if distinct {
-            self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+            let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
             if self.workspace.split_diff_state().is_some() {
                 self.workspace.disable_split_diff();
                 self.set_notice("差分比較 OFF");
@@ -233,7 +233,7 @@ impl WriterApp {
             return RefreshMode::QualityGc16;
         }
 
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.focus_primary_if_needed();
         self.workspace.sync_active_pane_from_buffer();
 

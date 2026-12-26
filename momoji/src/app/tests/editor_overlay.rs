@@ -577,3 +577,130 @@ fn shared_composite_lexicon_serves_both_app_and_ime_notes() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn teardown_transient_modes_reports_overlay_closure_and_escalates_refresh() {
+    let (mut app, root, _) = test_app_with_ruby_dict("overlay_teardown_return");
+    app.doc_buffer_mut().set_text("本文", None, true);
+
+    // Returns false when no EditorOverlay is open.
+    assert!(!app.teardown_transient_modes(TeardownReason::KeyboardDisconnected));
+
+    // Direct teardown returns true for both FuriganaEdit and Lexicon.
+    app.open_furigana_edit(0..6, "本文", "").unwrap();
+    assert!(app.teardown_transient_modes(TeardownReason::KeyboardDisconnected));
+    assert!(app.editor_overlay().is_none());
+    assert_eq!(app.ime_target(), ImeTarget::BodyEditor);
+
+    app.open_lexicon_overlay(0..6, "本文").unwrap();
+    assert!(app.teardown_transient_modes(TeardownReason::KeyboardDisconnected));
+    assert!(app.editor_overlay().is_none());
+    assert_eq!(app.ime_target(), ImeTarget::BodyEditor);
+
+    // Keyboard disconnect handler escalates to ForceFull both when active name
+    // changes (Some("KB") -> None) and when it was already None.
+    app.set_active_keyboard_name(Some("KB".into()));
+    app.open_furigana_edit(0..6, "本文", "").unwrap();
+    assert_eq!(
+        app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+        RefreshMode::ForceFull
+    );
+    assert!(app.editor_overlay().is_none());
+    assert_eq!(app.ime_target(), ImeTarget::BodyEditor);
+
+    app.open_lexicon_overlay(0..6, "本文").unwrap();
+    assert_eq!(
+        app.handle_keyboard_lifecycle_changed(None, KeyboardLifecycle::Disconnected),
+        RefreshMode::ForceFull
+    );
+    assert!(app.editor_overlay().is_none());
+    assert_eq!(app.ime_target(), ImeTarget::BodyEditor);
+
+    // BT pairing prompt escalation: QualityGc16 without overlay, ForceFull with overlay.
+    let sink = app.bt.pairing_sink();
+    sink.show(PairingPrompt {
+        id: sink.next_prompt_id(),
+        kind: PairingPromptKind::ConfirmPasskey,
+        device_mac: "11:22:33:44:55:66".into(),
+        device_name: "KB".into(),
+        code: Some("123456".into()),
+        entered: Some(0),
+        summary: "Confirm".into(),
+        confirmed_by_user: false,
+    });
+    assert_eq!(app.tick_timers(), RefreshMode::QualityGc16);
+    sink.clear();
+    let _ = app.tick_timers();
+
+    app.open_furigana_edit(0..6, "本文", "").unwrap();
+    sink.show(PairingPrompt {
+        id: sink.next_prompt_id(),
+        kind: PairingPromptKind::ConfirmPasskey,
+        device_mac: "11:22:33:44:55:66".into(),
+        device_name: "KB".into(),
+        code: Some("654321".into()),
+        entered: Some(0),
+        summary: "Confirm".into(),
+        confirmed_by_user: false,
+    });
+    assert_eq!(app.tick_timers(), RefreshMode::ForceFull);
+    assert!(app.editor_overlay().is_none());
+    assert_eq!(app.ime_target(), ImeTarget::BodyEditor);
+    sink.clear();
+    let _ = app.tick_timers();
+
+    // Split switch_active_pane escalates to ForceFull only when closing an overlay.
+    assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
+    assert_eq!(
+        app.switch_active_pane(PaneId::Secondary),
+        RefreshMode::QualityGc16
+    );
+    app.open_lexicon_overlay(0..6, "本文").unwrap();
+    assert_eq!(
+        app.switch_active_pane(PaneId::Primary),
+        RefreshMode::ForceFull
+    );
+    assert!(app.editor_overlay().is_none());
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn shared_overlay_atomic_replacement_skips_noop_and_clears_phantom_gap() {
+    let (mut app, root, _) = test_app_with_ruby_dict("overlay_shared_replace");
+    app.doc_buffer_mut().set_text("静寂", None, true);
+    app.sync_last_saved_state();
+    app.set_active_doc_dirty(false);
+
+    // No-op replacement skips dirty/undo mutation and closes the overlay.
+    app.open_lexicon_overlay(0..6, "静寂").unwrap();
+    let noop_binding = app.capture_binding_token(0..6);
+    assert_eq!(
+        app.apply_overlay_atomic_replacement(&noop_binding, "静寂", "stale"),
+        RefreshMode::ForceFull
+    );
+    assert!(app.editor_overlay().is_none());
+    assert!(!app.doc_dirty());
+    assert!(!app.doc_buffer_mut().undo());
+
+    // Mutating replacement clears an active phantom gap, marks dirty, and is single-step undoable.
+    app.doc_buffer_mut().set_text("あ静寂", None, true);
+    app.doc_buffer_mut().move_cursor("あ".len(), false);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.has_phantom_gap());
+    let edit_binding = app.capture_binding_token(0..6);
+    assert_eq!(
+        app.apply_overlay_atomic_replacement(&edit_binding, "寂寞", "stale"),
+        RefreshMode::ForceFull
+    );
+    assert_eq!(app.doc_buffer().text(), "寂寞");
+    assert!(app.doc_dirty());
+    assert!(!app.has_phantom_gap());
+    assert!(app.doc_buffer_mut().undo());
+    assert_eq!(app.doc_buffer().text(), "静寂");
+
+    stop_test_app(app, root);
+}

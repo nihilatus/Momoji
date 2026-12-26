@@ -132,9 +132,14 @@ impl WriterApp {
 
         // Bottom-right [ ☰ ] trigger
         if menu_trigger_rect(lw, lh).contains(lx, ly) {
-            self.open_menu_default();
+            let closed_overlay = self.open_menu_default();
             self.bt.send(BtCommand::Refresh);
-            return (TouchOutcome::MenuTrigger, RefreshMode::QualityGc16);
+            let refresh = if closed_overlay {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::QualityGc16
+            };
+            return (TouchOutcome::MenuTrigger, refresh);
         }
 
         // Candidate bar tap when active
@@ -150,9 +155,14 @@ impl WriterApp {
             }
         } else if bt_badge_rect(lw, lh).contains(lx, ly) {
             // Tapping the KB status badge opens the Bluetooth tab directly
-            self.open_menu_tab(MenuTab::Bluetooth);
+            let closed_overlay = self.open_menu_tab(MenuTab::Bluetooth);
             self.bt.send(BtCommand::Refresh);
-            return (TouchOutcome::BtBadge, RefreshMode::QualityGc16);
+            let refresh = if closed_overlay {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::QualityGc16
+            };
+            return (TouchOutcome::BtBadge, refresh);
         }
 
         self.route_non_modal_workspace_tap(lw, lh, lx, ly)

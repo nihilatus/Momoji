@@ -150,7 +150,7 @@ impl WriterApp {
     /// already open in the other pane. Returns false when the pre-switch
     /// flush or the load fails.
     pub fn set_pane_document(&mut self, pane_id: PaneId, draft_id: &str, read_only: bool) -> bool {
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         if self.flush_before_transition("SetPaneDocument").is_none() {
             return false;
         }
@@ -196,9 +196,13 @@ impl WriterApp {
         if !self.workspace.is_split() || target == self.workspace.active_pane_id() {
             return RefreshMode::None;
         }
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let closed_overlay = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.switch_focus_to(target);
-        RefreshMode::QualityGc16
+        if closed_overlay {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        }
     }
 
     /// Flushes a distinct dirty Secondary document before it can be
@@ -232,14 +236,19 @@ impl WriterApp {
     /// dirty secondary document that fails to save blocks the toggle.
     pub fn toggle_split_screen(&mut self) -> RefreshMode {
         if !self.workspace.is_split() {
-            self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+            let closed_overlay =
+                self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
             self.workspace.sync_active_pane_from_buffer();
             // Safety: a distinct dirty document lingering in the hidden
             // secondary pane (should not occur in single mode) must be
             // flushed before it is dropped below.
             let primary_doc = self.pane(PaneId::Primary).document_id;
             if !self.flush_dirty_secondary_if_distinct() {
-                return RefreshMode::QualityGc16;
+                return if closed_overlay {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                };
             }
             // Phase 4B mutual exclusion: enabling split closes the
             // outline (the primary document is unchanged).
@@ -253,14 +262,22 @@ impl WriterApp {
             self.workspace.close_unreferenced_documents();
             self.set_notice("分割画面 ON");
             RefreshMode::ForceFull
-        } else if self.disable_split_screen() {
-            // `disable_split_screen` already restored the primary
-            // pane, rebound/closed documents and cleared split state.
-            self.set_notice("分割画面 OFF");
-            RefreshMode::ForceFull
         } else {
-            // Distinct dirty secondary failed to save: stay split.
-            RefreshMode::QualityGc16
+            let closed_overlay =
+                self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+            if self.disable_split_screen() {
+                // `disable_split_screen` already restored the primary
+                // pane, rebound/closed documents and cleared split state.
+                self.set_notice("分割画面 OFF");
+                RefreshMode::ForceFull
+            } else {
+                // Distinct dirty secondary failed to save: stay split.
+                if closed_overlay {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                }
+            }
         }
     }
 
@@ -273,7 +290,7 @@ impl WriterApp {
         if !self.workspace.is_split() {
             return true;
         }
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         let primary_doc = self.pane(PaneId::Primary).document_id;
         let secondary_doc = self.pane(PaneId::Secondary).document_id;
         let distinct_secondary = secondary_doc != primary_doc;
@@ -297,7 +314,7 @@ impl WriterApp {
     }
 
     pub(in crate::app) fn create_and_switch_new_draft(&mut self) -> bool {
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         let Some(flush) = self.flush_before_transition("CreateNewDraft") else {
             return false;
         };

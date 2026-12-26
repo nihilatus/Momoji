@@ -791,3 +791,102 @@ fn touch_buttons_outside_card_and_preemption_clear_layouts() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn furigana_edit_targets_iteration_and_ideograph_marks_intact() {
+    let (mut app, root) = test_app_with_furigana_dict("furi_kanji_marks");
+
+    for (text, mark_offset) in [("人々", "人".len()), ("〆切", 0)] {
+        for cur in [0, mark_offset] {
+            app.doc_buffer_mut().set_text(text, None, true);
+            app.doc_buffer_mut().set_cursor_and_selection(cur, None);
+            assert_eq!(
+                app.handle_key_stroke(ctrl_stroke(KeyCode::J)),
+                RefreshMode::ForceFull
+            );
+            match app.editor_overlay() {
+                Some(EditorOverlay::FuriganaEdit(state)) => {
+                    assert_eq!(state.base_text, text, "text={text} cur={cur}");
+                }
+                other => panic!("expected FuriganaEdit for {text} at {cur}, got {other:?}"),
+            }
+            app.close_editor_overlay();
+        }
+    }
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn furigana_ime_arrows_stay_horizontal_in_vertical_rl_document() {
+    let (mut app, root) = test_app_with_furigana_dict("furi_horizontal_ime");
+    app.update_config(|c| {
+        c.direction = crate::kernel::WritingDirection::VerticalRl;
+        c.ime.vertical_arrow_mode = crate::kernel::VerticalImeArrowMode::VisualDirection;
+    });
+    app.doc_buffer_mut().set_text("漢字", None, true);
+    app.doc_buffer_mut().set_cursor_and_selection(6, None);
+
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::J)),
+        RefreshMode::ForceFull
+    );
+    // Enter two-clause conversion ("かんじ" + "おと").
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::O,
+            KeyCode::T,
+            KeyCode::O,
+            KeyCode::Space,
+        ],
+    );
+    assert_eq!(app.ime.phase(), ImePhase::InlineConvert);
+    let state = app.ime.render_state();
+    assert_eq!(state.clause_spans.len(), 2);
+    assert_eq!(
+        state.clause_spans.iter().position(|c| c.is_focused),
+        Some(0)
+    );
+
+    // Right moves focus to the next clause (horizontal IME semantics, NOT CandidateBar).
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Right));
+    assert_eq!(app.ime.phase(), ImePhase::InlineConvert);
+    assert_eq!(
+        app.ime
+            .render_state()
+            .clause_spans
+            .iter()
+            .position(|c| c.is_focused),
+        Some(1)
+    );
+
+    // Left moves focus back to the previous clause.
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Left));
+    assert_eq!(app.ime.phase(), ImePhase::InlineConvert);
+    assert_eq!(
+        app.ime
+            .render_state()
+            .clause_spans
+            .iter()
+            .position(|c| c.is_focused),
+        Some(0)
+    );
+
+    // Down opens CandidateBar, and a second Down steps candidate index.
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Down));
+    assert_eq!(app.ime.phase(), ImePhase::CandidateBar);
+    let initial_idx = app.ime.render_state().selected_candidate_index;
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Down));
+    assert_eq!(
+        app.ime.render_state().selected_candidate_index,
+        initial_idx + 1
+    );
+
+    stop_test_app(app, root);
+}

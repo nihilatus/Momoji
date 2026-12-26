@@ -17,6 +17,8 @@ use crate::app::menu::TouchOutcome;
 use crate::app::{DocumentId, PaneId, RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, ImePrefs, KeyCode};
+use crate::writer::buffer::DocumentEditKind;
+use crate::writer::inline_text::{plan_replacement, project_paragraph_with_mode};
 use std::ops::Range;
 
 /// Immutable anchor captured when an [`EditorOverlay`] opens so delayed
@@ -250,6 +252,73 @@ impl WriterApp {
         self.last_furigana_layout = None;
         self.last_lexicon_layout = None;
         true
+    }
+
+    /// Applies an atomic single-paragraph replacement anchored by `binding`
+    /// and closes the active overlay. Skips buffer mutation when the resulting
+    /// raw slice is unchanged, and aborts with `stale_binding_notice` if the
+    /// binding range no longer sits inside one paragraph body.
+    pub(in crate::app) fn apply_overlay_atomic_replacement(
+        &mut self,
+        binding: &OverlayBindingToken,
+        replacement: &str,
+        stale_binding_notice: &str,
+    ) -> RefreshMode {
+        let plan = {
+            let buf = self.doc_buffer();
+            let start_para = buf
+                .paragraph_tree()
+                .para_idx_at_byte(binding.raw_range.start);
+            let end_para = buf
+                .paragraph_tree()
+                .para_idx_at_byte(binding.raw_range.end.saturating_sub(1));
+            let (para_start, body_end, _) = buf.paragraph_raw_bounds_at(binding.raw_range.start);
+            if start_para != end_para
+                || binding.raw_range.start < para_start
+                || binding.raw_range.end > body_end
+            {
+                None
+            } else {
+                let body = buf.slice_cow(para_start..body_end);
+                let projected = project_paragraph_with_mode(&body, buf.projection_mode());
+                let rel_range =
+                    (binding.raw_range.start - para_start)..(binding.raw_range.end - para_start);
+                let mut planned = plan_replacement(&projected, rel_range, replacement);
+                planned.raw_span.start += para_start;
+                planned.raw_span.end += para_start;
+                planned.post_cursor += para_start;
+                Some(planned)
+            }
+        };
+
+        let Some(plan) = plan else {
+            let _ = self.close_editor_overlay_inner();
+            self.set_notice(stale_binding_notice);
+            return RefreshMode::ForceFull;
+        };
+
+        // Skip mutation if the resulting raw text is identical (no undo pollution, no doc_dirty).
+        let unchanged = self.doc_buffer().slice_cow(plan.raw_span.clone()) == plan.replacement;
+        if !unchanged {
+            let changed = self.doc_buffer_mut().replace_range(
+                plan.raw_span.start,
+                plan.raw_span.end,
+                &plan.replacement,
+                Some(plan.post_cursor),
+                None,
+                DocumentEditKind::Atomic,
+            );
+            if changed {
+                self.mark_doc_dirty();
+                self.clear_phantom_gap();
+                self.workspace.sync_active_pane_from_buffer();
+                self.workspace.sync_inactive_pane_with_document();
+                self.viewport_mut().reset_to_cursor();
+                self.sync_split_diff_other_viewport();
+            }
+        }
+        let _ = self.close_editor_overlay_inner();
+        RefreshMode::ForceFull
     }
 
     pub fn close_editor_overlay(&mut self) -> RefreshMode {

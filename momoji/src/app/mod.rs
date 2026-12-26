@@ -302,7 +302,7 @@ impl WriterApp {
             doc.set_read_only(read_only);
         }
         if read_only && document_id == self.active_document_id() {
-            self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+            let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         }
     }
 

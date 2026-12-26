@@ -107,13 +107,21 @@ impl WriterApp {
         if self.workspace.is_outline_open() {
             return self.focus_outline();
         }
-        if self.workspace.is_split() && !self.disable_split_screen() {
-            // A distinct dirty secondary failed to save: stay in
-            // split screen and never drop its document.
-            return RefreshMode::QualityGc16;
+        if self.workspace.is_split() {
+            let closed_overlay =
+                self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+            if !self.disable_split_screen() {
+                // A distinct dirty secondary failed to save: stay in
+                // split screen and never drop its document.
+                return if closed_overlay {
+                    RefreshMode::ForceFull
+                } else {
+                    RefreshMode::QualityGc16
+                };
+            }
         }
         self.workspace.focus_primary_if_needed();
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.enter_outline(false);
         self.refresh_outline_cache();
@@ -150,12 +158,16 @@ impl WriterApp {
         if !self.workspace.is_outline_open() {
             return RefreshMode::None;
         }
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let closed_overlay = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.sync_active_pane_from_buffer();
         self.refresh_outline_cache();
         self.sync_outline_selection_to_cursor();
         self.workspace.set_outline_focused(true);
-        RefreshMode::QualityGc16
+        if closed_overlay {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        }
     }
 
     /// Moves keyboard focus from the outline list back to the
@@ -178,11 +190,15 @@ impl WriterApp {
             return RefreshMode::None;
         }
         let target_para = self.workspace.outline_cache().entries[index].para_idx;
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let closed_overlay = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.refresh_outline_cache();
         let len = self.workspace.outline_cache().entries.len();
         if len == 0 {
-            return RefreshMode::None;
+            return if closed_overlay {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::None
+            };
         }
         let index = self
             .workspace
@@ -200,7 +216,11 @@ impl WriterApp {
         self.workspace.set_outline_focused(false);
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.sync_inactive_pane_with_document();
-        RefreshMode::QualityGc16
+        if closed_overlay {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        }
     }
 
     /// Alt+Up/Alt+Down while the outline is focused: swaps the

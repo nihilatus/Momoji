@@ -22,11 +22,13 @@ impl WriterApp {
     ///
     /// Guarantees `self.editor_overlay` is `None` and
     /// `self.ime_target() == ImeTarget::BodyEditor` on return.
+    ///
+    /// Returns `true` iff an active `EditorOverlay` was actually closed.
     #[deny(clippy::wildcard_enum_match_arm)]
-    pub fn teardown_transient_modes(&mut self, reason: TeardownReason) {
+    pub fn teardown_transient_modes(&mut self, reason: TeardownReason) -> bool {
         // 1. Always close any EditorOverlay first (discards ruby IME, restores
         //    saved body ImePrefs and `learning_enabled = true`).
-        let _ = self.close_editor_overlay_inner();
+        let closed_overlay = self.close_editor_overlay_inner();
         self.last_furigana_layout = None;
         self.last_lexicon_layout = None;
 
@@ -60,6 +62,7 @@ impl WriterApp {
                 // and menu intact.
             }
         }
+        closed_overlay
     }
 
     fn flush_or_discard_body_ime(&mut self, reset_viewport: bool) {

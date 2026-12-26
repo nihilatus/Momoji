@@ -206,10 +206,15 @@ impl WriterApp {
             MenuTouchAction::OpenDraftInSecondary(id) => self.open_draft_in_secondary_pane(&id),
             MenuTouchAction::SelectDraft(id) => {
                 if id != self.current_draft_id() {
-                    self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+                    let closed_overlay =
+                        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
                     let Some(flush) = self.flush_before_transition("SelectDraft") else {
                         self.menu.close();
-                        return RefreshMode::QualityGc16;
+                        return if closed_overlay {
+                            RefreshMode::ForceFull
+                        } else {
+                            RefreshMode::QualityGc16
+                        };
                     };
                     // Active pane switches drafts; a draft already open in
                     // the other pane is shared, never loaded twice.
@@ -227,7 +232,11 @@ impl WriterApp {
                         None => {
                             self.set_notice(format!("原稿の読込失敗: {}", id));
                             self.menu.close();
-                            return RefreshMode::QualityGc16;
+                            return if closed_overlay {
+                                RefreshMode::ForceFull
+                            } else {
+                                RefreshMode::QualityGc16
+                            };
                         }
                     }
                 }
@@ -308,15 +317,23 @@ impl WriterApp {
     /// Primary pane and its document are untouched; opening the
     /// Primary's own draft yields same-draft dual view.
     fn open_draft_in_secondary_pane(&mut self, draft_id: &str) -> RefreshMode {
-        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
+        let closed_overlay = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         let Some(flush) = self.flush_before_transition("OpenDraftInSecondary") else {
             self.menu.close();
-            return RefreshMode::QualityGc16;
+            return if closed_overlay {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::QualityGc16
+            };
         };
         let Some(document_id) = self.load_or_open_document(draft_id, false) else {
             self.set_notice(format!("原稿の読込失敗: {}", draft_id));
             self.menu.close();
-            return RefreshMode::QualityGc16;
+            return if closed_overlay {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::QualityGc16
+            };
         };
         // Split and outline are mutually exclusive; any active diff
         // belonged to the previous Secondary document.

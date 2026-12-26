@@ -18,9 +18,8 @@ use crate::ui::{
     render_lexicon_overlay, LexiconCandidateBadge, LexiconCandidateView, LexiconEntryView,
     LexiconOverlayView, LexiconTouchAction,
 };
-use crate::writer::buffer::DocumentEditKind;
 use crate::writer::inline_text::{
-    classify_cluster, extract_lookup_target, plan_replacement, project_paragraph_with_mode,
+    classify_cluster, extract_lookup_target, is_plain_cluster, project_paragraph_with_mode,
     InlineRun, ProjectedParagraph,
 };
 use crate::writer::WriterDocumentBuffer;
@@ -98,26 +97,6 @@ fn first_note_for_surface(lexicon: &CompositeLexicon, surface: &str) -> Option<S
     None
 }
 
-fn exact_ruby_reading_for_range(
-    projected: &ProjectedParagraph<'_>,
-    rel_range: &Range<usize>,
-) -> Option<String> {
-    let raw = projected.raw_text();
-    for run in projected.runs() {
-        if let InlineRun::Ruby {
-            raw_range,
-            ruby_range,
-            ..
-        } = run
-        {
-            if raw_range == rel_range {
-                return Some(raw[ruby_range.clone()].to_string());
-            }
-        }
-    }
-    None
-}
-
 fn longest_dict_match_at_cursor(
     projected: &ProjectedParagraph<'_>,
     para_start: usize,
@@ -134,20 +113,32 @@ fn longest_dict_match_at_cursor(
         .unwrap_or_else(|i| i.min(clusters.len()));
 
     let mut anchors = Vec::with_capacity(2);
-    if stop_idx < clusters.len() && classify_cluster(clusters[stop_idx].text).is_word() {
+    if stop_idx < clusters.len()
+        && is_plain_cluster(projected, clusters[stop_idx].raw_start)
+        && classify_cluster(clusters[stop_idx].text).is_word()
+    {
         anchors.push(stop_idx);
     }
-    if stop_idx > 0 && classify_cluster(clusters[stop_idx - 1].text).is_word() {
+    if stop_idx > 0
+        && is_plain_cluster(projected, clusters[stop_idx - 1].raw_start)
+        && classify_cluster(clusters[stop_idx - 1].text).is_word()
+    {
         anchors.push(stop_idx - 1);
     }
 
     for anchor in anchors {
         let mut word_lo = anchor;
-        while word_lo > 0 && classify_cluster(clusters[word_lo - 1].text).is_word() {
+        while word_lo > 0
+            && is_plain_cluster(projected, clusters[word_lo - 1].raw_start)
+            && classify_cluster(clusters[word_lo - 1].text).is_word()
+        {
             word_lo -= 1;
         }
         let mut word_hi = anchor + 1;
-        while word_hi < clusters.len() && classify_cluster(clusters[word_hi].text).is_word() {
+        while word_hi < clusters.len()
+            && is_plain_cluster(projected, clusters[word_hi].raw_start)
+            && classify_cluster(clusters[word_hi].text).is_word()
+        {
             word_hi += 1;
         }
 
@@ -165,11 +156,9 @@ fn longest_dict_match_at_cursor(
                 {
                     let raw_start = projected.caret_before_cluster(clusters[start].raw_start);
                     let raw_end = projected.caret_after_cluster(clusters[start + len - 1].raw_end);
-                    let rel_range = raw_start..raw_end;
-                    let existing_ruby = exact_ruby_reading_for_range(projected, &rel_range);
                     return Some(ResolvedLexiconTarget {
                         query_word: cand,
-                        existing_ruby,
+                        existing_ruby: None,
                         doc_raw_range: (para_start + raw_start)..(para_start + raw_end),
                     });
                 }
@@ -547,60 +536,10 @@ fn apply_selected_lexicon_candidate(app: &mut WriterApp) -> ModalKeyResult {
         };
     }
 
-    let plan = {
-        let buf = app.doc_buffer();
-        let start_para = buf
-            .paragraph_tree()
-            .para_idx_at_byte(binding.raw_range.start);
-        let end_para = buf
-            .paragraph_tree()
-            .para_idx_at_byte(binding.raw_range.end.saturating_sub(1));
-        let (para_start, body_end, _) = buf.paragraph_raw_bounds_at(binding.raw_range.start);
-        if start_para != end_para
-            || binding.raw_range.start < para_start
-            || binding.raw_range.end > body_end
-        {
-            None
-        } else {
-            let body = buf.slice_cow(para_start..body_end);
-            let projected = project_paragraph_with_mode(&body, buf.projection_mode());
-            let rel_range =
-                (binding.raw_range.start - para_start)..(binding.raw_range.end - para_start);
-            let mut planned = plan_replacement(&projected, rel_range, &replacement);
-            planned.raw_span.start += para_start;
-            planned.raw_span.end += para_start;
-            planned.post_cursor += para_start;
-            Some(planned)
-        }
-    };
-
-    let Some(plan) = plan else {
-        let _ = app.close_editor_overlay_inner();
-        app.set_notice(NOTICE_STALE_BINDING);
-        return ModalKeyResult::CloseOnly {
-            refresh: RefreshMode::ForceFull,
-            decision: KeyDecision::Ignore,
-        };
-    };
-
-    let changed = app.doc_buffer_mut().replace_range(
-        plan.raw_span.start,
-        plan.raw_span.end,
-        &plan.replacement,
-        Some(plan.post_cursor),
-        None,
-        DocumentEditKind::Atomic,
-    );
-    if changed {
-        app.mark_doc_dirty();
-        app.workspace.sync_active_pane_from_buffer();
-        app.workspace.sync_inactive_pane_with_document();
-        app.viewport_mut().reset_to_cursor();
-        app.sync_split_diff_other_viewport();
-    }
-    let _ = app.close_editor_overlay_inner();
+    let refresh =
+        app.apply_overlay_atomic_replacement(&binding, &replacement, NOTICE_STALE_BINDING);
     ModalKeyResult::CloseOnly {
-        refresh: RefreshMode::ForceFull,
+        refresh,
         decision: KeyDecision::Ignore,
     }
 }
@@ -656,10 +595,20 @@ pub(super) fn handle_lexicon_touch(app: &mut WriterApp, lx: f32, ly: f32) -> Mod
                     refresh: RefreshMode::QualityGc16,
                 };
             }
-            let _ = apply_selected_lexicon_candidate(app);
-            ModalTouchResult::Closed {
-                outcome: TouchOutcome::LexiconOverlay(action),
-                refresh: RefreshMode::ForceFull,
+            #[deny(clippy::wildcard_enum_match_arm)]
+            match apply_selected_lexicon_candidate(app) {
+                ModalKeyResult::Consumed { refresh, .. } => ModalTouchResult::Consumed {
+                    outcome: TouchOutcome::LexiconOverlay(action),
+                    refresh,
+                },
+                ModalKeyResult::CloseOnly { refresh, .. } => ModalTouchResult::Closed {
+                    outcome: TouchOutcome::LexiconOverlay(action),
+                    refresh,
+                },
+                ModalKeyResult::CloseAndForward => ModalTouchResult::Closed {
+                    outcome: TouchOutcome::LexiconOverlay(action),
+                    refresh: RefreshMode::ForceFull,
+                },
             }
         }
     }

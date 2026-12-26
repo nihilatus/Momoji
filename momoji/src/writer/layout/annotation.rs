@@ -96,8 +96,8 @@ fn resolve_same_unit_collisions(
     rubies.sort_by(|a, b| {
         a.local_unit
             .cmp(&b.local_unit)
-            .then_with(|| a.axis_start.total_cmp(&b.axis_start))
             .then_with(|| a.base_start_byte.cmp(&b.base_start_byte))
+            .then_with(|| a.ruby_start_byte.cmp(&b.ruby_start_byte))
     });
     let track_len = (track_max - track_min).max(0.0);
     let mut g_start = 0usize;

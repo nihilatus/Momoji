@@ -724,3 +724,59 @@ fn outline_list_ignores_ctrl_t_and_stale_token_aborts_safely() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn lexicon_overlay_targets_iteration_and_ideograph_marks_intact() {
+    let (mut app, root) = test_app_with_lexicon("lex_overlay_marks", sample_composite_lexicon());
+
+    for (text, mark_offset) in [("人々", "人".len()), ("〆切", 0)] {
+        for cur in [0, mark_offset] {
+            app.doc_buffer_mut().set_text(text, None, true);
+            app.doc_buffer_mut().set_cursor_and_selection(cur, None);
+            assert_eq!(
+                app.handle_key_stroke(ctrl_stroke(KeyCode::T)),
+                RefreshMode::ForceFull
+            );
+            match app.editor_overlay() {
+                Some(EditorOverlay::Lexicon(state)) => {
+                    assert_eq!(state.query_word, text, "text={text} cur={cur}");
+                }
+                other => panic!("expected Lexicon overlay for {text} at {cur}, got {other:?}"),
+            }
+            app.close_editor_overlay();
+        }
+    }
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn longest_dict_match_does_not_slice_into_adjacent_ruby_span() {
+    let entries = [TestEntry {
+        headword: "大東",
+        reading: "だいとう",
+        brief_note: "合成テスト語",
+        definition: "ルビ境界跨ぎ回帰テスト用の語。",
+        synonym_group_id: None,
+    }];
+    let store = LexiconStore::from_bytes(build_test_mmlx(&entries, &[])).expect("valid mmlx");
+    let lexicon = Arc::new(CompositeLexicon::new(Some(store)));
+    let (mut app, root) = test_app_with_lexicon("lex_ruby_boundary", lexicon);
+
+    app.doc_buffer_mut()
+        .set_text("大｜東京《とうきょう》", None, true);
+    app.doc_buffer_mut().set_cursor_and_selection(0, None);
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::T)),
+        RefreshMode::ForceFull
+    );
+    match app.editor_overlay() {
+        Some(EditorOverlay::Lexicon(state)) => {
+            assert_eq!(state.query_word, "大");
+            assert_eq!(state.binding.raw_range, 0.."大".len());
+        }
+        other => panic!("expected Lexicon overlay, got {other:?}"),
+    }
+
+    stop_test_app(app, root);
+}

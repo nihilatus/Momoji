@@ -197,8 +197,13 @@ impl WriterApp {
                 }
                 BtEvent::PairingPromptChanged(prompt) => {
                     if prompt.is_some() {
-                        self.teardown_transient_modes(TeardownReason::SystemModalPreempt);
-                        refresh = refresh.merge(RefreshMode::QualityGc16);
+                        let closed_overlay =
+                            self.teardown_transient_modes(TeardownReason::SystemModalPreempt);
+                        refresh = refresh.merge(if closed_overlay {
+                            RefreshMode::ForceFull
+                        } else {
+                            RefreshMode::QualityGc16
+                        });
                     } else {
                         self.reset_pairing_modal_state();
                         refresh = refresh.merge(RefreshMode::ForceFull);

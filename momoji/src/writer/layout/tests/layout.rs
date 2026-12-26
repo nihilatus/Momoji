@@ -1234,3 +1234,66 @@ fn wrapped_ruby_splits_edge_clamps_and_resolves_adjacent_collisions() {
     assert!(ah_rubies[0].axis_end <= ah_rubies[1].axis_start + 1e-4);
     assert!(ah_rubies[1].axis_end <= 80.0 + 1e-4);
 }
+
+#[test]
+fn same_unit_ruby_collision_preserves_document_order_when_second_overhangs_first() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::inline_text::project_paragraph;
+
+    // The 1st ruby has a 1-char reading over unit position 1; the 2nd has a long
+    // reading whose natural centered axis_start lands before the 1st span's axis_start.
+    let raw = "あ｜漢《あ》｜字《あいうえおかきくけこ》";
+    let projected = project_paragraph(raw);
+
+    let v = place_vertical_projected_with_policy(&projected, 10, &DEFAULT_TYPESET_POLICY);
+    let v_rubies = &v.annotations().expect("vertical ruby track").rubies;
+    assert_eq!(v_rubies.len(), 2);
+    assert_eq!(v_rubies[0].local_unit, 0);
+    assert_eq!(v_rubies[1].local_unit, 0);
+    assert!(v_rubies[0].base_start_byte < v_rubies[1].base_start_byte);
+    assert_eq!(
+        &raw[v_rubies[0].ruby_start_byte as usize..v_rubies[0].ruby_end_byte as usize],
+        "あ"
+    );
+    assert_eq!(
+        &raw[v_rubies[1].ruby_start_byte as usize..v_rubies[1].ruby_end_byte as usize],
+        "あいうえおかきくけこ"
+    );
+    assert!(v_rubies[0].axis_start >= 0.0);
+    assert!(v_rubies[0].axis_start <= v_rubies[0].axis_end);
+    assert!(v_rubies[0].axis_end <= v_rubies[1].axis_start + 1e-4);
+    assert!(v_rubies[1].axis_start <= v_rubies[1].axis_end);
+    assert!(v_rubies[1].axis_end <= 10.0 + 1e-4);
+
+    let spec = HorizontalLayoutSpec {
+        max_width: 200.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let mut measurer = |_: &str, _: WriterFontFamily, size: f32, _: i8| size;
+    let h = place_horizontal_projected_with_measurer(
+        &projected,
+        spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let h_rubies = &h.annotations().expect("horizontal ruby track").rubies;
+    assert_eq!(h_rubies.len(), 2);
+    assert_eq!(h_rubies[0].local_unit, 0);
+    assert_eq!(h_rubies[1].local_unit, 0);
+    assert!(h_rubies[0].base_start_byte < h_rubies[1].base_start_byte);
+    assert_eq!(
+        &raw[h_rubies[0].ruby_start_byte as usize..h_rubies[0].ruby_end_byte as usize],
+        "あ"
+    );
+    assert_eq!(
+        &raw[h_rubies[1].ruby_start_byte as usize..h_rubies[1].ruby_end_byte as usize],
+        "あいうえおかきくけこ"
+    );
+    assert!(h_rubies[0].axis_start >= 0.0);
+    assert!(h_rubies[0].axis_start <= h_rubies[0].axis_end);
+    assert!(h_rubies[0].axis_end <= h_rubies[1].axis_start + 1e-4);
+    assert!(h_rubies[1].axis_start <= h_rubies[1].axis_end);
+    assert!(h_rubies[1].axis_end <= 200.0 + 1e-4);
+}

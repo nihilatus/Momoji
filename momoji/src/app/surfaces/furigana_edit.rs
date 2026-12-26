@@ -7,7 +7,7 @@
 //! keyboard/touch handling, and pure view-model rendering with docked
 //! `CandidateBar` support.
 
-use super::editor_overlay::{EditorOverlay, OverlayBindingToken};
+use super::editor_overlay::EditorOverlay;
 use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keyboard::CommitImeOptions;
 use crate::app::keymap::KeyDecision;
@@ -16,13 +16,12 @@ use crate::app::{RefreshMode, WriterApp};
 use crate::ime::ImePhase;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{render_furigana_overlay, FuriganaOverlayView, FuriganaTouchAction};
-use crate::writer::buffer::DocumentEditKind;
 use crate::writer::cjk_rules::{
     grapheme_count, next_cluster_end, prev_cluster_start, snap_to_cluster_boundary,
 };
 use crate::writer::inline_text::{
-    classify_cluster, extract_lookup_target, format_ruby_span, plan_replacement,
-    project_paragraph_with_mode, InlineRun, ProjectedParagraph,
+    classify_cluster, extract_lookup_target, format_ruby_span, is_plain_cluster,
+    project_paragraph_with_mode, InlineRun, ProjectedParagraph, WordCharClass,
 };
 use crate::writer::WriterDocumentBuffer;
 use std::ops::Range;
@@ -47,38 +46,19 @@ fn contains_forbidden_ruby_char(text: &str) -> bool {
     text.contains(['\n', '\r', '｜', '《', '》'])
 }
 
-fn is_kanji_char(ch: char) -> bool {
-    let cp = ch as u32;
-    (0x4E00..=0x9FFF).contains(&cp)
-        || (0x3400..=0x4DBF).contains(&cp)
-        || (0x20000..=0x2EBEF).contains(&cp)
-        || (0xF900..=0xFAFF).contains(&cp)
-}
-
 fn is_kanji_cluster(cluster: &str) -> bool {
-    cluster.chars().next().is_some_and(is_kanji_char)
+    classify_cluster(cluster) == WordCharClass::Kanji
 }
 
 fn is_kanji_extender_cluster(cluster: &str) -> bool {
     cluster
         .chars()
         .next()
-        .is_some_and(|ch| matches!(ch, '々' | 'ヶ' | 'ヵ'))
+        .is_some_and(|ch| matches!(ch, 'ヶ' | 'ヵ'))
 }
 
 fn is_kanji_or_extender(cluster: &str) -> bool {
     is_kanji_cluster(cluster) || is_kanji_extender_cluster(cluster)
-}
-
-fn is_plain_cluster(projected: &ProjectedParagraph<'_>, raw_start: usize) -> bool {
-    for run in projected.runs() {
-        if let InlineRun::Ruby { base_range, .. } = run {
-            if raw_start >= base_range.start && raw_start < base_range.end {
-                return false;
-            }
-        }
-    }
-    true
 }
 
 /// Finds an existing `InlineRun::Ruby` containing or touching `pos` with
@@ -269,68 +249,6 @@ fn resolve_furigana_target_in_doc(
     })
 }
 
-fn apply_furigana_replacement(
-    app: &mut WriterApp,
-    binding: &OverlayBindingToken,
-    replacement: &str,
-) -> RefreshMode {
-    let plan = {
-        let buf = app.doc_buffer();
-        let start_para = buf
-            .paragraph_tree()
-            .para_idx_at_byte(binding.raw_range.start);
-        let end_para = buf
-            .paragraph_tree()
-            .para_idx_at_byte(binding.raw_range.end.saturating_sub(1));
-        let (para_start, body_end, _) = buf.paragraph_raw_bounds_at(binding.raw_range.start);
-        if start_para != end_para
-            || binding.raw_range.start < para_start
-            || binding.raw_range.end > body_end
-        {
-            None
-        } else {
-            let body = buf.slice_cow(para_start..body_end);
-            let projected = project_paragraph_with_mode(&body, buf.projection_mode());
-            let rel_range =
-                (binding.raw_range.start - para_start)..(binding.raw_range.end - para_start);
-            let mut planned = plan_replacement(&projected, rel_range, replacement);
-            planned.raw_span.start += para_start;
-            planned.raw_span.end += para_start;
-            planned.post_cursor += para_start;
-            Some(planned)
-        }
-    };
-
-    let Some(plan) = plan else {
-        let _ = app.close_editor_overlay_inner();
-        app.set_notice(NOTICE_STALE_BINDING);
-        return RefreshMode::ForceFull;
-    };
-
-    // Skip mutation if the resulting raw text is identical (no undo pollution, no doc_dirty).
-    let unchanged = app.doc_buffer().slice_cow(plan.raw_span.clone()) == plan.replacement;
-    if !unchanged {
-        let changed = app.doc_buffer_mut().replace_range(
-            plan.raw_span.start,
-            plan.raw_span.end,
-            &plan.replacement,
-            Some(plan.post_cursor),
-            None,
-            DocumentEditKind::Atomic,
-        );
-        if changed {
-            app.mark_doc_dirty();
-            app.clear_phantom_gap();
-            app.workspace.sync_active_pane_from_buffer();
-            app.workspace.sync_inactive_pane_with_document();
-            app.viewport_mut().reset_to_cursor();
-            app.sync_split_diff_other_viewport();
-        }
-    }
-    let _ = app.close_editor_overlay_inner();
-    RefreshMode::ForceFull
-}
-
 impl WriterApp {
     /// Opens the isolated furigana (Ruby) editor for the current selection,
     /// existing Ruby span, or plain word/Kanji run (bound to `Ctrl+J`).
@@ -409,14 +327,18 @@ impl WriterApp {
                 let _ = self.close_editor_overlay_inner();
                 return RefreshMode::ForceFull;
             }
-            return apply_furigana_replacement(self, &binding, &base_text);
+            return self.apply_overlay_atomic_replacement(
+                &binding,
+                &base_text,
+                NOTICE_STALE_BINDING,
+            );
         }
         let Some(formatted) = format_ruby_span(&base_text, &reading_trimmed) else {
             let _ = self.close_editor_overlay_inner();
             self.set_notice(NOTICE_FORBIDDEN_BASE);
             return RefreshMode::ForceFull;
         };
-        apply_furigana_replacement(self, &binding, &formatted)
+        self.apply_overlay_atomic_replacement(&binding, &formatted, NOTICE_STALE_BINDING)
     }
 
     /// Unwraps an existing Ruby span back to plain `base_text` (or closes
@@ -438,7 +360,7 @@ impl WriterApp {
             let _ = self.close_editor_overlay_inner();
             return RefreshMode::ForceFull;
         }
-        apply_furigana_replacement(self, &binding, &base_text)
+        self.apply_overlay_atomic_replacement(&binding, &base_text, NOTICE_STALE_BINDING)
     }
 }
 

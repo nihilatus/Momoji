@@ -454,3 +454,30 @@ fn from_runs_rejects_malformed_ranges_in_debug_and_release() {
         vec![InlineRun::Plain { raw_range: 0..1 }],
     );
 }
+
+#[test]
+fn classify_cluster_and_lookup_target_include_iteration_marks_and_cjk_compat() {
+    for sample in ["々", "〆", "〇", "\u{FA10}"] {
+        assert_eq!(
+            classify_cluster(sample),
+            WordCharClass::Kanji,
+            "expected Kanji for {sample:?}"
+        );
+    }
+
+    for (word, mark_offset) in [
+        ("人々", "人".len()),
+        ("時々", "時".len()),
+        ("〆切", 0),
+        ("二〇二六", "二".len()),
+    ] {
+        let p = project_paragraph(word);
+        let at_start = extract_lookup_target(&p, 0, None).expect("target at start");
+        assert_eq!(at_start.visible_text, word, "start cursor on {word}");
+        assert_eq!(at_start.raw_range, 0..word.len());
+
+        let at_mark = extract_lookup_target(&p, mark_offset, None).expect("target at mark");
+        assert_eq!(at_mark.visible_text, word, "mark cursor on {word}");
+        assert_eq!(at_mark.raw_range, 0..word.len());
+    }
+}

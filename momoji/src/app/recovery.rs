@@ -38,7 +38,7 @@ impl WriterApp {
         let Some(candidate) = self.pending_recoveries.first().cloned() else {
             return false;
         };
-        self.teardown_transient_modes(TeardownReason::SystemModalPreempt);
+        let _ = self.teardown_transient_modes(TeardownReason::SystemModalPreempt);
         let Some(flush) = self.flush_before_transition("AcceptRecovery") else {
             return false;
         };

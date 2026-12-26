@@ -119,7 +119,9 @@ impl WriterApp {
             .last_candidate_bar
             .as_ref()
             .map(|b| b.visible_range.clone());
-        let direction = self.config().direction;
+        // The furigana card input field and docked CandidateBar are always laid out
+        // horizontally, even when the body manuscript uses vertical writing.
+        let direction = crate::kernel::WritingDirection::Horizontal;
         let outcome =
             self.ime
                 .handle_key(stroke, &mut ruby_prefs, direction, &preceding, vis_range);

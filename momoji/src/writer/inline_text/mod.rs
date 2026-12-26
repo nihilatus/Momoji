@@ -23,7 +23,7 @@ mod tests;
 
 pub use codec::{format_ruby_span, sanitize_clipboard_slice, strip_ruby_markup};
 pub(crate) use edit::{
-    classify_cluster, unwrap_left_boundary, unwrap_right_boundary, WordCharClass,
+    classify_cluster, is_plain_cluster, unwrap_left_boundary, unwrap_right_boundary, WordCharClass,
 };
 pub use edit::{
     extract_lookup_target, plan_backspace, plan_deletion, plan_forward_delete, plan_insert,

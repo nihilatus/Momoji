@@ -163,6 +163,7 @@ impl WriterApp {
         lifecycle: KeyboardLifecycle,
     ) -> RefreshMode {
         let mut requested_live_adoption = false;
+        let mut closed_overlay = false;
         match lifecycle {
             KeyboardLifecycle::ReaderAttached | KeyboardLifecycle::InputObserved => {
                 if let Some(name) = active_name.as_ref() {
@@ -183,24 +184,8 @@ impl WriterApp {
             }
             KeyboardLifecycle::Disconnected => {
                 eprintln!("[app] Keyboard reader disconnected");
-                let had_overlay = self.editor_overlay.is_some();
-                self.teardown_transient_modes(TeardownReason::KeyboardDisconnected);
-                if had_overlay && self.active_keyboard_name() == active_name.as_deref() {
-                    return RefreshMode::ForceFull;
-                }
-                if had_overlay {
-                    let connected = active_name.is_some();
-                    self.set_active_keyboard_name(active_name.clone());
-                    match active_name {
-                        Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
-                        None => self.set_notice("キーボード切断"),
-                    }
-                    self.bt.send(BtCommand::NotifyEvdevState { connected });
-                    if requested_live_adoption || self.menu.is_bluetooth_tab_open() {
-                        self.bt.send(BtCommand::Refresh);
-                    }
-                    return RefreshMode::ForceFull;
-                }
+                closed_overlay =
+                    self.teardown_transient_modes(TeardownReason::KeyboardDisconnected);
             }
         }
         if self.active_keyboard_name() == active_name.as_deref() {
@@ -209,7 +194,11 @@ impl WriterApp {
                     .send(BtCommand::NotifyEvdevState { connected: true });
                 self.bt.send(BtCommand::Refresh);
             }
-            return RefreshMode::None;
+            return if closed_overlay {
+                RefreshMode::ForceFull
+            } else {
+                RefreshMode::None
+            };
         }
         eprintln!("[app] Active keyboard changed -> {:?}", active_name);
         let connected = active_name.is_some();
@@ -226,7 +215,11 @@ impl WriterApp {
         if requested_live_adoption || self.menu.is_bluetooth_tab_open() {
             self.bt.send(BtCommand::Refresh);
         }
-        RefreshMode::QualityGc16
+        if closed_overlay {
+            RefreshMode::ForceFull
+        } else {
+            RefreshMode::QualityGc16
+        }
     }
 
     /// Read-only guard shared by keyboard edit routes: when the active
