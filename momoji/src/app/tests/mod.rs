@@ -2,6 +2,7 @@ mod display;
 mod editor_overlay;
 mod input_menu;
 mod lexicon;
+mod lexicon_overlay;
 mod outline_diff;
 mod persistence;
 mod recovery;

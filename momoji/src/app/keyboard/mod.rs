@@ -265,6 +265,7 @@ fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
         | AppCommand::ToggleSplitScreen
         | AppCommand::ToggleSplitDiff
         | AppCommand::ToggleOutline
+        | AppCommand::OpenLexicon
         | AppCommand::FocusOutline
         | AppCommand::SwitchFocus
         | AppCommand::MoveParagraph(_)

@@ -556,6 +556,42 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     };
     render_recovery_dialog(&mut canvas, &mut fonts, &recovery_tmp, 2);
 
+    let lex_entries = [LexiconEntryView {
+        reading: "せいじゃく",
+        brief_note: "物音のない静けさ",
+        definition: "静まり返って音が絶えた状態。",
+    }];
+    let lex_cands = [
+        LexiconCandidateView {
+            surface: "寂寞",
+            badge: LexiconCandidateBadge::Synonym,
+            note: "ひっそり寂しい",
+        },
+        LexiconCandidateView {
+            surface: "無音",
+            badge: LexiconCandidateBadge::Homophone,
+            note: "音がないこと",
+        },
+    ];
+    let lex_view = LexiconOverlayView {
+        query_word: "静寂",
+        query_reading: Some("せいじゃく"),
+        read_only: true,
+        entries: &lex_entries,
+        candidates: &lex_cands,
+        selected_index: 0,
+    };
+    let _ = render_lexicon_overlay(&mut canvas, &mut fonts, &lex_view);
+    let lex_empty = LexiconOverlayView {
+        query_word: "未登録語",
+        query_reading: None,
+        read_only: false,
+        entries: &[],
+        candidates: &[],
+        selected_index: 0,
+    };
+    let _ = render_lexicon_overlay(&mut canvas, &mut fonts, &lex_empty);
+
     for kind in [
         PairingPromptKind::ConfirmPasskey,
         PairingPromptKind::EnterOnKeyboard,
@@ -737,5 +773,84 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             glyph.ch,
             glyph.ch as u32
         );
+    }
+}
+
+#[test]
+fn lexicon_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
+    let entries = [LexiconEntryView {
+        reading: "ばら",
+        brief_note: "バラ科の低木",
+        definition: "トゲを持つ美しい花を咲かせる植物。",
+    }];
+    let candidates = [
+        LexiconCandidateView {
+            surface: "ローズ",
+            badge: LexiconCandidateBadge::Synonym,
+            note: "外来語表記",
+        },
+        LexiconCandidateView {
+            surface: "バラ",
+            badge: LexiconCandidateBadge::Homophone,
+            note: "片仮名表記",
+        },
+    ];
+
+    for &(w, h) in &[(1072usize, 1448usize), (1448, 1072), (600, 800), (800, 600)] {
+        let mut fonts = SwashFontEngine::empty();
+        for (read_only, use_data) in [(false, true), (true, true), (false, false)] {
+            let mut canvas = GrayCanvas::new(w, h);
+            let view = LexiconOverlayView {
+                query_word: "薔薇",
+                query_reading: if use_data { Some("ばら") } else { None },
+                read_only,
+                entries: if use_data { &entries } else { &[] },
+                candidates: if use_data { &candidates } else { &[] },
+                selected_index: 0,
+            };
+            let layout = render_lexicon_overlay(&mut canvas, &mut fonts, &view);
+
+            // Card and close button sit strictly inside screen bounds.
+            assert!(layout.card.left >= 0.0 && layout.card.top >= 0.0);
+            assert!(layout.card.right <= w as f32 && layout.card.bottom <= h as f32);
+            assert!(layout
+                .card
+                .contains(layout.close_btn.center_x(), layout.close_btn.center_y()));
+
+            // Non-empty dark pixels rendered inside the card frame.
+            let mut dark_pixels = 0usize;
+            for y in layout.card.top as usize..(layout.card.bottom as usize).min(h) {
+                for x in layout.card.left as usize..(layout.card.right as usize).min(w) {
+                    if canvas.pixels[y * w + x] < 0x80 {
+                        dark_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                dark_pixels > 100,
+                "expected rendered dark pixels in {w}x{h}"
+            );
+
+            assert_eq!(
+                layout.hit_test(layout.close_btn.center_x(), layout.close_btn.center_y()),
+                LexiconTouchAction::Close
+            );
+            assert_eq!(layout.hit_test(1.0, 1.0), LexiconTouchAction::OutsideCard);
+
+            if use_data {
+                assert_eq!(layout.candidate_rows.len(), 2);
+                for (i, row) in layout.candidate_rows.iter().enumerate() {
+                    assert!(layout
+                        .card
+                        .contains(row.rect.center_x(), row.rect.center_y()));
+                    assert_eq!(
+                        layout.hit_test(row.rect.center_x(), row.rect.center_y()),
+                        LexiconTouchAction::SelectCandidate(i)
+                    );
+                }
+            } else {
+                assert!(layout.candidate_rows.is_empty());
+            }
+        }
     }
 }

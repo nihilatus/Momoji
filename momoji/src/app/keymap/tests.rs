@@ -171,6 +171,7 @@ fn outline_allowlist_never_leaks_typing() {
         KeyCode::Z,
         KeyCode::N,
         KeyCode::D,
+        KeyCode::T,
     ] {
         assert_eq!(
             resolve_key(ctx, caps(), ctrl(key)),
@@ -219,6 +220,7 @@ fn editor_global_shortcuts_and_shift_filter() {
         (KeyCode::E, AppCommand::ToggleSplitScreen),
         (KeyCode::B, AppCommand::ToggleSplitDiff),
         (KeyCode::G, AppCommand::ToggleOutline),
+        (KeyCode::T, AppCommand::OpenLexicon),
         (KeyCode::A, AppCommand::SelectAll),
         (KeyCode::C, AppCommand::Copy),
         (KeyCode::X, AppCommand::Cut),
@@ -238,7 +240,14 @@ fn editor_global_shortcuts_and_shift_filter() {
         KeyDecision::Command(AppCommand::Redo),
         "Ctrl+Shift+Z keeps Shift"
     );
-    for key in [KeyCode::A, KeyCode::X, KeyCode::Y, KeyCode::S, KeyCode::O] {
+    for key in [
+        KeyCode::A,
+        KeyCode::X,
+        KeyCode::Y,
+        KeyCode::S,
+        KeyCode::O,
+        KeyCode::T,
+    ] {
         assert_eq!(
             resolve_key(ctx, caps(), ctrl_shift(key)),
             KeyDecision::Ignore,
@@ -338,6 +347,17 @@ fn draft_focus_blocks_before_read_only_in_editor_and_outline() {
     assert_eq!(
         resolve_key(InputContext::OutlineList, readonly, alt(KeyCode::Down)),
         KeyDecision::Blocked(BlockReason::ReadOnly)
+    );
+    // Ctrl+T stays available read-only, in draft focus mode, and during IME.
+    assert_eq!(
+        resolve_key(InputContext::Editor, both, ctrl(KeyCode::T)),
+        KeyDecision::Command(AppCommand::OpenLexicon)
+    );
+    let mut composing = caps();
+    composing.ime_idle = false;
+    assert_eq!(
+        resolve_key(InputContext::Editor, composing, ctrl(KeyCode::T)),
+        KeyDecision::Command(AppCommand::OpenLexicon)
     );
     // Navigation still works read-only.
     assert_eq!(

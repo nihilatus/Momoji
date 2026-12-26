@@ -12,6 +12,7 @@
 //! `#[deny(clippy::wildcard_enum_match_arm)]` dispatcher stay synchronized.
 
 pub(in crate::app) mod editor_overlay;
+pub(in crate::app) mod lexicon_overlay;
 pub(in crate::app) mod overlay_menu;
 pub(in crate::app) mod pairing;
 pub(in crate::app) mod recovery;

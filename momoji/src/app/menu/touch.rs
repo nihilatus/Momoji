@@ -10,8 +10,9 @@ use crate::kernel::{RectF, WritingDirection};
 use crate::render::native_touch_to_logical;
 use crate::ui::{
     bt_badge_rect, compute_outline_geometry, compute_split_geometry, hit_test_outline,
-    menu_trigger_rect, CandidateTapAction, MenuTab, MenuTouchAction, OutlineTouchAction,
-    PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT, STATUS_BAR_HEIGHT,
+    menu_trigger_rect, CandidateTapAction, LexiconTouchAction, MenuTab, MenuTouchAction,
+    OutlineTouchAction, PairingDialogAction, RecoveryDialogAction, SPLIT_TITLE_HEIGHT,
+    STATUS_BAR_HEIGHT,
 };
 
 /// Candidate-bar tap kind for the `[touch]` diagnostic outcome.
@@ -37,6 +38,7 @@ pub(in crate::app) enum TouchOutcome {
     PairingDialog(PairingDialogAction),
     Menu(MenuTouchAction),
     RecoveryDialog(RecoveryDialogAction),
+    LexiconOverlay(LexiconTouchAction),
     MenuTrigger,
     BtBadge,
     CandidateBar(CandidateTouch),

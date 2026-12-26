@@ -76,6 +76,8 @@ pub(super) enum AppCommand {
     ToggleSplitScreen,
     ToggleSplitDiff,
     ToggleOutline,
+    /// `Ctrl+T` in the editor: open the dictionary/synonym lookup overlay.
+    OpenLexicon,
     /// `Ctrl+W` in the editor with the outline open but unfocused.
     FocusOutline,
     /// `Ctrl+W` in split screen: switch the active pane.
@@ -388,6 +390,7 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
             KeyCode::E => return KeyDecision::Command(AppCommand::ToggleSplitScreen),
             KeyCode::B => return KeyDecision::Command(AppCommand::ToggleSplitDiff),
             KeyCode::G => return KeyDecision::Command(AppCommand::ToggleOutline),
+            KeyCode::T => return KeyDecision::Command(AppCommand::OpenLexicon),
             KeyCode::W => {
                 return if caps.outline_open {
                     KeyDecision::Command(AppCommand::FocusOutline)

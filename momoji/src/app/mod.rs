@@ -34,8 +34,8 @@ pub use lexicon_adapter::{
 pub use lifecycle::TeardownReason;
 pub use persistence::{FlushResult, PersistenceOutcome};
 pub use surfaces::editor_overlay::{
-    BindingInvalidReason, EditorOverlay, FuriganaEditState, ImeTarget, LexiconOverlayState,
-    OverlayBindingToken,
+    BindingInvalidReason, EditorOverlay, FuriganaEditState, ImeTarget, LexiconCandidate,
+    LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState, OverlayBindingToken,
 };
 pub use timers::TickPerfBreakdown;
 
@@ -45,7 +45,7 @@ use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
 use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
-use crate::ui::CandidateBarLayout;
+use crate::ui::{CandidateBarLayout, LexiconOverlayLayout};
 use crate::writer::{
     DraftRepository, ParagraphTree, RecoveryCandidate, RecoveryKind, WalReconcileEvent,
     WriterDocumentBuffer,
@@ -102,6 +102,7 @@ pub struct WriterApp {
     exit_requested: bool,
     exit_reason: Option<ExitReason>,
     last_candidate_bar: Option<CandidateBarLayout>,
+    last_lexicon_layout: Option<LexiconOverlayLayout>,
     status_notice: Option<(String, Instant)>,
     pending_recoveries: Vec<RecoveryCandidate>,
     pub(crate) editor_overlay: Option<EditorOverlay>,
@@ -223,6 +224,7 @@ impl WriterApp {
             exit_requested: false,
             exit_reason: None,
             last_candidate_bar: None,
+            last_lexicon_layout: None,
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
             editor_overlay: None,
@@ -366,6 +368,10 @@ impl WriterApp {
 
     pub fn last_candidate_bar(&self) -> Option<&CandidateBarLayout> {
         self.last_candidate_bar.as_ref()
+    }
+
+    pub fn last_lexicon_layout(&self) -> Option<&LexiconOverlayLayout> {
+        self.last_lexicon_layout.as_ref()
     }
 
     pub fn status_notice(&self) -> Option<&str> {

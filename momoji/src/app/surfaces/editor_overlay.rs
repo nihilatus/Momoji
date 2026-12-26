@@ -5,6 +5,9 @@
 //! contract; Phase 4A/4B will wire user-facing invocation shortcuts and final
 //! widget rendering.
 
+pub use super::lexicon_overlay::{
+    LexiconCandidate, LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState,
+};
 use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keyboard::{sanitize_ruby_text, CommitImeOptions};
 use crate::app::keymap::{AppCommand, KeyDecision};
@@ -50,15 +53,6 @@ pub struct FuriganaEditState {
     /// In-memory IME preferences scoped strictly to the ruby field so
     /// `AppConfig.ime` is never mutated while editing furigana.
     pub ruby_ime_prefs: ImePrefs,
-}
-
-/// Placeholder state for the Phase 4A offline lexicon lookup overlay.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LexiconOverlayState {
-    pub binding: OverlayBindingToken,
-    pub query_word: String,
-    pub read_only: bool,
-    pub selected_index: usize,
 }
 
 /// Mutually-exclusive secondary editor overlay registered in
@@ -208,12 +202,14 @@ impl WriterApp {
         self.validate_binding_token(&token, false)?;
 
         let overlay_read_only = read_only || self.config().draft_focus_mode;
-        self.editor_overlay = Some(EditorOverlay::Lexicon(LexiconOverlayState {
-            binding: token,
-            query_word: query_word.into(),
-            read_only: overlay_read_only,
-            selected_index: 0,
-        }));
+        let state = super::lexicon_overlay::build_lexicon_overlay_state(
+            token,
+            query_word.into(),
+            None,
+            overlay_read_only,
+            self.lexicon(),
+        );
+        self.editor_overlay = Some(EditorOverlay::Lexicon(state));
         Ok(RefreshMode::ForceFull)
     }
 
@@ -235,6 +231,7 @@ impl WriterApp {
             EditorOverlay::Lexicon(_) => {}
         }
         self.last_candidate_bar = None;
+        self.last_lexicon_layout = None;
         true
     }
 
@@ -278,17 +275,7 @@ pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> Moda
     }
     let is_furigana = matches!(app.editor_overlay, Some(EditorOverlay::FuriganaEdit(_)));
     if !is_furigana {
-        if !stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::Escape {
-            let _ = app.close_editor_overlay_inner();
-            return ModalKeyResult::CloseOnly {
-                refresh: RefreshMode::ForceFull,
-                decision: KeyDecision::Ignore,
-            };
-        }
-        return ModalKeyResult::Consumed {
-            refresh: RefreshMode::None,
-            decision: KeyDecision::Ignore,
-        };
+        return super::lexicon_overlay::handle_lexicon_key(app, stroke);
     }
 
     // Deterministic double-Esc inside FuriganaEdit:
@@ -423,6 +410,9 @@ pub(super) fn handle_touch<H: HardwareBackend>(
     lx: f32,
     ly: f32,
 ) -> ModalTouchResult {
+    if matches!(app.editor_overlay, Some(EditorOverlay::Lexicon(_))) {
+        return super::lexicon_overlay::handle_lexicon_touch(app, lx, ly);
+    }
     if app.ime_target() == ImeTarget::RubyField {
         if let Some(tap) = app
             .last_candidate_bar
@@ -445,7 +435,8 @@ pub(super) fn handle_touch<H: HardwareBackend>(
     }
 }
 
-pub(super) fn render(_app: &mut WriterApp) {
-    // Phase 2 no-op stub: final Lexicon (Phase 4A) and FuriganaEdit (Phase 4B)
-    // widgets will render here while keeping current simulator golden hashes unchanged.
+pub(super) fn render(app: &mut WriterApp) {
+    if matches!(app.editor_overlay, Some(EditorOverlay::Lexicon(_))) {
+        super::lexicon_overlay::render_lexicon_overlay_surface(app);
+    }
 }

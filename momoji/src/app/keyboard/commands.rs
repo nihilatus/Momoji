@@ -62,6 +62,7 @@ impl WriterApp {
             AppCommand::ToggleSplitScreen => self.toggle_split_screen(),
             AppCommand::ToggleSplitDiff => self.toggle_split_diff(),
             AppCommand::ToggleOutline => self.toggle_outline(),
+            AppCommand::OpenLexicon => self.open_lexicon_from_cursor(),
             AppCommand::FocusOutline => self.focus_outline(),
             AppCommand::SwitchFocus => {
                 if self.workspace.is_split() {
