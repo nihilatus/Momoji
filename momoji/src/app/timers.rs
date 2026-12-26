@@ -58,7 +58,7 @@ impl WriterApp {
         if let Some((_, expires)) = &self.status_notice {
             if now >= *expires {
                 self.status_notice = None;
-                if !self.menu.is_open() {
+                if !self.has_any_modal() {
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
             }

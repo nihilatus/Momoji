@@ -8,6 +8,7 @@ fn caps() -> EditorKeyCaps {
         split_diff: false,
         outline_open: false,
         outline_focused: false,
+        modal_under_menu: false,
         draft_focus_mode: false,
         read_only: false,
     }
@@ -83,6 +84,20 @@ fn overlay_menu_dismisses_only_for_escape_and_chords_then_passes_through() {
         resolve_key(menu, oc, HardwareKeyStroke::simple(KeyCode::X)),
         KeyDecision::Ignore
     );
+    // When another modal sits beneath OverlayMenu, all keys dismiss only.
+    for outline_focused in [false, true] {
+        let mut under = caps();
+        under.outline_open = outline_focused;
+        under.outline_focused = outline_focused;
+        under.modal_under_menu = true;
+        for key in [KeyCode::A, KeyCode::Y, KeyCode::Down, KeyCode::Backspace] {
+            assert_eq!(
+                resolve_key(menu, under, HardwareKeyStroke::simple(key)),
+                KeyDecision::DismissMenuOnly,
+                "outline_focused={outline_focused}, key={key:?}"
+            );
+        }
+    }
 }
 
 #[test]

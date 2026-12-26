@@ -342,18 +342,23 @@ impl WriterApp {
                     }
                 }
             } else {
+                // Autosave still persists while a modal is open so edits are
+                // not delayed indefinitely; only the background status-bar
+                // repaint is suppressed until the modal closes (ForceFull).
                 let had_error = self.save_error_notice().is_some();
                 if !self.flush_all_dirty(FlushOptions {
                     commit_ime: false,
                     show_notice: false,
                     respect_backoff: true,
                 }) {
-                    if !self.menu.is_open() {
+                    if !self.has_any_modal() {
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     }
-                } else if had_error && !self.menu.is_open() {
+                } else if had_error {
                     self.active_document_mut().clear_save_error();
-                    refresh = refresh.merge(RefreshMode::QualityGc16);
+                    if !self.has_any_modal() {
+                        refresh = refresh.merge(RefreshMode::QualityGc16);
+                    }
                 }
             }
         }

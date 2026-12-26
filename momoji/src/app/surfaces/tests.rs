@@ -332,3 +332,59 @@ fn pairing_and_recovery_key_and_touch_results_distinguish_variants() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn overlay_menu_does_not_forward_past_lower_recovery_modal() {
+    let (mut app, root) = test_app("surfaces_overlay_menu_recovery_guard");
+    app.update_config(|cfg| cfg.ime.japanese_mode = false);
+    app.doc_buffer_mut().set_text("既存", None, true);
+    app.pending_recoveries
+        .push(make_recovery_candidate("draft_r.txt"));
+    app.set_menu_open(true);
+
+    // Keymap agrees with runtime surface handling.
+    let caps = app.editor_key_caps();
+    assert!(caps.modal_under_menu);
+    assert_eq!(
+        crate::app::keymap::resolve_key(
+            app.input_context(),
+            caps,
+            HardwareKeyStroke::simple(KeyCode::A),
+        ),
+        KeyDecision::DismissMenuOnly
+    );
+    assert_eq!(
+        ActiveModal::OverlayMenu.handle_key(&mut app, HardwareKeyStroke::simple(KeyCode::A)),
+        ModalKeyResult::CloseOnly {
+            refresh: RefreshMode::ForceFull,
+            decision: KeyDecision::DismissMenuOnly,
+        }
+    );
+    assert!(!app.menu_open());
+    assert_eq!(app.active_modal(), Some(ActiveModal::Recovery));
+
+    // End-to-end plain printable key closes OverlayMenu without mutating
+    // the document or disturbing RecoveryModal.
+    app.set_menu_open(true);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A)),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.menu_open());
+    assert_eq!(app.active_modal(), Some(ActiveModal::Recovery));
+    assert!(app.has_pending_recovery());
+    assert_eq!(app.doc_buffer().text(), "既存");
+
+    // End-to-end 'y' closes OverlayMenu without accidentally confirming RecoveryModal.
+    app.set_menu_open(true);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Y)),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.menu_open());
+    assert_eq!(app.active_modal(), Some(ActiveModal::Recovery));
+    assert!(app.has_pending_recovery());
+    assert_eq!(app.doc_buffer().text(), "既存");
+
+    stop_test_app(app, root);
+}

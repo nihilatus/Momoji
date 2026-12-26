@@ -76,6 +76,9 @@ impl WriterApp {
                 ModalKeyResult::Consumed { refresh, decision }
                 | ModalKeyResult::CloseOnly { refresh, decision } => return (refresh, decision),
                 ModalKeyResult::CloseAndForward => {
+                    if self.active_modal().is_some() {
+                        return (RefreshMode::ForceFull, KeyDecision::DismissMenuOnly);
+                    }
                     was_modal_dismissed = true;
                 }
             }

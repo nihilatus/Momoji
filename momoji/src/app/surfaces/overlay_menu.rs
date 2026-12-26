@@ -28,7 +28,7 @@ pub(super) fn needs_fast_timer_tick(app: &WriterApp) -> bool {
 
 pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> ModalKeyResult {
     app.menu.dismiss_for_key();
-    if is_dismiss_only_key(stroke) {
+    if is_dismiss_only_key(stroke) || app.has_any_modal() {
         ModalKeyResult::CloseOnly {
             refresh: RefreshMode::ForceFull,
             decision: KeyDecision::DismissMenuOnly,

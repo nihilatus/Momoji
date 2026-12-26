@@ -38,6 +38,10 @@ pub(super) struct EditorKeyCaps {
     /// Whether keyboard focus is in the outline list. Needed so an
     /// `OverlayMenu` passthrough can re-resolve against the outline.
     pub outline_focused: bool,
+    /// Whether another modal sits beneath `OverlayMenu` (when true,
+    /// closing the menu must not forward keys into editor/outline or
+    /// accidentally confirm the lower modal).
+    pub modal_under_menu: bool,
     pub draft_focus_mode: bool,
     pub read_only: bool,
 }
@@ -116,7 +120,7 @@ pub(super) enum KeyDecision {
     /// Escape / any Ctrl/Alt chord while the overlay menu is open:
     /// close the menu only, swallow the stroke.
     DismissMenuOnly,
-    /// Let `ime.handle_key` (then the direct-edit fallback) run.
+    /// Let `ime.handle_key` run (falling back to direct edits only when idle).
     RouteToIme,
     DirectEdit(DirectEditOp),
     Blocked(BlockReason),
@@ -454,9 +458,9 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
         };
     }
 
-    // Plain strokes: while composing the IME owns them (falling back to
-    // direct edits only when it declines); while idle, navigation/edit
-    // keys go direct and text input routes through the IME.
+    // Plain strokes: while composing the IME owns them (declined strokes
+    // are swallowed instead of editing behind composition); while idle,
+    // navigation/edit keys go direct and text input routes through the IME.
     if !caps.ime_idle {
         return KeyDecision::RouteToIme;
     }
@@ -488,9 +492,10 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
     }
 }
 
-/// Pure `state + stroke -> decision` table. `OverlayMenu` Escape and
-/// Ctrl/Alt chords dismiss only; other strokes re-resolve against the
-/// context underneath the menu (outline-focused or editor).
+/// Pure `state + stroke -> decision` table. `OverlayMenu` Escape,
+/// Ctrl/Alt chords, and any stroke when a lower modal is open dismiss
+/// only; other strokes re-resolve against the context underneath the
+/// menu (outline-focused or editor).
 #[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn resolve_key(
     ctx: InputContext,
@@ -501,7 +506,7 @@ pub(super) fn resolve_key(
         InputContext::PairingModal => super::surfaces::pairing::resolve_key(stroke),
         InputContext::RecoveryModal => super::surfaces::recovery::resolve_key(stroke),
         InputContext::OverlayMenu => {
-            if super::surfaces::overlay_menu::is_dismiss_only_key(stroke) {
+            if super::surfaces::overlay_menu::is_dismiss_only_key(stroke) || caps.modal_under_menu {
                 KeyDecision::DismissMenuOnly
             } else if caps.outline_focused {
                 resolve_outline(caps, stroke)
@@ -539,6 +544,7 @@ impl WriterApp {
             split_diff: self.is_split_diff_active(),
             outline_open: self.outline_open(),
             outline_focused: self.outline_focused(),
+            modal_under_menu: self.has_modal_below(super::surfaces::ActiveModal::OverlayMenu),
             draft_focus_mode: self.config().draft_focus_mode,
             // Outline section moves act on the primary document; the
             // editor acts on the active pane's document.

@@ -196,6 +196,15 @@ impl WriterApp {
         self.active_modal().is_some()
     }
 
+    /// Whether any lower-priority modal below `top` is currently open.
+    pub(in crate::app) fn has_modal_below(&self, top: ActiveModal) -> bool {
+        ActiveModal::PRIORITY_ORDER
+            .into_iter()
+            .skip_while(|&modal| modal != top)
+            .skip(1)
+            .any(|modal| modal.is_open(self))
+    }
+
     pub(in crate::app) fn any_modal_needs_fast_tick(&self) -> bool {
         ActiveModal::PRIORITY_ORDER
             .into_iter()

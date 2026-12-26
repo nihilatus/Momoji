@@ -33,7 +33,7 @@ impl WriterApp {
 
         let next_error = self.workspace.save_error_snapshot();
         let mut refresh = if (self.any_document_dirty() != prev_dirty || next_error != prev_error)
-            && !self.menu.is_open()
+            && !self.has_any_modal()
         {
             RefreshMode::QualityGc16
         } else {

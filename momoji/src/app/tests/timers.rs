@@ -849,3 +849,117 @@ fn needs_fast_timer_tick_reflects_active_timers_and_idle_state() {
 
     stop_test_app(app, root);
 }
+
+fn push_test_recovery(app: &mut WriterApp, draft_id: &str) {
+    app.pending_recoveries
+        .push(crate::writer::RecoveryCandidate {
+            draft_id: draft_id.to_string(),
+            kind: crate::writer::RecoveryKind::TempFile,
+            recovery_path: std::path::PathBuf::from(format!("{draft_id}.tmp")),
+            recovery_summary: crate::writer::DraftSummary {
+                id: draft_id.to_string(),
+                file_name: draft_id.to_string(),
+                title_preview: "preview".to_string(),
+                char_count: 3,
+                genko_cells: 3,
+                last_modified_secs: 0,
+            },
+            main_summary: None,
+        });
+}
+
+fn show_test_pairing_prompt(app: &WriterApp) {
+    let sink = app.bt.pairing_sink();
+    let fixture = momoji_test_support::pairing_prompt("android_confirm_042815");
+    sink.show(crate::kernel::PairingPrompt {
+        id: sink.next_prompt_id(),
+        kind: crate::kernel::PairingPromptKind::ConfirmPasskey,
+        device_mac: fixture.device_mac,
+        device_name: fixture.device_name,
+        code: fixture.code,
+        entered: fixture.entered,
+        summary: fixture.summary,
+        confirmed_by_user: false,
+    });
+}
+
+#[test]
+fn timer_notice_expiry_and_autosave_repaints_respect_non_menu_modals() {
+    // 1. Notice expiry clears status_notice but suppresses repaint under Recovery and Pairing.
+    let (mut app, root) = test_app("timer_notice_non_menu_modals");
+    push_test_recovery(&mut app, "rec_notice.txt");
+    assert!(app.has_any_modal());
+    app.set_notice("一時通知");
+    app.advance_virtual_time(Duration::from_secs(10));
+    assert_eq!(app.tick_timers(), RefreshMode::None);
+    assert!(app.status_notice.is_none());
+
+    app.pending_recoveries.clear();
+    show_test_pairing_prompt(&app);
+    assert_eq!(app.tick_timers(), RefreshMode::QualityGc16);
+    app.set_notice("ペア通知");
+    app.advance_virtual_time(Duration::from_secs(10));
+    assert_eq!(app.tick_timers(), RefreshMode::None);
+    assert!(app.status_notice.is_none());
+    stop_test_app(app, root);
+
+    // 2. Sync autosave failure & recovery under RecoveryModal still persist and clear
+    // save_error_notice while suppressing background QualityGc16 repaints.
+    let (mut app, root) = test_app("timer_sync_autosave_recovery_modal");
+    let draft_id = app.current_draft_id().to_string();
+    let draft_path = root.root().join("drafts").join(&draft_id);
+    let blocker = root
+        .root()
+        .join("drafts")
+        .join(format!("{draft_id}.tmp.save"));
+    fs::create_dir(&blocker).unwrap();
+    push_test_recovery(&mut app, "rec_sync.txt");
+
+    app.doc_buffer_mut().insert("saved under modal");
+    app.mark_doc_dirty();
+    app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
+    assert_eq!(app.tick_timers(), RefreshMode::None);
+    assert!(app.doc_dirty());
+    assert!(app.save_error_notice().is_some());
+
+    fs::remove_dir(&blocker).unwrap();
+    app.persistence.clear_flush_retry_after();
+    app.advance_virtual_time(Duration::from_secs(1));
+    assert_eq!(app.tick_timers(), RefreshMode::None);
+    assert!(!app.doc_dirty());
+    assert!(app.save_error_notice().is_none());
+    assert_eq!(
+        fs::read_to_string(&draft_path).unwrap(),
+        "saved under modal"
+    );
+    stop_test_app(app, root);
+
+    // 3. Async autosave completion under RecoveryModal saves the draft and suppresses repaint.
+    let (mut app, root) = test_app("timer_async_autosave_recovery_modal");
+    app.enable_async_autosave();
+    let draft_path = root.root().join("drafts").join(app.current_draft_id());
+    push_test_recovery(&mut app, "rec_async.txt");
+
+    app.doc_buffer_mut().insert("async under modal");
+    app.mark_doc_dirty();
+    app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
+    assert_eq!(app.tick_timers(), RefreshMode::None);
+    assert!(app.save_worker_is_busy());
+    // Wait for the background worker directly so we can inspect tick_timers()'s refresh mode.
+    let mut done = None;
+    for _ in 0..200 {
+        if let Some(d) = app.persistence.try_recv_done() {
+            done = Some(d);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let done = done.expect("async save worker must finish");
+    assert_eq!(app.apply_async_save_done(done), RefreshMode::None);
+    assert!(!app.doc_dirty());
+    assert_eq!(
+        fs::read_to_string(&draft_path).unwrap(),
+        "async under modal"
+    );
+    stop_test_app(app, root);
+}

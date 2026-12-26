@@ -30,14 +30,14 @@ impl Default for CommitImeOptions {
 impl WriterApp {
     /// Routes a stroke through the IME (the ime/ module stays the
     /// sole executor of mode toggles and conversion keys), falling
-    /// back to direct edits when the IME declines the stroke.
+    /// back to direct edits only when the IME was and remains idle.
     pub(super) fn route_through_ime(
         &mut self,
         stroke: HardwareKeyStroke,
         was_menu_open: bool,
     ) -> RefreshMode {
-        let was_idle_with_sel =
-            self.ime.phase() == ImePhase::Idle && self.doc_buffer().has_selection();
+        let ime_was_active = self.ime.phase() != ImePhase::Idle;
+        let was_idle_with_sel = !ime_was_active && self.doc_buffer().has_selection();
         let mut ime_prefs = self.config().ime;
         let preceding = self.doc_buffer().preceding_context(4);
         let vis_range = self
@@ -97,6 +97,13 @@ impl WriterApp {
                 }
             }
             ImeKeyOutcome::NotHandled => {
+                if ime_was_active || self.ime.phase() != ImePhase::Idle {
+                    return if was_menu_open {
+                        RefreshMode::ForceFull
+                    } else {
+                        RefreshMode::None
+                    };
+                }
                 let sync_snapshot = self.split_diff_sync_snapshot();
                 let mode = self.handle_direct_edit(stroke, was_menu_open);
                 if sync_snapshot != self.split_diff_sync_snapshot() {

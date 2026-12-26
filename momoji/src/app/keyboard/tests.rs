@@ -96,3 +96,100 @@ fn menu_passthrough_direct_edits_return_force_full() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn ime_not_handled_keys_do_not_edit_document_during_composition() {
+    use crate::ime::ImePhase;
+
+    let (mut app, root) = test_app("ime_not_handled_no_leak");
+    app.update_config(|cfg| cfg.ime.japanese_mode = true);
+    let mid_cursor = "あ".len();
+    app.doc_buffer_mut().set_text("あいう", None, true);
+    app.doc_buffer_mut().move_cursor(mid_cursor, false);
+
+    // Enter PreEdit composition with 'a'.
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.ime.phase(), ImePhase::PreEdit);
+
+    for key in [
+        KeyCode::Tab,
+        KeyCode::ForwardDelete,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ] {
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(key)),
+            RefreshMode::None,
+            "PreEdit must swallow {key:?}"
+        );
+        assert_eq!(app.ime.phase(), ImePhase::PreEdit, "key={key:?}");
+        assert_eq!(app.doc_buffer().to_string_full(), "あいう", "key={key:?}");
+        assert_eq!(app.doc_buffer().cursor(), mid_cursor, "key={key:?}");
+    }
+
+    // Enter CandidateBar via Down arrow (or Space then Down).
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Down)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.ime.phase(), ImePhase::CandidateBar);
+
+    for key in [
+        KeyCode::ForwardDelete,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ] {
+        assert_eq!(
+            app.handle_key_stroke(HardwareKeyStroke::simple(key)),
+            RefreshMode::None,
+            "CandidateBar must swallow {key:?}"
+        );
+        assert_eq!(app.ime.phase(), ImePhase::CandidateBar, "key={key:?}");
+        assert_eq!(app.doc_buffer().to_string_full(), "あいう", "key={key:?}");
+        assert_eq!(app.doc_buffer().cursor(), mid_cursor, "key={key:?}");
+    }
+    // Tab is handled by IME in CandidateBar (cycles candidates), never inserts \u{3000}.
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Tab)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.ime.phase(), ImePhase::CandidateBar);
+    assert_eq!(app.doc_buffer().to_string_full(), "あいう");
+    assert_eq!(app.doc_buffer().cursor(), mid_cursor);
+
+    // Return to Idle via Escape (convert -> preedit -> idle).
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape));
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape));
+    assert_eq!(app.ime.phase(), ImePhase::Idle);
+
+    // Once Idle, direct-edit keys still work normally.
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Tab)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().to_string_full(), "あ\u{3000}いう");
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().to_string_full(), "あ\u{3000}う");
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Home)),
+        RefreshMode::FastDu
+    );
+    assert_eq!(app.doc_buffer().cursor(), 0);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::End)),
+        RefreshMode::FastDu
+    );
+    assert_eq!(app.doc_buffer().cursor(), "あ\u{3000}う".len());
+
+    stop_test_app(app, root);
+}
