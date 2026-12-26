@@ -45,6 +45,11 @@ pub fn all_scenarios() -> &'static [ScenarioDef] {
             description: "大綱模式・分割螢幕雙原稿・Ctrl+B .bak 差分比較與 Alt+PageDown 跳差異",
             run: run_07,
         },
+        ScenarioDef {
+            id: "08_ruby_and_lexicon",
+            description: "縦横ルビ組版・非ルビ記号・Ctrl+J ルビ編集と候補バー・Ctrl+T 辞書・ルビ差分と読取専用 .bak 辞書",
+            run: run_08,
+        },
     ]
 }
 
@@ -125,6 +130,17 @@ fn run_07(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions)
     )
 }
 
+fn run_08(assets: &SimAssets, out_dir: Option<&Path>, options: SimRenderOptions) -> ScenarioResult {
+    run_replay_scenario(
+        "08_ruby_and_lexicon",
+        "縦横ルビ組版・非ルビ記号・Ctrl+J ルビ編集と候補バー・Ctrl+T 辞書・ルビ差分と読取専用 .bak 辞書",
+        "08_ruby_and_lexicon.jsonl",
+        assets,
+        out_dir,
+        options,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,7 +174,7 @@ mod tests {
             );
             total_frames += res.frames.len();
         }
-        assert_eq!(total_frames, 35, "expected 35 runtime checkpoints");
+        assert_eq!(total_frames, 43, "expected 43 runtime checkpoints");
     }
 
     #[test]

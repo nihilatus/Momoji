@@ -34,6 +34,7 @@ const SCENARIO_FILES: &[(&str, &str)] = &[
         "07_workspace_outline_split_diff",
         "07_workspace_outline_split_diff.jsonl",
     ),
+    ("08_ruby_and_lexicon", "08_ruby_and_lexicon.jsonl"),
 ];
 
 #[test]
@@ -50,8 +51,8 @@ fn checkpoints_manifest_and_scenario_jsonl_streams_match_one_to_one() {
     let manifest = load_checkpoint_manifest("checkpoints.jsonl");
     assert_eq!(
         manifest.len(),
-        35,
-        "checkpoints.jsonl must contain exactly 35 runtime checkpoints"
+        43,
+        "checkpoints.jsonl must contain exactly 43 runtime checkpoints"
     );
 
     let mut seen_manifest_ids = HashSet::new();

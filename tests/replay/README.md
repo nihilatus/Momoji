@@ -27,7 +27,8 @@ and zero symlinks.
 | `05_modals_recovery_and_pairing.jsonl` | synthetic | Startup `.tmp` recovery modal + BT `ConfirmPasskey`/`EnterOnKeyboard` modal lifecycle (reuses `tests/fixtures/bluetooth/pairing/prompts.tsv`) |
 | `06_sleep_and_exit_screens.jsonl` | synthetic | Sleep screen rendering, two-stage exit confirm, ReturnToKobo / LowBattery status screens |
 | `07_workspace_outline_split_diff.jsonl` | synthetic | Outline mode (`Ctrl+G`), split screen with a second draft in the secondary pane, `Ctrl+B` `.bak` split-diff and `Alt+PageDown` hunk jump |
-| `checkpoints.jsonl` | synthetic | 35 semantic runtime checkpoints (1-to-1 with `checkpoint` ops in `01..07.jsonl`, no fragile source line numbers) |
+| `08_ruby_and_lexicon.jsonl` | synthetic | Vertical/horizontal Ruby typesetting, literal novel punctuation guards, `Ctrl+J` `FuriganaEdit` preview & docked `CandidateBar`, `Ctrl+T` `LexiconOverlay`, ruby-only `.bak` split-diff, and read-only `.bak` lexicon overlay |
+| `checkpoints.jsonl` | synthetic | 43 semantic runtime checkpoints (1-to-1 with `checkpoint` ops in `01..08.jsonl`, no fragile source line numbers) |
 | `golden-manifest.txt` | synthetic | Golden expected outputs: asset fingerprint (SHA-256 over bundled fonts + Mozc bins) + per-checkpoint native panel pixel hashes, exact-match compared on real-assets runs. Regenerate deliberately with `cargo xtask sim --update-golden` (real assets only), then review PNG diffs under `target/sim-output/` before committing |
 | `app_display_retry_and_recovery.jsonl` | synthetic | App-level `hwtcon` failure injection (`EBUSY`/`EAGAIN`/`EIO`), partial dirty-rect commit, 100/250/500ms retry backoff, and `wait_for_complete` pairing ack gate |
 | `app_bt_lifecycle_adoption.jsonl` | synthetic | `ReaderAttached` same-name MAC adoption, BT tab refresh deduplication, and Pairing Modal key/touch interception |

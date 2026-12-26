@@ -1,0 +1,43 @@
+{"seq":1,"op":"seed_file","rel_path":"drafts/draft_01.txt","content":"｜地球《アース》と｜漢字《かんじ》の記録。\n｜星《ほし》｜海《うみ》の彼方で、｜剣《エクスカリバー》が静かに光り、長い旅路の果てに｜黎明《れいめい》の鐘が鳴り響く。\n注記：《重要》として新世界《ニューワールド》の地図を書き残した。\n古き約束と平和の保障"}
+{"seq":2,"op":"seed_file","rel_path":"momoji.conf","content":"last_draft_id=draft_01.txt\n"}
+{"seq":3,"op":"render_initial"}
+{"seq":4,"op":"checkpoint","id":"08_vertical_ruby_prose","title":"縦書きルビ組版と誤認識防止","note":"明示ルビ（漢字・カタカナ長音・隣接・長ルビ）と小説記号《重要》／新世界《ニューワールド》の非ルビ表示を確認"}
+{"seq":5,"op":"press_key","key":"L","ctrl":true}
+{"seq":6,"op":"checkpoint","id":"08_horizontal_ruby_prose","title":"横書きルビ組版と行間余白","note":"同じルビ原稿を横書きに切り替え、0行目上余白・1.90行送り・頭上ルビ描画を確認"}
+{"seq":7,"op":"press_key","key":"L","ctrl":true}
+{"seq":8,"op":"press_key","key":"J","ctrl":true}
+{"seq":9,"op":"type_ascii","text":"hoshou"}
+{"seq":10,"op":"checkpoint","id":"08_furigana_edit_preview","title":"ルビ編集カード (PreEdit 即時プレビュー)","note":"Ctrl+J で「保障」を自動選択し、隔離された RubyField でローマ字入力中の即時ルビプレビューと本文無残像を確認"}
+{"seq":11,"op":"press_key","key":"Space"}
+{"seq":12,"op":"press_key","key":"Space"}
+{"seq":13,"op":"checkpoint","id":"08_furigana_candidate_bar","title":"ルビ編集カード＋候補バー停靠","note":"ルビ編集カードの下部に CandidateBar が重ならず停靠することを確認"}
+{"seq":14,"op":"press_key","key":"Backspace"}
+{"seq":15,"op":"press_key","key":"Enter"}
+{"seq":16,"op":"drain_draw_calls"}
+{"seq":17,"op":"press_key","key":"Enter"}
+{"seq":18,"op":"checkpoint","id":"08_furigana_committed","title":"ルビ確定後の本文反映 (ForceFull)","note":"確定した ｜保障《ほしょう》 が原稿に反映され ForceFull でクリーンに再描画されることを確認"}
+{"seq":19,"op":"press_key","key":"T","ctrl":true}
+{"seq":20,"op":"checkpoint","id":"08_lexicon_overlay","title":"辞書・同音語オーバーレイ (Ctrl+T)","note":"StaticHomophoneLexicon の「保障」を引き、定義と同音語候補 [同] が表示されることを確認"}
+{"seq":21,"op":"press_key","key":"Escape"}
+{"seq":22,"op":"assert_state","check":"editor_overlay","expected_str":"None"}
+{"seq":23,"op":"press_key","key":"S","ctrl":true}
+{"seq":24,"op":"assert_state","check":"doc_clean"}
+{"seq":25,"op":"press_key","key":"Home"}
+{"seq":26,"op":"press_key","key":"Up"}
+{"seq":27,"op":"press_key","key":"Home"}
+{"seq":28,"op":"press_key","key":"Up"}
+{"seq":29,"op":"press_key","key":"Home"}
+{"seq":30,"op":"press_key","key":"Up"}
+{"seq":31,"op":"press_key","key":"Home"}
+{"seq":32,"op":"press_key","key":"J","ctrl":true}
+{"seq":33,"op":"press_key","key":"Backspace"}
+{"seq":34,"op":"press_key","key":"Backspace"}
+{"seq":35,"op":"press_key","key":"Backspace"}
+{"seq":36,"op":"type_ascii","text":"chikyuu"}
+{"seq":37,"op":"press_key","key":"Enter"}
+{"seq":38,"op":"press_key","key":"Enter"}
+{"seq":39,"op":"press_key","key":"B","ctrl":true}
+{"seq":40,"op":"checkpoint","id":"08_split_diff_ruby_only","title":"ルビのみ差分の分割比較 (Split Diff)","note":"基底テキストを保ったままルビのみ「アース→ちきゅう」へ変更し、左側差分マークが右側ルビと衝突しないことを確認"}
+{"seq":41,"op":"press_key","key":"W","ctrl":true}
+{"seq":42,"op":"press_key","key":"T","ctrl":true}
+{"seq":43,"op":"checkpoint","id":"08_lexicon_readonly_bak","title":"読取専用 .bak ペインの辞書表示","note":".bak 側へフォーカス移動して Ctrl+T を開き、[読取専用] バッジと閲覧専用フッターを確認"}

@@ -532,6 +532,16 @@ pub struct CheckpointManifestEntry {
     pub expect_flashing: Option<bool>,
     pub expect_native_full_rect: Option<bool>,
     pub expect_wait_calls_min: Option<usize>,
+    pub expect_editor_overlay: Option<String>,
+    pub expect_ime_target: Option<String>,
+    pub expect_furigana_base: Option<String>,
+    pub expect_furigana_card_above_candidate_bar: Option<bool>,
+    pub expect_lexicon_word: Option<String>,
+    pub expect_lexicon_read_only: Option<bool>,
+    pub expect_lexicon_definitions_min: Option<usize>,
+    pub expect_lexicon_candidates_min: Option<usize>,
+    pub expect_split_diff_active: Option<bool>,
+    pub expect_active_doc_read_only: Option<bool>,
     pub requires_real_assets_for_ink: bool,
 }
 
@@ -818,6 +828,22 @@ pub fn load_checkpoint_manifest(relative_path: &str) -> Vec<CheckpointManifestEn
             expect_flashing: obj_opt_bool(&obj, "expect_flashing", &ctx),
             expect_native_full_rect: obj_opt_bool(&obj, "expect_native_full_rect", &ctx),
             expect_wait_calls_min: opt_usize(&obj, "expect_wait_calls_min", &ctx),
+            expect_editor_overlay: obj_opt_str(&obj, "expect_editor_overlay", &ctx)
+                .map(str::to_string),
+            expect_ime_target: obj_opt_str(&obj, "expect_ime_target", &ctx).map(str::to_string),
+            expect_furigana_base: obj_opt_str(&obj, "expect_furigana_base", &ctx)
+                .map(str::to_string),
+            expect_furigana_card_above_candidate_bar: obj_opt_bool(
+                &obj,
+                "expect_furigana_card_above_candidate_bar",
+                &ctx,
+            ),
+            expect_lexicon_word: obj_opt_str(&obj, "expect_lexicon_word", &ctx).map(str::to_string),
+            expect_lexicon_read_only: obj_opt_bool(&obj, "expect_lexicon_read_only", &ctx),
+            expect_lexicon_definitions_min: opt_usize(&obj, "expect_lexicon_definitions_min", &ctx),
+            expect_lexicon_candidates_min: opt_usize(&obj, "expect_lexicon_candidates_min", &ctx),
+            expect_split_diff_active: obj_opt_bool(&obj, "expect_split_diff_active", &ctx),
+            expect_active_doc_read_only: obj_opt_bool(&obj, "expect_active_doc_read_only", &ctx),
             requires_real_assets_for_ink: obj_opt_bool(&obj, "requires_real_assets_for_ink", &ctx)
                 .unwrap_or(false),
         });
