@@ -52,7 +52,6 @@ L1+ changes update `docs/developer-map.md` in the same change.
 
 - [POLICY] Required assets (3 fonts, `momoji_mozc.bin`, `momoji_conn.bin`) pass read-only `--check-assets` preflight before Nickel, Wi-Fi, fbdev, or user data are touched; production never falls back to an empty dictionary or no fonts (SSOT §6).
 - [POLICY] Launcher terminates Nickel (never `SIGSTOP`). Rust binary never resumes Nickel or calls `reboot`/`poweroff`; it exits `0` (reboot to Kobo) or `42` (low battery `<= 15%`, not charging). Launcher `EXIT` trap owns log persistence, final `sync`, and reboot/poweroff.
-- [HARDWARE] USB OTG host and wired keyboards are a non-goal (SSOT §5).
 
 ## 5. Test-Enforced Rules
 
