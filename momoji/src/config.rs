@@ -42,6 +42,7 @@ pub struct AppConfig {
     pub warmth: Option<u8>,
     pub ime: ImePrefs,
     pub draft_focus_mode: bool,
+    pub auto_ruby_mode: bool,
     pub last_draft_id: Option<String>,
     pub bt_last_mac: Option<String>,
     pub bt_last_name: Option<String>,
@@ -60,6 +61,7 @@ impl Default for AppConfig {
             warmth: None,
             ime: ImePrefs::default(),
             draft_focus_mode: false,
+            auto_ruby_mode: false,
             last_draft_id: None,
             bt_last_mac: None,
             bt_last_name: None,
@@ -242,6 +244,10 @@ impl AppConfig {
                     Some(value) => self.draft_focus_mode = value,
                     None => issues.push(invalid(line_no, k, v, BOOL_EXPECTED)),
                 },
+                "auto_ruby_mode" => match crate::sys_util::parse_bool_str(v) {
+                    Some(value) => self.auto_ruby_mode = value,
+                    None => issues.push(invalid(line_no, k, v, BOOL_EXPECTED)),
+                },
                 "last_draft_id" if !v.is_empty() => self.last_draft_id = Some(v.to_string()),
                 "bt_last_mac" if !v.is_empty() => self.bt_last_mac = Some(v.to_string()),
                 "bt_last_name" if !v.is_empty() => self.bt_last_name = Some(v.to_string()),
@@ -294,6 +300,7 @@ impl AppConfig {
             self.ime.vertical_arrow_mode.as_conf_str()
         ));
         s.push_str(&format!("draft_focus_mode={}\n", self.draft_focus_mode));
+        s.push_str(&format!("auto_ruby_mode={}\n", self.auto_ruby_mode));
         if let Some(ref id) = self.last_draft_id {
             s.push_str(&format!("last_draft_id={}\n", filter_conf_line_breaks(id)));
         }

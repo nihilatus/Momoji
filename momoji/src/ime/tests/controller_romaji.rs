@@ -1447,3 +1447,182 @@ fn katakana_hiragana_no_longer_toggles_japanese_mode_while_kana_still_does() {
     assert!(matches!(kana_out, ImeKeyOutcome::Consumed { .. }));
     assert!(prefs.japanese_mode);
 }
+
+#[test]
+fn committed_conversion_tracking_covers_commit_truncate_and_discard() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "かんじ".into(),
+                surface: "漢字".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "かんじ".into(),
+                surface: "感じ".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1200,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+    let feed = |ime: &mut JapaneseImeController, prefs: &mut ImePrefs, keys: &[KeyCode]| {
+        let mut last = ImeKeyOutcome::NotHandled;
+        for &key in keys {
+            last = ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            );
+        }
+        last
+    };
+
+    // 1. Enter commit records exact conversion and take clears it.
+    let out = feed(
+        &mut ime,
+        &mut prefs,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Enter,
+        ],
+    );
+    assert_eq!(
+        out,
+        ImeKeyOutcome::Consumed {
+            commit_text: "漢字".into(),
+            delete_before_chars: 0
+        }
+    );
+    let conv = ime.take_last_committed_conversion().expect("enter commit");
+    assert_eq!(conv.surface, "漢字");
+    assert_eq!(conv.clauses.len(), 1);
+    assert_eq!(conv.clauses[0].yomi, "かんじ");
+    assert!(ime.take_last_committed_conversion().is_none());
+
+    // 2. pick_candidate_by_index records chosen candidate.
+    feed(
+        &mut ime,
+        &mut prefs,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Space,
+        ],
+    );
+    let picked = ime.pick_candidate_by_index(1).expect("pick candidate");
+    let conv = ime
+        .take_last_committed_conversion()
+        .expect("picked conversion");
+    assert_eq!(conv.surface, picked);
+    assert_eq!(conv.clauses[0].yomi, "かんじ");
+
+    // 3. flush_and_commit_all during conversion records conversion.
+    feed(
+        &mut ime,
+        &mut prefs,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+        ],
+    );
+    let flushed = ime.flush_and_commit_all();
+    assert_eq!(flushed, "漢字");
+    let conv = ime
+        .take_last_committed_conversion()
+        .expect("flushed conversion");
+    assert_eq!(conv.surface, "漢字");
+
+    // 4. Next-char auto-commit preserves exact prefix conversion.
+    let out = feed(
+        &mut ime,
+        &mut prefs,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Period,
+        ],
+    );
+    match out {
+        ImeKeyOutcome::Consumed { commit_text, .. } => {
+            assert_eq!(commit_text, "漢字。");
+            let conv = ime.take_last_committed_conversion().expect("auto commit");
+            assert_eq!(conv.surface, "漢字");
+            assert!(commit_text.starts_with(&conv.surface));
+        }
+        other => panic!("expected Consumed, got {other:?}"),
+    }
+
+    // 5. Next-char replacement truncating auto-committed punctuation keeps prefix or clears.
+    let mut conv_opt = Some(CommittedConversion {
+        surface: "漢字、".into(),
+        clauses: vec![CommittedClause {
+            surface: "漢字、".into(),
+            yomi: "かんじ、".into(),
+            morphemes: vec![
+                CommittedMorpheme {
+                    surface: "漢字".into(),
+                    yomi: "かんじ".into(),
+                },
+                CommittedMorpheme {
+                    surface: "、".into(),
+                    yomi: "、".into(),
+                },
+            ],
+        }],
+    });
+    crate::ime::controller::convert_truncate_for_test(&mut conv_opt, "漢字".len());
+    let truncated = conv_opt.expect("aligned morpheme truncation");
+    assert_eq!(truncated.surface, "漢字");
+    assert_eq!(truncated.clauses[0].yomi, "かんじ");
+
+    let mut conv_mid = Some(truncated.clone());
+    crate::ime::controller::convert_truncate_for_test(&mut conv_mid, 3);
+    assert!(conv_mid.is_none());
+
+    // 6. PreEdit Enter commit and discard_composition produce None.
+    feed(
+        &mut ime,
+        &mut prefs,
+        &[KeyCode::K, KeyCode::A, KeyCode::Enter],
+    );
+    assert!(ime.take_last_committed_conversion().is_none());
+
+    feed(
+        &mut ime,
+        &mut prefs,
+        &[KeyCode::K, KeyCode::A, KeyCode::Space],
+    );
+    assert!(ime.discard_composition());
+    assert!(ime.take_last_committed_conversion().is_none());
+}

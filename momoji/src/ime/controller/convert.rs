@@ -1,5 +1,8 @@
 use super::pre_edit::slice_raw_romaji_for_hiragana_span;
-use super::{resolve_translit_cmd, ImeKeyOutcome, ImePhase, JapaneseImeController, TranslitCmd};
+use super::{
+    resolve_translit_cmd, CommittedClause, CommittedConversion, CommittedMorpheme, ImeKeyOutcome,
+    ImePhase, JapaneseImeController, TranslitCmd,
+};
 use crate::ime::key_layout::resolve_printable_char;
 use crate::ime::mozc_dict::PosRole;
 use crate::ime::user_dict::MOZC_POS_GENERAL_NOUN;
@@ -175,6 +178,7 @@ impl JapaneseImeController {
                         )
                         .0;
                     committed_text.truncate(truncate_at);
+                    truncate_committed_conversion(&mut self.last_committed_conversion, truncate_at);
                 }
                 ImeKeyOutcome::Consumed {
                     commit_text: format!("{}{}", committed_text, commit_text),
@@ -207,9 +211,16 @@ impl JapaneseImeController {
     pub(super) fn commit_converted_clauses(&mut self) -> String {
         let mut out = String::new();
         let mut prev_surface: Option<String> = None;
+        let mut committed_clauses = Vec::with_capacity(self.clauses.len());
         for c in &self.clauses {
             let surf = c.current_surface();
             out.push_str(surf);
+            let morphemes = committed_morphemes_for_clause(c, surf);
+            committed_clauses.push(CommittedClause {
+                surface: surf.to_string(),
+                yomi: c.yomi.clone(),
+                morphemes,
+            });
             if self.learning_enabled {
                 self.kkc_engine.user_store.record_selection(&c.yomi, surf);
                 if let Some(prev) = prev_surface.as_deref() {
@@ -249,6 +260,10 @@ impl JapaneseImeController {
             }
         }
         self.reset_buffers();
+        self.last_committed_conversion = (!out.is_empty()).then_some(CommittedConversion {
+            surface: out.clone(),
+            clauses: committed_clauses,
+        });
         out
     }
 
@@ -414,4 +429,101 @@ fn split_trailing_functional_morphemes(
     }
     let tail = meta.morphemes[split..].to_vec();
     Some((stem_yomi, tail))
+}
+
+fn committed_morphemes_for_clause(
+    clause: &BunsetsuClause,
+    surface: &str,
+) -> Vec<CommittedMorpheme> {
+    if let Some(meta) = clause.current_meta() {
+        if !meta.morphemes.is_empty()
+            && meta
+                .morphemes
+                .iter()
+                .all(|m| !m.surface.is_empty() && !m.yomi.is_empty())
+        {
+            let joined_surface: String =
+                meta.morphemes.iter().map(|m| m.surface.as_str()).collect();
+            let joined_yomi: String = meta.morphemes.iter().map(|m| m.yomi.as_str()).collect();
+            if joined_surface == surface && joined_yomi == clause.yomi {
+                return meta
+                    .morphemes
+                    .iter()
+                    .map(|m| CommittedMorpheme {
+                        surface: m.surface.clone(),
+                        yomi: m.yomi.clone(),
+                    })
+                    .collect();
+            }
+        }
+    }
+    vec![CommittedMorpheme {
+        surface: surface.to_string(),
+        yomi: clause.yomi.clone(),
+    }]
+}
+
+pub(super) fn truncate_committed_conversion(
+    slot: &mut Option<CommittedConversion>,
+    truncate_at: usize,
+) {
+    if truncate_at == 0 {
+        *slot = None;
+        return;
+    }
+    let Some(conv) = slot.as_mut() else {
+        return;
+    };
+    if truncate_at >= conv.surface.len() {
+        return;
+    }
+    let mut acc = 0usize;
+    let mut kept_clauses = Vec::new();
+    for clause in &conv.clauses {
+        if acc == truncate_at {
+            break;
+        }
+        let next = acc + clause.surface.len();
+        if next <= truncate_at {
+            kept_clauses.push(clause.clone());
+            acc = next;
+            continue;
+        }
+        let target_in_clause = truncate_at - acc;
+        let mut m_acc = 0usize;
+        let mut kept_morphemes = Vec::new();
+        let mut truncated_yomi = String::new();
+        let mut aligned = false;
+        for m in &clause.morphemes {
+            let m_next = m_acc + m.surface.len();
+            if m_next <= target_in_clause {
+                truncated_yomi.push_str(&m.yomi);
+                kept_morphemes.push(m.clone());
+                m_acc = m_next;
+                if m_acc == target_in_clause {
+                    aligned = true;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if !aligned || kept_morphemes.is_empty() {
+            *slot = None;
+            return;
+        }
+        kept_clauses.push(CommittedClause {
+            surface: clause.surface[..target_in_clause].to_string(),
+            yomi: truncated_yomi,
+            morphemes: kept_morphemes,
+        });
+        acc = truncate_at;
+        break;
+    }
+    if acc != truncate_at || kept_clauses.is_empty() {
+        *slot = None;
+        return;
+    }
+    conv.surface.truncate(truncate_at);
+    conv.clauses = kept_clauses;
 }

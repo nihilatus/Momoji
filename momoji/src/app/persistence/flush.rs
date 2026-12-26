@@ -96,6 +96,7 @@ impl WriterApp {
                 sync_inactive_pane: true,
                 clear_phantom_gap: false,
                 reset_viewport: false,
+                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
             });
         }
         self.sync_learning_dirty();

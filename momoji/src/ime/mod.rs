@@ -14,7 +14,10 @@ pub mod suffix_supp;
 pub mod user_dict;
 pub mod viterbi;
 
-pub use controller::{ImeKeyOutcome, ImePhase, ImeRenderState, JapaneseImeController};
+pub use controller::{
+    CommittedClause, CommittedConversion, CommittedMorpheme, ImeKeyOutcome, ImePhase,
+    ImeRenderState, JapaneseImeController,
+};
 pub use mozc_dict::{EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary};
 pub use notes::{CandidateNoteProvider, NoopNoteProvider};
 pub use user_dict::{LearningSaveSnapshot, UserDictionaryStore};

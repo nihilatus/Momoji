@@ -96,6 +96,7 @@ pub struct WriterRenderModel<'a> {
     pub committed_genko_cells: usize,
     pub ime_mode_badge: &'a str,
     pub draft_focus_mode: bool,
+    pub auto_ruby_mode: bool,
     pub battery_pct: u8,
     pub is_charging: bool,
     pub bt_keyboard_connected: bool,

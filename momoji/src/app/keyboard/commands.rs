@@ -76,6 +76,16 @@ impl WriterApp {
             AppCommand::ToggleOutline => self.toggle_outline(),
             AppCommand::OpenLexicon => self.open_lexicon_from_cursor(),
             AppCommand::OpenFuriganaEdit => self.open_furigana_edit_from_cursor(),
+            AppCommand::ToggleAutoRubyMode => {
+                let next = !self.config().auto_ruby_mode;
+                self.update_config(|config| config.auto_ruby_mode = next);
+                self.set_notice(if next {
+                    "自動ルビ ON"
+                } else {
+                    "自動ルビ OFF"
+                });
+                RefreshMode::QualityGc16
+            }
             AppCommand::FocusOutline => self.focus_outline(),
             AppCommand::SwitchFocus => {
                 if self.workspace.is_split() {

@@ -111,6 +111,11 @@ pub(crate) fn render_status_bar(
     } else {
         ""
     };
+    let ruby_tag = if model.auto_ruby_mode {
+        " [ルビ]"
+    } else {
+        ""
+    };
     let browse_tag = if viewport.is_browsing() {
         " [閲覧]"
     } else {
@@ -127,7 +132,7 @@ pub(crate) fn render_status_bar(
     };
 
     let status_line = format!(
-        "[{}] {}  {}{}  {}字({}枚)  {}/{}{}{}{}",
+        "[{}] {}  {}{}  {}字({}枚)  {}/{}{}{}{}{}",
         model.ime_mode_badge,
         direction.jp_short(),
         model.file_name,
@@ -137,6 +142,7 @@ pub(crate) fn render_status_bar(
         cur_page,
         total_pages,
         focus_tag,
+        ruby_tag,
         browse_tag,
         if bat_str.is_empty() {
             String::new()

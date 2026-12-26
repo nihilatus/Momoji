@@ -1,6 +1,6 @@
 //! Menu action application and read-only `OverlayMenuState` projection.
 
-use crate::app::keyboard::CommitImeOptions;
+use crate::app::keyboard::{AutoRubyCommitPolicy, CommitImeOptions};
 use crate::app::{ExitReason, PaneId, RefreshMode, TeardownReason, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
@@ -25,6 +25,7 @@ fn is_exit_confirm_action(action: &MenuTouchAction) -> bool {
         | MenuTouchAction::SetSpaceWidthMode(_)
         | MenuTouchAction::SetVerticalArrowMode(_)
         | MenuTouchAction::SetDraftFocusMode(_)
+        | MenuTouchAction::SetAutoRubyMode(_)
         | MenuTouchAction::CreateNewDraft
         | MenuTouchAction::SaveCurrentDraft
         | MenuTouchAction::ReloadUserDict
@@ -131,6 +132,7 @@ impl WriterApp {
                         sync_inactive_pane: true,
                         clear_phantom_gap: true,
                         reset_viewport: true,
+                        auto_ruby: AutoRubyCommitPolicy::FollowConfig,
                     });
                 }
                 self.update_config(|config| config.ime.japanese_mode = en);
@@ -150,6 +152,10 @@ impl WriterApp {
             }
             MenuTouchAction::SetDraftFocusMode(en) => {
                 self.update_config(|config| config.draft_focus_mode = en);
+                RefreshMode::QualityGc16
+            }
+            MenuTouchAction::SetAutoRubyMode(en) => {
+                self.update_config(|config| config.auto_ruby_mode = en);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::CreateNewDraft => {
@@ -374,6 +380,7 @@ impl WriterApp {
             font_family: self.config().font_family,
             ime: self.config().ime,
             draft_focus_mode: self.config().draft_focus_mode,
+            auto_ruby_mode: self.config().auto_ruby_mode,
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.menu.draft_page(),

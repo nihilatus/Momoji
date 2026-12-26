@@ -1,12 +1,14 @@
 //! Keyboard event entry point, focus-context routing via `app::surfaces`,
 //! read-only guard, and hotplug lifecycle handling.
 
+mod auto_ruby;
 mod commands;
 mod direct_edit;
 mod ime_bridge;
 
 pub(in crate::app) use ime_bridge::{
-    sanitize_ruby_text, truncate_to_grapheme_limit, CommitImeOptions, MAX_RUBY_READING_GRAPHEMES,
+    sanitize_ruby_text, truncate_to_grapheme_limit, AutoRubyCommitPolicy, CommitImeOptions,
+    MAX_RUBY_READING_GRAPHEMES,
 };
 
 use crate::app::keymap::{
@@ -293,6 +295,7 @@ fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
         | AppCommand::ToggleOutline
         | AppCommand::OpenLexicon
         | AppCommand::OpenFuriganaEdit
+        | AppCommand::ToggleAutoRubyMode
         | AppCommand::FocusOutline
         | AppCommand::SwitchFocus
         | AppCommand::MoveParagraph(_)

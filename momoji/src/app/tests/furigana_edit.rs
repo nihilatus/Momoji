@@ -251,7 +251,8 @@ fn kanji_autotarget_romaji_commit_and_single_undo() {
         app.close_editor_overlay();
     }
 
-    // Active body IME commits first before Ctrl+J targets the word.
+    // Active body IME conversion + Ctrl+J commits auto-ruby directly without opening modal;
+    // pressing Ctrl+J again opens the existing-ruby editor for quick adjustment.
     app.doc_buffer_mut().set_text("", None, true);
     type_keys(
         &mut app,
@@ -267,11 +268,21 @@ fn kanji_autotarget_romaji_commit_and_single_undo() {
     assert_eq!(app.ime.phase(), ImePhase::InlineConvert);
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(KeyCode::J)),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.editor_overlay().is_none());
+    assert_eq!(app.ime.phase(), ImePhase::Idle);
+    assert_eq!(app.doc_buffer().text(), "｜漢字《かんじ》");
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::J)),
         RefreshMode::ForceFull
     );
-    assert_eq!(app.doc_buffer().text(), "漢字");
     match app.editor_overlay() {
-        Some(EditorOverlay::FuriganaEdit(f)) => assert_eq!(f.base_text, "漢字"),
+        Some(EditorOverlay::FuriganaEdit(f)) => {
+            assert_eq!(f.base_text, "漢字");
+            assert_eq!(f.reading_input, "かんじ");
+            assert!(f.had_existing_ruby);
+        }
         other => panic!("expected FuriganaEdit, got {other:?}"),
     }
     app.close_editor_overlay();
@@ -889,4 +900,474 @@ fn furigana_ime_arrows_stay_horizontal_in_vertical_rl_document() {
     );
 
     stop_test_app(app, root);
+}
+
+#[test]
+fn auto_ruby_mode_b_on_demand_and_idle_blank_editor() {
+    let (mut app, root) = test_app_with_furigana_dict("furi_mode_b");
+    assert!(!app.config().auto_ruby_mode);
+
+    // 1. Default OFF + Enter commits plain text (no ruby).
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Enter,
+        ],
+    );
+    assert_eq!(app.doc_buffer().text(), "漢字");
+
+    // 2. Idle Ctrl+J opens BLANK editor (does not prefill previous conversion).
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::J)),
+        RefreshMode::ForceFull
+    );
+    match app.editor_overlay() {
+        Some(EditorOverlay::FuriganaEdit(f)) => {
+            assert_eq!(f.base_text, "漢字");
+            assert_eq!(f.reading_input, "");
+            assert!(!f.had_existing_ruby);
+        }
+        other => panic!("expected blank FuriganaEdit, got {other:?}"),
+    }
+    app.close_editor_overlay();
+
+    // 3. During conversion, Ctrl+J / KatakanaHiragana / Shift+Enter commit auto-ruby without modal.
+    let shift_stroke = |key| HardwareKeyStroke {
+        key,
+        shift: true,
+        ctrl: false,
+        alt: false,
+    };
+    for trigger in [
+        ctrl_stroke(KeyCode::J),
+        HardwareKeyStroke::simple(KeyCode::KatakanaHiragana),
+        shift_stroke(KeyCode::Enter),
+    ] {
+        app.doc_buffer_mut().set_text("", None, true);
+        type_keys(
+            &mut app,
+            &[
+                KeyCode::K,
+                KeyCode::A,
+                KeyCode::N,
+                KeyCode::J,
+                KeyCode::I,
+                KeyCode::Space,
+            ],
+        );
+        assert_eq!(app.ime.phase(), ImePhase::InlineConvert);
+        assert_eq!(app.handle_key_stroke(trigger), RefreshMode::QualityGc16);
+        assert!(app.editor_overlay().is_none(), "trigger={trigger:?}");
+        assert_eq!(app.ime.phase(), ImePhase::Idle);
+        assert_eq!(
+            app.doc_buffer().text(),
+            "｜漢字《かんじ》",
+            "trigger={trigger:?}"
+        );
+        // Single Ctrl+Z reverts the entire ruby insertion atomically.
+        assert_eq!(
+            app.handle_key_stroke(ctrl_stroke(KeyCode::Z)),
+            RefreshMode::QualityGc16
+        );
+        assert_eq!(app.doc_buffer().text(), "", "undo trigger={trigger:?}");
+    }
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn auto_ruby_mode_a_toggle_commits_skip_focus_mode_and_ruby_field_isolation() {
+    let (mut app, root) = test_app_with_furigana_dict("furi_mode_a");
+    let mut hw = KoboHardware::detect();
+    let fb = NoopDisplay::new(600, 800);
+    let shift_stroke = |key| HardwareKeyStroke {
+        key,
+        shift: true,
+        ctrl: false,
+        alt: false,
+    };
+
+    // 1. Toggle ON via Ctrl+Shift+J, OFF via Shift+KatakanaHiragana, ON via menu action.
+    let mut ctrl_shift_j = ctrl_stroke(KeyCode::J);
+    ctrl_shift_j.shift = true;
+    assert_eq!(
+        app.handle_key_stroke(ctrl_shift_j),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.config().auto_ruby_mode);
+    assert_eq!(app.status_notice(), Some("自動ルビ ON"));
+
+    assert_eq!(
+        app.handle_key_stroke(shift_stroke(KeyCode::KatakanaHiragana)),
+        RefreshMode::QualityGc16
+    );
+    assert!(!app.config().auto_ruby_mode);
+    assert_eq!(app.status_notice(), Some("自動ルビ OFF"));
+
+    assert_eq!(
+        app.apply_menu_action(crate::ui::MenuTouchAction::SetAutoRubyMode(true), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.config().auto_ruby_mode);
+
+    // 2. Mode ON + Enter commits auto-ruby.
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Enter,
+        ],
+    );
+    assert_eq!(app.doc_buffer().text(), "｜漢字《かんじ》");
+
+    // 3. Mode ON + Shift+Enter skips auto-ruby ONCE (plain commit).
+    app.doc_buffer_mut().set_text("", None, true);
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+        ],
+    );
+    assert_eq!(
+        app.handle_key_stroke(shift_stroke(KeyCode::Enter)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().text(), "漢字");
+
+    // 4. Mode ON + numeric candidate pick (`1`).
+    app.doc_buffer_mut().set_text("", None, true);
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Space,
+            KeyCode::Num1,
+        ],
+    );
+    assert_eq!(app.doc_buffer().text(), "｜漢字《かんじ》");
+
+    // 5. Mode ON + candidate bar touch pick.
+    app.doc_buffer_mut().set_text("", None, true);
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::H,
+            KeyCode::A,
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::R,
+            KeyCode::U,
+            KeyCode::Space,
+            KeyCode::Space,
+        ],
+    );
+    app.render_and_flush(&fb, RefreshMode::QualityGc16);
+    let slot = app.last_candidate_bar().expect("candidate bar").slots[0].rect;
+    let (nx, ny) = logical_to_native_tap(
+        app.config().orientation,
+        app.native_size().0,
+        app.native_size().1,
+        slot.center_x(),
+        slot.center_y(),
+    );
+    assert_eq!(
+        app.handle_touch_tap(nx, ny, &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().text(), "｜測《はか》る");
+
+    // 6. Mode ON + next-char auto-commit (`.` -> `｜漢字《かんじ》。`).
+    app.doc_buffer_mut().set_text("", None, true);
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Period,
+        ],
+    );
+    assert_eq!(app.doc_buffer().text(), "｜漢字《かんじ》。");
+
+    // 7. PreEdit direct Enter stays plain hiragana (not wrapped).
+    app.doc_buffer_mut().set_text("", None, true);
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Enter,
+        ],
+    );
+    assert_eq!(app.doc_buffer().text(), "かんじ");
+
+    // 8. draft_focus_mode still permits forward auto-ruby while typing.
+    app.update_config(|c| c.draft_focus_mode = true);
+    app.doc_buffer_mut().set_text("", None, true);
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Enter,
+        ],
+    );
+    assert_eq!(app.doc_buffer().text(), "｜漢字《かんじ》");
+    app.update_config(|c| c.draft_focus_mode = false);
+
+    // 9. RubyField IME NEVER emits ruby markup inside reading_input.
+    app.doc_buffer_mut().set_text("漢字", None, true);
+    app.doc_buffer_mut().set_cursor_and_selection(6, None);
+    assert_eq!(
+        app.handle_key_stroke(ctrl_stroke(KeyCode::J)),
+        RefreshMode::ForceFull
+    );
+    type_keys(
+        &mut app,
+        &[
+            KeyCode::K,
+            KeyCode::A,
+            KeyCode::N,
+            KeyCode::J,
+            KeyCode::I,
+            KeyCode::Space,
+            KeyCode::Enter,
+        ],
+    );
+    match app.editor_overlay() {
+        Some(EditorOverlay::FuriganaEdit(f)) => {
+            assert_eq!(f.reading_input, "漢字");
+            assert!(!f.reading_input.contains('｜'));
+        }
+        other => panic!("expected FuriganaEdit, got {other:?}"),
+    }
+    app.close_editor_overlay();
+
+    // 10. user_store learning table stays free of Ruby delimiters.
+    if let crate::ime::LearningSaveSnapshot::Ready {
+        unigram, bigram, ..
+    } = app.ime.kkc_engine.user_store.snapshot_learning_for_save()
+    {
+        for (_, bytes) in [unigram, bigram].into_iter().flatten() {
+            let tsv = String::from_utf8(bytes).expect("utf8 learning tsv");
+            assert!(!tsv.contains('｜'), "{tsv}");
+            assert!(!tsv.contains('《'), "{tsv}");
+            assert!(!tsv.contains('》'), "{tsv}");
+        }
+    }
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn real_mozc_auto_ruby_publication_regression() {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let assets_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets");
+    let dict_path = assets_root.join("ime/momoji_mozc.bin");
+    let conn_path = assets_root.join("ime/momoji_conn.bin");
+    if !(dict_path.is_file() && conn_path.is_file()) {
+        if require_real_assets {
+            panic!(
+                "required real assets missing: {} / {}",
+                dict_path.display(),
+                conn_path.display()
+            );
+        }
+        return;
+    }
+
+    let sandbox = TestSandbox::new("app_furi_real_mozc_auto_ruby");
+    let root = sandbox.root();
+    let dict = crate::ime::MozcMmapDictionary::open(&dict_path, &conn_path).expect("mmap open");
+    let user_store = UserDictionaryStore::open(&root.join("dict"));
+    let lexicon = Arc::new(CompositeLexicon::static_only());
+    let ime = build_ime_controller_with_lexicon(Box::new(dict), user_store, Arc::clone(&lexicon));
+    let mut app = WriterApp::new(WriterAppDeps {
+        config: AppConfig {
+            auto_ruby_mode: true,
+            ..AppConfig::default()
+        },
+        config_path: root.join("momoji.conf"),
+        ime,
+        lexicon,
+        drafts: DraftRepository::open(root.join("drafts")),
+        fonts: SwashFontEngine::empty(),
+        bt: BluetoothService::spawn(
+            Box::new(TestBluetoothBackend),
+            Arc::new(crate::kernel::NoopHidProbe),
+        ),
+        device_state: DeviceState {
+            brightness: 0,
+            warmth: 0,
+            battery_pct: 100,
+            has_brightness: false,
+            has_warmth: false,
+            is_charging: true,
+        },
+        native_w: 600,
+        native_h: 800,
+    });
+
+    let char_to_key = |ch: char| match ch {
+        'a' => KeyCode::A,
+        'b' => KeyCode::B,
+        'c' => KeyCode::C,
+        'd' => KeyCode::D,
+        'e' => KeyCode::E,
+        'f' => KeyCode::F,
+        'g' => KeyCode::G,
+        'h' => KeyCode::H,
+        'i' => KeyCode::I,
+        'j' => KeyCode::J,
+        'k' => KeyCode::K,
+        'l' => KeyCode::L,
+        'm' => KeyCode::M,
+        'n' => KeyCode::N,
+        'o' => KeyCode::O,
+        'p' => KeyCode::P,
+        'q' => KeyCode::Q,
+        'r' => KeyCode::R,
+        's' => KeyCode::S,
+        't' => KeyCode::T,
+        'u' => KeyCode::U,
+        'v' => KeyCode::V,
+        'w' => KeyCode::W,
+        'x' => KeyCode::X,
+        'y' => KeyCode::Y,
+        'z' => KeyCode::Z,
+        other => panic!("unexpected romaji char {other}"),
+    };
+
+    let convert_and_assert = |app: &mut WriterApp, romaji: &str, expected_opt: Option<&str>| {
+        app.doc_buffer_mut().set_text("", None, true);
+        for ch in romaji.chars() {
+            app.handle_key_stroke(HardwareKeyStroke::simple(char_to_key(ch)));
+        }
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Enter));
+        let got = app.doc_buffer().text();
+        if let Some(expected) = expected_opt {
+            assert_eq!(got, expected, "romaji={romaji}");
+        }
+        // Invariant check on ALL real Mozc outputs: zero ruby spans covering
+        // ASCII digits/letters, pure kana-only base, or standalone 〇〇.
+        let projected = crate::writer::inline_text::project_paragraph(&got);
+        for run in projected.runs() {
+            if let crate::writer::inline_text::InlineRun::Ruby {
+                base_range,
+                ruby_range,
+                ..
+            } = run
+            {
+                let base = &got[base_range.clone()];
+                let reading = &got[ruby_range.clone()];
+                assert!(!reading.is_empty(), "empty reading in {got}");
+                assert!(
+                    !base.chars().any(|c| c.is_ascii_alphanumeric()),
+                    "ascii inside ruby base: {got}"
+                );
+                assert!(
+                    !base.chars().all(|c| c == '〇'),
+                    "mask 〇〇 inside ruby base: {got}"
+                );
+                assert!(
+                    !base
+                        .chars()
+                        .all(|c| ('\u{3040}'..='\u{30FF}').contains(&c) || c == 'ー'),
+                    "kana-only ruby base: {got}"
+                );
+            }
+        }
+    };
+
+    convert_and_assert(&mut app, "utsukushii", Some("｜美《うつく》しい"));
+    convert_and_assert(&mut app, "iiau", Some("｜言《い》い｜合《あ》う"));
+    convert_and_assert(&mut app, "omoidasu", Some("｜思《おも》い｜出《だ》す"));
+    convert_and_assert(&mut app, "gomibako", Some("ゴミ｜箱《ばこ》"));
+    convert_and_assert(&mut app, "keshigomu", Some("｜消《け》しゴム"));
+    // Mozc OSS dictionary stores 国立国会図書館 as a single monolithic proper-noun token,
+    // so only invariants (non-empty reading, no ASCII/kana-only/〇〇) are asserted here.
+    convert_and_assert(&mut app, "kokuritsukokkaitoshokan", None);
+    convert_and_assert(&mut app, "shinsekai", Some("｜新世界《しんせかい》"));
+    convert_and_assert(&mut app, "kasumigaseki", None);
+    convert_and_assert(&mut app, "marumaru", None);
+    convert_and_assert(&mut app, "sannin", None);
+
+    // Multi-clause >4-kanji compound nouns stay unmerged across clause boundaries.
+    convert_and_assert(
+        &mut app,
+        "toukyoutoshibuyaku",
+        Some("｜東京都《とうきょうと》｜渋谷区《しぶやく》"),
+    );
+    convert_and_assert(
+        &mut app,
+        "toukyoudaigakubungakubu",
+        Some("｜東京大学《とうきょうだいがく》｜文学部《ぶんがくぶ》"),
+    );
+    // Single monolithic proper-noun token in Mozc OSS dictionary: invariant-checked only.
+    convert_and_assert(&mut app, "seitokaishikkoubu", None);
+
+    // Explicitly pick candidate surfaces when offered by Mozc (`3人`, `〇〇`) and verify
+    // they stay plain without ruby over ASCII digits or mask characters.
+    let pick_candidate_and_assert_plain = |app: &mut WriterApp, romaji: &str, target: &str| {
+        app.doc_buffer_mut().set_text("", None, true);
+        for ch in romaji.chars() {
+            app.handle_key_stroke(HardwareKeyStroke::simple(char_to_key(ch)));
+        }
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
+        let idx = app
+            .ime
+            .render_state()
+            .active_candidates
+            .iter()
+            .position(|c| c.surface == target);
+        if let Some(i) = idx {
+            assert!(app.ime.focus_candidate_by_index(i));
+            app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Enter));
+            assert_eq!(
+                app.doc_buffer().text(),
+                target,
+                "romaji={romaji} target={target}"
+            );
+        } else {
+            let _ = app.ime.discard_composition();
+        }
+    };
+    pick_candidate_and_assert_plain(&mut app, "sannin", "3人");
+    pick_candidate_and_assert_plain(&mut app, "marumaru", "〇〇");
+
+    stop_test_app(app, sandbox);
 }

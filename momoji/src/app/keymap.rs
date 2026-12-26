@@ -86,6 +86,8 @@ pub(super) enum AppCommand {
     OpenLexicon,
     /// `Ctrl+J` in the editor: open the isolated furigana (Ruby) editor overlay.
     OpenFuriganaEdit,
+    /// `Ctrl+Shift+J` / `Shift+KatakanaHiragana` in the editor: toggle persistent auto-ruby mode.
+    ToggleAutoRubyMode,
     /// `Ctrl+W` in the editor with the outline open but unfocused.
     FocusOutline,
     /// `Ctrl+W` in split screen: switch the active pane.
@@ -438,8 +440,8 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
                 KeyDecision::DirectEdit(DirectEditOp::Arrow(stroke.key))
             };
         }
-        // Ctrl+Shift+Z (Redo) is the only Ctrl shortcut that keeps Shift.
-        if stroke.shift && stroke.key != KeyCode::Z {
+        // Ctrl+Shift+Z (Redo) and Ctrl+Shift+J (ToggleAutoRubyMode) keep Shift.
+        if stroke.shift && !matches!(stroke.key, KeyCode::Z | KeyCode::J) {
             return KeyDecision::Ignore;
         }
         match stroke.key {
@@ -453,7 +455,13 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
             KeyCode::B => return KeyDecision::Command(AppCommand::ToggleSplitDiff),
             KeyCode::G => return KeyDecision::Command(AppCommand::ToggleOutline),
             KeyCode::T => return KeyDecision::Command(AppCommand::OpenLexicon),
-            KeyCode::J => return KeyDecision::Command(AppCommand::OpenFuriganaEdit),
+            KeyCode::J => {
+                return KeyDecision::Command(if stroke.shift {
+                    AppCommand::ToggleAutoRubyMode
+                } else {
+                    AppCommand::OpenFuriganaEdit
+                });
+            }
             KeyCode::W => {
                 return if caps.outline_open {
                     KeyDecision::Command(AppCommand::FocusOutline)
@@ -534,7 +542,10 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
         (false, KeyCode::KatakanaHiragana) => {
             return KeyDecision::Command(AppCommand::OpenFuriganaEdit);
         }
-        (true, KeyCode::F3 | KeyCode::KatakanaHiragana | KeyCode::LeftMeta) => {
+        (true, KeyCode::KatakanaHiragana) => {
+            return KeyDecision::Command(AppCommand::ToggleAutoRubyMode);
+        }
+        (true, KeyCode::F3 | KeyCode::LeftMeta) => {
             return KeyDecision::Ignore;
         }
         _ => {}

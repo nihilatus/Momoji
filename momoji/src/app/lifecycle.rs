@@ -74,6 +74,7 @@ impl WriterApp {
                 sync_inactive_pane: true,
                 clear_phantom_gap: true,
                 reset_viewport,
+                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
             });
         }
     }

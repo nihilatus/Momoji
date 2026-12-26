@@ -366,6 +366,7 @@ impl WriterApp {
                 sync_inactive_pane: true,
                 clear_phantom_gap: true,
                 reset_viewport: false,
+                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
             });
         }
         self.last_candidate_bar = None;

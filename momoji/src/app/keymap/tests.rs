@@ -242,6 +242,11 @@ fn editor_global_shortcuts_and_shift_filter() {
         KeyDecision::Command(AppCommand::Redo),
         "Ctrl+Shift+Z keeps Shift"
     );
+    assert_eq!(
+        resolve_key(ctx, caps(), ctrl_shift(KeyCode::J)),
+        KeyDecision::Command(AppCommand::ToggleAutoRubyMode),
+        "Ctrl+Shift+J toggles auto-ruby mode"
+    );
     for key in [
         KeyCode::A,
         KeyCode::X,
@@ -249,7 +254,6 @@ fn editor_global_shortcuts_and_shift_filter() {
         KeyCode::S,
         KeyCode::O,
         KeyCode::T,
-        KeyCode::J,
     ] {
         assert_eq!(
             resolve_key(ctx, caps(), ctrl_shift(key)),
@@ -726,8 +730,17 @@ fn function_and_dedicated_key_routing_across_contexts_and_guards() {
         );
     }
 
+    assert_eq!(
+        resolve_key(
+            InputContext::Editor,
+            composing,
+            shift(KeyCode::KatakanaHiragana)
+        ),
+        KeyDecision::Command(AppCommand::ToggleAutoRubyMode),
+        "Shift+KatakanaHiragana toggles auto-ruby mode"
+    );
     // Unbound Shift variants and Ctrl/Alt chords are ignored.
-    for key in [KeyCode::F3, KeyCode::KatakanaHiragana, KeyCode::LeftMeta] {
+    for key in [KeyCode::F3, KeyCode::LeftMeta] {
         assert_eq!(
             resolve_key(InputContext::Editor, composing, shift(key)),
             KeyDecision::Ignore,

@@ -181,6 +181,7 @@ impl WriterApp {
             ImeTarget::RubyField => match tap {
                 CandidateTapAction::PickCandidate(idx) => {
                     let committed = self.ime.pick_candidate_by_index(idx)?;
+                    let _ = self.ime.take_last_committed_conversion();
                     if !committed.is_empty() {
                         let _ = self.insert_ruby_text_into_overlay(&committed, 0);
                     }
@@ -200,8 +201,14 @@ impl WriterApp {
                         return Some((CandidateTouch::Pick, mode));
                     }
                     let committed = self.ime.pick_candidate_by_index(idx)?;
+                    let committed_conversion = self.ime.take_last_committed_conversion();
                     if !committed.is_empty() {
-                        self.doc_buffer_mut().insert(&committed);
+                        let effective = self.format_body_ime_commit(
+                            &committed,
+                            committed_conversion,
+                            self.config().auto_ruby_mode,
+                        );
+                        self.doc_buffer_mut().insert(&effective);
                         self.mark_doc_dirty();
                     }
                     self.workspace.sync_active_pane_from_buffer();
