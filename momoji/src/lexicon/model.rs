@@ -1,5 +1,6 @@
 use crate::lexicon::homophone;
 use crate::lexicon::store::LexiconStore;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexiconEntry {
@@ -24,6 +25,24 @@ pub trait LexiconQuery: Send + Sync {
     fn lookup_entries(&self, headword: &str) -> Vec<LexiconEntry>;
     fn lookup_by_reading(&self, reading: &str) -> Vec<LexiconEntry>;
     fn lookup_synonyms(&self, headword: &str) -> Vec<SynonymGroup>;
+}
+
+impl<L: LexiconQuery + ?Sized> LexiconQuery for Arc<L> {
+    fn lookup_brief_note(&self, reading: &str, surface: &str) -> Option<String> {
+        (**self).lookup_brief_note(reading, surface)
+    }
+
+    fn lookup_entries(&self, headword: &str) -> Vec<LexiconEntry> {
+        (**self).lookup_entries(headword)
+    }
+
+    fn lookup_by_reading(&self, reading: &str) -> Vec<LexiconEntry> {
+        (**self).lookup_by_reading(reading)
+    }
+
+    fn lookup_synonyms(&self, headword: &str) -> Vec<SynonymGroup> {
+        (**self).lookup_synonyms(headword)
+    }
 }
 
 /// Built-in read-only homophone gloss provider backed by the static literary

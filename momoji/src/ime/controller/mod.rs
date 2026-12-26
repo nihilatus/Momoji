@@ -32,6 +32,17 @@ pub struct ImeRenderState {
 }
 
 impl ImeRenderState {
+    pub fn idle() -> Self {
+        Self {
+            phase: ImePhase::Idle,
+            inline_text: String::new(),
+            inline_cursor_byte: 0,
+            clause_spans: Vec::new(),
+            active_candidates: Vec::new(),
+            selected_candidate_index: 0,
+        }
+    }
+
     pub fn is_composing(&self) -> bool {
         self.phase != ImePhase::Idle && !self.inline_text.is_empty()
     }
@@ -78,6 +89,7 @@ pub(super) enum TranslitCmd {
 pub struct JapaneseImeController {
     pub kkc_engine: ViterbiKkcEngine,
     pub(super) phase: ImePhase,
+    pub(super) learning_enabled: bool,
     pub(super) hiragana_buf: String,
     pub(super) raw_romaji_buf: String,
     pub(super) pending_romaji: String,
@@ -91,6 +103,7 @@ impl JapaneseImeController {
         Self {
             kkc_engine,
             phase: ImePhase::Idle,
+            learning_enabled: true,
             hiragana_buf: String::new(),
             raw_romaji_buf: String::new(),
             pending_romaji: String::new(),
@@ -104,6 +117,27 @@ impl JapaneseImeController {
         self.phase
     }
 
+    pub fn set_learning_enabled(&mut self, enabled: bool) {
+        self.learning_enabled = enabled;
+    }
+
+    pub fn learning_enabled(&self) -> bool {
+        self.learning_enabled
+    }
+
+    /// Discards any active composition straight back to [`ImePhase::Idle`]
+    /// without returning committed text and without mutating `user_store`.
+    /// Returns `true` iff any composition state was non-idle.
+    pub fn discard_composition(&mut self) -> bool {
+        let was_active = self.phase != ImePhase::Idle
+            || !self.hiragana_buf.is_empty()
+            || !self.raw_romaji_buf.is_empty()
+            || !self.pending_romaji.is_empty()
+            || !self.clauses.is_empty();
+        self.reset_buffers();
+        was_active
+    }
+
     #[cfg(test)]
     pub(crate) fn preedit_romaji_is_aligned_for_test(&self) -> bool {
         let (hiragana, pending) = pre_edit::replay_pre_edit_romaji(&self.raw_romaji_buf);
@@ -112,14 +146,7 @@ impl JapaneseImeController {
 
     pub fn render_state(&self) -> ImeRenderState {
         match self.phase {
-            ImePhase::Idle => ImeRenderState {
-                phase: ImePhase::Idle,
-                inline_text: String::new(),
-                inline_cursor_byte: 0,
-                clause_spans: Vec::new(),
-                active_candidates: Vec::new(),
-                selected_candidate_index: 0,
-            },
+            ImePhase::Idle => ImeRenderState::idle(),
             ImePhase::PreEdit => {
                 let mut inline =
                     String::with_capacity(self.hiragana_buf.len() + self.pending_romaji.len());

@@ -1,16 +1,17 @@
 //! Unified modal-surface registration and static dispatcher.
 //!
-//! Priority order (highest first): `Pairing > OverlayMenu > Recovery`.
+//! Priority order (highest first): `Pairing > OverlayMenu > Recovery > EditorOverlay`.
 //! Render order (bottom to top) is derived directly as the reverse of
-//! `PRIORITY_ORDER`: `Recovery -> OverlayMenu -> Pairing`.
+//! `PRIORITY_ORDER`: `EditorOverlay -> Recovery -> OverlayMenu -> Pairing`.
 //! When `OverlayMenu` is open, `Recovery` is suppressed in the render stack
 //! (matching historical backdrop behavior), while `Pairing` renders above
 //! whichever backdrop is visible.
 //!
-//! Adding a new modal (e.g. `Dictionary` or `RubyEdit`) adds one row to
-//! `define_modals!` below; `PRIORITY_ORDER`, `RENDER_ORDER`, and every
+//! Adding a new modal adds one row to `define_modals!` below;
+//! `PRIORITY_ORDER`, `RENDER_ORDER`, and every
 //! `#[deny(clippy::wildcard_enum_match_arm)]` dispatcher stay synchronized.
 
+pub(in crate::app) mod editor_overlay;
 pub(in crate::app) mod overlay_menu;
 pub(in crate::app) mod pairing;
 pub(in crate::app) mod recovery;
@@ -131,6 +132,10 @@ define_modals! {
     Recovery => {
         module: recovery,
         input_context: InputContext::RecoveryModal,
+    },
+    EditorOverlay => {
+        module: editor_overlay,
+        input_context: InputContext::EditorOverlay,
     },
 }
 

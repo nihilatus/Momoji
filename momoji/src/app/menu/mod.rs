@@ -5,7 +5,7 @@ mod touch;
 
 pub(in crate::app) use touch::TouchOutcome;
 
-use crate::app::WriterApp;
+use crate::app::{TeardownReason, WriterApp};
 use crate::ui::MenuTab;
 
 /// Overlay-menu state: menu visibility, active tab, the two-step
@@ -149,7 +149,20 @@ impl WriterApp {
     }
 
     pub fn set_menu_open(&mut self, open: bool) {
+        if open {
+            self.teardown_transient_modes(TeardownReason::MenuOpen);
+        }
         self.menu.set_open(open);
+    }
+
+    pub(in crate::app) fn open_menu_default(&mut self) {
+        self.teardown_transient_modes(TeardownReason::MenuOpen);
+        self.menu.open_default();
+    }
+
+    pub(in crate::app) fn open_menu_tab(&mut self, tab: MenuTab) {
+        self.teardown_transient_modes(TeardownReason::MenuOpen);
+        self.menu.open_tab(tab);
     }
 
     pub fn active_tab(&self) -> MenuTab {

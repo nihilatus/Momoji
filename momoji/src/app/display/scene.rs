@@ -4,9 +4,11 @@
 use super::frame_prep::{
     build_pane_diff_context, prepare_pane_window, single_pane_body_rect, PanePrepRequest,
 };
-use crate::app::{DocumentId, PaneDrawStamp, PaneId, RefreshMode, WorkspaceMode, WriterApp};
+use crate::app::{
+    DocumentId, ImeTarget, PaneDrawStamp, PaneId, RefreshMode, WorkspaceMode, WriterApp,
+};
 use crate::display::DisplayBackend;
-use crate::ime::{ImePhase, ImeRenderState, KkcCandidate};
+use crate::ime::{ImeRenderState, KkcCandidate};
 use crate::kernel::RectF;
 use crate::ui::{
     compute_outline_geometry, compute_split_geometry, render_outline_panel, render_split_title_bar,
@@ -40,6 +42,17 @@ fn split_body_rect(pane_rect: RectF) -> RectF {
 }
 
 impl WriterApp {
+    /// IME render state visible to body panes. Returns an idle state while
+    /// `RubyField` owns the IME so furigana pre-edit never ghosts inside the
+    /// main manuscript paragraph.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(crate) fn body_ime_render_state(&self) -> ImeRenderState {
+        match self.ime_target() {
+            ImeTarget::BodyEditor => self.ime.render_state(),
+            ImeTarget::RubyField => ImeRenderState::idle(),
+        }
+    }
+
     fn owned_status_notice(&self) -> Option<String> {
         self.status_notice
             .as_ref()
@@ -138,7 +151,7 @@ impl WriterApp {
             .logical_canvas_mut()
             .resize_and_clear(lw, lh, 0xFF);
 
-        let ime_state = self.ime.render_state();
+        let ime_state = self.body_ime_render_state();
         let active_doc_id = self.active_document_id();
         let snapshot = self.pane_render_snapshot(active_doc_id);
         let model = self.build_writer_render_model(
@@ -194,8 +207,8 @@ impl WriterApp {
         let pane = self.pane(pane_id);
         let doc = self.document(pane.document_id)?;
         let is_active = pane_id == self.workspace.active_pane_id();
-        let has_ime_or_phantom =
-            pane.phantom_gap.is_some() || (is_active && self.ime.render_state().is_composing());
+        let has_ime_or_phantom = pane.phantom_gap.is_some()
+            || (is_active && self.body_ime_render_state().is_composing());
         Some(PaneDrawStamp {
             document_id: pane.document_id,
             doc_generation: doc.buffer.doc_generation(),
@@ -272,16 +285,9 @@ impl WriterApp {
             None
         };
         let ime_pane = if is_active {
-            self.ime.render_state()
+            self.body_ime_render_state()
         } else {
-            ImeRenderState {
-                phase: ImePhase::Idle,
-                inline_text: String::new(),
-                inline_cursor_byte: 0,
-                clause_spans: Vec::new(),
-                active_candidates: Vec::new(),
-                selected_candidate_index: 0,
-            }
+            ImeRenderState::idle()
         };
         if self.is_split_diff_active() {
             self.ensure_diff_cache();
@@ -343,7 +349,7 @@ impl WriterApp {
         let (native_w, native_h) = self.display.native_size();
         let (lw, lh) = self.config().orientation.logical_size(native_w, native_h);
         let geometry = compute_split_geometry(lw, lh, self.config().direction);
-        let ime_state = self.ime.render_state();
+        let ime_state = self.body_ime_render_state();
         let has_modal = self.has_any_modal();
         let show_candidate = !has_modal && ime_state.show_candidate_bar();
         let overlay_now = has_modal || show_candidate;
@@ -499,7 +505,7 @@ impl WriterApp {
         );
 
         // Single global status bar (primary pane) + candidate bar.
-        let ime_state = self.ime.render_state();
+        let ime_state = self.body_ime_render_state();
         let show_candidate = !self.workspace.outline_focused()
             && !self.has_any_modal()
             && ime_state.show_candidate_bar();

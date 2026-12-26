@@ -397,6 +397,7 @@ fn run_app_replay(relative_path: &str) {
                     config,
                     config_path: root.join("momoji.conf"),
                     ime,
+                    lexicon: std::sync::Arc::new(momoji::lexicon::CompositeLexicon::static_only()),
                     drafts: DraftRepository::open(root.join("drafts")),
                     fonts: SwashFontEngine::empty(),
                     bt,

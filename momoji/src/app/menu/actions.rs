@@ -1,7 +1,7 @@
 //! Menu action application and read-only `OverlayMenuState` projection.
 
 use crate::app::keyboard::CommitImeOptions;
-use crate::app::{ExitReason, PaneId, RefreshMode, WriterApp};
+use crate::app::{ExitReason, PaneId, RefreshMode, TeardownReason, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::ui::{MenuTab, MenuTouchAction, OverlayMenuState};
@@ -206,7 +206,7 @@ impl WriterApp {
             MenuTouchAction::OpenDraftInSecondary(id) => self.open_draft_in_secondary_pane(&id),
             MenuTouchAction::SelectDraft(id) => {
                 if id != self.current_draft_id() {
-                    self.clear_phantom_gap();
+                    self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
                     let Some(flush) = self.flush_before_transition("SelectDraft") else {
                         self.menu.close();
                         return RefreshMode::QualityGc16;
@@ -308,7 +308,7 @@ impl WriterApp {
     /// Primary pane and its document are untouched; opening the
     /// Primary's own draft yields same-draft dual view.
     fn open_draft_in_secondary_pane(&mut self, draft_id: &str) -> RefreshMode {
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         let Some(flush) = self.flush_before_transition("OpenDraftInSecondary") else {
             self.menu.close();
             return RefreshMode::QualityGc16;

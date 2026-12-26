@@ -1,5 +1,8 @@
 use momoji::app::perf::{log_frame_perf, LoopPerfInput};
-use momoji::app::{build_ime_controller, RefreshMode, WriterApp, WriterAppDeps};
+use momoji::app::{
+    build_ime_controller_with_lexicon, load_composite_lexicon, RefreshMode, WriterApp,
+    WriterAppDeps,
+};
 use momoji::assets::{ASSETS_SUBDIR, FONTS_SUBDIR};
 use momoji::bluetooth::mtk::MtkBluedroidBackend;
 use momoji::bluetooth::BluetoothService;
@@ -103,7 +106,8 @@ fn main() {
     let user_store = UserDictionaryStore::open(&base_dir.join("dict"));
     let user_dict_us = t_user_dict.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
-    let ime = build_ime_controller(dict, user_store);
+    let lexicon = load_composite_lexicon(Some(&base_dir));
+    let ime = build_ime_controller_with_lexicon(dict, user_store, Arc::clone(&lexicon));
 
     let t_drafts = perf_enabled.then(Instant::now);
     let drafts = DraftRepository::open(base_dir.join("drafts"));
@@ -124,6 +128,7 @@ fn main() {
         config,
         config_path,
         ime,
+        lexicon,
         drafts,
         fonts,
         bt,

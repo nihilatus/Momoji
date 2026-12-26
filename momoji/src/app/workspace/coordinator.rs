@@ -1,7 +1,7 @@
 //! `WriterApp` forwarding accessors and cross-module workspace coordination.
 
 use super::{DocumentId, DocumentState, PaneId, PaneState};
-use crate::app::{RefreshMode, WriterApp};
+use crate::app::{RefreshMode, TeardownReason, WriterApp};
 use crate::writer::{
     OutlineEntry, PaneLayoutCache, PhantomDeletionGap, WriterDocumentBuffer, WriterViewport,
 };
@@ -150,7 +150,7 @@ impl WriterApp {
     /// already open in the other pane. Returns false when the pre-switch
     /// flush or the load fails.
     pub fn set_pane_document(&mut self, pane_id: PaneId, draft_id: &str, read_only: bool) -> bool {
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         if self.flush_before_transition("SetPaneDocument").is_none() {
             return false;
         }
@@ -196,9 +196,7 @@ impl WriterApp {
         if !self.workspace.is_split() || target == self.workspace.active_pane_id() {
             return RefreshMode::None;
         }
-        let _ = self.commit_ime_into_active_document();
-        self.clear_phantom_gap();
-        self.last_candidate_bar = None;
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.switch_focus_to(target);
         RefreshMode::QualityGc16
     }
@@ -234,8 +232,7 @@ impl WriterApp {
     /// dirty secondary document that fails to save blocks the toggle.
     pub fn toggle_split_screen(&mut self) -> RefreshMode {
         if !self.workspace.is_split() {
-            let _ = self.commit_ime_into_active_document();
-            self.clear_phantom_gap();
+            self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
             self.workspace.sync_active_pane_from_buffer();
             // Safety: a distinct dirty document lingering in the hidden
             // secondary pane (should not occur in single mode) must be
@@ -276,6 +273,7 @@ impl WriterApp {
         if !self.workspace.is_split() {
             return true;
         }
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         let primary_doc = self.pane(PaneId::Primary).document_id;
         let secondary_doc = self.pane(PaneId::Secondary).document_id;
         let distinct_secondary = secondary_doc != primary_doc;
@@ -299,7 +297,7 @@ impl WriterApp {
     }
 
     pub(in crate::app) fn create_and_switch_new_draft(&mut self) -> bool {
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         let Some(flush) = self.flush_before_transition("CreateNewDraft") else {
             return false;
         };

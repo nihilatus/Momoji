@@ -520,6 +520,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
         },
         config_path: rec_root.root().join("momoji.conf"),
         ime,
+        lexicon: std::sync::Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(&drafts_dir),
         fonts: SwashFontEngine::empty(),
         bt: BluetoothService::spawn(
@@ -646,6 +647,7 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
         },
         config_path: rec_root.root().join("momoji.conf"),
         ime,
+        lexicon: std::sync::Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(&drafts_dir),
         fonts: SwashFontEngine::empty(),
         bt: BluetoothService::spawn(

@@ -3,7 +3,7 @@ use crate::sim::image::{
     compose_dirty_overlay_rgb, project_native_rect_to_logical, unproject_native_to_logical,
     write_grayscale_png, write_rgb_png, LogicalOverlayRect,
 };
-use momoji::app::{build_ime_controller, RefreshMode, WriterApp, WriterAppDeps};
+use momoji::app::{build_ime_controller_with_lexicon, RefreshMode, WriterApp, WriterAppDeps};
 use momoji::bluetooth::{BluetoothBackend, BluetoothService, BtStatusSnapshot, ConnectOutcome};
 use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DisplayError, DrawGrayRequest, Waveform};
@@ -11,6 +11,7 @@ use momoji::hardware::{DeviceState, HardwareBackend};
 use momoji::ime::{ImePhase, KkcDictionary, UserDictionaryStore};
 use momoji::kernel::BtDeviceRow;
 use momoji::kernel::{HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SysfsKeyboardNode};
+use momoji::lexicon::CompositeLexicon;
 use momoji::render::{logical_to_native_touch, SwashFontEngine};
 use momoji::ui::{compute_menu_layout, hit_test_overlay_menu, MenuTouchAction};
 use momoji::writer::{format_genko_sheets, DraftRepository};
@@ -393,7 +394,8 @@ impl SimSession {
                 ),
             };
 
-        let ime = build_ime_controller(dict_box, user_store);
+        let lexicon = Arc::new(CompositeLexicon::static_only());
+        let ime = build_ime_controller_with_lexicon(dict_box, user_store, Arc::clone(&lexicon));
         let bt_state = Arc::new(Mutex::new(MockBtState::default()));
         let bt_nodes = Arc::clone(&bt_state);
         let bt = BluetoothService::spawn_with_keyboard_nodes(
@@ -407,6 +409,7 @@ impl SimSession {
             config,
             config_path,
             ime,
+            lexicon,
             drafts,
             fonts,
             bt,

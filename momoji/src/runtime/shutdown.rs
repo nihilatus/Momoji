@@ -1,5 +1,5 @@
 use super::{KoboRuntimePlatform, RuntimePlatform, RuntimeTimings};
-use crate::app::{ExitReason, WriterApp};
+use crate::app::{ExitReason, TeardownReason, WriterApp};
 use crate::display::{DisplayBackend, DrawGrayRequest, EinkDisplay, Waveform};
 use crate::hardware::{HardwareBackend, KoboHardware};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +27,9 @@ pub(crate) fn run_shutdown_with<D: DisplayBackend, H: HardwareBackend, P: Runtim
         app.request_exit(ExitReason::ReturnToKobo);
     }
 
-    // Clean shutdown: quiesce Bluetooth before stopping its worker.
+    // Clean shutdown: tear down transient modes and quiesce Bluetooth before stopping its worker.
     running.store(false, Ordering::SeqCst);
+    app.teardown_transient_modes(TeardownReason::Shutdown);
     let shutdown_flush = app.flush_and_save_draft_result(false);
     let mut final_shutdown_flush = shutdown_flush.clone();
     if !final_shutdown_flush.manuscript_saved() {

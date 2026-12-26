@@ -8,6 +8,7 @@ mod display;
 mod keyboard;
 mod keymap;
 mod lexicon_adapter;
+mod lifecycle;
 mod menu;
 mod outline;
 pub mod perf;
@@ -18,6 +19,7 @@ mod timers;
 mod workspace;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use display::DisplayState;
@@ -25,14 +27,23 @@ use menu::MenuOverlayState;
 use persistence::PersistenceState;
 
 pub use display::FramePerfBreakdown;
-pub use lexicon_adapter::{build_ime_controller, default_ime_note_provider, LexiconNoteAdapter};
+pub use lexicon_adapter::{
+    build_ime_controller, build_ime_controller_with_lexicon, default_ime_note_provider,
+    lexicon_ime_note_provider, load_composite_lexicon, LexiconNoteAdapter,
+};
+pub use lifecycle::TeardownReason;
 pub use persistence::{FlushResult, PersistenceOutcome};
+pub use surfaces::editor_overlay::{
+    BindingInvalidReason, EditorOverlay, FuriganaEditState, ImeTarget, LexiconOverlayState,
+    OverlayBindingToken,
+};
 pub use timers::TickPerfBreakdown;
 
 use crate::bluetooth::BluetoothService;
 use crate::config::AppConfig;
 use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
+use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
 use crate::ui::CandidateBarLayout;
 use crate::writer::{
@@ -81,6 +92,7 @@ pub enum ExitReason {
 pub struct WriterApp {
     config: AppConfig,
     pub ime: JapaneseImeController,
+    lexicon: Arc<CompositeLexicon>,
     pub drafts: DraftRepository,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
@@ -92,6 +104,7 @@ pub struct WriterApp {
     last_candidate_bar: Option<CandidateBarLayout>,
     status_notice: Option<(String, Instant)>,
     pending_recoveries: Vec<RecoveryCandidate>,
+    pub(crate) editor_overlay: Option<EditorOverlay>,
     sim_time_offset: Duration,
     /// Optional frozen real-time base for `now()` (test mode only, via
     /// `freeze_sim_clock`): when set, `now()` is `base + offset` and
@@ -111,6 +124,7 @@ pub struct WriterAppDeps {
     pub config: AppConfig,
     pub config_path: PathBuf,
     pub ime: JapaneseImeController,
+    pub lexicon: Arc<CompositeLexicon>,
     pub drafts: DraftRepository,
     pub fonts: SwashFontEngine,
     pub bt: BluetoothService,
@@ -125,6 +139,7 @@ impl WriterApp {
             config,
             config_path,
             ime,
+            lexicon,
             mut drafts,
             fonts,
             bt,
@@ -198,6 +213,7 @@ impl WriterApp {
         let app = Self {
             config,
             ime,
+            lexicon,
             drafts,
             fonts,
             bt,
@@ -209,6 +225,7 @@ impl WriterApp {
             last_candidate_bar: None,
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
+            editor_overlay: None,
             sim_time_offset: Duration::ZERO,
             sim_frozen_base: None,
             display: DisplayState::new(lw, lh, native_w, native_h),
@@ -235,6 +252,14 @@ impl WriterApp {
 
     pub fn config(&self) -> &AppConfig {
         &self.config
+    }
+
+    pub fn lexicon(&self) -> &CompositeLexicon {
+        &self.lexicon
+    }
+
+    pub fn lexicon_arc(&self) -> Arc<CompositeLexicon> {
+        Arc::clone(&self.lexicon)
     }
 
     pub fn device_state(&self) -> DeviceState {
@@ -266,16 +291,14 @@ impl WriterApp {
     // ---- Phase 4A workspace accessors (active pane/document views) ----
 
     /// Flags a document read-only (or clears the flag). Turning read-only
-    /// on discards any IME composition and phantom gap in the active pane
-    /// when the document is the active one.
+    /// on tears down any active editor overlay and discards IME composition
+    /// and phantom gap in the active pane when the document is the active one.
     pub fn set_document_read_only(&mut self, document_id: DocumentId, read_only: bool) {
-        if read_only && document_id == self.active_document_id() {
-            let _ = self.ime.flush_and_commit_all();
-            self.last_candidate_bar = None;
-            self.clear_phantom_gap();
-        }
         if let Some(doc) = self.document_mut(document_id) {
             doc.set_read_only(read_only);
+        }
+        if read_only && document_id == self.active_document_id() {
+            self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         }
     }
 

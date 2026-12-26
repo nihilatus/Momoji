@@ -5,14 +5,14 @@ mod commands;
 mod direct_edit;
 mod ime_bridge;
 
-pub(in crate::app) use ime_bridge::CommitImeOptions;
+pub(in crate::app) use ime_bridge::{sanitize_ruby_text, CommitImeOptions};
 
 use crate::app::keymap::{
     format_key_stroke, resolve_key, should_log_key, AppCommand, BlockReason, InputContext,
     KeyDecision,
 };
 use crate::app::surfaces::ModalKeyResult;
-use crate::app::{RefreshMode, WriterApp, READ_ONLY_NOTICE};
+use crate::app::{RefreshMode, TeardownReason, WriterApp, READ_ONLY_NOTICE};
 use crate::bluetooth::BtCommand;
 use crate::input::KeyboardLifecycle;
 use crate::kernel::HardwareKeyStroke;
@@ -181,6 +181,24 @@ impl WriterApp {
             }
             KeyboardLifecycle::Disconnected => {
                 eprintln!("[app] Keyboard reader disconnected");
+                let had_overlay = self.editor_overlay.is_some();
+                self.teardown_transient_modes(TeardownReason::KeyboardDisconnected);
+                if had_overlay && self.active_keyboard_name() == active_name.as_deref() {
+                    return RefreshMode::ForceFull;
+                }
+                if had_overlay {
+                    let connected = active_name.is_some();
+                    self.set_active_keyboard_name(active_name.clone());
+                    match active_name {
+                        Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
+                        None => self.set_notice("キーボード切断"),
+                    }
+                    self.bt.send(BtCommand::NotifyEvdevState { connected });
+                    if requested_live_adoption || self.menu.is_bluetooth_tab_open() {
+                        self.bt.send(BtCommand::Refresh);
+                    }
+                    return RefreshMode::ForceFull;
+                }
             }
         }
         if self.active_keyboard_name() == active_name.as_deref() {

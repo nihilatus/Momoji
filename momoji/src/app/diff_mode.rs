@@ -7,7 +7,7 @@
 //! to the current manuscript read as `Inserted` on the Primary side and
 //! paragraphs removed from it read as `Deleted` on the Secondary side.
 
-use super::{DocumentId, PaneId, RefreshMode, WriterApp};
+use super::{DocumentId, PaneId, RefreshMode, TeardownReason, WriterApp};
 use crate::sys_util::{perf_debug_enabled, perf_us_display, PerfMs};
 use crate::writer::{
     diff_hunk_index_at, diff_paragraph_trees, diff_paragraph_trees_timed, map_para_across_diff,
@@ -186,6 +186,7 @@ impl WriterApp {
         let distinct = self.workspace.is_split()
             && self.pane(PaneId::Primary).document_id != self.pane(PaneId::Secondary).document_id;
         if distinct {
+            self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
             if self.workspace.split_diff_state().is_some() {
                 self.workspace.disable_split_diff();
                 self.set_notice("差分比較 OFF");
@@ -232,8 +233,7 @@ impl WriterApp {
             return RefreshMode::QualityGc16;
         }
 
-        let _ = self.commit_ime_into_active_document();
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.focus_primary_if_needed();
         self.workspace.sync_active_pane_from_buffer();
 

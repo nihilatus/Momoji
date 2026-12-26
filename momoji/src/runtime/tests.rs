@@ -8,7 +8,9 @@ use super::{
     bt_suspend_ack_timeout_for, schedule_startup_bluetooth, RuntimePlatform, RuntimeTimings,
     BT_SUSPEND_ACK_TIMEOUT, BT_SUSPEND_POWER_OFF_ACK_TIMEOUT,
 };
-use crate::app::{build_ime_controller, ExitReason, WriterApp, WriterAppDeps};
+use crate::app::{
+    build_ime_controller_with_lexicon, load_composite_lexicon, ExitReason, WriterApp, WriterAppDeps,
+};
 use crate::bluetooth::{
     AutoReconnectOutcome, BluetoothBackend, BluetoothService, BtEvent, BtStatusSnapshot,
     ConnectOutcome,
@@ -574,7 +576,8 @@ fn make_test_app(tag: &str, battery_pct: u8) -> (PathBuf, WriterApp) {
     };
     let dict = Box::new(EmptyKkcDictionary);
     let user_store = UserDictionaryStore::open(&root.join("dict"));
-    let ime = build_ime_controller(dict, user_store);
+    let lexicon = load_composite_lexicon(None);
+    let ime = build_ime_controller_with_lexicon(dict, user_store, Arc::clone(&lexicon));
     let drafts = DraftRepository::open(root.join("drafts"));
     let fonts = SwashFontEngine::empty();
     let backend = StartupTestBackend {
@@ -596,6 +599,7 @@ fn make_test_app(tag: &str, battery_pct: u8) -> (PathBuf, WriterApp) {
         config,
         config_path,
         ime,
+        lexicon,
         drafts,
         fonts,
         bt,
@@ -823,4 +827,98 @@ fn normal_shutdown_returns_exit_code_0_and_restores_frontlight() {
         .iter()
         .any(|c| c.waveform == Waveform::Gc16 && c.is_flashing));
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn sleep_and_shutdown_teardown_furigana_edit_and_menu_without_leaking_ruby_ime() {
+    use crate::ime::ImePhase;
+
+    // 1. Sleep during FuriganaEdit + active ruby IME PreEdit + OverlayMenu.
+    let (root, mut app) = make_test_app("momoji-rt-sleep-ruby-teardown", 80);
+    let saved_prefs = app.config().ime;
+    app.doc_buffer_mut().set_text("本文", None, true);
+    app.sync_last_saved_state();
+    app.set_active_doc_dirty(false);
+
+    app.open_furigana_edit(0..6, "本文", "").unwrap();
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::K));
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+    assert_eq!(app.ime.phase(), ImePhase::PreEdit);
+    assert!(!app.ime.learning_enabled());
+
+    let fb = MockDisplay::new(240, 320);
+    let mut hw = MockHardware::new(80, false);
+    let mut platform = MockPlatform::default();
+    let (_tx, rx) = mpsc::channel();
+    let running = AtomicBool::new(true);
+
+    run_sleep_cycle_with(
+        &mut app,
+        &fb,
+        &mut hw,
+        &rx,
+        &running,
+        &mut platform,
+        TEST_TIMINGS,
+    );
+
+    assert!(app.editor_overlay().is_none());
+    assert!(!app.menu_open());
+    assert_eq!(app.ime.phase(), ImePhase::Idle);
+    assert!(app.ime.learning_enabled());
+    assert_eq!(app.config().ime, saved_prefs);
+    assert_eq!(app.doc_buffer().text(), "本文");
+    assert!(!app.doc_dirty());
+
+    // Open OverlayMenu and verify sleep closes it too.
+    app.set_menu_open(true);
+    assert!(app.menu_open());
+    run_sleep_cycle_with(
+        &mut app,
+        &fb,
+        &mut hw,
+        &rx,
+        &running,
+        &mut platform,
+        TEST_TIMINGS,
+    );
+    assert!(!app.menu_open());
+
+    app.bt.shutdown(Duration::from_millis(200));
+    let _ = std::fs::remove_dir_all(root);
+
+    // 2. Shutdown during FuriganaEdit + active ruby IME PreEdit.
+    let (root2, mut app2) = make_test_app("momoji-rt-shutdown-ruby-teardown", 80);
+    app2.doc_buffer_mut().set_text("原稿", None, true);
+    app2.sync_last_saved_state();
+    app2.set_active_doc_dirty(false);
+    app2.open_furigana_edit(0..6, "原稿", "").unwrap();
+    app2.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::N));
+    app2.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::I));
+    assert_eq!(app2.ime.phase(), ImePhase::PreEdit);
+
+    let fb2 = MockDisplay::new(240, 320);
+    let mut hw2 = MockHardware::new(80, false);
+    let mut platform2 = MockPlatform::default();
+    let running2 = AtomicBool::new(true);
+
+    let code = run_shutdown_with(
+        app2,
+        &fb2,
+        &mut hw2,
+        &running2,
+        &mut platform2,
+        TEST_TIMINGS,
+    );
+    assert_eq!(code, 0);
+    let saved_files: Vec<_> = std::fs::read_dir(root2.join("drafts"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+        .collect();
+    for entry in saved_files {
+        let content = std::fs::read_to_string(entry.path()).unwrap();
+        assert!(!content.contains("に"), "ruby pre-edit leaked: {content}");
+    }
+    let _ = std::fs::remove_dir_all(root2);
 }

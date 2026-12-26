@@ -1,4 +1,4 @@
-use super::{RecoveryCandidate, RecoveryKind, WalReconcileEvent, WriterApp};
+use super::{RecoveryCandidate, RecoveryKind, TeardownReason, WalReconcileEvent, WriterApp};
 
 /// Startup WAL reconcile notice: maps the reconcile events drained
 /// from the draft repository to the status-bar message shown on boot.
@@ -38,7 +38,7 @@ impl WriterApp {
         let Some(candidate) = self.pending_recoveries.first().cloned() else {
             return false;
         };
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::SystemModalPreempt);
         let Some(flush) = self.flush_before_transition("AcceptRecovery") else {
             return false;
         };

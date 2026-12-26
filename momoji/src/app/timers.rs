@@ -1,4 +1,4 @@
-use super::{RefreshMode, WorkspaceMode, WriterApp};
+use super::{RefreshMode, TeardownReason, WorkspaceMode, WriterApp};
 use crate::bluetooth::BtEvent;
 use crate::sys_util::{duration_us, perf_debug_enabled};
 use crate::writer::compute_page_numbers;
@@ -197,6 +197,7 @@ impl WriterApp {
                 }
                 BtEvent::PairingPromptChanged(prompt) => {
                     if prompt.is_some() {
+                        self.teardown_transient_modes(TeardownReason::SystemModalPreempt);
                         refresh = refresh.merge(RefreshMode::QualityGc16);
                     } else {
                         self.reset_pairing_modal_state();

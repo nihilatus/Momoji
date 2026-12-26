@@ -934,3 +934,166 @@ fn multi_clause_f9_latin_cycle_slices_focused_clause_romaji() {
     );
     assert_eq!(ime.render_state().inline_text, "ｋｙｏｕTENKI");
 }
+
+#[test]
+fn learning_enabled_gates_user_store_recording() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "きょう".into(),
+                surface: "今日".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "てんき".into(),
+                surface: "天気".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+    assert!(ime.learning_enabled());
+
+    ime.set_learning_enabled(false);
+    assert!(!ime.learning_enabled());
+    for key in [
+        KeyCode::K,
+        KeyCode::Y,
+        KeyCode::O,
+        KeyCode::U,
+        KeyCode::T,
+        KeyCode::E,
+        KeyCode::N,
+        KeyCode::K,
+        KeyCode::I,
+        KeyCode::Space,
+        KeyCode::Enter,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert!(!ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!ime.kkc_engine.user_store.is_learned("きょう", "今日"));
+
+    ime.set_learning_enabled(true);
+    for key in [
+        KeyCode::K,
+        KeyCode::Y,
+        KeyCode::O,
+        KeyCode::U,
+        KeyCode::T,
+        KeyCode::E,
+        KeyCode::N,
+        KeyCode::K,
+        KeyCode::I,
+        KeyCode::Space,
+        KeyCode::Enter,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert!(ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(ime.kkc_engine.user_store.is_learned("きょう", "今日"));
+}
+
+#[test]
+fn discard_composition_clears_all_non_idle_phases_without_learning() {
+    let dict = MockDict {
+        entries: vec![DictToken {
+            yomi: "かんじ".into(),
+            surface: "漢字".into(),
+            lid: 1,
+            rid: 1,
+            cost: 1000,
+            role: PosRole::Content,
+            comment: None,
+        }],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+    assert!(!ime.discard_composition());
+
+    // PreEdit -> Idle
+    for key in [KeyCode::K, KeyCode::A] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::PreEdit);
+    assert!(ime.discard_composition());
+    assert_eq!(ime.phase(), ImePhase::Idle);
+    assert!(!ime.discard_composition());
+
+    // InlineConvert -> Idle
+    for key in [
+        KeyCode::K,
+        KeyCode::A,
+        KeyCode::N,
+        KeyCode::J,
+        KeyCode::I,
+        KeyCode::Space,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::InlineConvert);
+    assert!(ime.discard_composition());
+    assert_eq!(ime.phase(), ImePhase::Idle);
+
+    // CandidateBar -> Idle without mutating user_store
+    for key in [
+        KeyCode::K,
+        KeyCode::A,
+        KeyCode::N,
+        KeyCode::J,
+        KeyCode::I,
+        KeyCode::Space,
+        KeyCode::Space,
+    ] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::CandidateBar);
+    assert!(ime.discard_composition());
+    assert_eq!(ime.phase(), ImePhase::Idle);
+    assert!(!ime.kkc_engine.user_store.is_learning_dirty());
+}

@@ -141,6 +141,7 @@ fn priority_and_render_orders_cover_every_active_modal_variant_uniquely() {
             ActiveModal::Pairing => "Pairing",
             ActiveModal::OverlayMenu => "OverlayMenu",
             ActiveModal::Recovery => "Recovery",
+            ActiveModal::EditorOverlay => "EditorOverlay",
         }
     }
 
@@ -177,7 +178,8 @@ fn priority_and_render_orders_cover_every_active_modal_variant_uniquely() {
         [
             ActiveModal::Pairing,
             ActiveModal::OverlayMenu,
-            ActiveModal::Recovery
+            ActiveModal::Recovery,
+            ActiveModal::EditorOverlay,
         ]
     );
 }

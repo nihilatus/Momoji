@@ -21,7 +21,7 @@
 | `bluetooth` | `BluetoothService` 背景 worker 與 `BtCommand`／`BtEvent` 協定、MTK Bluedroid 後端（雙軌 D-Bus，細節見子模組 `AGENTS.md`）、重連狀態機、鍵盤配對判別 | 不直接依賴 `input`（透過注入之 `kernel::HidProbe` 探測 live HID 節點）、不畫配對對話框（顯示 DTO `BtDeviceRow`／`PairingPrompt`／`BT_STATUS_IDLE` 在 `kernel`）、不碰 app 狀態、不用標準 BlueZ 假設 | [bluetooth/AGENTS.md](../momoji/src/bluetooth/AGENTS.md)、[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus) |
 | `writer` | 文件模型與持久化核心：`WriterDocumentBuffer`（`buffer/`：`mod`/`history`/`edit`/`section`）、段落樹（`paragraph_tree/`：`mod`/`hash`/`node`/`snapshot`/`snapshot_diff`/`stream`/`tree`）、單段內聯投影層（`inline_text/`：`mod`/`model`/`codec`/`edit`，嚴格 `｜base《reading》` codec 與 `PlannedParagraphEdit`，生產預設仍為 `Plain`）、排版與游標移動（`layout/`：`model`/`vertical`/`horizontal`/`index`/`index_edit`/`cache`/`cursor`）、視窗收斂與共用幾何（`viewport/`：`WriterViewport`、`BodyInsets`、`TransientOverlay`、`prepare_visible_window`）、字簇與禁則（`cjk_rules/`：`mod`/`roles`/`grapheme`/`word`/`metrics`）、兩層差分（`diff/`：`mod`/`tree`/`inline`/`cache`/`nav`，無 `thread_local!`）、`DraftRepository` 與 WAL（`wal/`：`mod`/`format`/`storage`/`replay`/`probe`）／復舊候選、背景存檔 worker | 不依賴 `render`／`config`／`ime`（共用型別與 `TextMeasurer` 在 `kernel`；overlay 採中性 DTO；`DocHash`／`byte_len`／`\n` 永遠對應 raw bytes，不經 `inline_text`；全區無 `thread_local!` 或可變全域狀態）、不描像素、不發顯示更新、不排程何時存檔（`app` 負責） | [writer/AGENTS.md](../momoji/src/writer/AGENTS.md) |
 | `ui` | 純唯讀檢視層：`writer_view`（`render_writer_body`／`render_writer_screen` 僅收不可變 `PreparedPaneFrame`／`PreparedScreenFrame` 並回傳 `BodyRenderOutput`）、`overlay_menu` 各分頁、大綱／分割／差分、配對與復舊對話框、休眠畫面 | 不持有狀態、無可變全域狀態、不接受 `&mut` 業務／快取／視窗參數、不依賴 `app`／`display`／`hardware`／`input`／`bluetooth`／`assets`、不存檔 | — |
-| `app` | 唯一編排層：`WriterApp`（`WriterAppDeps` 注入）與封裝子協調器：`workspace/`（防分裂腦 `DocumentState`/`PaneState`/`Workspace`）、`persistence/`（排程／完成／強制沖刷）、`display/`（場景組裝／刷新／`frame_prep.rs`／`overlays.rs`）、`keyboard/`（分派／指令／直接編輯／IME 橋接）、`menu/`（非模態觸控／選單動作）、`surfaces/`（單表靜態分派 `ActiveModal`／`define_modals!`：`pairing`、`overlay_menu`、`recovery`）、`lexicon_adapter.rs`（接線 `lexicon` → `ime`）、`timers.rs`、`outline.rs`、`diff_mode.rs`、`recovery.rs` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget、不依賴 `runtime`、不在 `surfaces/` 外硬寫模態優先序 | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
+| `app` | 唯一編排層：`WriterApp`（`WriterAppDeps` 注入，含共用 `Arc<CompositeLexicon>`）與封裝子協調器：`workspace/`（防分裂腦 `DocumentState`/`PaneState`/`Workspace`）、`persistence/`（排程／完成／強制沖刷）、`display/`（場景組裝／刷新／`frame_prep.rs`／`overlays.rs`）、`keyboard/`（分派／指令／直接編輯／IME 橋接與 `ImeTarget` 隔離）、`menu/`（非模態觸控／選單動作）、`lifecycle.rs`（統一 `teardown_transient_modes`／`TeardownReason`）、`surfaces/`（單表靜態分派 `ActiveModal`／`define_modals!`：`pairing`、`overlay_menu`、`recovery`、`editor_overlay` 含 `EditorOverlay`／`OverlayBindingToken`／衍生 `ImeTarget`）、`lexicon_adapter.rs`（接線共用 `Arc<CompositeLexicon>` → `ime`）、`timers.rs`、`outline.rs`、`diff_mode.rs`、`recovery.rs` | 不定義硬體事實、不實作轉換演算法與 buffer 內部、不描繪 widget、不依賴 `runtime`、不在 `surfaces/` 外硬寫模態優先序 | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
 | `runtime`（`momoji/src/runtime/`） | Layer 6 生命週期與執行期編排：`preflight.rs`（資產窮舉驗證與 base-dir policy）、`event_loop.rs`（主迴圈／`RefreshMode::merge`／電量輪詢）、`sleep.rs`（休眠／喚醒與軟休眠重試、`/tmp/momoji.log` 截斷）、`shutdown.rs`（存檔重試與退出碼 0／42）、`probe.rs`（`--probe-hw`）、訊號處理與啟動藍牙協調 | 不處理按鍵語意、不直接繪製 UI widget、不呼叫 `reboot`/`poweroff` | [runtime/AGENTS.md](../momoji/src/runtime/AGENTS.md) |
 
 非模組入口（不在 `dep_rule()` 管轄內）：
@@ -39,7 +39,7 @@ momoji/src/input/watcher/: spawn_input_watchers（背景執行緒、獨占 grab�
   → InputEvent::KeyStroke 經 mpsc 送主執行緒
   → momoji/src/runtime/event_loop.rs 主迴圈（收第一個事件後 drain 佇列，逐一呼叫並以 RefreshMode::merge 合併，優先序定義在 momoji/src/app/mod.rs 的 RefreshMode::merge）
   → momoji/src/app/keyboard/: WriterApp::handle_key_stroke
-  → momoji/src/app/surfaces/: active_modal() 優先處理焦點彈窗（Pairing > OverlayMenu > Recovery；OverlayMenu 非關閉鍵回 CloseAndForward 重派底層）
+  → momoji/src/app/surfaces/: active_modal() 優先處理焦點彈窗（Pairing > OverlayMenu > Recovery > EditorOverlay；OverlayMenu 非關閉鍵回 CloseAndForward 重派底層）
   → momoji/src/app/keymap.rs: resolve_key 分派為 Command／DirectEdit／RouteToIme（多數按鍵不進 IME）
   → RouteToIme 時：momoji/src/app/keyboard/ime_bridge.rs: route_through_ime 呼叫 momoji/src/ime/controller/ 的 JapaneseImeController::handle_key（ImePrefs 經 &mut 傳入），outcome 由 app 套用至 buffer（ime 不直接編輯文件）
   → momoji/src/writer/buffer/ 編輯（Command／DirectEdit 亦由 app 執行；游標／刪除一律經 momoji/src/writer/cjk_rules/ 的字簇邊界）
@@ -66,13 +66,13 @@ app 各 handler 回傳 RefreshMode → runtime/event_loop.rs: RefreshMode::merge
   → momoji/src/app/display/scene.rs: render_and_flush
   → momoji/src/app/display/frame_prep.rs: prepare_pane_window（呼叫 momoji/src/writer/viewport/ 同步收斂視窗與快取）＋ build_pane_diff_context
   → momoji/src/ui/ 的 render_* 函式（writer_view 回傳 BodyRenderOutput 含 BodyRenderMetrics 與 candidate_bar）
-  → momoji/src/app/display/overlays.rs: render_overlays_and_flush → momoji/src/app/surfaces/: render_active_modals（Recovery → OverlayMenu → Pairing）
+  → momoji/src/app/display/overlays.rs: render_overlays_and_flush → momoji/src/app/surfaces/: render_active_modals（EditorOverlay → Recovery → OverlayMenu → Pairing）
   → momoji/src/render/canvas.rs: GrayCanvas 繪製 → project_to_native（邏輯 → 原生座標的唯一變換點）
   → momoji/src/display/mod.rs: draw_gray（局部更新先以 momoji/src/render/dirty_rect.rs: plan_dirty_rects 規劃髒矩形；全畫面更新跳過）
   → momoji/src/display/fbdev/linux.rs 寫入 framebuffer ＋ momoji/src/display/hwtcon.rs 的 ioctl（僅配對 modal 渲染後呼叫 wait_for_complete，其餘非同步送出）
 ```
 
-模態渲染序（`Recovery → OverlayMenu → Pairing`）即 §2.1 焦點優先序之反序（由 `momoji/src/app/surfaces/mod.rs` 單一定義衍生）。
+模態渲染序（`EditorOverlay → Recovery → OverlayMenu → Pairing`）即 §2.1 焦點優先序之反序（由 `momoji/src/app/surfaces/mod.rs` 單一定義衍生）。
 
 ### 2.4 存檔
 
@@ -87,7 +87,7 @@ app 各 handler 回傳 RefreshMode → runtime/event_loop.rs: RefreshMode::merge
 
 ```text
 input 送出 InputEvent::PowerKey → runtime/event_loop.rs 主迴圈檢查喚醒冷卻後進 runtime/sleep.rs: run_sleep_cycle
-  → 先 flush_and_save_draft_result（原稿沖刷失敗即中止休眠、留在前景警告，不可跳過）
+  → 先 teardown_transient_modes(TeardownReason::Sleep)（關閉覆蓋層與選單、丟棄 Ruby IME 並收斂 Body IME），再 flush_and_save_draft_result（原稿沖刷失敗即中止休眠、留在前景警告，不可跳過）
   → momoji/src/hardware/frontlight.rs: KoboHardware::suspend_frontlight 保存並關閉前光
   → app::render_sleep_screen → display draw_gray（Gc16）＋ wait_for_complete
   → momoji/src/bluetooth/service/: prepare_suspend 向背景 worker 要停機確認
@@ -149,13 +149,13 @@ NickelMenu: Momoji / Momoji Debug
    - **單段內聯投影（唯一入口）**：`momoji/src/writer/inline_text/`（`mod`、`model`、`codec`、`edit`：`InlineProjectionMode`、`InlineRun::Ruby`、`ProjectedParagraph`、`PlannedParagraphEdit`、`LookupTarget`）；生產預設仍為 `Plain` 零配置借用，`ExplicitRuby` 嚴格解析 `｜base《reading》`。
    - **量測與差分**：`momoji/src/writer/cjk_rules/metrics.rs`（`measure_projected_paragraph`）與 `momoji/src/writer/diff/inline.rs`（`diff_projected_paragraph_inline_with_stats`）已對接投影層。
    - **旁註排版軌道與字級**：`momoji/src/writer/layout/`（`LayoutKey` 已預留 `ruby_scale_permille`、`ParagraphLayout` 已預留 `annotations: Option<Box<AnnotationTrack>>`）與 `momoji/src/render/font/`（`TextStyle`）。
-   - **編輯彈窗**：在 `momoji/src/app/surfaces/` 新增 `RubyEdit` 變體至 `ActiveModal`（編譯器強制補齊按鍵、觸控、繪製與定時器分支），並於 `momoji/src/ui/` 新增純繪製與 `hit_test_*`。
+   - **編輯彈窗**：`momoji/src/app/surfaces/editor_overlay.rs` 已註冊互斥 `EditorOverlay::FuriganaEdit`（低於 `Recovery`）與 `OverlayBindingToken`／衍生 `ImeTarget` 隔離，並由 `momoji/src/app/lifecycle.rs` 統一收尾；Phase 4B 將補齊快捷鍵與 `momoji/src/ui/` 純繪製／`hit_test_*`。
    - **紅線**：`DocHash`、`byte_len` 與 `\n` 分段永遠對應 raw bytes，不可經過 `inline_text`；`.index.tsv` 僅在正式啟用 Ruby 語法改變字數／格數統計時才升版。
 
 2. **離線詞意／同義詞字典（Dictionary）**
    - **資產宣告與 preflight**：選填資產 `AssetId::LexiconDict`（`MMLX` v1）已宣告於 `momoji/src/assets/mod.rs`，並於 `momoji/src/runtime/preflight.rs` 窮舉覆蓋。
    - **唯讀查詢與 mmap 引擎**：`momoji/src/lexicon/`（`model.rs` 之 `LexiconQuery` / `CompositeLexicon`、`store.rs` 之 `LexiconStore::open_optional`）。維持與 `momoji/src/ime/` 雙向隔離，僅透過 `momoji/src/app/lexicon_adapter.rs` 接線。
-   - **查詢彈窗與介面**：在 `momoji/src/app/surfaces/` 新增 `Dictionary` 變體至 `ActiveModal`，由 `momoji/src/ui/` 純繪製詞意與同義詞群組卡片，並遵循 `repo_hygiene` 之 32-bit 邊界檢查、`ui/` 唯讀參考與 Check 15 零可變全域規定。
+   - **查詢彈窗與介面**：`momoji/src/app/surfaces/editor_overlay.rs` 已預留 `EditorOverlay::Lexicon` 狀態，且 `main.rs` 經 `load_composite_lexicon` 單次 `mmap` 並透過 `Arc<CompositeLexicon>` 與 `app/lexicon_adapter.rs` 共用；Phase 4A 將由 `momoji/src/ui/` 純繪製詞意與同義詞群組卡片，並遵循 `repo_hygiene` 之 32-bit 邊界檢查、`ui/` 唯讀參考與 Check 15 零可變全域規定。
 
 ## 4. SSOT 索引 vs 呼叫者／介面
 

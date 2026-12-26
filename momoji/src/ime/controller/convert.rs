@@ -210,41 +210,43 @@ impl JapaneseImeController {
         for c in &self.clauses {
             let surf = c.current_surface();
             out.push_str(surf);
-            self.kkc_engine.user_store.record_selection(&c.yomi, surf);
-            if let Some(prev) = prev_surface.as_deref() {
-                self.kkc_engine
-                    .user_store
-                    .record_bigram_selection(prev, &c.yomi, surf);
-                if let Some(first_content) = c
-                    .current_meta()
-                    .and_then(|m| m.morphemes.first())
-                    .filter(|m| m.role == PosRole::Content && m.yomi != c.yomi)
-                {
-                    self.kkc_engine.user_store.record_bigram_selection(
-                        prev,
-                        &first_content.yomi,
-                        &first_content.surface,
-                    );
-                }
-            }
-            if let Some(meta) = c.current_meta() {
-                for m in &meta.morphemes {
-                    if m.role == PosRole::Content
-                        && !m.yomi.is_empty()
-                        && !m.surface.is_empty()
-                        && m.yomi != c.yomi
+            if self.learning_enabled {
+                self.kkc_engine.user_store.record_selection(&c.yomi, surf);
+                if let Some(prev) = prev_surface.as_deref() {
+                    self.kkc_engine
+                        .user_store
+                        .record_bigram_selection(prev, &c.yomi, surf);
+                    if let Some(first_content) = c
+                        .current_meta()
+                        .and_then(|m| m.morphemes.first())
+                        .filter(|m| m.role == PosRole::Content && m.yomi != c.yomi)
                     {
-                        self.kkc_engine
-                            .user_store
-                            .record_selection(&m.yomi, &m.surface);
+                        self.kkc_engine.user_store.record_bigram_selection(
+                            prev,
+                            &first_content.yomi,
+                            &first_content.surface,
+                        );
                     }
                 }
+                if let Some(meta) = c.current_meta() {
+                    for m in &meta.morphemes {
+                        if m.role == PosRole::Content
+                            && !m.yomi.is_empty()
+                            && !m.surface.is_empty()
+                            && m.yomi != c.yomi
+                        {
+                            self.kkc_engine
+                                .user_store
+                                .record_selection(&m.yomi, &m.surface);
+                        }
+                    }
+                }
+                prev_surface = if crate::ime::viterbi::ends_with_bigram_boundary_punct(surf) {
+                    None
+                } else {
+                    Some(surf.to_string())
+                };
             }
-            prev_surface = if crate::ime::viterbi::ends_with_bigram_boundary_punct(surf) {
-                None
-            } else {
-                Some(surf.to_string())
-            };
         }
         self.reset_buffers();
         out

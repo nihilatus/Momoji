@@ -17,12 +17,13 @@ use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
 /// Single source of truth for keyboard/touch focus priority.
 ///
 /// Priority (highest first): pairing modal > overlay menu > recovery
-/// modal > outline list > editor.
+/// modal > editor overlay > outline list > editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum InputContext {
     PairingModal,
     OverlayMenu,
     RecoveryModal,
+    EditorOverlay,
     OutlineList,
     Editor,
 }
@@ -505,6 +506,7 @@ pub(super) fn resolve_key(
     match ctx {
         InputContext::PairingModal => super::surfaces::pairing::resolve_key(stroke),
         InputContext::RecoveryModal => super::surfaces::recovery::resolve_key(stroke),
+        InputContext::EditorOverlay => super::surfaces::editor_overlay::resolve_key(stroke),
         InputContext::OverlayMenu => {
             if super::surfaces::overlay_menu::is_dismiss_only_key(stroke) || caps.modal_under_menu {
                 KeyDecision::DismissMenuOnly

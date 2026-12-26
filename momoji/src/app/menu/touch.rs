@@ -3,7 +3,7 @@
 //! Modal touch surfaces live in `app/surfaces/`; non-modal outline, split,
 //! candidate-bar, and body page zones stay here.
 
-use crate::app::{PaneId, RefreshMode, WorkspaceMode, WriterApp};
+use crate::app::{ImeTarget, PaneId, RefreshMode, WorkspaceMode, WriterApp};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::kernel::{RectF, WritingDirection};
@@ -129,7 +129,7 @@ impl WriterApp {
 
         // Bottom-right [ ☰ ] trigger
         if menu_trigger_rect(lw, lh).contains(lx, ly) {
-            self.menu.open_default();
+            self.open_menu_default();
             self.bt.send(BtCommand::Refresh);
             return (TouchOutcome::MenuTrigger, RefreshMode::QualityGc16);
         }
@@ -141,44 +141,68 @@ impl WriterApp {
                 .as_ref()
                 .and_then(|bar| bar.hit_test(lx, ly))
             {
-                match tap {
-                    CandidateTapAction::PickCandidate(idx) => {
-                        if let Some(mode) = self.reject_if_read_only(false) {
-                            return (TouchOutcome::CandidateBar(CandidateTouch::Pick), mode);
-                        }
-                        if let Some(committed) = self.ime.pick_candidate_by_index(idx) {
-                            if !committed.is_empty() {
-                                self.doc_buffer_mut().insert(&committed);
-                                self.mark_doc_dirty();
-                            }
-                            self.workspace.sync_active_pane_from_buffer();
-                            self.workspace.sync_inactive_pane_with_document();
-                            self.viewport_mut().reset_to_cursor();
-                            self.sync_split_diff_other_viewport();
-                            return (
-                                TouchOutcome::CandidateBar(CandidateTouch::Pick),
-                                RefreshMode::QualityGc16,
-                            );
-                        }
-                    }
-                    CandidateTapAction::FocusCandidate(idx) => {
-                        if self.ime.focus_candidate_by_index(idx) {
-                            return (
-                                TouchOutcome::CandidateBar(CandidateTouch::Focus),
-                                RefreshMode::QualityGc16,
-                            );
-                        }
-                    }
+                if let Some((kind, refresh)) = self.apply_candidate_bar_tap(tap) {
+                    return (TouchOutcome::CandidateBar(kind), refresh);
                 }
             }
         } else if bt_badge_rect(lw, lh).contains(lx, ly) {
             // Tapping the KB status badge opens the Bluetooth tab directly
-            self.menu.open_tab(MenuTab::Bluetooth);
+            self.open_menu_tab(MenuTab::Bluetooth);
             self.bt.send(BtCommand::Refresh);
             return (TouchOutcome::BtBadge, RefreshMode::QualityGc16);
         }
 
         self.route_non_modal_workspace_tap(lw, lh, lx, ly)
+    }
+
+    /// Routes a candidate-bar touch tap to the active [`ImeTarget`] owner.
+    /// In `RubyField` mode the selected candidate commits strictly into
+    /// `FuriganaEditState.reading_input` (sanitized) without touching the
+    /// body buffer, dirty flags, or viewport.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(in crate::app) fn apply_candidate_bar_tap(
+        &mut self,
+        tap: CandidateTapAction,
+    ) -> Option<(CandidateTouch, RefreshMode)> {
+        match self.ime_target() {
+            ImeTarget::RubyField => match tap {
+                CandidateTapAction::PickCandidate(idx) => {
+                    let committed = self.ime.pick_candidate_by_index(idx)?;
+                    if !committed.is_empty() {
+                        let _ = self.insert_ruby_text_into_overlay(&committed, 0);
+                    }
+                    if self.ime.phase() != crate::ime::ImePhase::CandidateBar {
+                        self.last_candidate_bar = None;
+                    }
+                    Some((CandidateTouch::Pick, RefreshMode::QualityGc16))
+                }
+                CandidateTapAction::FocusCandidate(idx) => self
+                    .ime
+                    .focus_candidate_by_index(idx)
+                    .then_some((CandidateTouch::Focus, RefreshMode::QualityGc16)),
+            },
+            ImeTarget::BodyEditor => match tap {
+                CandidateTapAction::PickCandidate(idx) => {
+                    if let Some(mode) = self.reject_if_read_only(false) {
+                        return Some((CandidateTouch::Pick, mode));
+                    }
+                    let committed = self.ime.pick_candidate_by_index(idx)?;
+                    if !committed.is_empty() {
+                        self.doc_buffer_mut().insert(&committed);
+                        self.mark_doc_dirty();
+                    }
+                    self.workspace.sync_active_pane_from_buffer();
+                    self.workspace.sync_inactive_pane_with_document();
+                    self.viewport_mut().reset_to_cursor();
+                    self.sync_split_diff_other_viewport();
+                    Some((CandidateTouch::Pick, RefreshMode::QualityGc16))
+                }
+                CandidateTapAction::FocusCandidate(idx) => self
+                    .ime
+                    .focus_candidate_by_index(idx)
+                    .then_some((CandidateTouch::Focus, RefreshMode::QualityGc16)),
+            },
+        }
     }
 
     #[deny(clippy::wildcard_enum_match_arm)]

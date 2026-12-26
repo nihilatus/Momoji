@@ -1,4 +1,5 @@
 mod display;
+mod editor_overlay;
 mod input_menu;
 mod lexicon;
 mod outline_diff;
@@ -61,14 +62,17 @@ pub(super) fn test_app_with_native(
     let sandbox = TestSandbox::new(&format!("app_{tag}"));
     let root = sandbox.root();
     let user_store = UserDictionaryStore::open(&root.join("dict"));
-    let ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+    let lexicon = std::sync::Arc::new(crate::lexicon::CompositeLexicon::static_only());
+    let ime = build_ime_controller_with_lexicon(
         Box::new(EmptyKkcDictionary),
         user_store,
-    ));
+        std::sync::Arc::clone(&lexicon),
+    );
     let app = WriterApp::new(WriterAppDeps {
         config,
         config_path: root.join("momoji.conf"),
         ime,
+        lexicon,
         drafts: DraftRepository::open(root.join("drafts")),
         fonts: SwashFontEngine::empty(),
         bt: BluetoothService::spawn(

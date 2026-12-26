@@ -636,6 +636,7 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
         config: AppConfig::default(),
         config_path: root.root().join("momoji.conf"),
         ime,
+        lexicon: Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(root.root().join("drafts")),
         fonts: SwashFontEngine::empty(),
         bt: BluetoothService::spawn(
@@ -807,6 +808,7 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
         config,
         config_path: root.root().join("momoji.conf"),
         ime,
+        lexicon: Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(root.root().join("drafts")),
         fonts: SwashFontEngine::empty(),
         bt: BluetoothService::spawn_with_keyboard_nodes(

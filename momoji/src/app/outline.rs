@@ -2,7 +2,7 @@
 //! jump-to-heading, whole-section moves, and outline-focused keys.
 
 use super::keymap::OutlineSelectionMove;
-use super::{PaneId, RefreshMode, WriterApp, READ_ONLY_NOTICE};
+use super::{PaneId, RefreshMode, TeardownReason, WriterApp, READ_ONLY_NOTICE};
 use crate::ui::compute_outline_geometry;
 
 impl WriterApp {
@@ -113,8 +113,7 @@ impl WriterApp {
             return RefreshMode::QualityGc16;
         }
         self.workspace.focus_primary_if_needed();
-        let _ = self.commit_ime_into_active_document();
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.sync_active_pane_from_buffer();
         self.workspace.enter_outline(false);
         self.refresh_outline_cache();
@@ -151,8 +150,7 @@ impl WriterApp {
         if !self.workspace.is_outline_open() {
             return RefreshMode::None;
         }
-        let _ = self.commit_ime_into_active_document();
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.workspace.sync_active_pane_from_buffer();
         self.refresh_outline_cache();
         self.sync_outline_selection_to_cursor();
@@ -180,8 +178,7 @@ impl WriterApp {
             return RefreshMode::None;
         }
         let target_para = self.workspace.outline_cache().entries[index].para_idx;
-        let _ = self.commit_ime_into_active_document();
-        self.clear_phantom_gap();
+        self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
         self.refresh_outline_cache();
         let len = self.workspace.outline_cache().entries.len();
         if len == 0 {

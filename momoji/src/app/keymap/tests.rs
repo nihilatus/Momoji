@@ -31,6 +31,7 @@ fn ctrl_r_is_one_rule_in_every_context() {
     for ctx in [
         InputContext::PairingModal,
         InputContext::RecoveryModal,
+        InputContext::EditorOverlay,
         InputContext::OutlineList,
         InputContext::Editor,
     ] {

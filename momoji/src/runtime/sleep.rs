@@ -1,6 +1,6 @@
 use super::{termination_requested, KoboRuntimePlatform, RuntimePlatform, RuntimeTimings};
 use crate::app::perf::{log_frame_perf, LoopPerfInput};
-use crate::app::{ExitReason, RefreshMode, WriterApp};
+use crate::app::{ExitReason, RefreshMode, TeardownReason, WriterApp};
 use crate::bluetooth::SuspendAck;
 use crate::display::{DisplayBackend, DrawGrayRequest, EinkDisplay, Waveform};
 use crate::hardware::{HardwareBackend, KoboHardware};
@@ -93,6 +93,7 @@ pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: Run
     eprintln!("[sleep] Entering Momoji sleep...");
     platform.trim_managed_log_if_needed();
 
+    app.teardown_transient_modes(TeardownReason::Sleep);
     let sleep_flush = app.flush_and_save_draft_result(false);
     if !sleep_flush.manuscript_saved() {
         eprintln!(
