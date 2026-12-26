@@ -22,11 +22,7 @@ const LEGACY_MAX_LINES_MOMOJI: [(&str, usize); 0] = [];
 
 /// Legacy oversized production files under `xtask/src/` (path relative to
 /// `xtask/src/` -> maximum allowed non-test product lines).
-const LEGACY_MAX_LINES_XTASK: [(&str, usize); 3] = [
-    ("ime_eval.rs", 1642),
-    ("sim/harness.rs", 1114),
-    ("sim/replay.rs", 1190),
-];
+const LEGACY_MAX_LINES_XTASK: [(&str, usize); 2] = [("ime_eval.rs", 1642), ("sim/replay.rs", 1190)];
 
 pub(crate) fn check_product_line_ratchet(
     src_root: &Path,
