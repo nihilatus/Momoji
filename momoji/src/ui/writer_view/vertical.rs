@@ -9,6 +9,51 @@ use crate::writer::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+struct VerticalCellDraw<'a> {
+    cluster: &'a str,
+    center_x: f32,
+    center_y: f32,
+    style: crate::render::TextStyle,
+    offset_y_scale: f32,
+}
+
+fn draw_vertical_cluster(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    draw: VerticalCellDraw<'_>,
+) {
+    if fonts.has_vertical_glyph(draw.style.family, draw.cluster) {
+        fonts.draw_vertical_glyph_centered(
+            canvas,
+            VerticalGlyphSpec {
+                cluster: draw.cluster,
+                center_x: draw.center_x,
+                center_y: draw.center_y,
+                style: draw.style,
+                rotate90: false,
+                use_vert: true,
+            },
+        );
+        return;
+    }
+    let glyph = map_for_vertical(draw.cluster);
+    if !glyph.text.is_empty() {
+        let (offset_x, offset_y) =
+            vertical_glyph_offset(&glyph, draw.style.size_px, &DEFAULT_TYPESET_METRICS);
+        fonts.draw_vertical_glyph_centered(
+            canvas,
+            VerticalGlyphSpec {
+                cluster: &glyph.text,
+                center_x: draw.center_x + offset_x,
+                center_y: draw.center_y + offset_y * draw.offset_y_scale,
+                style: draw.style,
+                rotate90: glyph.rotate90,
+                use_vert: false,
+            },
+        );
+    }
+}
+
 fn draw_vertical_side_bar(
     canvas: &mut GrayCanvas,
     ctx: &ParagraphDrawCtx,
@@ -186,27 +231,17 @@ pub(super) fn draw_vertical_paragraph_cached(
             0x00
         };
         let cluster = &content[rel_start_byte..rel_end_byte];
-        let glyph = map_for_vertical(cluster);
-        if !glyph.text.is_empty() {
-            let (offset_x, offset_y) =
-                vertical_glyph_offset(&glyph, font_size_px, &DEFAULT_TYPESET_METRICS);
-            let (gx, gy) = (center_x + offset_x, center_y + offset_y);
-            fonts.draw_vertical_glyph_centered(
-                canvas,
-                VerticalGlyphSpec {
-                    cluster: &glyph.text,
-                    center_x: gx,
-                    center_y: gy,
-                    style: crate::render::TextStyle::new(
-                        family,
-                        font_size_px,
-                        weight_level,
-                        fg_gray,
-                    ),
-                    rotate90: glyph.rotate90,
-                },
-            );
-        }
+        draw_vertical_cluster(
+            canvas,
+            fonts,
+            VerticalCellDraw {
+                cluster,
+                center_x,
+                center_y,
+                style: crate::render::TextStyle::new(family, font_size_px, weight_level, fg_gray),
+                offset_y_scale: 1.0,
+            },
+        );
         // Clause spans are patch-local (empty for committed slices), so
         // compare directly in patch-local coordinates.
         let clause_start_byte = local_start_byte;
@@ -285,22 +320,21 @@ pub(super) fn draw_vertical_paragraph_cached(
             let start_y = top + ann.axis_start * cell_step_y;
             let end_y = top + ann.axis_end * cell_step_y;
             let step_y = (end_y - start_y) / cluster_count as f32;
+            let offset_y_scale = if step_y < ruby_font_size {
+                (step_y / ruby_font_size).max(0.0)
+            } else {
+                1.0
+            };
             for (idx, cluster) in ruby_text.graphemes(true).enumerate() {
-                let glyph = map_for_vertical(cluster);
-                if glyph.text.is_empty() {
-                    continue;
-                }
-                let (offset_x, offset_y) =
-                    vertical_glyph_offset(&glyph, ruby_font_size, &DEFAULT_TYPESET_METRICS);
-                let gy = start_y + (idx as f32 + 0.5) * step_y + offset_y;
-                fonts.draw_vertical_glyph_centered(
+                draw_vertical_cluster(
                     canvas,
-                    VerticalGlyphSpec {
-                        cluster: &glyph.text,
-                        center_x: ruby_center_x + offset_x,
-                        center_y: gy,
+                    fonts,
+                    VerticalCellDraw {
+                        cluster,
+                        center_x: ruby_center_x,
+                        center_y: start_y + (idx as f32 + 0.5) * step_y,
                         style: ruby_style,
-                        rotate90: glyph.rotate90,
+                        offset_y_scale,
                     },
                 );
             }

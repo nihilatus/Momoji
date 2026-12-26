@@ -144,14 +144,6 @@ pub(super) fn map_glyph_id(font_ref: &FontRef<'_>, glyph: ResolvedGlyph) -> u16 
     font_ref.charmap().map(glyph.ch)
 }
 
-pub(super) fn scaled_glyph_advance(
-    font_ref: &FontRef<'_>,
-    glyph: ResolvedGlyph,
-    fsize: f32,
-) -> f32 {
-    scaled_glyph_id_advance(font_ref, map_glyph_id(font_ref, glyph), glyph.ch, fsize)
-}
-
 pub(super) fn scaled_glyph_id_advance(
     font_ref: &FontRef<'_>,
     glyph_id: u16,

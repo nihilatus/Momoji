@@ -128,7 +128,7 @@ NickelMenu: Momoji / Momoji Debug
 | 游標移動、刪除、選取的字簇邊界 | `momoji/src/writer/cjk_rules/`、`momoji/src/writer/layout/` | 禁止以 `.chars()`／原始位元組偏移切割；生產游標移動集中於 `layout/cursor.rs` |
 | 大綱／分割／差分模式（行為） | `momoji/src/app/workspace/`、`momoji/src/app/outline.rs`、`momoji/src/app/diff_mode.rs` | 檢視分別在 `momoji/src/ui/outline_view.rs`、`momoji/src/ui/split_view.rs`、`momoji/src/ui/writer_view/diff_marks.rs` |
 | 畫面外觀、選單版面、對話框 | `momoji/src/ui/` 對應檢視檔 | 只改檢視不改狀態；狀態變更回 `app/` |
-| 字型載入、字重、字形描畫 | `momoji/src/render/font/`（`SwashFontEngine`） | 變數字重有 real-asset 整合測試，見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) §3 |
+| 字型載入、字重、字形描畫 | `momoji/src/render/font/`（`SwashFontEngine`、`gsub.rs` 原生 OpenType `GSUB vert` 單一替換表、`sTypo` 直排基線置中、`KleeOne` → `NotoSerifJP` 逐字回退） | 變數字重與直排 `GSUB vert`／逐字回退有 real-asset 整合測試，見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) §3 |
 | 螢幕旋轉、座標換算 | `momoji/src/render/canvas.rs` | `project_to_native` 與 `native_touch_to_logical` 必須互逆，改一邊必同步另一邊 |
 | 刷新波形選擇、髒矩形規劃 | `momoji/src/app/display/`、`momoji/src/render/dirty_rect.rs`、`momoji/src/display/mod.rs` 的 `Waveform` | 優先序合併在 `momoji/src/app/mod.rs` 的 `RefreshMode::merge` |
 | fbdev／hwtcon ioctl、UAPI 結構 | `momoji/src/display/hwtcon.rs`、`momoji/src/display/fbdev/` | 保留 32/64 位元斷言 |

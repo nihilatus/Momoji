@@ -1,7 +1,7 @@
-use super::cmap::{map_glyph_id, scaled_glyph_advance, scaled_glyph_id_advance};
-use super::{CachedGlyph, ResolvedGlyph, SwashFontEngine};
+use super::cmap::{map_glyph_id, scaled_glyph_id_advance};
+use super::gsub::DEFAULT_VERTICAL_BASELINE_RATIO;
+use super::{CachedGlyph, LoadedFont, ResolvedGlyph, SwashFontEngine};
 use crate::kernel::{clamp_font_weight, font_weight_variable_axis, WriterFontFamily};
-use crate::sys_util::ByteBacking;
 use std::collections::HashMap;
 use swash::scale::{Render, Source};
 use swash::zeno::Format;
@@ -12,12 +12,19 @@ pub(super) const MAX_BITMAP_CACHE_ENTRIES: usize = 8192;
 pub(super) const MAX_BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum GlyphTransform {
+    Upright,
+    Rotate90,
+    VerticalSubst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct GlyphCacheKey {
     pub(super) family: WriterFontFamily,
     pub(super) size_px: u16,
     pub(super) weight: i8,
     pub(super) glyph: ResolvedGlyph,
-    pub(super) rotate90: bool,
+    pub(super) transform: GlyphTransform,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,7 +34,43 @@ pub(super) struct AdvanceCacheKey {
     pub(super) glyph: ResolvedGlyph,
 }
 
+pub(super) fn resolve_glyph_face<'a>(
+    font_data: &'a HashMap<WriterFontFamily, LoadedFont>,
+    family: WriterFontFamily,
+    glyph: ResolvedGlyph,
+) -> Option<(WriterFontFamily, &'a LoadedFont, FontRef<'a>, u16)> {
+    let resolved = font_data
+        .contains_key(&family)
+        .then_some(family)
+        .or_else(|| font_data.keys().next().copied())?;
+    let loaded = &font_data[&resolved];
+    let font_ref = FontRef::from_index(loaded.backing.as_slice(), 0)?;
+    let gid = map_glyph_id(&font_ref, glyph);
+    if gid == 0 && resolved != WriterFontFamily::Mincho {
+        if let Some(mincho) = font_data.get(&WriterFontFamily::Mincho) {
+            if let Some(mincho_ref) = FontRef::from_index(mincho.backing.as_slice(), 0) {
+                let fb_gid = map_glyph_id(&mincho_ref, glyph);
+                if fb_gid != 0 {
+                    return Some((WriterFontFamily::Mincho, mincho, mincho_ref, fb_gid));
+                }
+            }
+        }
+    }
+    Some((resolved, loaded, font_ref, gid))
+}
+
 impl SwashFontEngine {
+    pub(super) fn resolved_vertical_baseline_ratio(
+        &self,
+        family: WriterFontFamily,
+        glyph: ResolvedGlyph,
+    ) -> f32 {
+        resolve_glyph_face(&self.font_data, family, glyph)
+            .map_or(DEFAULT_VERTICAL_BASELINE_RATIO, |(_, loaded, _, _)| {
+                loaded.vertical_baseline_ratio
+            })
+    }
+
     pub(super) fn cached_advance(
         &mut self,
         family: WriterFontFamily,
@@ -51,25 +94,12 @@ impl SwashFontEngine {
         advance
     }
 
-    fn resolve_font(
-        font_data: &HashMap<WriterFontFamily, ByteBacking>,
-        family: WriterFontFamily,
-    ) -> Option<(WriterFontFamily, FontRef<'_>)> {
-        let resolved = font_data
-            .contains_key(&family)
-            .then_some(family)
-            .or_else(|| font_data.keys().next().copied())?;
-        Some((
-            resolved,
-            FontRef::from_index(font_data[&resolved].as_slice(), 0)?,
-        ))
-    }
-
     fn compute_advance(&self, family: WriterFontFamily, size_px: u16, glyph: ResolvedGlyph) -> f32 {
-        let Some((_, font_ref)) = Self::resolve_font(&self.font_data, family) else {
+        let Some((_, _, font_ref, base_gid)) = resolve_glyph_face(&self.font_data, family, glyph)
+        else {
             return fallback_placeholder_advance(glyph.ch, size_px as f32);
         };
-        scaled_glyph_advance(&font_ref, glyph, size_px as f32)
+        scaled_glyph_id_advance(&font_ref, base_gid, glyph.ch, size_px as f32)
     }
 
     pub(super) fn cache_bitmap_glyph(&mut self, key: GlyphCacheKey, glyph: CachedGlyph) {
@@ -101,7 +131,7 @@ impl SwashFontEngine {
         size_px: u16,
         weight: i8,
         glyph: ResolvedGlyph,
-        rotate90: bool,
+        transform: GlyphTransform,
     ) -> Option<&CachedGlyph> {
         let clamped_w = clamp_font_weight(weight);
         let key = GlyphCacheKey {
@@ -109,12 +139,12 @@ impl SwashFontEngine {
             size_px,
             weight: clamped_w,
             glyph,
-            rotate90,
+            transform,
         };
         if self.glyph_cache.contains_key(&key) {
             return self.glyph_cache.get(&key);
         }
-        let rasterized = self.rasterize_glyph(family, size_px, clamped_w, glyph, rotate90);
+        let rasterized = self.rasterize_glyph(family, size_px, clamped_w, glyph, transform);
         self.cache_bitmap_glyph(key, rasterized);
         self.glyph_cache.get(&key)
     }
@@ -125,13 +155,19 @@ impl SwashFontEngine {
         size_px: u16,
         weight: i8,
         glyph: ResolvedGlyph,
-        rotate90: bool,
+        transform: GlyphTransform,
     ) -> CachedGlyph {
-        let Some((resolved_family, font_ref)) = Self::resolve_font(&self.font_data, family) else {
+        let Some((resolved_family, loaded, font_ref, base_gid)) =
+            resolve_glyph_face(&self.font_data, family, glyph)
+        else {
             return fallback_placeholder_glyph(glyph.ch, size_px as f32);
         };
 
-        let glyph_id = map_glyph_id(&font_ref, glyph);
+        let glyph_id = if transform == GlyphTransform::VerticalSubst {
+            loaded.vert.lookup(base_gid).unwrap_or(base_gid)
+        } else {
+            base_gid
+        };
         let fsize = size_px as f32;
 
         let var_axis = font_weight_variable_axis(weight);
@@ -170,7 +206,7 @@ impl SwashFontEngine {
         let bw = image.placement.width as usize;
         let bh = image.placement.height as usize;
 
-        if rotate90 && bw > 0 && bh > 0 {
+        if transform == GlyphTransform::Rotate90 && bw > 0 && bh > 0 {
             // Rotate bitmap 90° clockwise: dst(bh - 1 - sy, sx) = src(sx, sy)
             let rw = bh;
             let rh = bw;

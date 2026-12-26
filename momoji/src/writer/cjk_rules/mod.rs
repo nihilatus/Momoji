@@ -16,9 +16,9 @@ pub use metrics::{
     TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET,
 };
 pub use roles::{
-    char_roles, char_roles_for_cluster, is_line_start_prohibited, map_for_vertical,
-    vertical_glyph_offset, CharRoles, TypesetMetrics, TypesetPolicy, VerticalGlyph,
-    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED,
+    char_roles, char_roles_for_cluster, is_inseparable_pair, is_line_start_prohibited,
+    map_for_vertical, vertical_glyph_offset, CharRoles, TypesetMetrics, TypesetPolicy,
+    VerticalGlyph, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED,
     HORIZONTAL_FIRST_LINE_BASELINE_RATIO, HORIZONTAL_RUBY_DESCENDER_RATIO,
     HORIZONTAL_RUBY_GAP_RATIO, INSEPARABLE, NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL,
     RUBY_VERTICAL_CELL_STEP_RATIO, SMALL_KANA, UPPER_RIGHT_PUNCT,

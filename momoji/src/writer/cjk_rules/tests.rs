@@ -128,12 +128,84 @@ fn char_roles_cover_kinsoku_hanging_small_kana_and_rotation() {
     assert_eq!(DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio, 1.90);
     assert_eq!(
         DEFAULT_TYPESET_METRICS.vertical_upper_right_shift,
-        (0.28, -0.28)
+        (0.60, -0.62)
     );
     assert_eq!(
         DEFAULT_TYPESET_METRICS.vertical_small_kana_shift,
-        (0.10, -0.12)
+        (0.14, -0.12)
     );
+}
+
+#[test]
+fn jlreq_cl01_through_cl11_roles_and_inseparable_pairs() {
+    for ch in ['（', '「', '『', '《', '【', '〈', '〔', '［', '｛', '〝'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_END),
+            "cl-01 {ch:?} missing NO_LINE_END"
+        );
+    }
+    for ch in ['）', '」', '』', '》', '】', '〉', '〕', '］', '｝', '〟'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START),
+            "cl-02 {ch:?} missing NO_LINE_START"
+        );
+    }
+    for ch in ['‐', '゠', '–', '〜', '～'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START | ROTATE_VERTICAL),
+            "cl-03 {ch:?} missing NO_LINE_START|ROTATE_VERTICAL"
+        );
+    }
+    for ch in ['！', '？', '‼', '⁉', '⁇', '⁈'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START),
+            "cl-04 {ch:?} missing NO_LINE_START"
+        );
+    }
+    for ch in ['・', '：', '；'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START),
+            "cl-05 {ch:?} missing NO_LINE_START"
+        );
+    }
+    assert!(
+        !map_for_vertical("；").rotate90,
+        "full-width ； must stay upright in vertical fallback"
+    );
+    assert_eq!(map_for_vertical("［").text, "﹇");
+    assert_eq!(map_for_vertical("］").text, "﹈");
+    for ch in ['。', '．', '、', '，'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START | HANGING_ALLOWED),
+            "cl-06/07 {ch:?} missing NO_LINE_START|HANGING_ALLOWED"
+        );
+    }
+    for ch in ['—', '―', '…', '‥', '〳', '〴', '〵'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START | INSEPARABLE),
+            "cl-08 {ch:?} missing NO_LINE_START|INSEPARABLE"
+        );
+    }
+    for ch in ['々', '〻', 'ゝ', 'ゞ', 'ヽ', 'ヾ'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START),
+            "cl-09 {ch:?} missing NO_LINE_START"
+        );
+    }
+    assert!(char_roles('ー').contains(NO_LINE_START));
+    for ch in ['ゕ', 'ゖ', 'っ', 'ゃ', 'ッ', 'ヵ', 'ヶ'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START | SMALL_KANA),
+            "cl-11 {ch:?} missing NO_LINE_START|SMALL_KANA"
+        );
+    }
+
+    assert!(is_inseparable_pair("…", "…"));
+    assert!(is_inseparable_pair("―", "―"));
+    assert!(is_inseparable_pair("〳", "〵"));
+    assert!(is_inseparable_pair("〴", "〵"));
+    assert!(!is_inseparable_pair("〳", "〳"));
+    assert!(!is_inseparable_pair("〵", "〵"));
 }
 
 #[test]

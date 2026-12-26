@@ -668,6 +668,115 @@ fn vertical_hanging_eof_cursor_sits_below_period() {
 }
 
 #[test]
+fn multi_char_oidashi_walks_back_past_small_kana_and_prolonged_mark() {
+    for content in ["あいうっ」え", "あいうー」え"] {
+        let mid = if content.contains('っ') {
+            "っ"
+        } else {
+            "ー"
+        };
+        let v = place_vertical(content, 4);
+        let cells: Vec<(usize, usize, &str)> = v
+            .placed
+            .iter()
+            .map(|c| (c.col, c.row, c.as_str(content)))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![
+                (0, 0, "あ"),
+                (0, 1, "い"),
+                (1, 0, "う"),
+                (1, 1, mid),
+                (1, 2, "」"),
+                (1, 3, "え"),
+            ],
+            "vertical multi-char oidashi failed for {content}"
+        );
+        assert_eq!(
+            measure_vertical_paragraph_units(content, 4) as usize,
+            v.total_cols,
+            "measure_vertical_paragraph_units must match placed cols for {content}"
+        );
+
+        let h = place_horizontal(content, 80.0, 20.0, |_| 20.0);
+        let h_cells: Vec<(usize, i32, &str)> = h
+            .placed
+            .iter()
+            .map(|c| (c.line, c.x as i32, c.as_str(content)))
+            .collect();
+        assert_eq!(
+            h_cells,
+            vec![
+                (0, 0, "あ"),
+                (0, 20, "い"),
+                (1, 0, "う"),
+                (1, 20, mid),
+                (1, 40, "」"),
+                (1, 60, "え"),
+            ],
+            "horizontal multi-char oidashi failed for {content}"
+        );
+        assert_eq!(
+            measure_horizontal_paragraph_units(content, 80.0, 20.0, |_| 20.0) as usize,
+            h.total_lines,
+            "measure_horizontal_paragraph_units must match placed lines for {content}"
+        );
+    }
+    // Bounded walkback: exceeding MAX_OIDASHI_WALKBACK (4) falls back cleanly.
+    let long_prohibited = "あーっゃゅ」え";
+    let v = place_vertical(long_prohibited, 5);
+    assert_eq!(
+        measure_vertical_paragraph_units(long_prohibited, 5) as usize,
+        v.total_cols
+    );
+    let close = v
+        .placed
+        .iter()
+        .find(|c| c.as_str(long_prohibited) == "」")
+        .unwrap();
+    assert_eq!((close.col, close.row), (1, 0));
+}
+
+#[test]
+fn kunojiten_pairs_stay_together_and_horizontal_space_after_hang_breaks() {
+    for (a, b) in [("〳", "〵"), ("〴", "〵")] {
+        let content = format!("あい{a}{b}う");
+        let v = place_vertical(&content, 3);
+        let first = v.placed.iter().find(|c| c.as_str(&content) == a).unwrap();
+        let second = v.placed.iter().find(|c| c.as_str(&content) == b).unwrap();
+        assert_eq!(
+            (first.col, first.row, second.col, second.row),
+            (1, 0, 1, 1),
+            "vertical kunojiten {a}{b} must stay together"
+        );
+        let h = place_horizontal(&content, 60.0, 20.0, |_| 20.0);
+        let h_first = h.placed.iter().find(|c| c.as_str(&content) == a).unwrap();
+        let h_second = h.placed.iter().find(|c| c.as_str(&content) == b).unwrap();
+        assert_eq!(
+            (
+                h_first.line,
+                h_first.x as i32,
+                h_second.line,
+                h_second.x as i32
+            ),
+            (1, 0, 1, 20),
+            "horizontal kunojiten {a}{b} must stay together"
+        );
+    }
+
+    // Horizontal parity with vertical: space immediately after a hanging mark starts the next line.
+    let spaced = "あいう。 え";
+    let h = place_horizontal(spaced, 60.0, 20.0, |_| 20.0);
+    let period = h.placed.iter().find(|c| c.as_str(spaced) == "。").unwrap();
+    let space = h.placed.iter().find(|c| c.as_str(spaced) == " ").unwrap();
+    let next = h.placed.iter().find(|c| c.as_str(spaced) == "え").unwrap();
+    assert_eq!((period.line, period.x as i32), (0, 60));
+    assert_eq!((space.line, space.x as i32), (1, 0));
+    assert_eq!((next.line, next.x as i32), (1, 20));
+}
+
+#[test]
 fn projected_entry_points_and_ruby_scale_seams_stay_plain() {
     use crate::kernel::WriterFontFamily;
     use crate::writer::inline_text::project_paragraph;

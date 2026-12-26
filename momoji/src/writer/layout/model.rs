@@ -361,3 +361,58 @@ impl ParagraphLayout {
 pub(super) fn paragraph_u32(value: usize) -> u32 {
     u32::try_from(value).expect("a paragraph layout exceeds the 32-bit document limit")
 }
+
+pub(super) const MAX_OIDASHI_WALKBACK: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PushKind {
+    /// Single non-`NO_LINE_START` cluster that may anchor a pushed tail.
+    Anchor,
+    /// Single `NO_LINE_START` cluster carried along behind an `Anchor`.
+    Carry,
+    /// Western word cluster, breaking space, or already-pushed tail.
+    Barrier,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PushEntry {
+    pub(super) kind: PushKind,
+    pub(super) width: f32,
+}
+
+/// Returns how many trailing entries (`1..=MAX_OIDASHI_WALKBACK`) to push out
+/// (`追い出し`) when a non-hangable `NO_LINE_START` cluster hits a boundary.
+/// Purely driven by `entries` so `collect == false` unit measurement matches
+/// full placement identically.
+pub(super) fn oidashi_push_count(
+    entries: &[PushEntry],
+    incoming_width: f32,
+    max_new_unit_width: Option<f32>,
+) -> Option<usize> {
+    let len = entries.len();
+    if len < 2 {
+        return None;
+    }
+    let mut pushed_width = 0.0f32;
+    let mut anchor_idx = len;
+    for step in 1..=MAX_OIDASHI_WALKBACK.min(len - 1) {
+        let idx = len - step;
+        let entry = entries[idx];
+        match entry.kind {
+            PushKind::Anchor => {
+                pushed_width += entry.width;
+                anchor_idx = idx;
+                break;
+            }
+            PushKind::Carry => pushed_width += entry.width,
+            PushKind::Barrier => return None,
+        }
+    }
+    if anchor_idx >= len || anchor_idx == 0 {
+        return None;
+    }
+    if max_new_unit_width.is_some_and(|max_w| pushed_width + incoming_width > max_w) {
+        return None;
+    }
+    Some(len - anchor_idx)
+}

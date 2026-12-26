@@ -9,7 +9,7 @@ fn test_glyph_key(ch: char) -> GlyphCacheKey {
             ch,
             variation_selector: None,
         },
-        rotate90: false,
+        transform: GlyphTransform::Upright,
     }
 }
 
@@ -392,6 +392,7 @@ fn vertical_glyph_cache_stores_composed_nfd_kana_and_ivs() {
                 center_y: 64.0,
                 style: TextStyle::new(WriterFontFamily::Mincho, 32.0, 0, 0x00),
                 rotate90: false,
+                use_vert: false,
             },
         );
     }
@@ -504,5 +505,239 @@ fn real_swash_font_variable_weight_integration() {
                 "required real asset is missing: {}; run `cargo run --release -p xtask -- prepare-assets`, or set MOMOJI_REQUIRE_REAL_ASSETS=0 only for intentionally partial tests",
                 serif_path.display()
             );
+    }
+}
+
+fn synthetic_gsub_vert_table() -> Vec<u8> {
+    // Minimal GSUB with one `vert` feature referencing two lookups:
+    // lookup 0: LookupType 1 Format 1 (delta +10) for Coverage Format 1 [20, 25]
+    // lookup 1: LookupType 7 Extension wrapping LookupType 1 Format 2 for Coverage Format 2 [30..=31] -> [130, 131]
+    let mut gsub = Vec::new();
+    push_u16(&mut gsub, 1); // majorVersion
+    push_u16(&mut gsub, 0); // minorVersion
+    push_u16(&mut gsub, 10); // scriptListOffset (empty)
+    push_u16(&mut gsub, 12); // featureListOffset
+    let lookup_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0); // lookupListOffset placeholder
+    push_u16(&mut gsub, 0); // empty ScriptList count
+
+    // FeatureList at offset 12
+    push_u16(&mut gsub, 1); // featureCount
+    gsub.extend_from_slice(b"vert");
+    push_u16(&mut gsub, 8); // featureOffset relative to FeatureList (12 + 8 = 20)
+                            // FeatureTable at offset 20
+    push_u16(&mut gsub, 0); // featureParamsOffset
+    push_u16(&mut gsub, 2); // lookupIndexCount
+    push_u16(&mut gsub, 0);
+    push_u16(&mut gsub, 1);
+
+    let lookup_list_off = gsub.len() as u16;
+    gsub[lookup_list_off_pos..lookup_list_off_pos + 2]
+        .copy_from_slice(&lookup_list_off.to_be_bytes());
+    // LookupList
+    push_u16(&mut gsub, 2); // lookupCount
+    let l0_ptr_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+    let l1_ptr_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+
+    // Lookup 0: SingleSubst Format 1
+    let l0_off = gsub.len();
+    push_u16(&mut gsub, 1); // lookupType = SingleSubst
+    push_u16(&mut gsub, 0); // lookupFlag
+    push_u16(&mut gsub, 1); // subTableCount
+    push_u16(&mut gsub, 8); // subtableOffset (relative to lookup 0)
+                            // Subtable at l0_off + 8
+    push_u16(&mut gsub, 1); // substFormat = 1
+    push_u16(&mut gsub, 6); // coverageOffset (relative to subtable)
+    push_u16(&mut gsub, 10); // deltaGlyphID = +10
+                             // Coverage Format 1
+    push_u16(&mut gsub, 1);
+    push_u16(&mut gsub, 2);
+    push_u16(&mut gsub, 20);
+    push_u16(&mut gsub, 25);
+
+    // Lookup 1: ExtensionSubst wrapping SingleSubst Format 2
+    let l1_off = gsub.len();
+    push_u16(&mut gsub, 7); // lookupType = ExtensionSubst
+    push_u16(&mut gsub, 0); // lookupFlag
+    push_u16(&mut gsub, 1); // subTableCount
+    push_u16(&mut gsub, 8); // extSubtableOffset (relative to lookup 1)
+                            // Extension subtable at l1_off + 8
+    push_u16(&mut gsub, 1); // substFormat = 1
+    push_u16(&mut gsub, 1); // extensionLookupType = SingleSubst
+    push_u32(&mut gsub, 8); // extensionOffset (relative to ext subtable)
+                            // SingleSubst Format 2
+    push_u16(&mut gsub, 2); // substFormat = 2
+    push_u16(&mut gsub, 10); // coverageOffset (relative to SingleSubst)
+    push_u16(&mut gsub, 2); // glyphCount
+    push_u16(&mut gsub, 130);
+    push_u16(&mut gsub, 131);
+    // Coverage Format 2
+    push_u16(&mut gsub, 2);
+    push_u16(&mut gsub, 1); // rangeCount
+    push_u16(&mut gsub, 30); // startGlyphID
+    push_u16(&mut gsub, 31); // endGlyphID
+    push_u16(&mut gsub, 0); // startCoverageIndex
+
+    let l0_rel = (l0_off - lookup_list_off as usize) as u16;
+    let l1_rel = (l1_off - lookup_list_off as usize) as u16;
+    gsub[l0_ptr_pos..l0_ptr_pos + 2].copy_from_slice(&l0_rel.to_be_bytes());
+    gsub[l1_ptr_pos..l1_ptr_pos + 2].copy_from_slice(&l1_rel.to_be_bytes());
+    gsub
+}
+
+fn load_real_fonts_or_skip() -> Option<SwashFontEngine> {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let fonts_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/momoji-assets/fonts");
+    if fonts_dir.join("NotoSerifJP-VF.ttf").is_file() {
+        let fonts = if require_real_assets {
+            SwashFontEngine::load_from_dir_strict(&fonts_dir)
+                .expect("all production fonts are required by default for real-asset tests")
+        } else {
+            SwashFontEngine::load_from_dir(&fonts_dir)
+        };
+        Some(fonts)
+    } else if require_real_assets {
+        panic!("required real fonts missing in {}", fonts_dir.display());
+    } else {
+        None
+    }
+}
+
+fn ink_bbox_norm(canvas: &GrayCanvas, center_x: f32, center_y: f32, size_px: f32) -> (f32, f32) {
+    let mut min_x = usize::MAX;
+    let mut max_x = 0usize;
+    let mut min_y = usize::MAX;
+    let mut max_y = 0usize;
+    for y in 0..canvas.height {
+        for x in 0..canvas.width {
+            if canvas.pixels[y * canvas.width + x] < 0xF0 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    assert!(min_x <= max_x && min_y <= max_y, "glyph rendered no ink");
+    let cell_left = center_x - size_px * 0.5;
+    let cell_top = center_y - size_px * 0.5;
+    let cx = ((min_x + max_x + 1) as f32 * 0.5 - cell_left) / size_px;
+    let cy = ((min_y + max_y + 1) as f32 * 0.5 - cell_top) / size_px;
+    (cx, cy)
+}
+
+#[test]
+fn gsub_vert_parses_real_fonts_and_handles_truncated_bytes() {
+    let synthetic = synthetic_gsub_vert_table();
+    let parsed = VertSubstTable::parse_bytes(&synthetic);
+    assert_eq!(parsed.lookup(20), Some(30));
+    assert_eq!(parsed.lookup(25), Some(35));
+    assert_eq!(parsed.lookup(30), Some(130));
+    assert_eq!(parsed.lookup(31), Some(131));
+    assert_eq!(parsed.lookup(99), None);
+    for cut in 0..synthetic.len() {
+        let _ = VertSubstTable::parse_bytes(&synthetic[..cut]);
+    }
+
+    let Some(fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    for family in WriterFontFamily::ALL {
+        let loaded = fonts
+            .font_data
+            .get(&family)
+            .expect("all 3 real fonts must be loaded");
+        assert!(
+            loaded.vert.len() > 300,
+            "{family:?} vert table unexpectedly small: {}",
+            loaded.vert.len()
+        );
+        for cluster in ["、", "。", "っ", "ゕ", "ー", "「", "［", "："] {
+            assert!(
+                fonts.has_vertical_glyph(family, cluster),
+                "{family:?} should provide GSUB vert for {cluster}"
+            );
+        }
+        assert!(
+            !fonts.has_vertical_glyph(family, "；"),
+            "{family:?} must keep ； upright (no GSUB vert)"
+        );
+    }
+}
+
+#[test]
+fn vertical_real_font_stops_and_small_kana_land_in_japanese_upper_right() {
+    let Some(mut fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    let size_px = 64.0;
+    let center = 64.0;
+    for family in WriterFontFamily::ALL {
+        for (ch, min_cx, max_cy) in [
+            ("、", 0.70, 0.28),
+            ("。", 0.70, 0.28),
+            ("っ", 0.58, 0.62),
+            ("ゕ", 0.58, 0.62),
+        ] {
+            let mut canvas = GrayCanvas::new(128, 128);
+            fonts.draw_vertical_glyph_centered(
+                &mut canvas,
+                VerticalGlyphSpec {
+                    cluster: ch,
+                    center_x: center,
+                    center_y: center,
+                    style: TextStyle::new(family, size_px, 0, 0x00),
+                    rotate90: false,
+                    use_vert: true,
+                },
+            );
+            let (cx, cy) = ink_bbox_norm(&canvas, center, center, size_px);
+            assert!(
+                cx >= min_cx && cy <= max_cy,
+                "{family:?} {ch} landed at ({cx:.3}, {cy:.3}), expected cx>={min_cx}, cy<={max_cy}"
+            );
+        }
+    }
+}
+
+#[test]
+fn kleeone_falls_back_per_glyph_to_mincho_without_tofu() {
+    let Some(mut fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    for cluster in ["⁇", "⁈", "⋯"] {
+        let mut c_klee = GrayCanvas::new(128, 128);
+        let mut c_mincho = GrayCanvas::new(128, 128);
+        fonts.draw_vertical_glyph_centered(
+            &mut c_klee,
+            VerticalGlyphSpec {
+                cluster,
+                center_x: 64.0,
+                center_y: 64.0,
+                style: TextStyle::new(WriterFontFamily::Kyokasho, 64.0, 0, 0x00),
+                rotate90: false,
+                use_vert: false,
+            },
+        );
+        fonts.draw_vertical_glyph_centered(
+            &mut c_mincho,
+            VerticalGlyphSpec {
+                cluster,
+                center_x: 64.0,
+                center_y: 64.0,
+                style: TextStyle::new(WriterFontFamily::Mincho, 64.0, 0, 0x00),
+                rotate90: false,
+                use_vert: false,
+            },
+        );
+        let ink: u64 = c_klee.pixels.iter().map(|&p| (255 - p) as u64).sum();
+        assert!(ink > 0, "fallback glyph {cluster} must render real ink");
+        assert_eq!(
+            c_klee.pixels, c_mincho.pixels,
+            "Kyokasho missing glyph {cluster} must fall back identically to Mincho"
+        );
     }
 }

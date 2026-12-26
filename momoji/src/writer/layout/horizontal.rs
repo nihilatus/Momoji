@@ -1,14 +1,14 @@
 use super::annotation::{build_horizontal_annotations, HorizontalAnnotationSpec};
 use super::model::{
-    paragraph_u32, HorizontalClusterStop, HorizontalLayoutSpec, HorizontalPlacement,
-    ParagraphLayout, ParagraphPlaced, PlacedHorizontalChar, PlacedHorizontalItem,
-    DEFAULT_RUBY_FONT_SCALE,
+    oidashi_push_count, paragraph_u32, HorizontalClusterStop, HorizontalLayoutSpec,
+    HorizontalPlacement, ParagraphLayout, ParagraphPlaced, PlacedHorizontalChar,
+    PlacedHorizontalItem, PushEntry, PushKind, DEFAULT_RUBY_FONT_SCALE,
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily};
 use crate::writer::cjk_rules::{
-    char_roles_for_cluster, is_breaking_space_cluster, next_word_unit_cluster_end, TypesetPolicy,
-    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END,
-    NO_LINE_START,
+    char_roles_for_cluster, is_breaking_space_cluster, is_inseparable_pair,
+    next_word_unit_cluster_end, TypesetPolicy, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
+    HANGING_ALLOWED, NO_LINE_END, NO_LINE_START,
 };
 use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
 
@@ -133,13 +133,10 @@ fn layout_horizontal_projected(
 
     let mut line = 0usize;
     let mut x = 0.0f32;
-    // Horizontal mirroring of the vertical kinsoku bookkeeping:
-    // overflow (hanging/forced) count, in-bounds character count,
-    // and push-out eligibility of the last in-bounds character.
+    // Horizontal mirroring of vertical kinsoku bookkeeping: overflow
+    // count plus per-entry pushability for multi-char push-out walkback.
     let mut hanging_in_line = 0usize;
-    let mut line_real = 0usize;
-    let mut last_pushable = false;
-    let mut last_width = 0.0f32;
+    let mut unit_entries: Vec<PushEntry> = Vec::new();
     let mut idx = 0usize;
     while idx < cluster_count {
         let unit_end_idx = next_word_unit_cluster_end(&clusters, idx);
@@ -158,14 +155,19 @@ fn layout_horizontal_projected(
             line += 1;
             x = 0.0;
             hanging_in_line = 0;
-            line_real = 0;
-            last_pushable = false;
-            last_width = 0.0;
+            unit_entries.clear();
             idx = unit_end_idx;
             continue;
         }
 
         if unit_end_idx == idx + 1 && is_breaking_space_cluster(first.text) {
+            // A space after a hanging mark starts the next line (matching vertical).
+            if hanging_in_line > 0 {
+                line += 1;
+                x = 0.0;
+                hanging_in_line = 0;
+                unit_entries.clear();
+            }
             let width = measure_cluster(first.text)
                 .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_space_ratio);
             if collect {
@@ -183,9 +185,10 @@ fn layout_horizontal_projected(
                 });
             }
             x += width;
-            line_real += 1;
-            last_width = width;
-            last_pushable = false;
+            unit_entries.push(PushEntry {
+                kind: PushKind::Barrier,
+                width,
+            });
             idx = unit_end_idx;
             continue;
         }
@@ -203,11 +206,9 @@ fn layout_horizontal_projected(
                 // next character would no longer fit on this line,
                 // break *before* this character so it is not
                 // stranded at the right edge.
-                let twin_ahead = policy.inseparable_pairs
-                    && roles.contains(INSEPARABLE)
+                let pair_ahead = policy.inseparable_pairs
                     && idx + 1 < cluster_count
-                    && clusters[idx + 1].text == cluster
-                    && char_roles_for_cluster(clusters[idx + 1].text).contains(INSEPARABLE);
+                    && is_inseparable_pair(cluster, clusters[idx + 1].text);
                 let next_is_newline = idx + 1 < cluster_count
                     && matches!(clusters[idx + 1].text, "\n" | "\r\n" | "\r");
                 if x > 0.0
@@ -215,7 +216,7 @@ fn layout_horizontal_projected(
                     && ((policy.line_end_kinsoku
                         && roles.contains(NO_LINE_END)
                         && !next_is_newline)
-                        || twin_ahead)
+                        || pair_ahead)
                     && safe_max_w >= width * 2.0
                 {
                     let next_width = measure_cluster(clusters[idx + 1].text)
@@ -224,7 +225,7 @@ fn layout_horizontal_projected(
                         line += 1;
                         x = 0.0;
                         hanging_in_line = 0;
-                        line_real = 0;
+                        unit_entries.clear();
                     }
                 }
                 if collect {
@@ -242,9 +243,14 @@ fn layout_horizontal_projected(
                     });
                 }
                 x += width;
-                line_real += 1;
-                last_width = width;
-                last_pushable = !roles.contains(NO_LINE_START);
+                unit_entries.push(PushEntry {
+                    kind: if roles.contains(NO_LINE_START) {
+                        PushKind::Carry
+                    } else {
+                        PushKind::Anchor
+                    },
+                    width,
+                });
                 idx = unit_end_idx;
                 continue;
             }
@@ -270,30 +276,37 @@ fn layout_horizontal_projected(
                         (false, false)
                     };
                     let needs_push_out = !can_hang || (next_prohibited && !next_can_hang_after);
-                    if needs_push_out
-                        && policy.push_out_kinsoku
-                        && hanging_in_line == 0
-                        && line_real >= 2
-                        && last_pushable
-                    {
-                        if collect {
-                            let mut item =
-                                placed.pop().expect("push-out requires a placed character");
-                            debug_assert_eq!(item.local_line as usize, line);
-                            item.local_line = paragraph_u32(line + 1);
-                            item.x = 0.0;
-                            if let Some(stop) = stops.last_mut() {
-                                stop.local_line = paragraph_u32(line + 1);
-                                stop.x = 0.0;
+                    if needs_push_out && policy.push_out_kinsoku && hanging_in_line == 0 {
+                        if let Some(push_count) =
+                            oidashi_push_count(&unit_entries, width, Some(safe_max_w))
+                        {
+                            let tail_start = unit_entries.len() - push_count;
+                            let mut pushed_x = 0.0f32;
+                            if collect {
+                                let p_start = placed.len() - push_count;
+                                let s_start = stops.len() - push_count;
+                                for (item, stop) in
+                                    placed[p_start..].iter_mut().zip(&mut stops[s_start..])
+                                {
+                                    debug_assert_eq!(item.local_line as usize, line);
+                                    item.local_line = paragraph_u32(line + 1);
+                                    item.x = pushed_x;
+                                    stop.local_line = paragraph_u32(line + 1);
+                                    stop.x = pushed_x;
+                                    pushed_x += item.w;
+                                }
+                            } else {
+                                pushed_x = unit_entries[tail_start..].iter().map(|e| e.width).sum();
                             }
-                            placed.push(item);
+                            line += 1;
+                            hanging_in_line = 0;
+                            x = pushed_x;
+                            unit_entries.drain(..tail_start);
+                            for entry in &mut unit_entries {
+                                entry.kind = PushKind::Barrier;
+                            }
+                            continue;
                         }
-                        line += 1;
-                        hanging_in_line = 0;
-                        x = last_width;
-                        line_real = 1;
-                        last_pushable = false;
-                        continue;
                     }
                     if can_hang {
                         if collect {
@@ -312,7 +325,6 @@ fn layout_horizontal_projected(
                         }
                         hanging_in_line += 1;
                         x += width;
-                        last_width = width;
                         placed_overflow = true;
                         break;
                     }
@@ -321,9 +333,7 @@ fn layout_horizontal_projected(
                     line += 1;
                     x = 0.0;
                     hanging_in_line = 0;
-                    line_real = 0;
-                    last_pushable = false;
-                    last_width = 0.0;
+                    unit_entries.clear();
                     break;
                 }
                 if placed_overflow {
@@ -348,9 +358,14 @@ fn layout_horizontal_projected(
                     });
                 }
                 x += width;
-                line_real += 1;
-                last_width = width;
-                last_pushable = !roles.contains(NO_LINE_START);
+                unit_entries.push(PushEntry {
+                    kind: if roles.contains(NO_LINE_START) {
+                        PushKind::Carry
+                    } else {
+                        PushKind::Anchor
+                    },
+                    width,
+                });
                 idx = unit_end_idx;
                 continue;
             }
@@ -359,7 +374,7 @@ fn layout_horizontal_projected(
             line += 1;
             x = 0.0;
             hanging_in_line = 0;
-            line_real = 0;
+            unit_entries.clear();
             if collect {
                 stops.push(HorizontalClusterStop {
                     rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
@@ -375,9 +390,14 @@ fn layout_horizontal_projected(
                 });
             }
             x += width;
-            line_real += 1;
-            last_width = width;
-            last_pushable = !roles.contains(NO_LINE_START);
+            unit_entries.push(PushEntry {
+                kind: if roles.contains(NO_LINE_START) {
+                    PushKind::Carry
+                } else {
+                    PushKind::Anchor
+                },
+                width,
+            });
             idx = unit_end_idx;
             continue;
         }
@@ -394,15 +414,14 @@ fn layout_horizontal_projected(
             line += 1;
             x = 0.0;
             hanging_in_line = 0;
-            line_real = 0;
-            last_width = 0.0;
+            unit_entries.clear();
         }
         for (cluster, &width) in clusters[idx..unit_end_idx].iter().zip(&word_widths) {
             if x > 0.0 && x + width > safe_max_w {
                 line += 1;
                 x = 0.0;
                 hanging_in_line = 0;
-                line_real = 0;
+                unit_entries.clear();
             }
             if collect {
                 stops.push(HorizontalClusterStop {
@@ -419,12 +438,12 @@ fn layout_horizontal_projected(
                 });
             }
             x += width;
-            line_real += 1;
-            last_width = width;
+            // A multi-cluster Western word is never split by a later Japanese push-out.
+            unit_entries.push(PushEntry {
+                kind: PushKind::Barrier,
+                width,
+            });
         }
-        // A multi-cluster Western word is never split by a later
-        // Japanese push-out: its last character is not pushable.
-        last_pushable = false;
         idx = unit_end_idx;
     }
 

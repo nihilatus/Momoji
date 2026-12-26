@@ -65,6 +65,8 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | 'ゅ'
             | 'ょ'
             | 'ゎ'
+            | 'ゕ'
+            | 'ゖ'
             | 'ァ'
             | 'ィ'
             | 'ゥ'
@@ -79,7 +81,7 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | 'ヶ'
     );
     let hanging_allowed = matches!(ch, '。' | '、' | '，' | '．');
-    let inseparable = matches!(ch, '…' | '⋯' | '‥' | '―' | '—');
+    let inseparable = matches!(ch, '…' | '⋯' | '‥' | '―' | '—' | '〳' | '〴' | '〵');
     if matches!(
         ch,
         '」' | '』'
@@ -89,19 +91,42 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | '》'
             | '〉'
             | '〕'
+            | '］'
             | '｝'
+            | '〟'
+            | '‐'
+            | '゠'
+            | '–'
+            | '〜'
+            | '～'
             | 'ー'
             | '！'
             | '？'
             | '!'
             | '?'
+            | '‼'
+            | '⁉'
+            | '⁇'
+            | '⁈'
+            | '・'
+            | '：'
+            | '；'
+            | '々'
+            | '〻'
+            | 'ゝ'
+            | 'ゞ'
+            | 'ヽ'
+            | 'ヾ'
     ) || small_kana
         || hanging_allowed
         || inseparable
     {
         bits |= NO_LINE_START.0;
     }
-    if matches!(ch, '「' | '『' | '（' | '【' | '《' | '〈' | '〔' | '｛') {
+    if matches!(
+        ch,
+        '「' | '『' | '（' | '【' | '《' | '〈' | '〔' | '［' | '｛' | '〝'
+    ) {
         bits |= NO_LINE_END.0;
     }
     if hanging_allowed {
@@ -121,6 +146,9 @@ pub const fn char_roles(ch: char) -> CharRoles {
         ch,
         'ー' | '―'
             | '—'
+            | '–'
+            | '‐'
+            | '゠'
             | '─'
             | '…'
             | '⋯'
@@ -133,7 +161,6 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | '='
             | '：'
             | ':'
-            | '；'
             | ';'
             | '←'
             | '→'
@@ -193,8 +220,8 @@ pub const DEFAULT_TYPESET_METRICS: TypesetMetrics = TypesetMetrics {
     vertical_cell_step_ratio: 1.12,
     vertical_col_step_ratio: 1.85,
     horizontal_line_step_ratio: 1.90,
-    vertical_upper_right_shift: (0.28, -0.28),
-    vertical_small_kana_shift: (0.10, -0.12),
+    vertical_upper_right_shift: (0.60, -0.62),
+    vertical_small_kana_shift: (0.14, -0.12),
     horizontal_min_space_ratio: 0.28,
     horizontal_min_glyph_ratio: 0.25,
     horizontal_min_word_ratio: 0.22,
@@ -255,6 +282,15 @@ pub fn is_line_start_prohibited(cluster: &str) -> bool {
     char_roles_for_cluster(cluster).contains(NO_LINE_START)
 }
 
+/// Returns `true` when `cur` and `next` form an indivisible punctuation pair
+/// (identical twins such as `……`/`――`/`──` or kunojiten pairs `〳〵`/`〴〵`).
+pub fn is_inseparable_pair(cur: &str, next: &str) -> bool {
+    matches!((cur, next), ("〳", "〵") | ("〴", "〵"))
+        || (cur == next
+            && !matches!(cur, "〳" | "〴" | "〵")
+            && char_roles_for_cluster(cur).contains(INSEPARABLE))
+}
+
 pub fn map_for_vertical(cluster: &str) -> VerticalGlyph<'_> {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else {
@@ -289,6 +325,8 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph<'_> {
         '〉' | '＞' => Some("﹀"),
         '〔' => Some("︹"),
         '〕' => Some("︺"),
+        '［' => Some("﹇"),
+        '］' => Some("﹈"),
         '｛' => Some("︷"),
         '｝' => Some("︸"),
         _ => None,
