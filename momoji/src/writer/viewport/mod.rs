@@ -3,8 +3,13 @@ mod prepare;
 mod window;
 
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
-use crate::writer::cjk_rules::{page_step_next, page_step_prev, DEFAULT_TYPESET_METRICS};
-use crate::writer::layout::{LayoutKey, PaneLayoutCache, ViewportAnchor};
+use crate::writer::cjk_rules::{
+    page_step_next, page_step_prev, DEFAULT_TYPESET_METRICS, HORIZONTAL_FIRST_LINE_BASELINE_RATIO,
+    VERTICAL_FIRST_COL_RIGHT_INSET_RATIO,
+};
+use crate::writer::layout::{
+    LayoutKey, PaneLayoutCache, ViewportAnchor, DEFAULT_RUBY_SCALE_PERMILLE,
+};
 
 pub use overlay::{
     InlineClauseSpan, InlineOverlayInput, ParagraphPatch, SubParagraph, TransientOverlay,
@@ -62,12 +67,48 @@ impl BodyInsets {
     }
 }
 
+/// Shared vertical column center X coordinate inside `bounds`, keeping
+/// column 0's right-side ruby track (`[+0.56*S, +1.01*S]`) strictly inside `body_rect`.
+pub fn vertical_col_center_x(bounds_right: f32, vis_col: usize, font_size_px: f32) -> f32 {
+    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+    bounds_right
+        - (vis_col as f32) * col_step_x
+        - font_size_px * VERTICAL_FIRST_COL_RIGHT_INSET_RATIO
+}
+
+/// Shared horizontal line baseline Y coordinate inside `bounds`, keeping
+/// line 0's top-side ruby headroom (`[-1.43*S, -0.98*S]`) strictly inside `body_rect`.
+pub fn horizontal_line_baseline_y(bounds_top: f32, vis_line: usize, font_size_px: f32) -> f32 {
+    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
+    bounds_top
+        + (vis_line as f32) * line_step_y
+        + font_size_px * HORIZONTAL_FIRST_LINE_BASELINE_RATIO
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WriterTypography {
     pub direction: WritingDirection,
     pub family: WriterFontFamily,
     pub font_size_px: f32,
     pub weight_level: i8,
+    pub ruby_scale_permille: u16,
+}
+
+impl WriterTypography {
+    pub const fn new(
+        direction: WritingDirection,
+        family: WriterFontFamily,
+        font_size_px: f32,
+        weight_level: i8,
+    ) -> Self {
+        Self {
+            direction,
+            family,
+            font_size_px,
+            weight_level,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,7 +140,8 @@ impl BodyGeometry {
                 let cols = ((bounds.right - bounds.left) / col_step_x).floor().max(1.0) as usize;
                 (
                     cols,
-                    LayoutKey::vertical(rows_per_col),
+                    LayoutKey::vertical(rows_per_col)
+                        .with_ruby_scale_permille(typography.ruby_scale_permille),
                     LayoutConstraint::Vertical { rows_per_col },
                 )
             }
@@ -116,7 +158,8 @@ impl BodyGeometry {
                         typography.family,
                         typography.font_size_px,
                         typography.weight_level,
-                    ),
+                    )
+                    .with_ruby_scale_permille(typography.ruby_scale_permille),
                     LayoutConstraint::Horizontal { max_width },
                 )
             }

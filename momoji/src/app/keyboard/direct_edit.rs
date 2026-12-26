@@ -3,10 +3,39 @@
 use crate::app::keymap::{direct_edit_op_for_stroke, DirectEditOp};
 use crate::app::{RefreshMode, WriterApp};
 use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
-use crate::writer::{CursorMoveDirection, HorizontalCursorMoveArgs, PhantomDeletionGap};
+use crate::writer::{
+    project_paragraph_with_mode, CursorMoveDirection, HorizontalCursorMoveArgs, InlineRun,
+    PhantomDeletionGap, WriterDocumentBuffer,
+};
 use std::time::Duration;
 
 const DELETE_REFLOW_DELAY: Duration = Duration::from_millis(400);
+
+fn edit_span_touches_ruby(
+    buf: &WriterDocumentBuffer,
+    span_start: usize,
+    span_end: usize,
+    deleted: &str,
+) -> bool {
+    if deleted.contains(['｜', '《', '》']) {
+        return true;
+    }
+    let (para_start, body_end, _) = buf.paragraph_raw_bounds_at(span_start);
+    if span_start >= body_end {
+        return false;
+    }
+    let rel_start = span_start.saturating_sub(para_start);
+    let rel_end = span_end.min(body_end).saturating_sub(para_start);
+    let body = buf.slice_cow(para_start..body_end);
+    let projected = project_paragraph_with_mode(&body, buf.projection_mode());
+    if !projected.has_ruby() {
+        return false;
+    }
+    projected.runs().iter().any(|run| match run {
+        InlineRun::Ruby { raw_range, .. } => raw_range.start < rel_end && rel_start < raw_range.end,
+        InlineRun::Plain { .. } => false,
+    })
+}
 
 impl WriterApp {
     /// Post-IME fallback: classify the declined stroke and execute it
@@ -65,16 +94,27 @@ impl WriterApp {
                 let prev_cursor = self.doc_buffer().cursor();
                 let pending_deleted =
                     if !had_sel && prev_cursor > 0 && prev_cursor < self.doc_buffer().byte_len() {
-                        self.doc_buffer().prev_cluster_before(prev_cursor)
+                        self.doc_buffer().prev_cluster_before(prev_cursor).map(
+                            |(expected_cursor, deleted)| {
+                                let touches_ruby = edit_span_touches_ruby(
+                                    self.doc_buffer(),
+                                    expected_cursor,
+                                    prev_cursor,
+                                    &deleted,
+                                );
+                                (expected_cursor, deleted, touches_ruby)
+                            },
+                        )
                     } else {
                         None
                     };
                 if self.doc_buffer_mut().backspace() {
                     self.mark_doc_dirty();
                     self.viewport_mut().reset_to_cursor();
-                    if let Some((expected_cursor, deleted)) = pending_deleted {
+                    if let Some((expected_cursor, deleted, touches_ruby)) = pending_deleted {
                         let new_cursor = self.doc_buffer().cursor();
-                        if new_cursor == expected_cursor
+                        if !touches_ruby
+                            && new_cursor == expected_cursor
                             && new_cursor < self.doc_buffer().byte_len()
                         {
                             self.record_phantom_delete(new_cursor, &deleted, false);
@@ -103,15 +143,25 @@ impl WriterApp {
                     self.doc_buffer()
                         .next_cluster_at(prev_cursor)
                         .filter(|(next, _)| *next < old_len)
+                        .map(|(next_end, deleted)| {
+                            let touches_ruby = edit_span_touches_ruby(
+                                self.doc_buffer(),
+                                prev_cursor,
+                                next_end,
+                                &deleted,
+                            );
+                            (next_end, deleted, touches_ruby)
+                        })
                 } else {
                     None
                 };
                 if self.doc_buffer_mut().delete_forward() {
                     self.mark_doc_dirty();
                     self.viewport_mut().reset_to_cursor();
-                    if let Some((_next_end, deleted)) = pending_deleted {
+                    if let Some((_next_end, deleted, touches_ruby)) = pending_deleted {
                         let del_len = old_len.saturating_sub(self.doc_buffer().byte_len());
-                        if self.doc_buffer().cursor() == prev_cursor
+                        if !touches_ruby
+                            && self.doc_buffer().cursor() == prev_cursor
                             && prev_cursor < self.doc_buffer().byte_len()
                             && del_len == deleted.len()
                         {
@@ -165,6 +215,7 @@ impl WriterApp {
                                 pane.layout_cache.move_cursor_vertical_rl(
                                     &doc.buffer,
                                     pane.viewport.last_rows_per_col,
+                                    typography.ruby_scale_permille,
                                     cursor_dir,
                                 )
                             }
@@ -176,6 +227,7 @@ impl WriterApp {
                                         font_family: typography.family,
                                         font_size_px: typography.font_size_px,
                                         font_weight: typography.weight_level,
+                                        ruby_scale_permille: typography.ruby_scale_permille,
                                         dir: cursor_dir,
                                     },
                                     &mut self.fonts,
@@ -245,7 +297,7 @@ impl WriterApp {
         deleted: &str,
         forward: bool,
     ) {
-        if deleted.contains('\n') {
+        if deleted.contains(['\n', '｜', '《', '》']) {
             self.clear_phantom_gap();
             return;
         }

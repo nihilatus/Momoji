@@ -161,7 +161,12 @@ fn million_char_document_edits_snapshot_streaming_and_cache_stability() {
         tail_para_id
     );
     // Directional cursor movement through the cache still works.
-    let target = cache.move_cursor_vertical_rl(&buf, 18, CursorMoveDirection::Left);
+    let target = cache.move_cursor_vertical_rl(
+        &buf,
+        18,
+        DEFAULT_RUBY_SCALE_PERMILLE,
+        CursorMoveDirection::Left,
+    );
     assert!(target > 0);
 }
 

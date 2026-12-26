@@ -1,6 +1,41 @@
 use super::{InlineDiffPerfStats, InlineDiffRanges, MAX_INLINE_DIFF_CLUSTERS};
-use crate::writer::inline_text::{project_paragraph, ProjectedParagraph, VisibleCluster};
+use crate::writer::inline_text::{
+    project_paragraph, InlineRun, ProjectedParagraph, VisibleCluster,
+};
 use std::ops::Range;
+
+/// Maps each visible cluster to its attached Ruby reading (if inside an
+/// `InlineRun::Ruby` base range). Only allocated when at least one side has Ruby.
+fn cluster_ruby_readings<'a>(
+    projected: &ProjectedParagraph<'a>,
+    clusters: &[VisibleCluster<'a>],
+) -> Vec<Option<&'a str>> {
+    let mut out = vec![None; clusters.len()];
+    if !projected.has_ruby() {
+        return out;
+    }
+    let raw = projected.raw_text();
+    let mut c_idx = 0usize;
+    for run in projected.runs() {
+        let InlineRun::Ruby {
+            base_range,
+            ruby_range,
+            ..
+        } = run
+        else {
+            continue;
+        };
+        let reading = &raw[ruby_range.clone()];
+        while c_idx < clusters.len() && clusters[c_idx].raw_start < base_range.start {
+            c_idx += 1;
+        }
+        while c_idx < clusters.len() && clusters[c_idx].raw_start < base_range.end {
+            out[c_idx] = Some(reading);
+            c_idx += 1;
+        }
+    }
+    out
+}
 
 fn merge_cluster_ranges(clusters: &[VisibleCluster<'_>]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
@@ -23,27 +58,41 @@ fn merge_cluster_ranges(clusters: &[VisibleCluster<'_>]) -> Vec<Range<usize>> {
 
 /// Tier 2 inline diff over projected paragraphs, returning both changed
 /// raw-byte ranges (only covering visible base runs) and explicit
-/// performance statistics.
+/// performance statistics. Compares attached Ruby readings on equal base
+/// clusters so adding, removing, or editing furigana is surfaced cleanly.
 pub fn diff_projected_paragraph_inline_with_stats(
     left: &ProjectedParagraph<'_>,
     right: &ProjectedParagraph<'_>,
 ) -> (InlineDiffRanges, InlineDiffPerfStats) {
     let left_clusters = left.visible_clusters();
     let right_clusters = right.visible_clusters();
+    let check_ruby = left.has_ruby() || right.has_ruby();
+    let left_ruby = check_ruby.then(|| cluster_ruby_readings(left, &left_clusters));
+    let right_ruby = check_ruby.then(|| cluster_ruby_readings(right, &right_clusters));
+    let ruby_eq = |li: usize, rj: usize| -> bool {
+        match (&left_ruby, &right_ruby) {
+            (Some(lr), Some(rr)) => lr[li] == rr[rj],
+            _ => true,
+        }
+    };
 
-    // Strip common cluster prefix/suffix.
+    // Strip common cluster prefix/suffix (including matching Ruby state).
     let mut l = 0usize;
     let mut r = 0usize;
     while l < left_clusters.len()
         && r < right_clusters.len()
         && left_clusters[l].text == right_clusters[r].text
+        && ruby_eq(l, r)
     {
         l += 1;
         r += 1;
     }
     let mut l_end = left_clusters.len();
     let mut r_end = right_clusters.len();
-    while l_end > l && r_end > r && left_clusters[l_end - 1].text == right_clusters[r_end - 1].text
+    while l_end > l
+        && r_end > r
+        && left_clusters[l_end - 1].text == right_clusters[r_end - 1].text
+        && ruby_eq(l_end - 1, r_end - 1)
     {
         l_end -= 1;
         r_end -= 1;
@@ -150,12 +199,24 @@ pub fn diff_projected_paragraph_inline_with_stats(
     for step in steps {
         match step {
             Step::Equal => {
-                flush(
-                    &mut left_ranges,
-                    &mut right_ranges,
-                    &mut change_left,
-                    &mut change_right,
-                );
+                if ruby_eq(li, rj) {
+                    flush(
+                        &mut left_ranges,
+                        &mut right_ranges,
+                        &mut change_left,
+                        &mut change_right,
+                    );
+                } else {
+                    let lc = left_clusters[li];
+                    let rc = right_clusters[rj];
+                    push_range(&mut left_ranges, &mut change_left, lc.raw_start, lc.raw_end);
+                    push_range(
+                        &mut right_ranges,
+                        &mut change_right,
+                        rc.raw_start,
+                        rc.raw_end,
+                    );
+                }
                 li += 1;
                 rj += 1;
             }

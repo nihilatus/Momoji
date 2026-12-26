@@ -249,7 +249,7 @@ fn cached_cursor_navigation_matches_reference_at_every_cluster_stop() {
         ] {
             let mut buf = WriterDocumentBuffer::new(text);
             buf.move_cursor(cursor, false);
-            let actual = cache.move_cursor_vertical_rl(&buf, 3, key);
+            let actual = cache.move_cursor_vertical_rl(&buf, 3, DEFAULT_RUBY_SCALE_PERMILLE, key);
             let expected = reference_move_vertical(text, cursor, 3, key);
             assert_eq!(actual, expected, "vertical cursor={cursor} key={key:?}");
         }
@@ -270,6 +270,7 @@ fn cached_cursor_navigation_matches_reference_at_every_cluster_stop() {
                     font_family: WriterFontFamily::Mincho,
                     font_size_px: 22.0,
                     font_weight: 0,
+                    ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
                     dir: key,
                 },
                 &mut fonts,
@@ -292,8 +293,12 @@ fn unmeasured_backward_cross_paragraph_navigation_matches_reference() {
     vertical_cache.set_layout_key(LayoutKey::vertical(3));
     vertical_cache.sync_with_buffer(&vertical_buf);
     assert!(vertical_cache.has_unmeasured());
-    let actual =
-        vertical_cache.move_cursor_vertical_rl(&vertical_buf, 3, CursorMoveDirection::Right);
+    let actual = vertical_cache.move_cursor_vertical_rl(
+        &vertical_buf,
+        3,
+        DEFAULT_RUBY_SCALE_PERMILLE,
+        CursorMoveDirection::Right,
+    );
     let expected = reference_move_vertical(
         vertical_text,
         vertical_buf.cursor(),
@@ -323,6 +328,7 @@ fn unmeasured_backward_cross_paragraph_navigation_matches_reference() {
             font_family: WriterFontFamily::Mincho,
             font_size_px: 22.0,
             font_weight: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             dir: CursorMoveDirection::Up,
         },
         &mut fonts,
@@ -567,7 +573,7 @@ fn vertical_left_right_crosses_columns_and_paragraphs_without_fonts() {
                 buf
             };
             let mut cache = PaneLayoutCache::new();
-            let actual = cache.move_cursor_vertical_rl(&buf, 2, key);
+            let actual = cache.move_cursor_vertical_rl(&buf, 2, DEFAULT_RUBY_SCALE_PERMILLE, key);
             let expected = reference_move_vertical(text, cursor, 2, key);
             assert_eq!(actual, expected, "cursor={cursor} key={key:?}");
         }
@@ -578,7 +584,12 @@ fn vertical_left_right_crosses_columns_and_paragraphs_without_fonts() {
     let mut buf = WriterDocumentBuffer::new(text);
     buf.move_cursor("abcdef\n".len(), false);
     let mut cache = PaneLayoutCache::new();
-    let crossed_back = cache.move_cursor_vertical_rl(&buf, 3, CursorMoveDirection::Right);
+    let crossed_back = cache.move_cursor_vertical_rl(
+        &buf,
+        3,
+        DEFAULT_RUBY_SCALE_PERMILLE,
+        CursorMoveDirection::Right,
+    );
     assert_eq!(
         crossed_back,
         reference_move_vertical(text, buf.cursor(), 3, CursorMoveDirection::Right)
@@ -618,4 +629,89 @@ fn sync_and_prepare_defers_large_byte_short_paragraph_document() {
         cache.refine_batch_buf(&buf, &mut fonts, 2, Duration::from_secs(60));
     }
     assert!(!cache.has_unmeasured());
+}
+
+#[test]
+fn cursor_movement_with_writer_typography_keeps_paragraph_lru_warm() {
+    use crate::kernel::{RectF, WritingDirection};
+    use crate::writer::viewport::{BodyGeometry, BodyInsets, WriterTypography};
+
+    let text = "一行目のテキストです。\n二行目のテキストです。\n三行目のテキストです。";
+    let body_rect = RectF::new(0.0, 0.0, 800.0, 600.0);
+    let mut fonts = TestTextMeasurer;
+
+    for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+        let typography = WriterTypography::new(direction, WriterFontFamily::Mincho, 24.0, 0);
+        let geometry = BodyGeometry::compute(body_rect, typography, BodyInsets::DEFAULT);
+        let mut buf = WriterDocumentBuffer::new(text);
+        buf.move_cursor(0, false);
+        let mut cache = PaneLayoutCache::new();
+        cache.sync_and_prepare(&buf, geometry.layout_key, &mut fonts);
+        for p in 0..cache.total_paras() {
+            let _ = cache.ensure_paragraph_layout_buf(&buf, p, &mut fonts);
+        }
+        let warm_count = cache.cached_paragraph_count();
+        let warm_computations = cache.layout_computations();
+        assert_eq!(warm_count, 3);
+
+        match direction {
+            WritingDirection::VerticalRl => {
+                let target = cache.move_cursor_vertical_rl(
+                    &buf,
+                    geometry.rows_per_col,
+                    typography.ruby_scale_permille,
+                    CursorMoveDirection::Left,
+                );
+                assert!(target > 0);
+            }
+            WritingDirection::Horizontal => {
+                let target = cache.move_cursor_horizontal(
+                    &buf,
+                    HorizontalCursorMoveArgs {
+                        max_width: geometry.max_width,
+                        font_family: typography.family,
+                        font_size_px: typography.font_size_px,
+                        font_weight: typography.weight_level,
+                        ruby_scale_permille: typography.ruby_scale_permille,
+                        dir: CursorMoveDirection::Down,
+                    },
+                    &mut fonts,
+                );
+                assert!(target > 0);
+            }
+        }
+        assert_eq!(cache.cached_paragraph_count(), warm_count);
+        assert_eq!(cache.layout_computations(), warm_computations);
+        assert_eq!(cache.layout_key(), Some(geometry.layout_key));
+    }
+}
+
+#[test]
+fn estimate_units_excludes_explicit_ruby_markup_and_reading_bytes() {
+    use super::super::index::{estimate_units, scan_paragraph_span};
+
+    let raw = "｜漢字《かんじかんじかんじかんじかんじ》｜東京《とうきょうとうきょうとうきょう》";
+    let parts = scan_paragraph_span(raw, true);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].visible_body_bytes, "漢字東京".len());
+
+    let ruby_key = LayoutKey::vertical(4);
+    let plain_key = ruby_key.with_ruby_scale(None);
+    assert_eq!(
+        estimate_units(
+            parts[0].byte_len,
+            parts[0].visible_body_bytes,
+            parts[0].nl_len,
+            ruby_key
+        ),
+        1
+    );
+    assert!(
+        estimate_units(
+            parts[0].byte_len,
+            parts[0].visible_body_bytes,
+            parts[0].nl_len,
+            plain_key
+        ) > 1
+    );
 }

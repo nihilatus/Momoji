@@ -746,3 +746,36 @@ fn bak_recovery_scan_reuses_valid_index_cache_and_catches_corruption() {
     assert_eq!(candidates[0].draft_id, "doc.txt");
     assert_eq!(candidates[0].kind, RecoveryKind::BackupForMissingMain);
 }
+
+#[test]
+fn ruby_titles_strip_markup_and_v1_index_upgrades_to_v2() {
+    let sandbox = TestSandbox::new("drafts_ruby_index_v2");
+    let dir = sandbox.root();
+    let content = "# ｜章題《しょうだい》\n前｜漢字《かんじ》後";
+    let note_path = dir.join("ruby.md");
+    fs::write(&note_path, content).unwrap();
+
+    // Seed a stale v1 index sidecar with raw/inflated counts.
+    let (file_size, mtime_secs, mtime_nanos) =
+        file_index_metadata(&fs::metadata(&note_path).unwrap());
+    let index_path = dir.join(INDEX_FILE_NAME);
+    fs::write(
+        &index_path,
+        format!(
+            "# momoji-draft-index-v1\nruby.md\t{file_size}\t{mtime_secs}\t{mtime_nanos}\t999\t999\t｜章題《しょうだい》\n"
+        ),
+    )
+    .unwrap();
+
+    let repo = DraftRepository::open(dir);
+    assert_eq!(repo.summaries().len(), 1);
+    let summary = &repo.summaries()[0];
+    assert_eq!(summary.title_preview, "章題");
+    let expected = crate::writer::cjk_rules::measure_text(content);
+    assert_eq!(summary.char_count, expected.visible_grapheme_count);
+    assert_eq!(summary.genko_cells, expected.genko_cells);
+    assert_eq!(extract_title_preview("ruby.md", content), "章題");
+
+    let rebuilt = fs::read_to_string(&index_path).unwrap();
+    assert!(rebuilt.starts_with("# momoji-draft-index-v2\n"));
+}

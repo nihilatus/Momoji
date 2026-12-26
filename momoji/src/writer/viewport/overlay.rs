@@ -2,10 +2,10 @@ use super::{LayoutConstraint, WriterTypography};
 use crate::kernel::TextMeasurer;
 use crate::writer::buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
 use crate::writer::cjk_rules::{snap_to_cluster_boundary, DEFAULT_TYPESET_POLICY};
-use crate::writer::inline_text::project_paragraph;
+use crate::writer::inline_text::project_paragraph_with_mode;
 use crate::writer::layout::{
-    place_horizontal_projected_with_measurer, place_vertical_projected_with_policy, DynMeasurer,
-    HorizontalLayoutSpec, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
+    place_horizontal_projected_with_ruby, place_vertical_projected_with_ruby, DynMeasurer,
+    HorizontalLayoutSpec, LayoutKey, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
 };
 use std::ops::Range;
 
@@ -32,6 +32,7 @@ pub struct TransientOverlayRequest<'a> {
     pub inline: Option<InlineOverlayInput<'a>>,
     pub phantom_gap: Option<&'a PhantomDeletionGap>,
     pub constraint: LayoutConstraint,
+    pub layout_key: LayoutKey,
 }
 
 /// One line-ending-delimited slice of a [`ParagraphPatch::text`]; its byte
@@ -318,18 +319,20 @@ impl TransientOverlay {
             let mut sub_start_unit = 0usize;
             for range in ranges {
                 let sub_text = &text[range.clone()];
-                let projected = project_paragraph(sub_text);
+                let projected =
+                    project_paragraph_with_mode(sub_text, req.layout_key.projection_mode());
                 let layout = match req.constraint {
                     LayoutConstraint::Vertical { rows_per_col } => {
-                        place_vertical_projected_with_policy(
+                        place_vertical_projected_with_ruby(
                             &projected,
                             rows_per_col,
                             &DEFAULT_TYPESET_POLICY,
+                            req.layout_key.ruby_font_scale(),
                         )
                     }
                     LayoutConstraint::Horizontal { max_width } => {
                         let mut dyn_measurer = DynMeasurer(measurer);
-                        place_horizontal_projected_with_measurer(
+                        place_horizontal_projected_with_ruby(
                             &projected,
                             HorizontalLayoutSpec {
                                 max_width,
@@ -339,6 +342,7 @@ impl TransientOverlay {
                             },
                             &DEFAULT_TYPESET_POLICY,
                             &mut dyn_measurer,
+                            req.layout_key.ruby_font_scale(),
                         )
                     }
                 };

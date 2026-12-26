@@ -359,7 +359,7 @@ fn inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs() {
     });
     assert_eq!(cached, (l, r));
 
-    // Same visible base text with different Ruby reading -> no inline diff.
+    // Same visible base text with different Ruby reading -> inline diff highlights base span on both sides.
     let left_raw = "｜漢字《かんじ》後";
     let right_raw = "｜漢字《かな》後";
     fn build_proj<'a>(raw: &'a str, reading: &str) -> ProjectedParagraph<'a> {
@@ -387,7 +387,10 @@ fn inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs() {
         &build_proj(left_raw, "かんじ"),
         &build_proj(right_raw, "かな"),
     );
-    assert!(lp.is_empty() && rp.is_empty());
+    assert_eq!(lp.len(), 1);
+    assert_eq!(rp.len(), 1);
+    assert_eq!(&left_raw[lp[0].clone()], "漢字");
+    assert_eq!(&right_raw[rp[0].clone()], "漢字");
 
     // Changed character across a Ruby boundary produces separate raw ranges
     // without highlighting the Ruby markup/reading bytes.
@@ -442,4 +445,35 @@ fn inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs() {
     assert_eq!(&left_deg[ld[1].clone()], left_tail.as_str());
     assert_eq!(&right_deg[rd[0].clone()], "新");
     assert_eq!(&right_deg[rd[1].clone()], right_tail.as_str());
+}
+
+#[test]
+fn tier2_inline_diff_detects_added_removed_and_changed_ruby() {
+    // Added ruby on identical base text.
+    let plain = "前漢字後";
+    let with_ruby = "前｜漢字《かんじ》後";
+    let (l, r) = diff_paragraph_inline(plain, with_ruby);
+    assert_eq!(l.len(), 1);
+    assert_eq!(r.len(), 1);
+    assert_eq!(&plain[l[0].clone()], "漢字");
+    assert_eq!(&with_ruby[r[0].clone()], "漢字");
+
+    // Removed ruby on identical base text.
+    let (l, r) = diff_paragraph_inline(with_ruby, plain);
+    assert_eq!(l.len(), 1);
+    assert_eq!(r.len(), 1);
+    assert_eq!(&with_ruby[l[0].clone()], "漢字");
+    assert_eq!(&plain[r[0].clone()], "漢字");
+
+    // Changed reading on identical base text.
+    let other_ruby = "前｜漢字《おと》後";
+    let (l, r) = diff_paragraph_inline(with_ruby, other_ruby);
+    assert_eq!(l.len(), 1);
+    assert_eq!(r.len(), 1);
+    assert_eq!(&with_ruby[l[0].clone()], "漢字");
+    assert_eq!(&other_ruby[r[0].clone()], "漢字");
+
+    // Unchanged ruby produces empty diff.
+    let (l, r) = diff_paragraph_inline(with_ruby, with_ruby);
+    assert!(l.is_empty() && r.is_empty());
 }

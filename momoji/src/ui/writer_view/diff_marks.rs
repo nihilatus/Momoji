@@ -9,7 +9,7 @@ use std::ops::Range;
 /// `Some` additionally paints the pure black/white diff marks:
 /// `Inserted` = 4px solid side bar, `Deleted` = double-line side bar,
 /// `Modified` = 2px side bar plus 2px inline underlines (horizontal) /
-/// left guide lines (vertical, opposite the IME right guide).
+/// left guide lines (vertical, Japanese 左傍線 style, opposite right-side ruby).
 /// `from_left` selects this pane's side (`true` = Secondary/left,
 /// baseline; `false` = Primary/right, current manuscript).
 #[derive(Clone, Copy)]

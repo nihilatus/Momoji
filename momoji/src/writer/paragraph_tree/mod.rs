@@ -76,7 +76,13 @@ pub struct OutlineEntry {
 pub(super) fn outline_title(body: &str, level: u8) -> String {
     // The leading '#' run is `level` ASCII bytes.
     let rest = &body[level as usize..];
-    let title = rest.trim_start_matches([' ', '\t', '\u{3000}']).trim_end();
+    let stripped = crate::writer::inline_text::strip_ruby_markup(
+        rest,
+        crate::writer::inline_text::InlineProjectionMode::ExplicitRuby,
+    );
+    let title = stripped
+        .trim_start_matches([' ', '\t', '\u{3000}'])
+        .trim_end();
     if title.is_empty() {
         "（無題）".to_string()
     } else {

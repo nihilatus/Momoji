@@ -7,11 +7,11 @@ use super::{BodyGeometry, BodyInsets, LayoutConstraint, WriterTypography, Writer
 use crate::kernel::{RectF, TextMeasurer, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
 use crate::writer::cjk_rules::DEFAULT_TYPESET_POLICY;
-use crate::writer::inline_text::project_paragraph;
+use crate::writer::inline_text::project_paragraph_with_mode;
 use crate::writer::layout::{
-    horizontal_stop_at, place_horizontal_projected_with_measurer,
-    place_vertical_projected_with_policy, vertical_stop_at, DynMeasurer, HorizontalLayoutSpec,
-    PaneLayoutCache, ParagraphLayout, ParagraphPlaced, PhantomDeletionGap,
+    horizontal_stop_at, place_horizontal_projected_with_ruby, place_vertical_projected_with_ruby,
+    vertical_stop_at, DynMeasurer, HorizontalLayoutSpec, PaneLayoutCache, ParagraphLayout,
+    ParagraphPlaced, PhantomDeletionGap,
 };
 use std::ops::{Range, RangeInclusive};
 
@@ -90,6 +90,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
             inline: input.inline,
             phantom_gap: input.phantom_gap,
             constraint: geometry.constraint,
+            layout_key: geometry.layout_key,
         },
     );
 
@@ -209,18 +210,18 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
         if cache.cached_paragraph_layout(para_idx).is_none() {
             let info = cache.paragraph_info(para_idx).unwrap();
             let body = buf.slice_cow(info.para_start_byte..info.para_body_end_byte);
-            let projected = project_paragraph(&body);
+            let projected =
+                project_paragraph_with_mode(&body, geometry.layout_key.projection_mode());
             let layout = match geometry.constraint {
-                LayoutConstraint::Vertical { rows_per_col } => {
-                    place_vertical_projected_with_policy(
-                        &projected,
-                        rows_per_col,
-                        &DEFAULT_TYPESET_POLICY,
-                    )
-                }
+                LayoutConstraint::Vertical { rows_per_col } => place_vertical_projected_with_ruby(
+                    &projected,
+                    rows_per_col,
+                    &DEFAULT_TYPESET_POLICY,
+                    geometry.layout_key.ruby_font_scale(),
+                ),
                 LayoutConstraint::Horizontal { max_width } => {
                     let mut dyn_measurer = DynMeasurer(measurer);
-                    place_horizontal_projected_with_measurer(
+                    place_horizontal_projected_with_ruby(
                         &projected,
                         HorizontalLayoutSpec {
                             max_width,
@@ -230,6 +231,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
                         },
                         &DEFAULT_TYPESET_POLICY,
                         &mut dyn_measurer,
+                        geometry.layout_key.ruby_font_scale(),
                     )
                 }
             };

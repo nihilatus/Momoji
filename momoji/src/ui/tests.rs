@@ -8,6 +8,7 @@ use crate::ui::overlay_menu::compute_menu_layout;
 use crate::writer::{
     prepare_visible_window, BodyInsets, DraftSummary, PaneLayoutCache, RecoveryCandidate,
     RecoveryKind, WindowPrepInput, WriterDocumentBuffer, WriterTypography, WriterViewport,
+    DEFAULT_RUBY_SCALE_PERMILLE,
 };
 use std::path::PathBuf;
 
@@ -223,6 +224,7 @@ fn writer_screen_and_candidate_bar_render_without_panic() {
             family: WriterFontFamily::Mincho,
             font_size_px: 44.0,
             weight_level: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
         },
         &model,
         &buf,
@@ -416,6 +418,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             family: WriterFontFamily::Gothic,
             font_size_px: 44.0,
             weight_level: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
         },
         &model_cand,
         &symbol_buf,
@@ -438,6 +441,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             family: WriterFontFamily::Gothic,
             font_size_px: 44.0,
             weight_level: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
         },
         &model_status,
         &symbol_buf,
@@ -458,6 +462,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             family: WriterFontFamily::Gothic,
             font_size_px: 44.0,
             weight_level: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
         },
         &model_bat,
         &symbol_buf,
@@ -677,6 +682,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
                             family: WriterFontFamily::Gothic,
                             font_size_px: 44.0,
                             weight_level: 0,
+                            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
                         },
                         buf: &buf,
                         inline: None,

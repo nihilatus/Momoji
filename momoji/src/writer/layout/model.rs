@@ -1,9 +1,12 @@
 use crate::kernel::{WriterFontFamily, WritingDirection};
 use crate::writer::cjk_rules::snap_to_cluster_boundary;
+use crate::writer::inline_text::InlineProjectionMode;
 use std::borrow::Cow;
 
 /// Default Ruby reading font scale relative to the base glyph size.
-pub const DEFAULT_RUBY_FONT_SCALE: f32 = 0.5;
+pub const DEFAULT_RUBY_FONT_SCALE: f32 = 0.45;
+/// Default Ruby reading font scale in permille (matches [`DEFAULT_RUBY_FONT_SCALE`]).
+pub const DEFAULT_RUBY_SCALE_PERMILLE: u16 = 450;
 
 /// Direction of a cursor movement request, decoupled from hardware key
 /// codes so the writer layout core never depends on the IME/input layer.
@@ -32,10 +35,8 @@ pub struct LayoutKey {
     pub font_weight: i8,
     /// Vertical: rows per column. Horizontal: exact `f32::to_bits()` max width.
     pub constraint_bits: u32,
-    /// Reserved Ruby font-size scale in permille (pre-wiring seam only).
-    /// Production paths always emit `Plain` only (`ruby_scale_permille` is
-    /// always `0`, `ParagraphLayout::annotations` is always `None`); Ruby
-    /// syntax parsing and side-annotation rendering are not yet active.
+    /// Ruby font-size scale in permille (`0` disables Ruby / `Plain` mode;
+    /// `DEFAULT_RUBY_SCALE_PERMILLE` = `450` enables `ExplicitRuby` overlay).
     pub ruby_scale_permille: u16,
 }
 
@@ -48,7 +49,7 @@ impl LayoutKey {
             font_size_px: 0,
             font_weight: 0,
             constraint_bits: u32::try_from(rows_per_col.max(1)).unwrap_or(u32::MAX),
-            ruby_scale_permille: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
         }
     }
 
@@ -64,7 +65,16 @@ impl LayoutKey {
             font_size_px: font_size_px.max(0.0).round().min(u16::MAX as f32) as u16,
             font_weight,
             constraint_bits: max_width.to_bits(),
-            ruby_scale_permille: 0,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
+        }
+    }
+
+    /// Returns the inline projection mode implied by `ruby_scale_permille`.
+    pub fn projection_mode(self) -> InlineProjectionMode {
+        if self.ruby_scale_permille > 0 {
+            InlineProjectionMode::ExplicitRuby
+        } else {
+            InlineProjectionMode::Plain
         }
     }
 
@@ -75,6 +85,12 @@ impl LayoutKey {
         } else {
             Some(self.ruby_scale_permille as f32 / 1000.0)
         }
+    }
+
+    /// Returns a copy of this key with an explicit Ruby scale in permille.
+    pub fn with_ruby_scale_permille(mut self, permille: u16) -> Self {
+        self.ruby_scale_permille = permille;
+        self
     }
 
     /// Returns a copy of this key with an explicit optional Ruby font-size scale.
@@ -277,10 +293,10 @@ pub struct PlacedHorizontalItem {
     pub rel_end_byte: u32,
 }
 
-/// Reserved placement entry for a future Ruby / side-note annotation attached
-/// to a single column (vertical) or line (horizontal).
-/// Pre-wiring seam only: Ruby syntax parsing and side-annotation rendering are
-/// not yet active in production.
+/// Placement entry for one Ruby annotation segment attached to a single
+/// column (vertical) or line (horizontal).
+/// Vertical `axis_start..axis_end` is in row-cell units from `bounds.top`;
+/// horizontal `axis_start..axis_end` is in pixels from `bounds.left`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedRubyAnnotation {
     pub local_unit: u32,
@@ -294,10 +310,7 @@ pub struct PlacedRubyAnnotation {
 }
 
 /// Optional side-annotation track attached to [`ParagraphLayout`].
-/// Pre-wiring seam only: production paths always emit `Plain` only
-/// (`annotations` is always `None`, `LayoutKey::ruby_scale_permille` is always
-/// `0`) for zero heap allocation and zero per-item bloat; Ruby syntax parsing
-/// and side-annotation rendering are not yet active.
+/// Remains `None` on plain paragraphs with zero Ruby spans (zero heap allocation).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnnotationTrack {
     pub font_scale: f32,
@@ -324,10 +337,7 @@ pub enum ParagraphPlaced {
 pub struct ParagraphLayout {
     pub visual_units: u32,
     pub data: ParagraphPlaced,
-    /// Optional Ruby / side-annotation track. Pre-wiring seam only:
-    /// production paths always emit `Plain` only (`annotations` is always
-    /// `None`, `LayoutKey::ruby_scale_permille` is always `0`); Ruby syntax
-    /// parsing and side-annotation rendering are not yet active.
+    /// Optional zero-reflow Ruby annotation track (`None` when no Ruby spans are present).
     pub annotations: Option<Box<AnnotationTrack>>,
 }
 

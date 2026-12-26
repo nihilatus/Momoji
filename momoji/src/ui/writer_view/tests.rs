@@ -6,9 +6,10 @@ use crate::writer::viewport::{
     max_carry_units_for_page, resolve_cached_start_unit, AutoFollowTarget,
 };
 use crate::writer::{
-    place_horizontal, place_vertical, prepare_visible_window, BodyInsets, InlineClauseSpan,
-    InlineOverlayInput, LayoutKey, ParagraphTree, PhantomDeletionGap, PhantomLayoutView,
-    WindowPrepInput, DEFAULT_TYPESET_METRICS,
+    horizontal_line_baseline_y, place_horizontal, place_vertical, prepare_visible_window,
+    vertical_col_center_x, BodyInsets, InlineClauseSpan, InlineOverlayInput, LayoutKey,
+    ParagraphTree, PhantomDeletionGap, PhantomLayoutView, WindowPrepInput,
+    DEFAULT_RUBY_SCALE_PERMILLE, DEFAULT_TYPESET_METRICS,
 };
 use std::borrow::Cow;
 
@@ -116,6 +117,7 @@ fn render_vertical_sample(fonts: &mut SwashFontEngine, text: &str) -> GrayCanvas
                 family: WriterFontFamily::Mincho,
                 font_size_px: 44.0,
                 weight_level: 0,
+                ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             },
             model: &model,
             buf: &buf,
@@ -336,6 +338,7 @@ fn assert_cached_transient_matches_composed_layout(
                 family: WriterFontFamily::Mincho,
                 font_size_px: 22.0,
                 weight_level: 0,
+                ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             },
             model: &model,
             buf,
@@ -457,6 +460,7 @@ fn render_cached_only(
                 family: WriterFontFamily::Mincho,
                 font_size_px: 22.0,
                 weight_level: 0,
+                ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             },
             model: &model,
             buf,
@@ -592,6 +596,7 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
                         family: WriterFontFamily::Mincho,
                         font_size_px: 22.0,
                         weight_level: 0,
+                        ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
                     },
                     model: &model,
                     buf: &buf,
@@ -643,6 +648,7 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
                         family: WriterFontFamily::Mincho,
                         font_size_px: 22.0,
                         weight_level: 0,
+                        ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
                     },
                     model: &model,
                     buf: &buf,
@@ -742,8 +748,12 @@ fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
         assert!(ime_committed_computations <= 2);
 
         let before_navigation = cache.layout_computations();
-        let target =
-            cache.move_cursor_vertical_rl(&buf, 6, crate::writer::CursorMoveDirection::Left);
+        let target = cache.move_cursor_vertical_rl(
+            &buf,
+            6,
+            DEFAULT_RUBY_SCALE_PERMILLE,
+            crate::writer::CursorMoveDirection::Left,
+        );
         buf.move_cursor(target, false);
         let navigation_computations = cache.layout_computations() - before_navigation;
         assert!(navigation_computations <= 2);
@@ -796,6 +806,7 @@ fn render_diff_pane(
                 family: WriterFontFamily::Mincho,
                 font_size_px: 44.0,
                 weight_level: 0,
+                ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             },
             model: &model,
             buf,
@@ -1282,6 +1293,7 @@ fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
                         family: WriterFontFamily::Mincho,
                         font_size_px: 22.0,
                         weight_level: 0,
+                        ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
                     },
                     model: &model,
                     buf: &buf,
@@ -1353,6 +1365,7 @@ fn render_probe_canvas(
                 family: WriterFontFamily::Mincho,
                 font_size_px: 22.0,
                 weight_level: 0,
+                ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             },
             model: &model,
             buf,
@@ -1388,12 +1401,11 @@ fn glyph_probe_center(
     match direction {
         WritingDirection::VerticalRl => {
             let placement = place_vertical(composed, 6);
-            let col = placement.stop_cols[composed_byte] as f32;
+            let col = placement.stop_cols[composed_byte];
             let row = placement.stop_rows[composed_byte] as f32;
-            let col_step_x = 22.0f32 * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
             let cell_step_y = 22.0f32 * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
             (
-                348.0 - col * col_step_x - col_step_x * 0.5,
+                vertical_col_center_x(348.0, col, 22.0),
                 64.0 + row * cell_step_y + cell_step_y * 0.5,
             )
         }
@@ -1402,15 +1414,14 @@ fn glyph_probe_center(
             let placement = place_horizontal(composed, 276.0, 22.0, |cluster| {
                 measure_fonts.measure_text(cluster, WriterFontFamily::Mincho, 22.0, 0)
             });
-            let line = placement.stop_lines[composed_byte] as f32;
+            let line = placement.stop_lines[composed_byte];
             let x = placement.stop_x[composed_byte];
             let item = placement
                 .placed
                 .iter()
                 .find(|item| item.start_byte == composed_byte)
                 .expect("probe byte is a glyph start");
-            let baseline_y =
-                64.0 + line * (22.0 * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio) + 22.0;
+            let baseline_y = horizontal_line_baseline_y(64.0, line, 22.0);
             (72.0 + x + item.w * 0.5, baseline_y - 22.0 * 0.35)
         }
     }
@@ -1619,6 +1630,7 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
                     family: WriterFontFamily::Mincho,
                     font_size_px: 44.0,
                     weight_level: 0,
+                    ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
                 },
                 model: &model,
                 buf: &buf,
@@ -1640,9 +1652,9 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
     // Patch paragraph is the second committed paragraph: para0 `共通`
     // occupies column 0, the patch starts at column 1, its second
     // sub-paragraph at column 2 (800x600, 44px: right edge 728).
-    let col_step_x = 44.0f32 * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+    // Left-side diff bar (Japanese 左傍線 style) opposite right-side ruby track.
     let bar_center =
-        |vis_col: f32| -> f32 { 728.0 - vis_col * col_step_x - col_step_x * 0.5 + 44.0 * 0.62 };
+        |vis_col: usize| -> f32 { vertical_col_center_x(728.0, vis_col, 44.0) - 44.0 * 0.62 };
     let near_black = |canvas: &GrayCanvas, center_x: f32, y: usize| -> bool {
         (-3i32..=3).any(|dx| {
             let x = (center_x + dx as f32).round() as usize;
@@ -1650,15 +1662,15 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
         })
     };
     assert!(
-        near_black(&with_diff, bar_center(1.0), 300),
+        near_black(&with_diff, bar_center(1), 300),
         "diff side bar missing at patch first column"
     );
     assert!(
-        !near_black(&with_diff, bar_center(2.0), 300),
+        !near_black(&with_diff, bar_center(2), 300),
         "diff side bar repeated at patch second sub-paragraph column"
     );
     assert!(
-        !near_black(&without_diff, bar_center(1.0), 300),
+        !near_black(&without_diff, bar_center(1), 300),
         "side bar painted without diff context"
     );
 }
@@ -1724,6 +1736,7 @@ fn render_body_at(
                 family: WriterFontFamily::Mincho,
                 font_size_px,
                 weight_level: 0,
+                ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
             },
             buf,
             inline,
@@ -1841,32 +1854,32 @@ fn auto_follow_is_page_stable_intra_page_and_flips_cleanly_on_new_paragraph() {
 fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
     let idle = idle_ime();
     for (direction, body_rect, expected_per_page, expected_carry) in [
-        // Portrait VerticalRl (44px): 12 cols/page -> max carry 2.
+        // Portrait VerticalRl (44px): 11 cols/page -> max carry 2.
         (
             WritingDirection::VerticalRl,
             RectF::new(0.0, 0.0, 1072.0, 1372.0),
-            12usize,
+            11usize,
             2usize,
         ),
-        // Landscape VerticalRl (44px): 17 cols/page -> max carry 3.
+        // Landscape VerticalRl (44px): 16 cols/page -> max carry 3.
         (
             WritingDirection::VerticalRl,
             RectF::new(0.0, 0.0, 1448.0, 996.0),
-            17usize,
+            16usize,
             3usize,
         ),
-        // Landscape Horizontal (44px): 13 lines/page -> max carry 2.
+        // Landscape Horizontal (44px): 10 lines/page -> max carry 2.
         (
             WritingDirection::Horizontal,
             RectF::new(0.0, 0.0, 1448.0, 996.0),
-            13usize,
+            10usize,
             2usize,
         ),
-        // Portrait Horizontal (44px): 18 lines/page -> max carry 3.
+        // Portrait Horizontal (44px): 15 lines/page -> max carry 3.
         (
             WritingDirection::Horizontal,
             RectF::new(0.0, 0.0, 1072.0, 1372.0),
-            18usize,
+            15usize,
             3usize,
         ),
     ] {
@@ -2004,7 +2017,7 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
 fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
     use crate::ime::ImePhase;
 
-    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 12 cols/page
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 11 cols/page
     let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
     let mut fonts = SwashFontEngine::empty();
     let mut viewport = WriterViewport::default();
@@ -2013,7 +2026,7 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
 
     let rows_per_col = BodyInsets::DEFAULT
         .vertical_rows_per_col(body_rect.height() - MARGIN_TOP - MARGIN_BOTTOM_BASE, 44.0);
-    let mut text = (0..11).map(|_| "あ\n").collect::<String>();
+    let mut text = (0..10).map(|_| "あ\n").collect::<String>();
     text.push_str(&"あ".repeat(rows_per_col - 1));
     let buf = WriterDocumentBuffer::new(text);
 
@@ -2028,10 +2041,10 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_units_per_page, 12);
+    assert_eq!(viewport.last_units_per_page, 11);
     assert_eq!(viewport.last_displayed_start_unit, 0);
 
-    // PreEdit wraps onto column 12 -> flips to new page starting at col 11 (only 1 prior col in this para).
+    // PreEdit wraps onto column 11 -> flips to new page starting at col 10 (only 1 prior col in this para).
     let composing = ImeRenderState {
         phase: ImePhase::PreEdit,
         inline_text: "あいう".into(),
@@ -2051,9 +2064,9 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
         &buf,
         &composing,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 11);
+    assert_eq!(viewport.last_displayed_start_unit, 10);
 
-    // Shortening back to idle (cursor returns to col 11, still inside [11, 22]) must NOT bounce back.
+    // Shortening back to idle (cursor returns to col 10, still inside [10, 20]) must NOT bounce back.
     render_body_at(
         &mut canvas,
         body_rect,
@@ -2065,19 +2078,19 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 11);
+    assert_eq!(viewport.last_displayed_start_unit, 10);
 }
 
 #[test]
 fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_last_page() {
-    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 12 cols/page
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 11 cols/page
     let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
     let mut fonts = SwashFontEngine::empty();
     let mut viewport = WriterViewport::default();
     let mut cache = PaneLayoutCache::new();
     let idle = idle_ime();
 
-    // 15 lines of "あ\n" + trailing empty para at col 15 -> total 16 cols; initial open shows cols 4..=15.
+    // 15 lines of "あ\n" + trailing empty para at col 15 -> total 16 cols; initial open shows cols 5..=15.
     let text = (0..15).map(|_| "あ\n").collect::<String>();
     let mut buf = WriterDocumentBuffer::new(text);
     render_body_at(
@@ -2091,10 +2104,10 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_units_per_page, 12);
-    assert_eq!(viewport.last_displayed_start_unit, 4);
+    assert_eq!(viewport.last_units_per_page, 11);
+    assert_eq!(viewport.last_displayed_start_unit, 5);
 
-    // Typing within col 15 stays pinned at 4.
+    // Typing within col 15 stays pinned at 5.
     buf.insert("い");
     render_body_at(
         &mut canvas,
@@ -2107,7 +2120,7 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 4);
+    assert_eq!(viewport.last_displayed_start_unit, 5);
 
     // New paragraph on col 16 flips to a fresh page starting at 16.
     buf.insert("\nう");
@@ -2124,7 +2137,7 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
     );
     assert_eq!(viewport.last_displayed_start_unit, 16);
 
-    // Moving cursor backward across start (16 -> 15) flips a full page back so cursor is at end: 15 - 11 = 4.
+    // Moving cursor backward across start (16 -> 15) flips a full page back so cursor is at end: 15 - 10 = 5.
     let back_target = buf.prev_cluster_before(buf.cursor()).unwrap().0;
     buf.move_cursor(back_target, false);
     let back_target = buf.prev_cluster_before(buf.cursor()).unwrap().0;
@@ -2140,9 +2153,9 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 4);
+    assert_eq!(viewport.last_displayed_start_unit, 5);
 
-    // Moving further back inside [4, 15] stays pinned at 4.
+    // Moving further back inside [5, 15] stays pinned at 5.
     let prev = buf.prev_cluster_before(buf.cursor()).unwrap().0;
     buf.move_cursor(prev, false);
     render_body_at(
@@ -2156,12 +2169,12 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 4);
+    assert_eq!(viewport.last_displayed_start_unit, 5);
 }
 
 #[test]
 fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
-    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 12 cols/page
+    let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 11 cols/page
     let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);
     let mut fonts = SwashFontEngine::empty();
     let mut viewport = WriterViewport::default();
@@ -2200,9 +2213,9 @@ fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
     assert!(!viewport.page_next());
     assert!(viewport.manual_start_unit.is_none());
 
-    // PageUp steps back relative to last_displayed_start_unit (13 - 11 = 2).
+    // PageUp steps back relative to last_displayed_start_unit (13 - 10 = 3).
     assert!(viewport.page_prev());
-    assert_eq!(viewport.manual_start_unit, Some(2));
+    assert_eq!(viewport.manual_start_unit, Some(3));
     render_body_at(
         &mut canvas,
         body_rect,
@@ -2214,7 +2227,7 @@ fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 2);
+    assert_eq!(viewport.last_displayed_start_unit, 3);
 
     // Exiting browse mode restores the anchored freshly turned page (13), not last_cursor_start_unit.
     assert!(viewport.reset_to_cursor());
@@ -2234,7 +2247,7 @@ fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
 
 #[test]
 fn auto_follow_geometry_change_reanchors_without_false_forward_flip() {
-    let wide_rect = RectF::new(0.0, 0.0, 1448.0, 996.0); // VerticalRl 44px: 17 cols/page
+    let wide_rect = RectF::new(0.0, 0.0, 1448.0, 996.0); // VerticalRl 44px: 16 cols/page
     let narrow_rect = RectF::new(0.0, 0.0, 720.0, 996.0); // VerticalRl 44px: 7 cols/page
     let mut canvas = GrayCanvas::new(1448, 996);
     let mut fonts = SwashFontEngine::empty();
@@ -2242,7 +2255,7 @@ fn auto_follow_geometry_change_reanchors_without_false_forward_flip() {
     let mut cache = PaneLayoutCache::new();
     let idle = idle_ime();
 
-    // 14 cols, cursor on col 13: fits inside wide_rect (0..=16).
+    // 14 cols, cursor on col 13: fits inside wide_rect (0..=15).
     let text = (0..13).map(|_| "あ\n").collect::<String>() + "終";
     let buf = WriterDocumentBuffer::new(text);
     render_body_at(
@@ -2256,7 +2269,7 @@ fn auto_follow_geometry_change_reanchors_without_false_forward_flip() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_units_per_page, 17);
+    assert_eq!(viewport.last_units_per_page, 16);
     assert_eq!(viewport.last_displayed_start_unit, 0);
 
     // Shrinking the pane so cursor falls past the new window re-anchors to full page ending at cursor.
@@ -2353,6 +2366,7 @@ fn prepare_visible_window_materializes_evicted_exact_paragraph_for_read_only_ren
         family: WriterFontFamily::Mincho,
         font_size_px: 44.0,
         weight_level: 0,
+        ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
     };
 
     cache.set_layout_key(
@@ -2400,4 +2414,133 @@ fn prepare_visible_window_materializes_evicted_exact_paragraph_for_read_only_ren
     );
     assert_eq!(output.metrics.calls, 1);
     assert!(canvas.pixels.iter().any(|&p| p != 0xFF));
+}
+
+#[test]
+fn ruby_renders_in_track_unclipped_at_col0_line0_and_rotates_prolonged_mark() {
+    use crate::writer::cjk_rules::{
+        map_for_vertical, HORIZONTAL_RUBY_DESCENDER_RATIO, HORIZONTAL_RUBY_GAP_RATIO,
+        VERTICAL_RUBY_GAP_RATIO,
+    };
+    use crate::writer::DEFAULT_RUBY_FONT_SCALE;
+
+    // Verify prolonged sound mark in katakana ruby rotates for vertical mode.
+    assert!(map_for_vertical("ー").rotate90);
+
+    let zero_insets = BodyInsets {
+        horizontal: 0.0,
+        top: 0.0,
+        bottom: 0.0,
+    };
+    let body_rect = RectF::new(0.0, 0.0, 600.0, 480.0);
+    let font_size_px = 44.0f32;
+    let ruby_font_size = font_size_px * DEFAULT_RUBY_FONT_SCALE;
+
+    for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+        let ruby_buf = WriterDocumentBuffer::new("｜地球《アース》");
+        let plain_buf = WriterDocumentBuffer::new("地球");
+        let typography =
+            WriterTypography::new(direction, WriterFontFamily::Mincho, font_size_px, 0);
+
+        let render_one = |buf: &WriterDocumentBuffer| -> GrayCanvas {
+            let mut canvas = GrayCanvas::new(600, 480);
+            let mut fonts = SwashFontEngine::empty();
+            let mut viewport = WriterViewport::default();
+            let mut cache = PaneLayoutCache::new();
+            let window = prepare_visible_window(
+                &mut viewport,
+                &mut cache,
+                &mut fonts,
+                &WindowPrepInput {
+                    body_rect,
+                    insets: zero_insets,
+                    typography,
+                    buf,
+                    inline: None,
+                    phantom_gap: None,
+                },
+            );
+            render_writer_body(
+                &mut canvas,
+                &mut fonts,
+                &PreparedPaneFrame {
+                    window: &window,
+                    buf,
+                    cache: &cache,
+                    diff: None,
+                },
+            );
+            canvas
+        };
+
+        let with_ruby = render_one(&ruby_buf);
+        let without_ruby = render_one(&plain_buf);
+
+        let mut ruby_ink_pixels = Vec::new();
+        for y in 0..480 {
+            for x in 0..600 {
+                let idx = y * 600 + x;
+                if with_ruby.pixels[idx] < without_ruby.pixels[idx] {
+                    ruby_ink_pixels.push((x as f32, y as f32));
+                }
+            }
+        }
+        assert!(
+            !ruby_ink_pixels.is_empty(),
+            "expected visible ruby pixels for {direction:?}"
+        );
+
+        match direction {
+            WritingDirection::VerticalRl => {
+                let col0_cx = vertical_col_center_x(body_rect.right, 0, font_size_px);
+                let expected_min_x = col0_cx + font_size_px * VERTICAL_RUBY_GAP_RATIO - 2.0;
+                let expected_max_x =
+                    col0_cx + font_size_px * VERTICAL_RUBY_GAP_RATIO + ruby_font_size + 2.0;
+                let left_bar_x = col0_cx - font_size_px * 0.62;
+                for &(x, y) in &ruby_ink_pixels {
+                    assert!(
+                        x >= expected_min_x && x <= expected_max_x && x < body_rect.right,
+                        "vertical ruby pixel ({x}, {y}) outside right track [{expected_min_x}, {expected_max_x}]"
+                    );
+                    assert!(
+                        x > left_bar_x + 4.0,
+                        "vertical ruby overlaps left-side diff/IME guide"
+                    );
+                }
+            }
+            WritingDirection::Horizontal => {
+                let line0_by = horizontal_line_baseline_y(body_rect.top, 0, font_size_px);
+                let ruby_by = line0_by
+                    - font_size_px * HORIZONTAL_RUBY_GAP_RATIO
+                    - ruby_font_size * HORIZONTAL_RUBY_DESCENDER_RATIO;
+                for &(x, y) in &ruby_ink_pixels {
+                    assert!(
+                        y >= body_rect.top
+                            && y <= ruby_by + 4.0
+                            && y < line0_by - font_size_px * 0.85,
+                        "horizontal ruby pixel ({x}, {y}) outside top headroom [0.0, {ruby_by}]"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify font engine caches ruby sizes cleanly across 28px..=72px without thrash.
+    let mut fonts = SwashFontEngine::empty();
+    let mut canvas = GrayCanvas::new(320, 160);
+    for base_sz in [28.0f32, 36.0, 44.0, 56.0, 72.0] {
+        let ruby_sz = base_sz * DEFAULT_RUBY_FONT_SCALE;
+        let w = fonts.draw_text(
+            &mut canvas,
+            "アース",
+            10.0,
+            60.0,
+            crate::render::TextStyle::new(WriterFontFamily::Mincho, ruby_sz, 0, 0x00),
+            None,
+        );
+        assert!(
+            w > 0.0,
+            "ruby draw width must be positive at size {ruby_sz}"
+        );
+    }
 }

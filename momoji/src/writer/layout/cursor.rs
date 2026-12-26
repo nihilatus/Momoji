@@ -5,7 +5,9 @@ use super::model::{
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
-use crate::writer::inline_text::{project_paragraph_with_mode, ProjectedParagraph};
+use crate::writer::inline_text::{
+    project_paragraph_with_mode, InlineProjectionMode, ProjectedParagraph,
+};
 
 /// Bundled parameters for [`PaneLayoutCache::move_cursor_horizontal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,6 +16,7 @@ pub struct HorizontalCursorMoveArgs {
     pub font_family: WriterFontFamily,
     pub font_size_px: f32,
     pub font_weight: i8,
+    pub ruby_scale_permille: u16,
     pub dir: CursorMoveDirection,
 }
 
@@ -25,6 +28,7 @@ impl HorizontalCursorMoveArgs {
             self.font_size_px,
             self.font_weight,
         )
+        .with_ruby_scale_permille(self.ruby_scale_permille)
     }
 }
 
@@ -87,15 +91,20 @@ impl PaneLayoutCache {
         &mut self,
         buf: &WriterDocumentBuffer,
         rows_per_col: usize,
+        ruby_scale_permille: u16,
         dir: CursorMoveDirection,
     ) -> usize {
         let clamped = buf.cursor().min(buf.byte_len());
+        let key = LayoutKey::vertical(rows_per_col).with_ruby_scale_permille(ruby_scale_permille);
         match dir {
-            CursorMoveDirection::Up => step_cursor_cluster(buf, clamped, false),
-            CursorMoveDirection::Down => step_cursor_cluster(buf, clamped, true),
+            CursorMoveDirection::Up => {
+                step_cursor_cluster(buf, clamped, false, key.projection_mode())
+            }
+            CursorMoveDirection::Down => {
+                step_cursor_cluster(buf, clamped, true, key.projection_mode())
+            }
             CursorMoveDirection::Right | CursorMoveDirection::Left => {
-                let (cursor, para_idx, para_start) =
-                    self.sync_and_locate_cursor(buf, LayoutKey::vertical(rows_per_col), clamped);
+                let (cursor, para_idx, para_start) = self.sync_and_locate_cursor(buf, key, clamped);
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
                     let layout = self.ensure_vertical_paragraph_layout_buf(buf, para_idx);
@@ -148,12 +157,16 @@ impl PaneLayoutCache {
         measurer: &mut M,
     ) -> usize {
         let clamped = buf.cursor().min(buf.byte_len());
+        let key = args.layout_key();
         match args.dir {
-            CursorMoveDirection::Left => step_cursor_cluster(buf, clamped, false),
-            CursorMoveDirection::Right => step_cursor_cluster(buf, clamped, true),
+            CursorMoveDirection::Left => {
+                step_cursor_cluster(buf, clamped, false, key.projection_mode())
+            }
+            CursorMoveDirection::Right => {
+                step_cursor_cluster(buf, clamped, true, key.projection_mode())
+            }
             CursorMoveDirection::Up | CursorMoveDirection::Down => {
-                let (cursor, para_idx, para_start) =
-                    self.sync_and_locate_cursor(buf, args.layout_key(), clamped);
+                let (cursor, para_idx, para_start) = self.sync_and_locate_cursor(buf, key, clamped);
                 let rel_cursor = cursor - para_start;
                 let (current_unit, current_pos, current_units) = {
                     let layout = self.ensure_paragraph_layout_buf(buf, para_idx, measurer);
@@ -206,7 +219,12 @@ fn find_stop<T>(stops: &[T], rel_byte: usize, stop_rel_byte: impl Fn(&T) -> u32)
 /// (or across paragraph newlines), routing through
 /// [`ProjectedParagraph::snap_raw_offset_to_editable`] and
 /// [`ProjectedParagraph::step_editable_cluster`].
-fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forward: bool) -> usize {
+fn step_cursor_cluster(
+    buf: &WriterDocumentBuffer,
+    clamped_cursor: usize,
+    forward: bool,
+    mode: InlineProjectionMode,
+) -> usize {
     let len = buf.byte_len();
     let cursor = buf.snap_to_editable_position_at(clamped_cursor);
     if forward {
@@ -218,7 +236,7 @@ fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forwar
             return para_end;
         }
         let body = buf.slice_cow(para_start..body_end);
-        let projected = project_paragraph_with_mode(&body, buf.projection_mode());
+        let projected = project_paragraph_with_mode(&body, mode);
         projected
             .step_editable_cluster(cursor - para_start, 1)
             .map_or(para_end, |rel| para_start + rel)
@@ -231,7 +249,7 @@ fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forwar
             return body_end;
         }
         let body = buf.slice_cow(para_start..body_end);
-        let projected = project_paragraph_with_mode(&body, buf.projection_mode());
+        let projected = project_paragraph_with_mode(&body, mode);
         if let Some(rel) = projected.step_editable_cluster(cursor - para_start, -1) {
             para_start + rel
         } else if para_start > 0 {

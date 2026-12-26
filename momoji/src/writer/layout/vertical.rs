@@ -1,6 +1,7 @@
+use super::annotation::build_vertical_annotations;
 use super::model::{
     paragraph_u32, ParagraphLayout, ParagraphPlaced, PlacedVerticalChar, PlacedVerticalItem,
-    VerticalClusterStop, VerticalPlacement,
+    VerticalClusterStop, VerticalPlacement, DEFAULT_RUBY_FONT_SCALE,
 };
 use crate::writer::cjk_rules::{
     char_roles_for_cluster, is_breaking_space_cluster, next_word_unit_cluster_end, TypesetPolicy,
@@ -76,6 +77,7 @@ fn layout_vertical_projected(
     rows_per_col: usize,
     collect: bool,
     policy: &TypesetPolicy,
+    ruby_font_scale: Option<f32>,
 ) -> ParagraphLayout {
     let para_len = projected.raw_text().len();
     let safe_rows = rows_per_col.max(1);
@@ -103,7 +105,7 @@ fn layout_vertical_projected(
         if unit_end_idx == idx + 1 && matches!(first.text, "\n" | "\r\n" | "\r") {
             if collect {
                 stops.push(VerticalClusterStop {
-                    rel_byte: paragraph_u32(start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                     local_col: paragraph_u32(col),
                     row: paragraph_u32(row.min(safe_rows + hanging_in_col)),
                 });
@@ -129,7 +131,7 @@ fn layout_vertical_projected(
             }
             if collect {
                 stops.push(VerticalClusterStop {
-                    rel_byte: paragraph_u32(start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                     local_col: paragraph_u32(col),
                     row: paragraph_u32(if row >= safe_rows { safe_rows } else { row }),
                 });
@@ -206,7 +208,7 @@ fn layout_vertical_projected(
                     if can_hang {
                         if collect {
                             stops.push(VerticalClusterStop {
-                                rel_byte: paragraph_u32(start),
+                                rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                                 local_col: paragraph_u32(col),
                                 row: paragraph_u32(row),
                             });
@@ -278,7 +280,7 @@ fn layout_vertical_projected(
 
             if collect {
                 stops.push(VerticalClusterStop {
-                    rel_byte: paragraph_u32(start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                     local_col: paragraph_u32(col),
                     row: paragraph_u32(row),
                 });
@@ -312,7 +314,7 @@ fn layout_vertical_projected(
             }
             if collect {
                 stops.push(VerticalClusterStop {
-                    rel_byte: paragraph_u32(cluster.raw_start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(cluster.raw_start)),
                     local_col: paragraph_u32(col),
                     row: paragraph_u32(row),
                 });
@@ -345,6 +347,12 @@ fn layout_vertical_projected(
     } else {
         Vec::new()
     };
+    let annotations = if collect {
+        ruby_font_scale
+            .and_then(|scale| build_vertical_annotations(projected, &placed, safe_rows, scale))
+    } else {
+        None
+    };
     ParagraphLayout {
         visual_units,
         data: ParagraphPlaced::Vertical {
@@ -352,22 +360,37 @@ fn layout_vertical_projected(
             unit_starts,
             stops,
         },
-        annotations: None,
+        annotations,
     }
 }
 
-/// Lays out one projected paragraph vertically under an explicit [`TypesetPolicy`].
+/// Lays out one projected paragraph vertically with an explicit optional Ruby
+/// font-size scale (`None` disables the `AnnotationTrack` post-pass).
 ///
-/// Non-contiguous `InlineRun::Ruby` spans lay out only their visible base
-/// clusters at their exact original raw byte offsets (skipping delimiters and
-/// readings). [`ParagraphLayout::annotations`] stays `None` until the Ruby
-/// reading side-track rendering phase is implemented.
+/// Base glyphs are always placed identically regardless of Ruby readings;
+/// `CursorStop` offsets align to external Ruby boundaries (`｜` / `》`).
+pub fn place_vertical_projected_with_ruby(
+    projected: &ProjectedParagraph<'_>,
+    rows_per_col: usize,
+    policy: &TypesetPolicy,
+    ruby_font_scale: Option<f32>,
+) -> ParagraphLayout {
+    layout_vertical_projected(projected, rows_per_col, true, policy, ruby_font_scale)
+}
+
+/// Lays out one projected paragraph vertically under an explicit [`TypesetPolicy`],
+/// using [`DEFAULT_RUBY_FONT_SCALE`] for any `InlineRun::Ruby` spans.
 pub fn place_vertical_projected_with_policy(
     projected: &ProjectedParagraph<'_>,
     rows_per_col: usize,
     policy: &TypesetPolicy,
 ) -> ParagraphLayout {
-    layout_vertical_projected(projected, rows_per_col, true, policy)
+    place_vertical_projected_with_ruby(
+        projected,
+        rows_per_col,
+        policy,
+        Some(DEFAULT_RUBY_FONT_SCALE),
+    )
 }
 
 /// Lays out one paragraph body without incorporating its trailing line ending.
@@ -391,7 +414,7 @@ pub fn measure_vertical_projected_units_with_policy(
     rows_per_col: usize,
     policy: &TypesetPolicy,
 ) -> u32 {
-    layout_vertical_projected(projected, rows_per_col, false, policy).visual_units
+    layout_vertical_projected(projected, rows_per_col, false, policy, None).visual_units
 }
 
 /// Computes only the exact column count, without allocating placed items or cursor stops.

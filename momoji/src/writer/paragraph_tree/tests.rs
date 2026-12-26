@@ -328,6 +328,9 @@ fn first_title_preview_skips_blank_leading_paragraphs() {
         tree.snapshot().first_title_preview("doc.md"),
         "二行目タイトルです"
     );
+    let ruby_tree = ParagraphTree::from_str("# ｜章題《しょうだい》\n本文");
+    assert_eq!(ruby_tree.snapshot().first_title_preview("doc.md"), "章題");
+    assert_eq!(ruby_tree.collect_outline()[0].title, "章題");
 }
 
 #[test]

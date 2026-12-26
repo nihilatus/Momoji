@@ -10,6 +10,7 @@ use crate::sys_util::{sync_dir, write_atomic_with};
 use crate::writer::cjk_rules::{
     measure_single_paragraph, truncate_graphemes_with_ellipsis, TextMetrics,
 };
+use crate::writer::inline_text::{strip_ruby_markup, InlineProjectionMode};
 use crate::writer::paragraph_tree::stream::NormalizedUtf8Stream;
 use crate::writer::paragraph_tree::{
     hash_normalized_reader, stream_normalized_paragraphs, DocHash, DocumentSnapshot, ParagraphTree,
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_TITLE_CHARS: usize = 15;
 const BACKUP_REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 3600);
 const INDEX_FILE_NAME: &str = ".index.tsv";
-const INDEX_HEADER: &str = "# momoji-draft-index-v1";
+const INDEX_HEADER: &str = "# momoji-draft-index-v2";
 
 pub(crate) fn normalize_line_endings(s: &str) -> Cow<'_, str> {
     if !s.contains('\r') {
@@ -131,8 +132,11 @@ pub fn extract_title_preview(file_name: &str, content: &str) -> String {
         .map(|l| l.trim_start_matches(['#', ' ', '\t', '\u{3000}']).trim())
         .find(|l| !l.is_empty());
 
-    let base = match first_line {
-        Some(l) => l,
+    let stripped = first_line
+        .map(|l| strip_ruby_markup(l, InlineProjectionMode::ExplicitRuby))
+        .filter(|s| !s.trim().is_empty());
+    let base = match stripped.as_deref() {
+        Some(l) => l.trim(),
         None => file_name
             .strip_suffix(".md")
             .or_else(|| file_name.strip_suffix(".txt"))
@@ -181,7 +185,11 @@ pub(crate) fn measure_file_summary(
                 .trim_start_matches(['#', ' ', '\t', '\u{3000}'])
                 .trim();
             if !candidate.is_empty() {
-                title_preview = Some(truncate_title_preview_text(candidate));
+                let stripped = strip_ruby_markup(candidate, InlineProjectionMode::ExplicitRuby);
+                let cleaned = stripped.trim();
+                if !cleaned.is_empty() {
+                    title_preview = Some(truncate_title_preview_text(cleaned));
+                }
             }
         }
         Ok(())

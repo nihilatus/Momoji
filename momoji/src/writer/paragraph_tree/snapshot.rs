@@ -58,7 +58,14 @@ impl DocumentSnapshot {
             for line in chunk.lines() {
                 let candidate = line.trim_start_matches(['#', ' ', '\t', '\u{3000}']).trim();
                 if !candidate.is_empty() {
-                    return truncate_title(candidate);
+                    let stripped = crate::writer::inline_text::strip_ruby_markup(
+                        candidate,
+                        crate::writer::inline_text::InlineProjectionMode::ExplicitRuby,
+                    );
+                    let cleaned = stripped.trim();
+                    if !cleaned.is_empty() {
+                        return truncate_title(cleaned);
+                    }
                 }
             }
         }

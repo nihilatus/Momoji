@@ -5,7 +5,7 @@ use crate::ui::{DiffRenderContext, STATUS_BAR_HEIGHT};
 use crate::writer::{
     prepare_visible_window, BodyInsets, InlineClauseSpan, InlineOverlayInput, PaneLayoutCache,
     PhantomDeletionGap, PreparedWindow, WindowPrepInput, WriterDocumentBuffer, WriterTypography,
-    WriterViewport,
+    WriterViewport, DEFAULT_RUBY_SCALE_PERMILLE,
 };
 
 pub(super) struct PanePrepRequest<'a> {
@@ -103,6 +103,7 @@ impl WriterApp {
             family: self.config().font_family,
             font_size_px: self.config().font_size_px as f32,
             weight_level: self.config().font_weight,
+            ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
         }
     }
 }

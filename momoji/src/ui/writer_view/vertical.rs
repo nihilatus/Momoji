@@ -4,9 +4,10 @@ use super::{
 use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine, VerticalGlyphSpec};
 use crate::writer::{
-    map_for_vertical, vertical_glyph_offset, DiffKind, ParagraphPlaced, PreparedCursor,
-    DEFAULT_TYPESET_METRICS,
+    map_for_vertical, vertical_col_center_x, vertical_glyph_offset, DiffKind, ParagraphPlaced,
+    PreparedCursor, DEFAULT_TYPESET_METRICS, VERTICAL_RUBY_GAP_RATIO,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 fn draw_vertical_side_bar(
     canvas: &mut GrayCanvas,
@@ -16,7 +17,6 @@ fn draw_vertical_side_bar(
     kind: DiffKind,
 ) {
     let font_size_px = ctx.typography.font_size_px;
-    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
     let start_col = *ctx.visible_units.start();
     let first_vis_col = para_start_unit.max(start_col);
     let last_vis_col = (para_start_unit + visual_units - 1).min(*ctx.visible_units.end());
@@ -24,8 +24,9 @@ fn draw_vertical_side_bar(
         return;
     }
     let vis_col = first_vis_col - start_col;
-    let center_x = ctx.bounds.right - (vis_col as f32) * col_step_x - col_step_x * 0.5;
-    let bar_x = center_x + font_size_px * 0.62;
+    let center_x = vertical_col_center_x(ctx.bounds.right, vis_col, font_size_px);
+    // Left-side bar (Japanese 左傍線 style) keeps clear of right-side ruby glyphs.
+    let bar_x = center_x - font_size_px * 0.62;
     match kind {
         DiffKind::Inserted => {
             canvas.fill_rect(
@@ -62,7 +63,6 @@ pub(super) fn render_vertical_body(
     let font_size_px = window.typography.font_size_px;
     let bounds = window.bounds;
     let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
-    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
     let start_col = *window.visible_units.start();
     let end_col = *window.visible_units.end();
 
@@ -95,7 +95,7 @@ pub(super) fn render_vertical_body(
     };
     if cursor_col >= start_col && cursor_col <= end_col {
         let vis_col = cursor_col - start_col;
-        let cx = bounds.right - (vis_col as f32) * col_step_x - col_step_x * 0.5;
+        let cx = vertical_col_center_x(bounds.right, vis_col, font_size_px);
         let cy = bounds.top + (cursor_row as f32) * cell_step_y + 4.0;
         canvas.draw_hline(
             cx - font_size_px * 0.42,
@@ -141,7 +141,6 @@ pub(super) fn draw_vertical_paragraph_cached(
     let item_start = unit_starts[first_local] as usize;
     let item_end = unit_starts[last_local + 1] as usize;
     let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
-    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
     let converting = slice.clause_spans.iter().any(|span| span.is_focused);
     let sel_half_w = font_size_px * 0.56;
     let sel_half_h = cell_step_y * 0.5;
@@ -167,7 +166,7 @@ pub(super) fn draw_vertical_paragraph_cached(
             None => slice.para_start_byte + rel_start_byte,
         };
         let vis_col = global_col - start_col;
-        let center_x = right - (vis_col as f32) * col_step_x - col_step_x * 0.5;
+        let center_x = vertical_col_center_x(right, vis_col, font_size_px);
         let center_y = top + (item.row as f32) * cell_step_y + cell_step_y * 0.5;
         let is_selected = ctx.selection.as_ref().is_some_and(|range| {
             committed_start_byte >= range.start && committed_start_byte < range.end
@@ -217,7 +216,8 @@ pub(super) fn draw_vertical_paragraph_cached(
             .iter()
             .find(|span| clause_start_byte >= span.start_byte && clause_start_byte < span.end_byte)
         {
-            let line_x = center_x + font_size_px * 0.58;
+            // Left-side IME clause guide avoids right-side ruby glyphs.
+            let line_x = center_x - font_size_px * 0.58;
             if !converting {
                 let half = cell_step_y * 0.30;
                 canvas.draw_vline(line_x, center_y - half, center_y + half, 4.0, 0x00);
@@ -255,6 +255,53 @@ pub(super) fn draw_vertical_paragraph_cached(
                     center_y + cell_step_y * 0.5 - 2.0,
                     2.0,
                     0x00,
+                );
+            }
+        }
+    }
+
+    if let Some(track) = slice.layout.annotations() {
+        let ruby_font_size = font_size_px * track.font_scale;
+        let ruby_style = crate::render::TextStyle::new(family, ruby_font_size, weight_level, 0x00);
+        for ann in &track.rubies {
+            let unit = ann.local_unit as usize;
+            if unit < first_local || unit > last_local {
+                continue;
+            }
+            if slice.overlay.is_some_and(|patch| {
+                patch.is_hidden_local(slice.patch_local_base + ann.base_start_byte as usize)
+            }) {
+                continue;
+            }
+            let ruby_text = &content[ann.ruby_start_byte as usize..ann.ruby_end_byte as usize];
+            let cluster_count = ruby_text.graphemes(true).count();
+            if cluster_count == 0 {
+                continue;
+            }
+            let vis_col = (slice.para_start_unit + unit) - start_col;
+            let col_center_x = vertical_col_center_x(right, vis_col, font_size_px);
+            let ruby_center_x =
+                col_center_x + font_size_px * VERTICAL_RUBY_GAP_RATIO + ruby_font_size * 0.5;
+            let start_y = top + ann.axis_start * cell_step_y;
+            let end_y = top + ann.axis_end * cell_step_y;
+            let step_y = (end_y - start_y) / cluster_count as f32;
+            for (idx, cluster) in ruby_text.graphemes(true).enumerate() {
+                let glyph = map_for_vertical(cluster);
+                if glyph.text.is_empty() {
+                    continue;
+                }
+                let (offset_x, offset_y) =
+                    vertical_glyph_offset(&glyph, ruby_font_size, &DEFAULT_TYPESET_METRICS);
+                let gy = start_y + (idx as f32 + 0.5) * step_y + offset_y;
+                fonts.draw_vertical_glyph_centered(
+                    canvas,
+                    VerticalGlyphSpec {
+                        cluster: &glyph.text,
+                        center_x: ruby_center_x + offset_x,
+                        center_y: gy,
+                        style: ruby_style,
+                        rotate90: glyph.rotate90,
+                    },
                 );
             }
         }

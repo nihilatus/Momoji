@@ -1,15 +1,24 @@
 use super::model::{LayoutKey, ParagraphInfo, UnitParaLocation};
 use crate::kernel::WritingDirection;
+use crate::writer::inline_text::InlineProjectionMode;
 
 pub(super) const BLOCK_TARGET: usize = 128;
 pub(super) const BLOCK_MAX: usize = 256;
 pub(super) const BLOCK_MIN: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ScannedParaPart {
+    pub(super) byte_len: usize,
+    pub(super) visible_body_bytes: usize,
+    pub(super) nl_len: u8,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ParaIndexEntry {
     pub(super) para_id: u64,
     pub(super) para_version: u64,
     pub(super) byte_len: u32,
+    pub(super) visible_body_bytes: u32,
     pub(super) nl_len: u8,
     pub(super) visual_units: u32,
     pub(super) is_exact: bool,
@@ -74,14 +83,24 @@ impl BlockedParagraphIndex {
         )
     }
 
-    pub(super) fn from_parts(parts: Vec<(usize, u8)>, total_bytes: usize, key: LayoutKey) -> Self {
+    pub(super) fn from_parts(
+        parts: Vec<ScannedParaPart>,
+        total_bytes: usize,
+        key: LayoutKey,
+    ) -> Self {
         let mut next_para_id = 1;
         let entries = parts
             .into_iter()
-            .map(|(byte_len, nl_len)| {
+            .map(|part| {
                 let para_id = next_para_id;
                 next_para_id += 1;
-                estimated_entry(para_id, byte_len, nl_len, key)
+                estimated_entry(
+                    para_id,
+                    part.byte_len,
+                    part.visible_body_bytes,
+                    part.nl_len,
+                    key,
+                )
             })
             .collect();
         let mut index = Self {
@@ -102,7 +121,12 @@ impl BlockedParagraphIndex {
         self.key = key;
         for block in &mut self.blocks {
             for entry in &mut block.entries {
-                entry.visual_units = estimate_units(entry.byte_len as usize, entry.nl_len, key);
+                entry.visual_units = estimate_units(
+                    entry.byte_len as usize,
+                    entry.visible_body_bytes as usize,
+                    entry.nl_len,
+                    key,
+                );
                 entry.is_exact = false;
             }
             *block = ParaBlock::new(std::mem::take(&mut block.entries));
@@ -316,20 +340,181 @@ impl BlockedParagraphIndex {
     }
 }
 
+/// Zero-allocation streaming tracker mirroring `codec::parse_explicit_ruby`
+/// to count skipped Ruby delimiter and reading bytes inside one paragraph body.
+#[derive(Debug, Clone, Copy)]
+enum RubySkipState {
+    Plain,
+    InBase {
+        base_bytes: usize,
+    },
+    InReading {
+        base_bytes: usize,
+        reading_bytes: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RubySkipTracker {
+    state: RubySkipState,
+    hidden_bytes: usize,
+    utf8_buf: [u8; 4],
+    utf8_len: usize,
+}
+
+impl RubySkipTracker {
+    const fn new() -> Self {
+        Self {
+            state: RubySkipState::Plain,
+            hidden_bytes: 0,
+            utf8_buf: [0; 4],
+            utf8_len: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn feed_byte(&mut self, b: u8) {
+        // Fast path: ASCII bytes outside a UTF-8 sequence cannot be `｜`/`《`/`》` (all 3-byte UTF-8).
+        if self.utf8_len == 0 && b < 0x80 {
+            match self.state {
+                RubySkipState::Plain => {}
+                RubySkipState::InBase { base_bytes } => {
+                    self.state = RubySkipState::InBase {
+                        base_bytes: base_bytes + 1,
+                    };
+                }
+                RubySkipState::InReading {
+                    base_bytes,
+                    reading_bytes,
+                } => {
+                    self.state = RubySkipState::InReading {
+                        base_bytes,
+                        reading_bytes: reading_bytes + 1,
+                    };
+                }
+            }
+            return;
+        }
+        if b < 0x80 || (b & 0xC0) == 0xC0 {
+            self.utf8_len = 0;
+        }
+        if self.utf8_len < self.utf8_buf.len() {
+            self.utf8_buf[self.utf8_len] = b;
+            self.utf8_len += 1;
+        }
+        let expected = utf8_char_len(self.utf8_buf[0]);
+        if self.utf8_len < expected {
+            return;
+        }
+        let len = self.utf8_len;
+        self.utf8_len = 0;
+        let ch = std::str::from_utf8(&self.utf8_buf[..len])
+            .ok()
+            .and_then(|s| s.chars().next());
+        let Some(ch) = ch else {
+            return;
+        };
+        self.feed_char(ch, len);
+    }
+
+    fn feed_char(&mut self, ch: char, len: usize) {
+        self.state = match self.state {
+            RubySkipState::Plain => {
+                if ch == '｜' {
+                    RubySkipState::InBase { base_bytes: 0 }
+                } else {
+                    RubySkipState::Plain
+                }
+            }
+            RubySkipState::InBase { base_bytes } => match ch {
+                '｜' => RubySkipState::InBase { base_bytes: 0 },
+                '《' => {
+                    if base_bytes > 0 {
+                        RubySkipState::InReading {
+                            base_bytes,
+                            reading_bytes: 0,
+                        }
+                    } else {
+                        RubySkipState::Plain
+                    }
+                }
+                '》' => RubySkipState::Plain,
+                _ => RubySkipState::InBase {
+                    base_bytes: base_bytes + len,
+                },
+            },
+            RubySkipState::InReading {
+                base_bytes,
+                reading_bytes,
+            } => match ch {
+                '》' => {
+                    if reading_bytes > 0 {
+                        // Hidden bytes = `｜` (3) + `《` (3) + reading + `》` (3).
+                        self.hidden_bytes = self.hidden_bytes.saturating_add(9 + reading_bytes);
+                    }
+                    RubySkipState::Plain
+                }
+                '｜' => RubySkipState::InBase { base_bytes: 0 },
+                '《' => RubySkipState::Plain,
+                _ => RubySkipState::InReading {
+                    base_bytes,
+                    reading_bytes: reading_bytes + len,
+                },
+            },
+        };
+    }
+
+    fn finish_para(&mut self, body_len: usize) -> usize {
+        let hidden = self.hidden_bytes;
+        self.reset();
+        body_len.saturating_sub(hidden)
+    }
+}
+
+fn utf8_char_len(first_byte: u8) -> usize {
+    if first_byte < 0x80 {
+        1
+    } else if first_byte & 0xE0 == 0xC0 {
+        2
+    } else if first_byte & 0xF0 == 0xE0 {
+        3
+    } else if first_byte & 0xF8 == 0xF0 {
+        4
+    } else {
+        1
+    }
+}
+
 /// Chunked paragraph segmentation over the concatenated chunks without
 /// assembling them: same `\n`/`\r\n`/lone-`\r` splitting as the single-span
-/// scan below. `document_end` mirrors that scan: only at the true document
-/// end does a trailing line ending synthesize a final empty paragraph.
+/// scan below, while counting exact visible body bytes (stripping explicit
+/// `｜base《reading》` markup/reading bytes) in O(N) zero-alloc time.
 pub(super) fn scan_paragraph_chunks<'a>(
     chunks: impl Iterator<Item = &'a str>,
     total_bytes: usize,
     document_end: bool,
-) -> Vec<(usize, u8)> {
-    let mut parts: Vec<(usize, u8)> = Vec::new();
+) -> Vec<ScannedParaPart> {
+    let mut parts: Vec<ScannedParaPart> = Vec::new();
     let mut para_start = 0usize;
     let mut global = 0usize;
     let mut pending_cr: Option<usize> = None;
     let mut last_byte: Option<u8> = None;
+    let mut ruby = RubySkipTracker::new();
+    let push_part = |parts: &mut Vec<ScannedParaPart>,
+                     byte_len: usize,
+                     nl_len: u8,
+                     ruby: &mut RubySkipTracker| {
+        let body_len = byte_len - nl_len as usize;
+        let visible_body_bytes = ruby.finish_para(body_len);
+        parts.push(ScannedParaPart {
+            byte_len,
+            visible_body_bytes,
+            nl_len,
+        });
+    };
     for chunk in chunks {
         let bytes = chunk.as_bytes();
         for (i, &b) in bytes.iter().enumerate() {
@@ -337,53 +522,62 @@ pub(super) fn scan_paragraph_chunks<'a>(
             last_byte = Some(b);
             if let Some(cr_idx) = pending_cr.take() {
                 if b == b'\n' {
-                    parts.push((gi + 1 - para_start, 2));
+                    push_part(&mut parts, gi + 1 - para_start, 2, &mut ruby);
                     para_start = gi + 1;
                     continue;
                 }
-                parts.push((cr_idx + 1 - para_start, 1));
+                push_part(&mut parts, cr_idx + 1 - para_start, 1, &mut ruby);
                 para_start = cr_idx + 1;
             }
             match b {
                 b'\n' => {
                     let nl_len = if i > 0 && bytes[i - 1] == b'\r' { 2 } else { 1 };
-                    parts.push((gi + 1 - para_start, nl_len));
+                    push_part(&mut parts, gi + 1 - para_start, nl_len, &mut ruby);
                     para_start = gi + 1;
                 }
                 b'\r' => {
                     if i + 1 < bytes.len() {
                         if bytes[i + 1] != b'\n' {
-                            parts.push((gi + 1 - para_start, 1));
+                            push_part(&mut parts, gi + 1 - para_start, 1, &mut ruby);
                             para_start = gi + 1;
                         }
                     } else {
                         pending_cr = Some(gi);
                     }
                 }
-                _ => {}
+                _ => ruby.feed_byte(b),
             }
         }
         global += bytes.len();
     }
     if let Some(cr_idx) = pending_cr {
-        parts.push((cr_idx + 1 - para_start, 1));
+        push_part(&mut parts, cr_idx + 1 - para_start, 1, &mut ruby);
         para_start = cr_idx + 1;
     }
     if para_start < total_bytes
         || parts.is_empty()
         || (document_end && matches!(last_byte, Some(b'\n' | b'\r')))
     {
-        parts.push((total_bytes - para_start, 0));
+        push_part(&mut parts, total_bytes - para_start, 0, &mut ruby);
     }
     parts
 }
 
-pub(super) fn scan_paragraph_span(text: &str, document_end: bool) -> Vec<(usize, u8)> {
+pub(super) fn scan_paragraph_span(text: &str, document_end: bool) -> Vec<ScannedParaPart> {
     scan_paragraph_chunks(std::iter::once(text), text.len(), document_end)
 }
 
-pub(super) fn estimate_units(byte_len: usize, nl_len: u8, key: LayoutKey) -> u32 {
-    let body_len = byte_len - nl_len as usize;
+pub(super) fn estimate_units(
+    byte_len: usize,
+    visible_body_bytes: usize,
+    nl_len: u8,
+    key: LayoutKey,
+) -> u32 {
+    let body_len = if key.projection_mode() == InlineProjectionMode::ExplicitRuby {
+        visible_body_bytes
+    } else {
+        byte_len - nl_len as usize
+    };
     if body_len == 0 {
         return 1;
     }
@@ -403,6 +597,7 @@ pub(super) fn estimate_units(byte_len: usize, nl_len: u8, key: LayoutKey) -> u32
 pub(super) fn estimated_entry(
     para_id: u64,
     byte_len: usize,
+    visible_body_bytes: usize,
     nl_len: u8,
     key: LayoutKey,
 ) -> ParaIndexEntry {
@@ -410,8 +605,10 @@ pub(super) fn estimated_entry(
         para_id,
         para_version: 1,
         byte_len: u32::try_from(byte_len).expect("paragraph exceeds 32-bit length"),
+        visible_body_bytes: u32::try_from(visible_body_bytes)
+            .expect("paragraph visible bytes exceed 32-bit length"),
         nl_len,
-        visual_units: estimate_units(byte_len, nl_len, key),
+        visual_units: estimate_units(byte_len, visible_body_bytes, nl_len, key),
         is_exact: false,
     }
 }

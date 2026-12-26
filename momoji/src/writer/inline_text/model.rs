@@ -381,17 +381,21 @@ impl<'a> ProjectedParagraph<'a> {
 
     /// Maps a visible cluster's `raw_start` to the editable caret stop
     /// immediately before it (`raw_range.start` when starting a Ruby base).
+    /// O(1) for plain identity paragraphs and O(log R) when Ruby runs exist.
     pub fn caret_before_cluster(&self, cluster_raw_start: usize) -> usize {
-        for run in self.runs() {
-            if let InlineRun::Ruby {
-                raw_range,
-                base_range,
-                ..
-            } = run
-            {
-                if cluster_raw_start == base_range.start {
-                    return raw_range.start;
-                }
+        if self.is_plain_identity() {
+            return cluster_raw_start;
+        }
+        let runs = self.runs();
+        let idx = runs.partition_point(|run| run.raw_range().end <= cluster_raw_start);
+        if let Some(InlineRun::Ruby {
+            raw_range,
+            base_range,
+            ..
+        }) = runs.get(idx)
+        {
+            if cluster_raw_start == base_range.start {
+                return raw_range.start;
             }
         }
         cluster_raw_start
@@ -399,17 +403,21 @@ impl<'a> ProjectedParagraph<'a> {
 
     /// Maps a visible cluster's `raw_end` to the editable caret stop
     /// immediately after it (`raw_range.end` when ending a Ruby base).
+    /// O(1) for plain identity paragraphs and O(log R) when Ruby runs exist.
     pub fn caret_after_cluster(&self, cluster_raw_end: usize) -> usize {
-        for run in self.runs() {
-            if let InlineRun::Ruby {
-                raw_range,
-                base_range,
-                ..
-            } = run
-            {
-                if cluster_raw_end == base_range.end {
-                    return raw_range.end;
-                }
+        if self.is_plain_identity() {
+            return cluster_raw_end;
+        }
+        let runs = self.runs();
+        let idx = runs.partition_point(|run| run.raw_range().end < cluster_raw_end);
+        if let Some(InlineRun::Ruby {
+            raw_range,
+            base_range,
+            ..
+        }) = runs.get(idx)
+        {
+            if cluster_raw_end == base_range.end {
+                return raw_range.end;
             }
         }
         cluster_raw_end

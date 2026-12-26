@@ -24,8 +24,11 @@ pub use cjk_rules::{
     format_genko_sheets, map_for_vertical, measure_projected_paragraph, measure_text,
     page_step_next, page_step_prev, vertical_glyph_offset, CharRoles, TextMetrics, TypesetMetrics,
     TypesetPolicy, VerticalGlyph, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
-    GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET, HANGING_ALLOWED, INSEPARABLE,
-    NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
+    GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET, HANGING_ALLOWED,
+    HORIZONTAL_FIRST_LINE_BASELINE_RATIO, HORIZONTAL_RUBY_DESCENDER_RATIO,
+    HORIZONTAL_RUBY_GAP_RATIO, INSEPARABLE, NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL,
+    RUBY_VERTICAL_CELL_STEP_RATIO, SMALL_KANA, UPPER_RIGHT_PUNCT,
+    VERTICAL_FIRST_COL_RIGHT_INSET_RATIO, VERTICAL_RUBY_GAP_RATIO,
 };
 pub use paragraph_tree::{
     DocHash, DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeSummary,
@@ -55,24 +58,26 @@ pub use layout::{
     measure_vertical_paragraph_units_with_policy, measure_vertical_projected_units_with_policy,
     move_cursor_in_projected_horizontal, move_cursor_in_projected_vertical, place_horizontal,
     place_horizontal_paragraph, place_horizontal_paragraph_with_policy,
-    place_horizontal_projected_with_measurer, place_horizontal_with_policy, place_vertical,
-    place_vertical_paragraph, place_vertical_paragraph_with_policy,
-    place_vertical_projected_with_policy, place_vertical_with_policy, AnnotationTrack,
+    place_horizontal_projected_with_measurer, place_horizontal_projected_with_ruby,
+    place_horizontal_with_policy, place_vertical, place_vertical_paragraph,
+    place_vertical_paragraph_with_policy, place_vertical_projected_with_policy,
+    place_vertical_projected_with_ruby, place_vertical_with_policy, AnnotationTrack,
     CursorMoveDirection, HorizontalClusterStop, HorizontalCursorMoveArgs, HorizontalLayoutSpec,
     LayoutKey, PaneLayoutCache, ParagraphInfo, ParagraphLayout, ParagraphPlaced,
     PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem, PlacedRubyAnnotation,
     PlacedVerticalItem, UnitParaLocation, VerticalClusterStop, ViewportAnchor,
-    DEFAULT_RUBY_FONT_SCALE,
+    DEFAULT_RUBY_FONT_SCALE, DEFAULT_RUBY_SCALE_PERMILLE,
 };
 /// Whole-text cursor movement is a test-only reference; production movement
 /// uses `PaneLayoutCache::move_cursor_*`.
 #[cfg(test)]
 pub use layout::{move_cursor_horizontal, move_cursor_vertical_rl};
 pub use viewport::{
-    prepare_visible_window, virtual_para_start_unit, virtual_total_units, virtual_unit_to_para,
-    BodyGeometry, BodyInsets, InlineClauseSpan, InlineOverlayInput, LayoutConstraint,
-    ParagraphPatch, PreparedCursor, PreparedWindow, SubParagraph, TransientOverlay,
-    TransientOverlayRequest, WindowPrepInput, WriterTypography, WriterViewport,
+    horizontal_line_baseline_y, prepare_visible_window, vertical_col_center_x,
+    virtual_para_start_unit, virtual_total_units, virtual_unit_to_para, BodyGeometry, BodyInsets,
+    InlineClauseSpan, InlineOverlayInput, LayoutConstraint, ParagraphPatch, PreparedCursor,
+    PreparedWindow, SubParagraph, TransientOverlay, TransientOverlayRequest, WindowPrepInput,
+    WriterTypography, WriterViewport,
 };
 
 #[cfg(test)]

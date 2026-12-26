@@ -401,11 +401,12 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
 fn explicit_ruby_buffer_navigation_and_typing_respect_external_boundary_stops() {
     use crate::writer::inline_text::InlineProjectionMode;
 
-    // Default buffer mode stays Plain in Phase 1.
+    // Production default buffer mode is ExplicitRuby.
     let mut buf = WriterDocumentBuffer::new("前｜漢字《かんじ》後");
-    assert_eq!(buf.projection_mode(), InlineProjectionMode::Plain);
+    assert_eq!(buf.projection_mode(), InlineProjectionMode::ExplicitRuby);
 
-    // Enabling ExplicitRuby re-snaps any mid-markup cursor/anchor cleanly.
+    // Switching from Plain with a mid-markup cursor to ExplicitRuby re-snaps cleanly.
+    buf.set_projection_mode(InlineProjectionMode::Plain);
     buf.move_cursor(15, false); // inside reading `かんじ`
     buf.set_projection_mode(InlineProjectionMode::ExplicitRuby);
     assert_eq!(buf.cursor(), 27);

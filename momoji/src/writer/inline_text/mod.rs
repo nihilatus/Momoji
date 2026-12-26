@@ -1,23 +1,19 @@
 //! Per-paragraph inline-annotation projection layer (strict explicit-only Ruby).
 //!
-//! # Status: Branch-by-Abstraction Staging (Phase 1)
+//! # Status: Production Active (`ExplicitRuby`)
 //! Production default [`project_paragraph`] and [`WriterDocumentBuffer`]'s
-//! default projection mode remain [`InlineProjectionMode::Plain`] in Phase 1
-//! (layout geometry and side-annotation rendering activate in Phase 3).
-//! [`InlineProjectionMode::ExplicitRuby`] implements the strict explicit-only
-//! Ruby codec (`｜base《reading》`), external boundary caret stops, rewrite-based
-//! edit planning ([`PlannedParagraphEdit`]), clipboard sanitization, and
-//! lookup-target extraction, exercised exhaustively in unit tests.
+//! default projection mode use [`InlineProjectionMode::ExplicitRuby`] with
+//! zero-reflow overlay Ruby layout (`layout/annotation.rs`) and rendering.
+//! [`InlineProjectionMode::Plain`] remains available explicitly for opt-out
+//! and unit tests.
 //!
 //! # Architecture Red Lines
 //! - `DocHash`, `byte_len`, and `\n` paragraph splitting MUST always operate on
 //!   normalized raw manuscript bytes and MUST NEVER pass through this module.
-//! - `.index.tsv` (`# momoji-draft-index-v1`) stays unchanged at `v1` until
-//!   Phase 3 enables Ruby in production and alters visible grapheme or
-//!   genkō-yōshi cell counts (then bump to `v2`).
-//! - [`project_paragraph`] and [`InlineProjectionMode::Plain`] always emit
-//!   [`InlineRun::Plain`], keeping character counts, genkō grids, line
-//!   breaking, and golden frames 100% bit-identical to pre-Ruby behavior.
+//! - `.index.tsv` uses `# momoji-draft-index-v2` so cached draft summaries
+//!   measure visible grapheme and genkō-yōshi cell counts with Ruby stripped.
+//! - Fast-path plain paragraphs (no `｜`/`《`) still borrow zero-copy with
+//!   zero heap allocation.
 
 mod codec;
 mod edit;
@@ -42,16 +38,17 @@ use model::RunStorage;
 /// Controls how inline syntax inside a single paragraph body is projected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InlineProjectionMode {
-    /// Treats all raw manuscript bytes as literal plain text (Phase 1 production default).
-    #[default]
+    /// Treats all raw manuscript bytes as literal plain text (explicit opt-out).
     Plain,
-    /// Parses strict explicit-only Ruby spans (`｜base《reading》`).
+    /// Parses strict explicit-only Ruby spans (`｜base《reading》`) (production default).
+    #[default]
     ExplicitRuby,
 }
 
-/// Projects a single paragraph body using the default [`InlineProjectionMode::Plain`].
+/// Projects a single paragraph body using the production default
+/// [`InlineProjectionMode::ExplicitRuby`].
 pub fn project_paragraph(para_body: &str) -> ProjectedParagraph<'_> {
-    project_paragraph_with_mode(para_body, InlineProjectionMode::Plain)
+    project_paragraph_with_mode(para_body, InlineProjectionMode::ExplicitRuby)
 }
 
 /// Projects a single paragraph body under an explicit [`InlineProjectionMode`].

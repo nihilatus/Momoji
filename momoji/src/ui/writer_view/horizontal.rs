@@ -3,7 +3,11 @@ use super::{
 };
 use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
-use crate::writer::{DiffKind, ParagraphPlaced, PreparedCursor, DEFAULT_TYPESET_METRICS};
+use crate::writer::{
+    horizontal_line_baseline_y, DiffKind, ParagraphPlaced, PreparedCursor, DEFAULT_TYPESET_METRICS,
+    HORIZONTAL_RUBY_DESCENDER_RATIO, HORIZONTAL_RUBY_GAP_RATIO,
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 fn draw_horizontal_side_bar(
     canvas: &mut GrayCanvas,
@@ -47,7 +51,6 @@ pub(super) fn render_horizontal_body(
     let window = frame.window;
     let font_size_px = window.typography.font_size_px;
     let bounds = window.bounds;
-    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
     let start_line = *window.visible_units.start();
     let end_line = *window.visible_units.end();
 
@@ -80,7 +83,7 @@ pub(super) fn render_horizontal_body(
     };
     if cursor_line >= start_line && cursor_line <= end_line {
         let vis_line = cursor_line - start_line;
-        let baseline_y = bounds.top + (vis_line as f32) * line_step_y + font_size_px;
+        let baseline_y = horizontal_line_baseline_y(bounds.top, vis_line, font_size_px);
         let cx = bounds.left + cursor_x;
         canvas.draw_vline(
             cx,
@@ -125,7 +128,6 @@ pub(super) fn draw_horizontal_paragraph_cached(
         .min(visual_units - 1);
     let item_start = unit_starts[first_local] as usize;
     let item_end = unit_starts[last_local + 1] as usize;
-    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
     let converting = slice.clause_spans.iter().any(|span| span.is_focused);
     let content = slice.content;
 
@@ -149,7 +151,7 @@ pub(super) fn draw_horizontal_paragraph_cached(
             None => slice.para_start_byte + rel_start_byte,
         };
         let vis_line = global_line - start_line;
-        let baseline_y = top + (vis_line as f32) * line_step_y + font_size_px;
+        let baseline_y = horizontal_line_baseline_y(top, vis_line, font_size_px);
         let gx = left + item.x;
         let is_selected = ctx.selection.as_ref().is_some_and(|range| {
             committed_start_byte >= range.start && committed_start_byte < range.end
@@ -216,6 +218,54 @@ pub(super) fn draw_horizontal_paragraph_cached(
                     2.0,
                     0x00,
                 );
+            }
+        }
+    }
+
+    if let Some(track) = slice.layout.annotations() {
+        let ruby_font_size = font_size_px * track.font_scale;
+        let ruby_style = TextStyle::new(family, ruby_font_size, weight_level, 0x00);
+        let descender_pad = ruby_font_size * HORIZONTAL_RUBY_DESCENDER_RATIO;
+        for ann in &track.rubies {
+            let unit = ann.local_unit as usize;
+            if unit < first_local || unit > last_local {
+                continue;
+            }
+            if slice.overlay.is_some_and(|patch| {
+                patch.is_hidden_local(slice.patch_local_base + ann.base_start_byte as usize)
+            }) {
+                continue;
+            }
+            let ruby_text = &content[ann.ruby_start_byte as usize..ann.ruby_end_byte as usize];
+            if ruby_text.is_empty() {
+                continue;
+            }
+            let vis_line = (slice.para_start_unit + unit) - start_line;
+            let baseline_y = horizontal_line_baseline_y(top, vis_line, font_size_px);
+            let ruby_baseline_y =
+                baseline_y - font_size_px * HORIZONTAL_RUBY_GAP_RATIO - descender_pad;
+            let span_left = left + ann.axis_start;
+            let span_right = left + ann.axis_end;
+            let span_w = (span_right - span_left).max(0.0);
+            let total_w = fonts.measure_text(ruby_text, family, ruby_font_size, weight_level);
+            let clip = Some(RectF::new(
+                span_left,
+                ctx.bounds.top,
+                span_right,
+                baseline_y,
+            ));
+            if total_w <= span_w + 0.5 || total_w <= 0.0 {
+                let draw_x = span_left + (span_w - total_w) * 0.5;
+                fonts.draw_text(canvas, ruby_text, draw_x, ruby_baseline_y, ruby_style, clip);
+            } else {
+                // Compressed fallback when tight adjacent rubies exceed base width.
+                let scale = span_w / total_w;
+                let mut pen_x = span_left;
+                for cluster in ruby_text.graphemes(true) {
+                    let adv = fonts.measure_text(cluster, family, ruby_font_size, weight_level);
+                    fonts.draw_text(canvas, cluster, pen_x, ruby_baseline_y, ruby_style, clip);
+                    pen_x += adv * scale;
+                }
             }
         }
     }

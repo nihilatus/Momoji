@@ -725,13 +725,24 @@ fn projected_entry_points_and_ruby_scale_seams_stay_plain() {
     );
 
     let base_key = LayoutKey::vertical(10);
-    assert_eq!(base_key.ruby_scale_permille, 0);
-    assert_eq!(base_key.ruby_font_scale(), None);
-    let ruby_key = base_key.with_ruby_scale(Some(DEFAULT_RUBY_FONT_SCALE));
-    assert_eq!(ruby_key.ruby_scale_permille, 500);
-    assert_eq!(ruby_key.ruby_font_scale(), Some(0.5));
-    assert_eq!(ruby_key.with_ruby_scale(None), base_key);
-    assert_eq!(ruby_key.with_ruby_scale(Some(0.0)), base_key);
+    assert_eq!(base_key.ruby_scale_permille, DEFAULT_RUBY_SCALE_PERMILLE);
+    assert_eq!(base_key.ruby_font_scale(), Some(DEFAULT_RUBY_FONT_SCALE));
+    assert_eq!(
+        base_key.projection_mode(),
+        crate::writer::inline_text::InlineProjectionMode::ExplicitRuby
+    );
+    let plain_key = base_key.with_ruby_scale(None);
+    assert_eq!(plain_key.ruby_scale_permille, 0);
+    assert_eq!(plain_key.ruby_font_scale(), None);
+    assert_eq!(
+        plain_key.projection_mode(),
+        crate::writer::inline_text::InlineProjectionMode::Plain
+    );
+    let ruby_key = plain_key.with_ruby_scale(Some(DEFAULT_RUBY_FONT_SCALE));
+    assert_eq!(ruby_key.ruby_scale_permille, 450);
+    assert_eq!(ruby_key.ruby_font_scale(), Some(0.45));
+    assert_eq!(ruby_key.with_ruby_scale(None), plain_key);
+    assert_eq!(ruby_key.with_ruby_scale(Some(0.0)), plain_key);
 }
 
 fn synthetic_ruby_projected<'a>(
@@ -803,7 +814,7 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
         .collect();
     assert_eq!(v_ranges, vec![(0, 3), (6, 9), (9, 12), (27, 30)]);
     let v_stop_bytes: Vec<u32> = v_stops.iter().map(|s| s.rel_byte).collect();
-    assert_eq!(v_stop_bytes, vec![0, 6, 9, 27, 30]);
+    assert_eq!(v_stop_bytes, vec![0, 3, 9, 27, 30]);
 
     // Vertical cursor movement: inline skips markup; cross-column lands on editable stops.
     assert_eq!(
@@ -870,7 +881,7 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
         .collect();
     assert_eq!(h_ranges, vec![(0, 3), (6, 9), (9, 12), (27, 30)]);
     let h_stop_bytes: Vec<u32> = h_stops.iter().map(|s| s.rel_byte).collect();
-    assert_eq!(h_stop_bytes, vec![0, 6, 9, 27, 30]);
+    assert_eq!(h_stop_bytes, vec![0, 3, 9, 27, 30]);
 
     // Horizontal cursor movement: inline skips markup; cross-line lands on editable stops.
     assert_eq!(
@@ -937,4 +948,180 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
         wv_pos,
         vec![("あ", 0), ("a", 1), ("b", 1), ("c", 1), ("d", 1)]
     );
+}
+
+#[test]
+fn zero_reflow_proof_base_glyphs_identical_with_or_without_ruby() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::inline_text::project_paragraph;
+
+    let samples = [
+        ("前漢字後", false),
+        ("前｜漢字《かんじ》後", true),
+        ("前｜漢字《ちょうぜつかんじ》後", true),
+    ];
+    let spec = HorizontalLayoutSpec {
+        max_width: 40.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let mut measurer = |_: &str, _: WriterFontFamily, size: f32, _: i8| size;
+
+    type VerticalSig = (u32, Vec<(u32, u32, String)>);
+    type HorizontalSig = (u32, Vec<(u32, u32, u32, String)>);
+    let mut base_v: Option<VerticalSig> = None;
+    let mut base_h: Option<HorizontalSig> = None;
+
+    for (raw, expect_ann) in samples {
+        let projected = project_paragraph(raw);
+
+        let v = place_vertical_projected_with_policy(&projected, 2, &DEFAULT_TYPESET_POLICY);
+        assert_eq!(v.has_annotations(), expect_ann, "vertical raw={raw}");
+        let ParagraphPlaced::Vertical { placed: vp, .. } = &v.data else {
+            panic!("expected vertical layout");
+        };
+        let v_sig = (
+            v.visual_units,
+            vp.iter()
+                .map(|it| {
+                    (
+                        it.local_col,
+                        it.row,
+                        raw[it.rel_start_byte as usize..it.rel_end_byte as usize].to_string(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        match &base_v {
+            None => base_v = Some(v_sig),
+            Some(expected) => assert_eq!(&v_sig, expected, "vertical reflow for {raw}"),
+        }
+
+        let h = place_horizontal_projected_with_measurer(
+            &projected,
+            spec,
+            &DEFAULT_TYPESET_POLICY,
+            &mut measurer,
+        );
+        assert_eq!(h.has_annotations(), expect_ann, "horizontal raw={raw}");
+        let ParagraphPlaced::Horizontal { placed: hp, .. } = &h.data else {
+            panic!("expected horizontal layout");
+        };
+        let h_sig = (
+            h.visual_units,
+            hp.iter()
+                .map(|it| {
+                    (
+                        it.local_line,
+                        it.x.to_bits(),
+                        it.w.to_bits(),
+                        raw[it.rel_start_byte as usize..it.rel_end_byte as usize].to_string(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        match &base_h {
+            None => base_h = Some(h_sig),
+            Some(expected) => assert_eq!(&h_sig, expected, "horizontal reflow for {raw}"),
+        }
+    }
+}
+
+#[test]
+fn wrapped_ruby_splits_edge_clamps_and_resolves_adjacent_collisions() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::inline_text::project_paragraph;
+
+    // 1) Wrapped ruby across two columns/lines splits cleanly into 2 segments.
+    let raw = "あ｜漢字《かんじ》い";
+    let projected = project_paragraph(raw);
+    let v = place_vertical_projected_with_policy(&projected, 2, &DEFAULT_TYPESET_POLICY);
+    assert_eq!(v.visual_units, 2);
+    let v_track = v.annotations().expect("ruby track");
+    assert_eq!(v_track.rubies.len(), 2);
+    assert_eq!(v_track.rubies[0].local_unit, 0);
+    assert_eq!(v_track.rubies[1].local_unit, 1);
+    assert_eq!(
+        &raw[v_track.rubies[0].ruby_start_byte as usize..v_track.rubies[0].ruby_end_byte as usize],
+        "かん"
+    );
+    assert_eq!(
+        &raw[v_track.rubies[1].ruby_start_byte as usize..v_track.rubies[1].ruby_end_byte as usize],
+        "じ"
+    );
+    for ann in &v_track.rubies {
+        assert!(ann.axis_start >= 0.0 && ann.axis_end <= 2.0 + 1e-4);
+    }
+
+    let spec = HorizontalLayoutSpec {
+        max_width: 40.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let mut measurer = |_: &str, _: WriterFontFamily, size: f32, _: i8| size;
+    let h = place_horizontal_projected_with_measurer(
+        &projected,
+        spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let h_track = h.annotations().expect("horizontal ruby track");
+    assert_eq!(h_track.rubies.len(), 2);
+    assert_eq!(h_track.rubies[0].local_unit, 0);
+    assert_eq!(h_track.rubies[1].local_unit, 1);
+    for ann in &h_track.rubies {
+        assert!(ann.axis_start >= 0.0 && ann.axis_end <= 40.0 + 1e-4);
+    }
+
+    // 2) Long ruby at row 0 / line start is clamped strictly inside track bounds.
+    let edge_raw = "｜漢《ちょうながいるびてすと》";
+    let edge_proj = project_paragraph(edge_raw);
+    let ev = place_vertical_projected_with_policy(&edge_proj, 4, &DEFAULT_TYPESET_POLICY);
+    let ev_ann = &ev.annotations().expect("edge ruby").rubies[0];
+    assert!(ev_ann.axis_start >= 0.0, "axis_start={}", ev_ann.axis_start);
+    assert!(
+        ev_ann.axis_end <= 4.0 + 1e-4,
+        "axis_end={}",
+        ev_ann.axis_end
+    );
+
+    let eh_spec = HorizontalLayoutSpec {
+        max_width: 80.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let eh = place_horizontal_projected_with_measurer(
+        &edge_proj,
+        eh_spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let eh_ann = &eh.annotations().expect("edge h ruby").rubies[0];
+    assert!(eh_ann.axis_start >= 0.0);
+    assert!(eh_ann.axis_end <= 80.0 + 1e-4);
+
+    // 3) Adjacent long rubies in the same unit resolve without overlap inside bounds.
+    let adj_raw = "｜漢《あいうえお》｜字《かきくけこ》";
+    let adj_proj = project_paragraph(adj_raw);
+    let av = place_vertical_projected_with_policy(&adj_proj, 4, &DEFAULT_TYPESET_POLICY);
+    let av_rubies = &av.annotations().expect("adj v rubies").rubies;
+    assert_eq!(av_rubies.len(), 2);
+    assert!(av_rubies[0].axis_start >= 0.0);
+    assert!(av_rubies[0].axis_end <= av_rubies[1].axis_start + 1e-4);
+    assert!(av_rubies[1].axis_end <= 4.0 + 1e-4);
+
+    let ah = place_horizontal_projected_with_measurer(
+        &adj_proj,
+        eh_spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let ah_rubies = &ah.annotations().expect("adj h rubies").rubies;
+    assert_eq!(ah_rubies.len(), 2);
+    assert!(ah_rubies[0].axis_start >= 0.0);
+    assert!(ah_rubies[0].axis_end <= ah_rubies[1].axis_start + 1e-4);
+    assert!(ah_rubies[1].axis_end <= 80.0 + 1e-4);
 }

@@ -174,10 +174,25 @@ pub struct TypesetMetrics {
     pub horizontal_min_word_ratio: f32,
 }
 
+/// Column-0 center inset from `bounds.right` in base-font-size units,
+/// reserving the right-side ruby track (`[+0.56*S, +1.01*S]`) inside `body_rect`.
+pub const VERTICAL_FIRST_COL_RIGHT_INSET_RATIO: f32 = 1.05;
+/// Line-0 baseline offset below `bounds.top` in base-font-size units,
+/// reserving top-side ruby headroom (`[-1.43*S, -0.98*S]`) inside `body_rect`.
+pub const HORIZONTAL_FIRST_LINE_BASELINE_RATIO: f32 = 1.48;
+/// Horizontal gap from a vertical base column center to the near edge of its right-side ruby.
+pub const VERTICAL_RUBY_GAP_RATIO: f32 = 0.56;
+/// Vertical gap from a horizontal base line's baseline to the ruby descender pad.
+pub const HORIZONTAL_RUBY_GAP_RATIO: f32 = 0.98;
+/// Descender padding below horizontal ruby baseline in ruby-font-size units.
+pub const HORIZONTAL_RUBY_DESCENDER_RATIO: f32 = 0.12;
+/// Cell advance step for vertical ruby glyphs in ruby-font-size units.
+pub const RUBY_VERTICAL_CELL_STEP_RATIO: f32 = 1.04;
+
 pub const DEFAULT_TYPESET_METRICS: TypesetMetrics = TypesetMetrics {
     vertical_cell_step_ratio: 1.12,
-    vertical_col_step_ratio: 1.65,
-    horizontal_line_step_ratio: 1.52,
+    vertical_col_step_ratio: 1.85,
+    horizontal_line_step_ratio: 1.90,
     vertical_upper_right_shift: (0.28, -0.28),
     vertical_small_kana_shift: (0.10, -0.12),
     horizontal_min_space_ratio: 0.28,

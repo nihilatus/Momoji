@@ -18,8 +18,11 @@ pub use metrics::{
 pub use roles::{
     char_roles, char_roles_for_cluster, is_line_start_prohibited, map_for_vertical,
     vertical_glyph_offset, CharRoles, TypesetMetrics, TypesetPolicy, VerticalGlyph,
-    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED, INSEPARABLE, NO_LINE_END,
-    NO_LINE_START, ROTATE_VERTICAL, SMALL_KANA, UPPER_RIGHT_PUNCT,
+    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, HANGING_ALLOWED,
+    HORIZONTAL_FIRST_LINE_BASELINE_RATIO, HORIZONTAL_RUBY_DESCENDER_RATIO,
+    HORIZONTAL_RUBY_GAP_RATIO, INSEPARABLE, NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL,
+    RUBY_VERTICAL_CELL_STEP_RATIO, SMALL_KANA, UPPER_RIGHT_PUNCT,
+    VERTICAL_FIRST_COL_RIGHT_INSET_RATIO, VERTICAL_RUBY_GAP_RATIO,
 };
 pub use word::{
     detect_heading_level, is_breaking_space_cluster, is_western_word_char,

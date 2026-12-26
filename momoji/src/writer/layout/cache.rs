@@ -1,17 +1,17 @@
 use super::horizontal::{
-    measure_horizontal_projected_units_with_measurer, place_horizontal_projected_with_measurer,
+    measure_horizontal_projected_units_with_measurer, place_horizontal_projected_with_ruby,
     DynMeasurer,
 };
 use super::index::BlockedParagraphIndex;
 use super::model::{LayoutKey, ParagraphInfo, ParagraphLayout, UnitParaLocation, ViewportAnchor};
 use super::vertical::{
-    measure_vertical_projected_units_with_policy, place_vertical_projected_with_policy,
+    measure_vertical_projected_units_with_policy, place_vertical_projected_with_ruby,
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::sys_util::LruCache;
 use crate::writer::buffer::WriterDocumentBuffer;
 use crate::writer::cjk_rules::DEFAULT_TYPESET_POLICY;
-use crate::writer::inline_text::project_paragraph;
+use crate::writer::inline_text::project_paragraph_with_mode;
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_CACHED_PARAS: usize = 512;
@@ -354,21 +354,23 @@ impl PaneLayoutCache {
         {
             self.layout_computations += 1;
         }
-        let projected = project_paragraph(body);
+        let projected = project_paragraph_with_mode(body, key.projection_mode());
         let layout = match key.direction {
-            WritingDirection::VerticalRl => place_vertical_projected_with_policy(
+            WritingDirection::VerticalRl => place_vertical_projected_with_ruby(
                 &projected,
                 key.rows_per_col(),
                 &DEFAULT_TYPESET_POLICY,
+                key.ruby_font_scale(),
             ),
             WritingDirection::Horizontal => {
                 let measurer = measurer.expect("horizontal layout requires a text measurer");
                 let mut dyn_measurer = DynMeasurer(measurer);
-                place_horizontal_projected_with_measurer(
+                place_horizontal_projected_with_ruby(
                     &projected,
                     key.horizontal_spec(),
                     &DEFAULT_TYPESET_POLICY,
                     &mut dyn_measurer,
+                    key.ruby_font_scale(),
                 )
             }
         };
@@ -458,7 +460,7 @@ impl PaneLayoutCache {
                     break 'blocks;
                 }
                 let body_cow = get_body(entry_start_byte, entry_start_byte + entry.body_len());
-                let projected = project_paragraph(&body_cow);
+                let projected = project_paragraph_with_mode(&body_cow, key.projection_mode());
                 let exact_units = match key.direction {
                     WritingDirection::VerticalRl => measure_vertical_projected_units_with_policy(
                         &projected,

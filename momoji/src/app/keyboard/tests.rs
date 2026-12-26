@@ -193,3 +193,38 @@ fn ime_not_handled_keys_do_not_edit_document_during_composition() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn deleting_ruby_span_or_base_char_bypasses_phantom_gap() {
+    let (mut app, root) = test_app("phantom_ruby_bypass");
+
+    // Backspace removing last base char inside a Ruby span leaves phantom_gap == None.
+    let raw = "前｜漢字《かんじ》後";
+    app.doc_buffer_mut()
+        .set_text(raw, Some("前｜漢字《かんじ》".len()), true);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().to_string_full(), "前｜漢《かんじ》後");
+    assert!(app.phantom_gap().is_none());
+
+    // Backspace removing the whole remaining single-char Ruby span also bypasses phantom gap.
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Backspace)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().to_string_full(), "前後");
+    assert!(app.phantom_gap().is_none());
+
+    // ForwardDelete into a Ruby span also bypasses phantom gap.
+    app.doc_buffer_mut().set_text(raw, Some("前".len()), true);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::ForwardDelete)),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.doc_buffer().to_string_full(), "前｜字《かんじ》後");
+    assert!(app.phantom_gap().is_none());
+
+    stop_test_app(app, root);
+}

@@ -1,6 +1,8 @@
+use super::annotation::{build_horizontal_annotations, HorizontalAnnotationSpec};
 use super::model::{
     paragraph_u32, HorizontalClusterStop, HorizontalLayoutSpec, HorizontalPlacement,
     ParagraphLayout, ParagraphPlaced, PlacedHorizontalChar, PlacedHorizontalItem,
+    DEFAULT_RUBY_FONT_SCALE,
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily};
 use crate::writer::cjk_rules::{
@@ -148,7 +150,7 @@ fn layout_horizontal_projected(
         if unit_end_idx == idx + 1 && matches!(first.text, "\n" | "\r\n" | "\r") {
             if collect {
                 stops.push(HorizontalClusterStop {
-                    rel_byte: paragraph_u32(start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                     local_line: paragraph_u32(line),
                     x,
                 });
@@ -168,7 +170,7 @@ fn layout_horizontal_projected(
                 .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_space_ratio);
             if collect {
                 stops.push(HorizontalClusterStop {
-                    rel_byte: paragraph_u32(start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                     local_line: paragraph_u32(line),
                     x,
                 });
@@ -227,7 +229,7 @@ fn layout_horizontal_projected(
                 }
                 if collect {
                     stops.push(HorizontalClusterStop {
-                        rel_byte: paragraph_u32(start),
+                        rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                         local_line: paragraph_u32(line),
                         x,
                     });
@@ -296,7 +298,7 @@ fn layout_horizontal_projected(
                     if can_hang {
                         if collect {
                             stops.push(HorizontalClusterStop {
-                                rel_byte: paragraph_u32(start),
+                                rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                                 local_line: paragraph_u32(line),
                                 x,
                             });
@@ -333,7 +335,7 @@ fn layout_horizontal_projected(
                 // character when it now fits).
                 if collect {
                     stops.push(HorizontalClusterStop {
-                        rel_byte: paragraph_u32(start),
+                        rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                         local_line: paragraph_u32(line),
                         x,
                     });
@@ -360,7 +362,7 @@ fn layout_horizontal_projected(
             line_real = 0;
             if collect {
                 stops.push(HorizontalClusterStop {
-                    rel_byte: paragraph_u32(start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(start)),
                     local_line: paragraph_u32(line),
                     x,
                 });
@@ -404,7 +406,7 @@ fn layout_horizontal_projected(
             }
             if collect {
                 stops.push(HorizontalClusterStop {
-                    rel_byte: paragraph_u32(cluster.raw_start),
+                    rel_byte: paragraph_u32(projected.caret_before_cluster(cluster.raw_start)),
                     local_line: paragraph_u32(line),
                     x,
                 });
@@ -450,33 +452,72 @@ fn layout_horizontal_projected(
     }
 }
 
-/// Lays out one projected paragraph horizontally using a dynamic [`TextMeasurer`].
+/// Lays out one projected paragraph horizontally using a dynamic [`TextMeasurer`]
+/// and an explicit optional Ruby font-size scale (`None` disables the
+/// `AnnotationTrack` post-pass).
 ///
-/// Non-contiguous `InlineRun::Ruby` spans lay out only their visible base
-/// clusters at their exact original raw byte offsets (skipping delimiters and
-/// readings). [`ParagraphLayout::annotations`] stays `None` until the Ruby
-/// reading side-track rendering phase is implemented.
+/// Base glyphs are always placed identically regardless of Ruby readings;
+/// `CursorStop` offsets align to external Ruby boundaries (`｜` / `》`).
+pub fn place_horizontal_projected_with_ruby(
+    projected: &ProjectedParagraph<'_>,
+    spec: HorizontalLayoutSpec,
+    policy: &TypesetPolicy,
+    measurer: &mut dyn TextMeasurer,
+    ruby_font_scale: Option<f32>,
+) -> ParagraphLayout {
+    let mut layout = {
+        let mut measure = |cluster: &str| {
+            measurer.measure_text(
+                cluster,
+                spec.font_family,
+                spec.font_size_px,
+                spec.font_weight,
+            )
+        };
+        layout_horizontal_projected(
+            projected,
+            spec.max_width,
+            spec.font_size_px,
+            true,
+            policy,
+            &mut measure,
+        )
+    };
+    if let Some(scale) = ruby_font_scale {
+        if let ParagraphPlaced::Horizontal { placed, .. } = &layout.data {
+            let ruby_size_px = spec.font_size_px * scale;
+            let mut measure_ruby = |cluster: &str| {
+                measurer.measure_text(cluster, spec.font_family, ruby_size_px, spec.font_weight)
+            };
+            layout.annotations = build_horizontal_annotations(
+                projected,
+                placed,
+                HorizontalAnnotationSpec {
+                    max_width: spec.max_width,
+                    font_size_px: spec.font_size_px,
+                    font_scale: scale,
+                },
+                &mut measure_ruby,
+            );
+        }
+    }
+    layout
+}
+
+/// Lays out one projected paragraph horizontally using a dynamic [`TextMeasurer`]
+/// and [`DEFAULT_RUBY_FONT_SCALE`] for any `InlineRun::Ruby` spans.
 pub fn place_horizontal_projected_with_measurer(
     projected: &ProjectedParagraph<'_>,
     spec: HorizontalLayoutSpec,
     policy: &TypesetPolicy,
     measurer: &mut dyn TextMeasurer,
 ) -> ParagraphLayout {
-    let mut measure = |cluster: &str| {
-        measurer.measure_text(
-            cluster,
-            spec.font_family,
-            spec.font_size_px,
-            spec.font_weight,
-        )
-    };
-    layout_horizontal_projected(
+    place_horizontal_projected_with_ruby(
         projected,
-        spec.max_width,
-        spec.font_size_px,
-        true,
+        spec,
         policy,
-        &mut measure,
+        measurer,
+        Some(DEFAULT_RUBY_FONT_SCALE),
     )
 }
 
@@ -505,14 +546,31 @@ pub fn place_horizontal_paragraph_with_policy<F: FnMut(&str) -> f32>(
     policy: &TypesetPolicy,
 ) -> ParagraphLayout {
     let projected = project_paragraph(para_body);
-    layout_horizontal_projected(
+    let mut layout = layout_horizontal_projected(
         &projected,
         max_width,
         font_size_px,
         true,
         policy,
         &mut measure_cluster,
-    )
+    );
+    if projected.has_ruby() {
+        if let ParagraphPlaced::Horizontal { placed, .. } = &layout.data {
+            let mut measure_ruby =
+                |cluster: &str| measure_cluster(cluster) * DEFAULT_RUBY_FONT_SCALE;
+            layout.annotations = build_horizontal_annotations(
+                &projected,
+                placed,
+                HorizontalAnnotationSpec {
+                    max_width,
+                    font_size_px,
+                    font_scale: DEFAULT_RUBY_FONT_SCALE,
+                },
+                &mut measure_ruby,
+            );
+        }
+    }
+    layout
 }
 
 /// Computes only the exact line count for a projected paragraph using a dynamic [`TextMeasurer`].

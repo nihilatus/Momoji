@@ -122,10 +122,10 @@ fn char_roles_cover_kinsoku_hanging_small_kana_and_rotation() {
     assert!(small.shift_small_kana && !small.shift_upper_right);
     let rotated = map_for_vertical("…");
     assert!(rotated.rotate90);
-    // Metrics are the former scattered literals.
+    // Metrics match centralized ruby-ready defaults.
     assert_eq!(DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio, 1.12);
-    assert_eq!(DEFAULT_TYPESET_METRICS.vertical_col_step_ratio, 1.65);
-    assert_eq!(DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio, 1.52);
+    assert_eq!(DEFAULT_TYPESET_METRICS.vertical_col_step_ratio, 1.85);
+    assert_eq!(DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio, 1.90);
     assert_eq!(
         DEFAULT_TYPESET_METRICS.vertical_upper_right_shift,
         (0.28, -0.28)

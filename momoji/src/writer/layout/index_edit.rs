@@ -83,14 +83,21 @@ impl BlockedParagraphIndex {
         let key = self.key;
         let single_fast_path = first_para == last_para
             && new_parts.len() == 1
-            && new_parts[0].1 == old_first_entry.nl_len;
+            && new_parts[0].nl_len == old_first_entry.nl_len;
         if single_fast_path {
-            let (byte_len, nl_len) = new_parts[0];
+            let part = new_parts[0];
             let (block_idx, entry_idx) = self.entry_location(first_para).unwrap();
             let entry = &mut self.blocks[block_idx].entries[entry_idx];
-            entry.byte_len = u32::try_from(byte_len).expect("paragraph exceeds 32-bit length");
+            entry.byte_len = u32::try_from(part.byte_len).expect("paragraph exceeds 32-bit length");
+            entry.visible_body_bytes = u32::try_from(part.visible_body_bytes)
+                .expect("paragraph visible bytes exceed 32-bit length");
             entry.para_version += 1;
-            entry.visual_units = estimate_units(entry.byte_len as usize, nl_len, key);
+            entry.visual_units = estimate_units(
+                entry.byte_len as usize,
+                entry.visible_body_bytes as usize,
+                part.nl_len,
+                key,
+            );
             entry.is_exact = false;
             let replacement = ParaBlock::new(std::mem::take(&mut self.blocks[block_idx].entries));
             self.blocks[block_idx] = replacement;
@@ -107,7 +114,7 @@ impl BlockedParagraphIndex {
             .map(|idx| self.entry(idx).unwrap().para_id)
             .collect();
         let mut new_entries = Vec::with_capacity(new_parts.len());
-        for (new_idx, (byte_len, nl_len)) in new_parts.into_iter().enumerate() {
+        for (new_idx, part) in new_parts.into_iter().enumerate() {
             let (para_id, para_version) = if new_idx == 0 {
                 (old_first_entry.para_id, old_first_entry.para_version + 1)
             } else {
@@ -115,7 +122,13 @@ impl BlockedParagraphIndex {
                 self.next_para_id += 1;
                 (id, 1)
             };
-            let mut entry = estimated_entry(para_id, byte_len, nl_len, key);
+            let mut entry = estimated_entry(
+                para_id,
+                part.byte_len,
+                part.visible_body_bytes,
+                part.nl_len,
+                key,
+            );
             entry.para_version = para_version;
             new_entries.push(entry);
         }

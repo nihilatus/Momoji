@@ -6,7 +6,7 @@ use std::borrow::Cow;
 fn empty_and_plain_projection_are_zero_copy_identity() {
     let empty = project_paragraph("");
     assert_eq!(empty.raw_text(), "");
-    assert_eq!(empty.mode(), InlineProjectionMode::Plain);
+    assert_eq!(empty.mode(), InlineProjectionMode::ExplicitRuby);
     assert!(empty.runs().is_empty());
     assert!(!empty.has_ruby());
     assert!(empty.is_plain_identity());
@@ -29,14 +29,19 @@ fn empty_and_plain_projection_are_zero_copy_identity() {
     assert_eq!(projected.snap_raw_offset_to_editable(3), 3);
     assert_eq!(projected.snap_raw_offset_to_editable(999), text.len());
 
-    // Plain mode ignores explicit Ruby syntax completely and stays zero-copy.
+    // Explicit Plain opt-out ignores Ruby syntax completely and stays zero-copy.
     let ruby_raw = "前｜漢字《かんじ》後";
-    let plain_ruby = project_paragraph(ruby_raw);
+    let plain_ruby = project_paragraph_with_mode(ruby_raw, InlineProjectionMode::Plain);
     assert!(!plain_ruby.has_ruby());
     assert!(plain_ruby.is_plain_identity());
     let v = plain_ruby.visible_base_text();
     assert!(matches!(v, Cow::Borrowed(_)));
     assert!(std::ptr::eq(v.as_ptr(), ruby_raw.as_ptr()));
+
+    // Production default parses explicit Ruby spans.
+    let active_ruby = project_paragraph(ruby_raw);
+    assert!(active_ruby.has_ruby());
+    assert_eq!(active_ruby.visible_base_text().as_ref(), "前漢字後");
 }
 
 #[test]
