@@ -1,5 +1,6 @@
 mod display;
 mod editor_overlay;
+mod furigana_edit;
 mod input_menu;
 mod lexicon;
 mod lexicon_overlay;

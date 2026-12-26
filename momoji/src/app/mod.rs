@@ -45,7 +45,7 @@ use crate::hardware::DeviceState;
 use crate::ime::JapaneseImeController;
 use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
-use crate::ui::{CandidateBarLayout, LexiconOverlayLayout};
+use crate::ui::{CandidateBarLayout, FuriganaOverlayLayout, LexiconOverlayLayout};
 use crate::writer::{
     DraftRepository, ParagraphTree, RecoveryCandidate, RecoveryKind, WalReconcileEvent,
     WriterDocumentBuffer,
@@ -102,6 +102,7 @@ pub struct WriterApp {
     exit_requested: bool,
     exit_reason: Option<ExitReason>,
     last_candidate_bar: Option<CandidateBarLayout>,
+    last_furigana_layout: Option<FuriganaOverlayLayout>,
     last_lexicon_layout: Option<LexiconOverlayLayout>,
     status_notice: Option<(String, Instant)>,
     pending_recoveries: Vec<RecoveryCandidate>,
@@ -224,6 +225,7 @@ impl WriterApp {
             exit_requested: false,
             exit_reason: None,
             last_candidate_bar: None,
+            last_furigana_layout: None,
             last_lexicon_layout: None,
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
@@ -368,6 +370,10 @@ impl WriterApp {
 
     pub fn last_candidate_bar(&self) -> Option<&CandidateBarLayout> {
         self.last_candidate_bar.as_ref()
+    }
+
+    pub fn last_furigana_layout(&self) -> Option<&FuriganaOverlayLayout> {
+        self.last_furigana_layout.as_ref()
     }
 
     pub fn last_lexicon_layout(&self) -> Option<&LexiconOverlayLayout> {

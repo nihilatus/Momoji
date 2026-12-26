@@ -3,7 +3,11 @@
 use crate::app::{EditorOverlay, ImeTarget, RefreshMode, WriterApp, READ_ONLY_NOTICE};
 use crate::ime::{ImeKeyOutcome, ImePhase};
 use crate::kernel::HardwareKeyStroke;
-use crate::writer::cjk_rules::{prev_cluster_start, snap_to_cluster_boundary};
+use crate::writer::cjk_rules::{grapheme_count, prev_cluster_start, snap_to_cluster_boundary};
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Maximum Extended Grapheme Clusters allowed inside `FuriganaEditState.reading_input`.
+pub(in crate::app) const MAX_RUBY_READING_GRAPHEMES: usize = 64;
 
 /// Side-effect switches for
 /// [`WriterApp::commit_ime_into_active_document_with`]. Defaults match
@@ -36,6 +40,14 @@ pub(in crate::app) fn sanitize_ruby_text(text: &str) -> String {
         .collect()
 }
 
+/// Truncates `text` to at most `max_graphemes` Extended Grapheme Clusters.
+pub(in crate::app) fn truncate_to_grapheme_limit(text: &str, max_graphemes: usize) -> String {
+    match text.grapheme_indices(true).nth(max_graphemes) {
+        Some((byte_idx, _)) => text[..byte_idx].to_string(),
+        None => text.to_string(),
+    }
+}
+
 impl WriterApp {
     /// Applies committed text (and any punctuation-shortcut deletions)
     /// strictly inside `FuriganaEditState.reading_input`. Never mutates the
@@ -64,9 +76,14 @@ impl WriterApp {
             changed = true;
         }
         if !sanitized.is_empty() {
-            state.reading_input.insert_str(cursor, &sanitized);
-            cursor += sanitized.len();
-            changed = true;
+            let current_count = grapheme_count(&state.reading_input);
+            let remaining = MAX_RUBY_READING_GRAPHEMES.saturating_sub(current_count);
+            let accepted = truncate_to_grapheme_limit(&sanitized, remaining);
+            if !accepted.is_empty() {
+                state.reading_input.insert_str(cursor, &accepted);
+                cursor += accepted.len();
+                changed = true;
+            }
         }
         state.reading_cursor = cursor;
         changed

@@ -592,6 +592,41 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     };
     let _ = render_lexicon_overlay(&mut canvas, &mut fonts, &lex_empty);
 
+    {
+        use crate::ime::{ImePhase, ImeRenderState};
+        let idle = ImeRenderState::idle();
+        let furi_new = FuriganaOverlayView {
+            base_text: "漢字",
+            reading_before_cursor: "",
+            reading_after_cursor: "",
+            ime_state: &idle,
+            ime_mode_label: "あ",
+            had_existing_ruby: false,
+        };
+        let _ = render_furigana_overlay(&mut canvas, &mut fonts, &furi_new);
+        let pre_edit = ImeRenderState {
+            phase: ImePhase::PreEdit,
+            inline_text: "かん".into(),
+            inline_cursor_byte: "かん".len(),
+            clause_spans: vec![crate::ime::controller::InlineClauseSpan {
+                start_byte: 0,
+                end_byte: "かん".len(),
+                is_focused: false,
+            }],
+            active_candidates: Vec::new(),
+            selected_candidate_index: 0,
+        };
+        let furi_edit = FuriganaOverlayView {
+            base_text: "薔薇",
+            reading_before_cursor: "ば",
+            reading_after_cursor: "ら",
+            ime_state: &pre_edit,
+            ime_mode_label: "A",
+            had_existing_ruby: true,
+        };
+        let _ = render_furigana_overlay(&mut canvas, &mut fonts, &furi_edit);
+    }
+
     for kind in [
         PairingPromptKind::ConfirmPasskey,
         PairingPromptKind::EnterOnKeyboard,
@@ -851,6 +886,104 @@ fn lexicon_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
             } else {
                 assert!(layout.candidate_rows.is_empty());
             }
+        }
+    }
+}
+
+#[test]
+fn furigana_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
+    use crate::ime::{ImePhase, ImeRenderState};
+    use crate::ui::writer_view::compute_candidate_bar_layout;
+
+    let idle = ImeRenderState::idle();
+    let pre_edit = ImeRenderState {
+        phase: ImePhase::PreEdit,
+        inline_text: "かん".into(),
+        inline_cursor_byte: "かん".len(),
+        clause_spans: vec![crate::ime::controller::InlineClauseSpan {
+            start_byte: 0,
+            end_byte: "かん".len(),
+            is_focused: false,
+        }],
+        active_candidates: Vec::new(),
+        selected_candidate_index: 0,
+    };
+    let sample_cands = vec![KkcCandidate {
+        surface: "漢字".into(),
+        yomi: "かんじ".into(),
+        note: Some("中国由来の表意文字".into()),
+        is_learned: false,
+    }];
+
+    for &(w, h) in &[(1072usize, 1448usize), (1448, 1072), (600, 800), (800, 600)] {
+        let mut fonts = SwashFontEngine::empty();
+        let cand_layout =
+            compute_candidate_bar_layout(w, h, &sample_cands, 0, 44.0, &mut fonts).unwrap();
+
+        for (had_existing_ruby, ime_state) in [(false, &idle), (true, &pre_edit), (true, &idle)] {
+            let mut canvas = GrayCanvas::new(w, h);
+            let view = FuriganaOverlayView {
+                base_text: "漢字",
+                reading_before_cursor: if had_existing_ruby { "か" } else { "" },
+                reading_after_cursor: if had_existing_ruby { "じ" } else { "" },
+                ime_state,
+                ime_mode_label: "あ",
+                had_existing_ruby,
+            };
+            let layout = render_furigana_overlay(&mut canvas, &mut fonts, &view);
+
+            // Card and all buttons sit strictly inside screen bounds and card.
+            assert!(layout.card.left >= 0.0 && layout.card.top >= 0.0);
+            assert!(layout.card.right <= w as f32 && layout.card.bottom <= h as f32);
+            assert!(layout
+                .card
+                .contains(layout.confirm_btn.center_x(), layout.confirm_btn.center_y()));
+            assert!(layout
+                .card
+                .contains(layout.cancel_btn.center_x(), layout.cancel_btn.center_y()));
+            assert_eq!(
+                layout.hit_test(layout.confirm_btn.center_x(), layout.confirm_btn.center_y()),
+                FuriganaTouchAction::Confirm
+            );
+            assert_eq!(
+                layout.hit_test(layout.cancel_btn.center_x(), layout.cancel_btn.center_y()),
+                FuriganaTouchAction::Cancel
+            );
+            assert_eq!(layout.hit_test(1.0, 1.0), FuriganaTouchAction::OutsideCard);
+
+            if had_existing_ruby {
+                let rem = layout.remove_btn.expect("remove_btn expected");
+                assert!(layout.card.contains(rem.center_x(), rem.center_y()));
+                assert!(layout.confirm_btn.right <= rem.left);
+                assert!(rem.right <= layout.cancel_btn.left);
+                assert_eq!(
+                    layout.hit_test(rem.center_x(), rem.center_y()),
+                    FuriganaTouchAction::Remove
+                );
+            } else {
+                assert!(layout.remove_btn.is_none());
+                assert!(layout.confirm_btn.right <= layout.cancel_btn.left);
+            }
+
+            // Card sits strictly above CandidateBar and its homophone note strip.
+            assert!(layout.card.bottom < cand_layout.slots[0].rect.top);
+            if let Some(note_rect) = cand_layout.note_rect {
+                assert!(layout.card.bottom < note_rect.top);
+            }
+
+            // Non-empty dark pixels rendered inside the card frame.
+            let mut dark_pixels = 0usize;
+            for y in layout.card.top as usize..(layout.card.bottom as usize).min(h) {
+                for x in layout.card.left as usize..(layout.card.right as usize).min(w) {
+                    if canvas.pixels[y * w + x] < 0x80 {
+                        dark_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                dark_pixels > 100,
+                "expected rendered dark pixels in {w}x{h}"
+            );
         }
     }
 }

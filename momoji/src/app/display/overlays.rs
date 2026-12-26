@@ -3,11 +3,13 @@
 //! `render_overlays_and_flush` delegates modal painting to `app::surfaces`
 //! so single-pane, split, and outline paths share one registration point.
 
-use crate::app::{PaneId, RefreshMode, WriterApp};
+use crate::app::{ImeTarget, PaneId, RefreshMode, WriterApp};
 use crate::display::DisplayBackend;
 use crate::ime::ImeRenderState;
+use crate::kernel::RectF;
 use crate::ui::writer_view::{
-    compute_candidate_bar_layout, render_candidate_bar, render_status_bar,
+    compute_candidate_bar_layout, menu_trigger_rect, render_candidate_bar, render_status_bar,
+    STATUS_BAR_HEIGHT,
 };
 
 impl WriterApp {
@@ -53,6 +55,46 @@ impl WriterApp {
             } else {
                 self.last_candidate_bar = None;
             }
+        } else {
+            self.last_candidate_bar = None;
+        }
+    }
+
+    /// Renders the `CandidateBar` docked cleanly at the bottom strip when
+    /// `FuriganaEdit` is the active modal and `RubyField` is in `CandidateBar`
+    /// phase. Clears `last_candidate_bar` otherwise.
+    pub(in crate::app) fn render_ruby_candidate_bar(&mut self) {
+        if self.ime_target() != ImeTarget::RubyField {
+            self.last_candidate_bar = None;
+            return;
+        }
+        let ime_state = self.ime.render_state();
+        if !ime_state.show_candidate_bar() {
+            self.last_candidate_bar = None;
+            return;
+        }
+        let (lw, lh) = (
+            self.display.logical_canvas_mut().width,
+            self.display.logical_canvas_mut().height,
+        );
+        let font_size_px = self.config().font_size_px as f32;
+        let layout = compute_candidate_bar_layout(
+            lw,
+            lh,
+            &ime_state.active_candidates,
+            ime_state.selected_candidate_index,
+            font_size_px,
+            &mut self.fonts,
+        );
+        if let Some(layout) = layout {
+            let trig_left = menu_trigger_rect(lw, lh).left;
+            let bar_top = lh as f32 - STATUS_BAR_HEIGHT;
+            let clear_rect = RectF::new(0.0, bar_top + 2.0, (trig_left - 1.0).max(0.0), lh as f32);
+            self.display
+                .logical_canvas_mut()
+                .fill_rect(clear_rect, 0xFF);
+            render_candidate_bar(self.display.logical_canvas_mut(), &mut self.fonts, &layout);
+            self.last_candidate_bar = Some(layout);
         } else {
             self.last_candidate_bar = None;
         }

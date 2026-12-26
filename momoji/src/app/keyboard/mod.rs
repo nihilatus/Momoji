@@ -5,7 +5,9 @@ mod commands;
 mod direct_edit;
 mod ime_bridge;
 
-pub(in crate::app) use ime_bridge::{sanitize_ruby_text, CommitImeOptions};
+pub(in crate::app) use ime_bridge::{
+    sanitize_ruby_text, truncate_to_grapheme_limit, CommitImeOptions, MAX_RUBY_READING_GRAPHEMES,
+};
 
 use crate::app::keymap::{
     format_key_stroke, resolve_key, should_log_key, AppCommand, BlockReason, InputContext,
@@ -266,6 +268,7 @@ fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
         | AppCommand::ToggleSplitDiff
         | AppCommand::ToggleOutline
         | AppCommand::OpenLexicon
+        | AppCommand::OpenFuriganaEdit
         | AppCommand::FocusOutline
         | AppCommand::SwitchFocus
         | AppCommand::MoveParagraph(_)

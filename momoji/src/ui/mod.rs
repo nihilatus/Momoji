@@ -3,6 +3,7 @@
 //! - **禁止事項**: 禁止持有業務狀態、禁止可變全域狀態、禁止 `&mut` 業務／快取／視窗參考、禁止依賴 `app`／`bluetooth`／`assets`／硬體驅動。
 //! - **擴充接縫**: 新增彈窗檢視（如字典查詢卡、Ruby 編輯器）於此新增純繪製與 `hit_test_*` 函式，並交由 `app/surfaces/` 註冊。
 
+pub mod furigana_overlay;
 pub mod lexicon_overlay;
 pub mod outline_view;
 pub mod overlay_menu;
@@ -12,6 +13,9 @@ pub mod sleep_screen;
 pub mod split_view;
 pub mod writer_view;
 
+pub use furigana_overlay::{
+    render_furigana_overlay, FuriganaOverlayLayout, FuriganaOverlayView, FuriganaTouchAction,
+};
 pub use lexicon_overlay::{
     render_lexicon_overlay, LexiconCandidateBadge, LexiconCandidateRowLayout, LexiconCandidateView,
     LexiconEntryView, LexiconOverlayLayout, LexiconOverlayView, LexiconTouchAction,

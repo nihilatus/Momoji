@@ -172,6 +172,7 @@ fn outline_allowlist_never_leaks_typing() {
         KeyCode::N,
         KeyCode::D,
         KeyCode::T,
+        KeyCode::J,
     ] {
         assert_eq!(
             resolve_key(ctx, caps(), ctrl(key)),
@@ -221,6 +222,7 @@ fn editor_global_shortcuts_and_shift_filter() {
         (KeyCode::B, AppCommand::ToggleSplitDiff),
         (KeyCode::G, AppCommand::ToggleOutline),
         (KeyCode::T, AppCommand::OpenLexicon),
+        (KeyCode::J, AppCommand::OpenFuriganaEdit),
         (KeyCode::A, AppCommand::SelectAll),
         (KeyCode::C, AppCommand::Copy),
         (KeyCode::X, AppCommand::Cut),
@@ -247,6 +249,7 @@ fn editor_global_shortcuts_and_shift_filter() {
         KeyCode::S,
         KeyCode::O,
         KeyCode::T,
+        KeyCode::J,
     ] {
         assert_eq!(
             resolve_key(ctx, caps(), ctrl_shift(key)),
@@ -358,6 +361,10 @@ fn draft_focus_blocks_before_read_only_in_editor_and_outline() {
     assert_eq!(
         resolve_key(InputContext::Editor, composing, ctrl(KeyCode::T)),
         KeyDecision::Command(AppCommand::OpenLexicon)
+    );
+    assert_eq!(
+        resolve_key(InputContext::Editor, composing, ctrl(KeyCode::J)),
+        KeyDecision::Command(AppCommand::OpenFuriganaEdit)
     );
     // Navigation still works read-only.
     assert_eq!(

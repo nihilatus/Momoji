@@ -27,6 +27,7 @@ impl WriterApp {
         // 1. Always close any EditorOverlay first (discards ruby IME, restores
         //    saved body ImePrefs and `learning_enabled = true`).
         let _ = self.close_editor_overlay_inner();
+        self.last_furigana_layout = None;
         self.last_lexicon_layout = None;
 
         // 2. Reconcile BodyEditor IME and OverlayMenu (guaranteed BodyEditor now).

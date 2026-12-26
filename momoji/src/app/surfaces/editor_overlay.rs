@@ -9,14 +9,14 @@ pub use super::lexicon_overlay::{
     LexiconCandidate, LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState,
 };
 use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keyboard::{sanitize_ruby_text, CommitImeOptions};
+use crate::app::keyboard::{
+    sanitize_ruby_text, truncate_to_grapheme_limit, CommitImeOptions, MAX_RUBY_READING_GRAPHEMES,
+};
 use crate::app::keymap::{AppCommand, KeyDecision};
 use crate::app::menu::TouchOutcome;
 use crate::app::{DocumentId, PaneId, RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
-use crate::ime::ImePhase;
 use crate::kernel::{HardwareKeyStroke, ImePrefs, KeyCode};
-use crate::writer::cjk_rules::{next_cluster_end, prev_cluster_start, snap_to_cluster_boundary};
 use std::ops::Range;
 
 /// Immutable anchor captured when an [`EditorOverlay`] opens so delayed
@@ -49,6 +49,7 @@ pub struct FuriganaEditState {
     pub base_text: String,
     pub reading_input: String,
     pub reading_cursor: usize,
+    pub had_existing_ruby: bool,
     pub saved_body_ime_mode: ImePrefs,
     /// In-memory IME preferences scoped strictly to the ruby field so
     /// `AppConfig.ime` is never mutated while editing furigana.
@@ -137,6 +138,18 @@ impl WriterApp {
         base_text: impl Into<String>,
         initial_reading: impl Into<String>,
     ) -> Result<RefreshMode, BindingInvalidReason> {
+        let initial = initial_reading.into();
+        let had_existing_ruby = !sanitize_ruby_text(&initial).trim().is_empty();
+        self.open_furigana_edit_inner(raw_range, base_text, initial, had_existing_ruby)
+    }
+
+    pub(super) fn open_furigana_edit_inner(
+        &mut self,
+        raw_range: Range<usize>,
+        base_text: impl Into<String>,
+        initial_reading: impl Into<String>,
+        had_existing_ruby: bool,
+    ) -> Result<RefreshMode, BindingInvalidReason> {
         if self.config().draft_focus_mode {
             return Err(BindingInvalidReason::DraftFocusMode);
         }
@@ -152,6 +165,7 @@ impl WriterApp {
             reset_viewport: false,
         });
         self.last_candidate_bar = None;
+        self.last_furigana_layout = None;
         self.clear_phantom_gap();
 
         let token = self.capture_binding_token(raw_range);
@@ -162,7 +176,8 @@ impl WriterApp {
             japanese_mode: true,
             ..saved_body_ime_mode
         };
-        let reading_input = sanitize_ruby_text(&initial_reading.into());
+        let sanitized = sanitize_ruby_text(&initial_reading.into());
+        let reading_input = truncate_to_grapheme_limit(&sanitized, MAX_RUBY_READING_GRAPHEMES);
         let reading_cursor = reading_input.len();
         self.ime.set_learning_enabled(false);
         self.editor_overlay = Some(EditorOverlay::FuriganaEdit(FuriganaEditState {
@@ -170,6 +185,7 @@ impl WriterApp {
             base_text: base_text.into(),
             reading_input,
             reading_cursor,
+            had_existing_ruby,
             saved_body_ime_mode,
             ruby_ime_prefs,
         }));
@@ -231,6 +247,7 @@ impl WriterApp {
             EditorOverlay::Lexicon(_) => {}
         }
         self.last_candidate_bar = None;
+        self.last_furigana_layout = None;
         self.last_lexicon_layout = None;
         true
     }
@@ -277,129 +294,7 @@ pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> Moda
     if !is_furigana {
         return super::lexicon_overlay::handle_lexicon_key(app, stroke);
     }
-
-    // Deterministic double-Esc inside FuriganaEdit:
-    // 1st Esc discards active IME straight to Idle; 2nd Esc closes overlay.
-    if !stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::Escape {
-        if app.ime.phase() != ImePhase::Idle {
-            let _ = app.ime.discard_composition();
-            app.last_candidate_bar = None;
-            return ModalKeyResult::Consumed {
-                refresh: RefreshMode::QualityGc16,
-                decision: KeyDecision::RouteToIme,
-            };
-        }
-        let _ = app.close_editor_overlay_inner();
-        return ModalKeyResult::CloseOnly {
-            refresh: RefreshMode::ForceFull,
-            decision: KeyDecision::Ignore,
-        };
-    }
-
-    if app.ime.phase() == ImePhase::Idle && !stroke.ctrl && !stroke.alt {
-        match stroke.key {
-            KeyCode::Enter | KeyCode::Tab => {
-                // Swallow idle Enter/Tab so `ime::handle_idle_key` never emits "\n".
-                return ModalKeyResult::Consumed {
-                    refresh: RefreshMode::None,
-                    decision: KeyDecision::Ignore,
-                };
-            }
-            KeyCode::Backspace
-            | KeyCode::ForwardDelete
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Home
-            | KeyCode::End => {
-                let refresh = edit_ruby_field_idle_key(app, stroke.key);
-                return ModalKeyResult::Consumed {
-                    refresh,
-                    decision: KeyDecision::Ignore,
-                };
-            }
-            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
-                return ModalKeyResult::Consumed {
-                    refresh: RefreshMode::None,
-                    decision: KeyDecision::Ignore,
-                };
-            }
-            _ => {}
-        }
-    }
-
-    let refresh = app.route_ruby_field_ime(stroke);
-    ModalKeyResult::Consumed {
-        refresh,
-        decision: KeyDecision::RouteToIme,
-    }
-}
-
-fn edit_ruby_field_idle_key(app: &mut WriterApp, key: KeyCode) -> RefreshMode {
-    let Some(EditorOverlay::FuriganaEdit(state)) = app.editor_overlay.as_mut() else {
-        return RefreshMode::None;
-    };
-    let cursor = snap_to_cluster_boundary(&state.reading_input, state.reading_cursor);
-    state.reading_cursor = cursor;
-    let changed = match key {
-        KeyCode::Backspace => {
-            if cursor == 0 {
-                false
-            } else {
-                let prev = prev_cluster_start(&state.reading_input, cursor);
-                state.reading_input.drain(prev..cursor);
-                state.reading_cursor = prev;
-                true
-            }
-        }
-        KeyCode::ForwardDelete => {
-            if cursor >= state.reading_input.len() {
-                false
-            } else {
-                let next = next_cluster_end(&state.reading_input, cursor);
-                state.reading_input.drain(cursor..next);
-                true
-            }
-        }
-        KeyCode::Left => {
-            if cursor == 0 {
-                false
-            } else {
-                state.reading_cursor = prev_cluster_start(&state.reading_input, cursor);
-                true
-            }
-        }
-        KeyCode::Right => {
-            if cursor >= state.reading_input.len() {
-                false
-            } else {
-                state.reading_cursor = next_cluster_end(&state.reading_input, cursor);
-                true
-            }
-        }
-        KeyCode::Home => {
-            if cursor == 0 {
-                false
-            } else {
-                state.reading_cursor = 0;
-                true
-            }
-        }
-        KeyCode::End => {
-            let len = state.reading_input.len();
-            if cursor == len {
-                false
-            } else {
-                state.reading_cursor = len;
-                true
-            }
-        }
-        _ => false,
-    };
-    if changed {
-        RefreshMode::QualityGc16
-    } else {
-        RefreshMode::None
-    }
+    super::furigana_edit::handle_furigana_key(app, stroke)
 }
 
 pub(super) fn handle_touch<H: HardwareBackend>(
@@ -413,19 +308,8 @@ pub(super) fn handle_touch<H: HardwareBackend>(
     if matches!(app.editor_overlay, Some(EditorOverlay::Lexicon(_))) {
         return super::lexicon_overlay::handle_lexicon_touch(app, lx, ly);
     }
-    if app.ime_target() == ImeTarget::RubyField {
-        if let Some(tap) = app
-            .last_candidate_bar
-            .as_ref()
-            .and_then(|bar| bar.hit_test(lx, ly))
-        {
-            if let Some((kind, refresh)) = app.apply_candidate_bar_tap(tap) {
-                return ModalTouchResult::Consumed {
-                    outcome: TouchOutcome::CandidateBar(kind),
-                    refresh,
-                };
-            }
-        }
+    if matches!(app.editor_overlay, Some(EditorOverlay::FuriganaEdit(_))) {
+        return super::furigana_edit::handle_furigana_touch(app, lx, ly);
     }
     // Swallow touches while an EditorOverlay is open so they never fall
     // through to body paging, pane switching, or outline taps.
@@ -436,7 +320,13 @@ pub(super) fn handle_touch<H: HardwareBackend>(
 }
 
 pub(super) fn render(app: &mut WriterApp) {
-    if matches!(app.editor_overlay, Some(EditorOverlay::Lexicon(_))) {
-        super::lexicon_overlay::render_lexicon_overlay_surface(app);
+    match app.editor_overlay.as_ref() {
+        Some(EditorOverlay::Lexicon(_)) => {
+            super::lexicon_overlay::render_lexicon_overlay_surface(app);
+        }
+        Some(EditorOverlay::FuriganaEdit(_)) => {
+            super::furigana_edit::render_furigana_overlay_surface(app);
+        }
+        None => {}
     }
 }

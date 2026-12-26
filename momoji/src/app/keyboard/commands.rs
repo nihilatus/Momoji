@@ -63,6 +63,7 @@ impl WriterApp {
             AppCommand::ToggleSplitDiff => self.toggle_split_diff(),
             AppCommand::ToggleOutline => self.toggle_outline(),
             AppCommand::OpenLexicon => self.open_lexicon_from_cursor(),
+            AppCommand::OpenFuriganaEdit => self.open_furigana_edit_from_cursor(),
             AppCommand::FocusOutline => self.focus_outline(),
             AppCommand::SwitchFocus => {
                 if self.workspace.is_split() {

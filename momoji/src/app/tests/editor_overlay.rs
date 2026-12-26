@@ -214,11 +214,10 @@ fn double_esc_in_furigana_edit_has_zero_side_effects() {
     assert!(!app.config().ime.japanese_mode);
     assert!(!app.config_dirty());
 
-    // Idle Enter/Tab/Backspace/Left/Right never leak into body doc.
+    // Idle non-confirm keys never leak into body doc.
     type_keys(
         &mut app,
         &[
-            KeyCode::Enter,
             KeyCode::Tab,
             KeyCode::Backspace,
             KeyCode::Left,

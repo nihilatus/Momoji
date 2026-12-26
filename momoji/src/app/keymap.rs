@@ -78,6 +78,8 @@ pub(super) enum AppCommand {
     ToggleOutline,
     /// `Ctrl+T` in the editor: open the dictionary/synonym lookup overlay.
     OpenLexicon,
+    /// `Ctrl+J` in the editor: open the isolated furigana (Ruby) editor overlay.
+    OpenFuriganaEdit,
     /// `Ctrl+W` in the editor with the outline open but unfocused.
     FocusOutline,
     /// `Ctrl+W` in split screen: switch the active pane.
@@ -391,6 +393,7 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
             KeyCode::B => return KeyDecision::Command(AppCommand::ToggleSplitDiff),
             KeyCode::G => return KeyDecision::Command(AppCommand::ToggleOutline),
             KeyCode::T => return KeyDecision::Command(AppCommand::OpenLexicon),
+            KeyCode::J => return KeyDecision::Command(AppCommand::OpenFuriganaEdit),
             KeyCode::W => {
                 return if caps.outline_open {
                     KeyDecision::Command(AppCommand::FocusOutline)
