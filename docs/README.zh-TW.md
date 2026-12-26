@@ -69,7 +69,7 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
 
 三份字型與兩份 Mozc 二進位辭典都是必要資產。若檔案缺失、無法讀取或格式不相容，NickelMenu 會顯示完整包與上述備份提示並留在 Kobo 原生系統，不會以空辭典或缺字字型降級啟動。
 
-完整操作說明（快捷鍵、五分頁選單、復舊流程、自訂辭典、除錯）見 [docs/user-guide.md](user-guide.md)。
+完整操作說明見 [docs/user-guide.md](user-guide.md)（情境使用指南）；快捷鍵總表、五分頁選單地圖與除錯診斷見 [docs/quick-reference.md](quick-reference.md)（速查手冊）。
 
 ## 致謝
 

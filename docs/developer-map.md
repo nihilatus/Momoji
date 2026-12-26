@@ -38,7 +38,7 @@ momoji/src/input/watcher/: spawn_input_watchers（背景執行緒、獨占 grab�
   → momoji/src/input/keyboard.rs: KeyboardStateMachine 以 linux_keycode_to_ime 譯出 KeyCode，組裝 HardwareKeyStroke
   → InputEvent::KeyStroke 經 mpsc 送主執行緒
   → momoji/src/runtime/event_loop.rs 主迴圈（收第一個事件後 drain 佇列，逐一呼叫並以 RefreshMode::merge 合併，優先序定義在 momoji/src/app/mod.rs 的 RefreshMode::merge）
-  → momoji/src/app/keyboard/: WriterApp::handle_key_stroke
+  → momoji/src/app/keyboard/: WriterApp::handle_key_stroke_with_hw（無硬體測試入口為 handle_key_stroke）
   → momoji/src/app/surfaces/: active_modal() 優先處理焦點彈窗（Pairing > OverlayMenu > Recovery > EditorOverlay；OverlayMenu 非關閉鍵回 CloseAndForward 重派底層）
   → momoji/src/app/keymap.rs: resolve_key 分派為 Command／DirectEdit／RouteToIme（多數按鍵不進 IME）
   → RouteToIme 時：momoji/src/app/keyboard/ime_bridge.rs: route_through_ime 呼叫 momoji/src/ime/controller/ 的 JapaneseImeController::handle_key（ImePrefs 經 &mut 傳入），outcome 由 app 套用至 buffer（ime 不直接編輯文件）

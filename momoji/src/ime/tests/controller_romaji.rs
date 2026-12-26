@@ -1097,3 +1097,353 @@ fn discard_composition_clears_all_non_idle_phases_without_learning() {
     assert_eq!(ime.phase(), ImePhase::Idle);
     assert!(!ime.kkc_engine.user_store.is_learning_dirty());
 }
+
+#[test]
+fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs = ImePrefs::default();
+    assert!(prefs.japanese_mode);
+
+    // Idle [あ] + Muhenkan -> switches to [A]
+    let out = ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Muhenkan),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(
+        out,
+        ImeKeyOutcome::Consumed {
+            commit_text: String::new(),
+            delete_before_chars: 0,
+        }
+    );
+    assert!(!prefs.japanese_mode);
+    assert_eq!(ime.phase(), ImePhase::Idle);
+
+    // Repeated Muhenkan while already [A] -> NotHandled (no redundant refresh)
+    assert_eq!(
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Muhenkan),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        ),
+        ImeKeyOutcome::NotHandled
+    );
+    assert!(!prefs.japanese_mode);
+
+    // Idle [A] + Henkan -> switches back to [あ]
+    let out = ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Henkan),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(
+        out,
+        ImeKeyOutcome::Consumed {
+            commit_text: String::new(),
+            delete_before_chars: 0,
+        }
+    );
+    assert!(prefs.japanese_mode);
+    assert_eq!(ime.phase(), ImePhase::Idle);
+
+    // Repeated Henkan while already [あ] -> NotHandled
+    assert_eq!(
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Henkan),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        ),
+        ImeKeyOutcome::NotHandled
+    );
+    assert!(prefs.japanese_mode);
+
+    // Shift rollover still switches cleanly
+    let out = ime.handle_key(
+        HardwareKeyStroke::with_mods(KeyCode::Muhenkan, true, false, false),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(matches!(out, ImeKeyOutcome::Consumed { .. }));
+    assert!(!prefs.japanese_mode);
+    let out = ime.handle_key(
+        HardwareKeyStroke::with_mods(KeyCode::Henkan, true, false, false),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(matches!(out, ImeKeyOutcome::Consumed { .. }));
+    assert!(prefs.japanese_mode);
+
+    // Ctrl/Alt chords never switch mode
+    for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
+        for (ctrl, alt) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                ime.handle_key(
+                    HardwareKeyStroke::with_mods(key, false, ctrl, alt),
+                    &mut prefs,
+                    WritingDirection::Horizontal,
+                    "",
+                    None,
+                ),
+                ImeKeyOutcome::NotHandled
+            );
+            assert!(prefs.japanese_mode);
+        }
+    }
+    prefs.japanese_mode = false;
+    for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
+        for (ctrl, alt) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                ime.handle_key(
+                    HardwareKeyStroke::with_mods(key, false, ctrl, alt),
+                    &mut prefs,
+                    WritingDirection::Horizontal,
+                    "",
+                    None,
+                ),
+                ImeKeyOutcome::NotHandled
+            );
+            assert!(!prefs.japanese_mode);
+        }
+    }
+
+    // Full typing sequence: [あ] "ka"+Enter -> Muhenkan -> "abc" -> Henkan -> "ka" PreEdit
+    prefs.japanese_mode = true;
+    for key in [KeyCode::K, KeyCode::A] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Enter),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        ),
+        ImeKeyOutcome::Consumed {
+            commit_text: "か".into(),
+            delete_before_chars: 0,
+        }
+    );
+    assert!(matches!(
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Muhenkan),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        ),
+        ImeKeyOutcome::Consumed { .. }
+    ));
+    for (key, expected) in [(KeyCode::A, "a"), (KeyCode::B, "b"), (KeyCode::C, "c")] {
+        assert_eq!(
+            ime.handle_key(
+                HardwareKeyStroke::simple(key),
+                &mut prefs,
+                WritingDirection::Horizontal,
+                "",
+                None,
+            ),
+            ImeKeyOutcome::Consumed {
+                commit_text: expected.into(),
+                delete_before_chars: 0,
+            }
+        );
+    }
+    assert!(matches!(
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Henkan),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        ),
+        ImeKeyOutcome::Consumed { .. }
+    ));
+    for key in [KeyCode::K, KeyCode::A] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::PreEdit);
+    assert_eq!(ime.render_state().inline_text, "か");
+}
+
+#[test]
+fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
+    let dict = MockDict {
+        entries: vec![
+            DictToken {
+                yomi: "かんじ".into(),
+                surface: "漢字".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1000,
+                role: PosRole::Content,
+                comment: None,
+            },
+            DictToken {
+                yomi: "かんじ".into(),
+                surface: "感じ".into(),
+                lid: 1,
+                rid: 1,
+                cost: 1200,
+                role: PosRole::Content,
+                comment: None,
+            },
+        ],
+    };
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::new(
+        Box::new(dict),
+        UserDictionaryStore::in_memory(),
+    ));
+    let mut prefs = ImePrefs::default();
+
+    // PreEdit "か" -> Muhenkan cycles katakana -> half katakana -> hiragana -> katakana
+    for key in [KeyCode::K, KeyCode::A] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::PreEdit);
+    for expected in ["カ", "ｶ", "か", "カ"] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::Muhenkan),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+        assert!(prefs.japanese_mode);
+        assert_eq!(ime.phase(), ImePhase::InlineConvert);
+        assert_eq!(ime.render_state().inline_text, expected);
+    }
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Escape),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Escape),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert_eq!(ime.phase(), ImePhase::Idle);
+
+    // PreEdit "かんじ" -> Henkan starts InlineConvert -> Henkan opens CandidateBar & steps
+    // -> Shift+Henkan steps back -> Muhenkan cycles kana while keeping japanese_mode == true
+    for key in [KeyCode::K, KeyCode::A, KeyCode::N, KeyCode::J, KeyCode::I] {
+        ime.handle_key(
+            HardwareKeyStroke::simple(key),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        );
+    }
+    assert_eq!(ime.phase(), ImePhase::PreEdit);
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Henkan),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(prefs.japanese_mode);
+    assert_eq!(ime.phase(), ImePhase::InlineConvert);
+    assert_eq!(ime.render_state().inline_text, "漢字");
+
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Henkan),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(prefs.japanese_mode);
+    assert_eq!(ime.phase(), ImePhase::CandidateBar);
+    assert_eq!(ime.render_state().inline_text, "感じ");
+
+    ime.handle_key(
+        HardwareKeyStroke::with_mods(KeyCode::Henkan, true, false, false),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(prefs.japanese_mode);
+    assert_eq!(ime.phase(), ImePhase::CandidateBar);
+    assert_eq!(ime.render_state().inline_text, "漢字");
+
+    ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Muhenkan),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(prefs.japanese_mode);
+    assert_eq!(ime.phase(), ImePhase::CandidateBar);
+    assert_eq!(ime.render_state().inline_text, "かんじ");
+}
+
+#[test]
+fn katakana_hiragana_no_longer_toggles_japanese_mode_while_kana_still_does() {
+    let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let mut prefs = ImePrefs {
+        japanese_mode: false,
+        ..ImePrefs::default()
+    };
+
+    assert_eq!(
+        ime.handle_key(
+            HardwareKeyStroke::simple(KeyCode::KatakanaHiragana),
+            &mut prefs,
+            WritingDirection::Horizontal,
+            "",
+            None,
+        ),
+        ImeKeyOutcome::NotHandled
+    );
+    assert!(!prefs.japanese_mode);
+
+    let kana_out = ime.handle_key(
+        HardwareKeyStroke::simple(KeyCode::Kana),
+        &mut prefs,
+        WritingDirection::Horizontal,
+        "",
+        None,
+    );
+    assert!(matches!(kana_out, ImeKeyOutcome::Consumed { .. }));
+    assert!(prefs.japanese_mode);
+}

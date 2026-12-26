@@ -10,20 +10,37 @@ pub(in crate::app) use ime_bridge::{
 };
 
 use crate::app::keymap::{
-    format_key_stroke, resolve_key, should_log_key, AppCommand, BlockReason, InputContext,
-    KeyDecision,
+    format_key_stroke, resolve_frontlight_key, resolve_key, should_log_key, AppCommand,
+    BlockReason, InputContext, KeyDecision,
 };
 use crate::app::surfaces::ModalKeyResult;
 use crate::app::{RefreshMode, TeardownReason, WriterApp, READ_ONLY_NOTICE};
 use crate::bluetooth::BtCommand;
+use crate::hardware::HardwareBackend;
 use crate::input::KeyboardLifecycle;
 use crate::kernel::HardwareKeyStroke;
 
 impl WriterApp {
     pub fn handle_key_stroke(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
+        self.handle_key_stroke_opt_hw(stroke, None)
+    }
+
+    pub fn handle_key_stroke_with_hw<H: HardwareBackend>(
+        &mut self,
+        stroke: HardwareKeyStroke,
+        hw: &mut H,
+    ) -> RefreshMode {
+        self.handle_key_stroke_opt_hw(stroke, Some(hw))
+    }
+
+    fn handle_key_stroke_opt_hw(
+        &mut self,
+        stroke: HardwareKeyStroke,
+        hw: Option<&mut dyn HardwareBackend>,
+    ) -> RefreshMode {
         let ctx = self.input_context();
         let ime_jp_before = self.config().ime.japanese_mode;
-        let (mode, decision) = self.handle_key_stroke_inner(stroke);
+        let (mode, decision) = self.handle_key_stroke_inner(stroke, hw);
         // Keep pane cursor records authoritative after any routed edit:
         // the active pane mirrors its buffer, and a same-draft inactive
         // pane's cursor is translated through the intervening BufferEdits.
@@ -71,7 +88,15 @@ impl WriterApp {
     }
 
     #[deny(clippy::wildcard_enum_match_arm)]
-    fn handle_key_stroke_inner(&mut self, stroke: HardwareKeyStroke) -> (RefreshMode, KeyDecision) {
+    fn handle_key_stroke_inner(
+        &mut self,
+        stroke: HardwareKeyStroke,
+        hw: Option<&mut dyn HardwareBackend>,
+    ) -> (RefreshMode, KeyDecision) {
+        if let Some(cmd) = resolve_frontlight_key(stroke) {
+            let mode = self.execute_command_with_hw(cmd, hw);
+            return (mode, KeyDecision::Command(cmd));
+        }
         let mut was_modal_dismissed = false;
         if let Some(modal) = self.active_modal() {
             match modal.handle_key(self, stroke) {
@@ -92,7 +117,7 @@ impl WriterApp {
             InputContext::Editor
         };
         let decision = resolve_key(target_ctx, caps, stroke);
-        let mode = self.dispatch_non_modal_decision(decision, stroke, was_modal_dismissed);
+        let mode = self.dispatch_non_modal_decision(decision, stroke, was_modal_dismissed, hw);
         (mode, decision)
     }
 
@@ -102,6 +127,7 @@ impl WriterApp {
         decision: KeyDecision,
         stroke: HardwareKeyStroke,
         was_menu_open: bool,
+        hw: Option<&mut dyn HardwareBackend>,
     ) -> RefreshMode {
         match decision {
             KeyDecision::DismissMenuOnly => RefreshMode::ForceFull,
@@ -124,7 +150,7 @@ impl WriterApp {
                 .unwrap_or(RefreshMode::QualityGc16),
             KeyDecision::Command(cmd) => {
                 let sync_snapshot = self.split_diff_sync_snapshot();
-                let mode = self.execute_command(cmd);
+                let mode = self.execute_command_with_hw(cmd, hw);
                 // Split-diff sync for genuine edits through Ctrl
                 // shortcuts (select-all/copy/cut/paste/undo/redo).
                 // Excluded: pane switches and split-diff toggles,
@@ -252,6 +278,11 @@ fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
         | AppCommand::Undo
         | AppCommand::Redo => true,
         AppCommand::ForceFullRefresh
+        | AppCommand::AdjustBrightness(_)
+        | AppCommand::AdjustWarmth(_)
+        | AppCommand::AdjustFontSize(_)
+        | AppCommand::AdjustFontWeight(_)
+        | AppCommand::CycleFontFamily
         | AppCommand::CycleOrientation
         | AppCommand::ToggleDirection
         | AppCommand::SaveDraft

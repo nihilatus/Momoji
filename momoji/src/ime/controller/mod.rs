@@ -267,7 +267,7 @@ impl JapaneseImeController {
             prefs.japanese_mode = !prefs.japanese_mode;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
-        if matches!(stroke.key, KeyCode::Kana | KeyCode::KatakanaHiragana) {
+        if stroke.key == KeyCode::Kana {
             let flushed = if !prefs.japanese_mode {
                 self.flush_and_commit_all()
             } else {
@@ -280,6 +280,31 @@ impl JapaneseImeController {
             let flushed = self.flush_and_commit_all();
             prefs.japanese_mode = false;
             return ImeKeyOutcome::consumed_commit(flushed);
+        }
+        // Conditional dual-use for JIS Muhenkan / Henkan (Windows MS-IME / Mozc
+        // convention, also supporting JIS keyboards whose thumb keys emit
+        // Muhenkan/Henkan instead of Mac Eisu/Kana):
+        // - Idle Muhenkan switches [あ] -> [A]; composing keeps KanaCycle.
+        // - Idle Henkan in [A] switches [A] -> [あ]; composing keeps conversion.
+        // Repeated presses when already in the target mode return NotHandled
+        // so E-Ink avoids redundant refreshes and viewport resets.
+        if self.phase == ImePhase::Idle && !stroke.ctrl && !stroke.alt {
+            if stroke.key == KeyCode::Muhenkan {
+                return if prefs.japanese_mode {
+                    prefs.japanese_mode = false;
+                    ImeKeyOutcome::consumed_empty()
+                } else {
+                    ImeKeyOutcome::NotHandled
+                };
+            }
+            if stroke.key == KeyCode::Henkan {
+                return if !prefs.japanese_mode {
+                    prefs.japanese_mode = true;
+                    ImeKeyOutcome::consumed_empty()
+                } else {
+                    ImeKeyOutcome::NotHandled
+                };
+            }
         }
 
         let snapshot_prefs = *prefs;

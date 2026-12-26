@@ -468,6 +468,28 @@ fn ime_classification_and_log_predicate() {
     )));
     assert!(is_ime_control_key(HardwareKeyStroke::simple(KeyCode::Eisu)));
     assert!(is_ime_control_key(HardwareKeyStroke::simple(KeyCode::Kana)));
+    assert!(is_ime_control_key(HardwareKeyStroke::simple(
+        KeyCode::Muhenkan
+    )));
+    assert!(is_ime_control_key(HardwareKeyStroke::with_mods(
+        KeyCode::Muhenkan,
+        true,
+        false,
+        false
+    )));
+    assert!(is_ime_control_key(HardwareKeyStroke::simple(
+        KeyCode::Henkan
+    )));
+    assert!(is_ime_control_key(HardwareKeyStroke::with_mods(
+        KeyCode::Henkan,
+        true,
+        false,
+        false
+    )));
+    assert!(!is_ime_control_key(ctrl(KeyCode::Muhenkan)));
+    assert!(!is_ime_control_key(alt(KeyCode::Muhenkan)));
+    assert!(!is_ime_control_key(ctrl(KeyCode::Henkan)));
+    assert!(!is_ime_control_key(alt(KeyCode::Henkan)));
     assert!(is_ime_control_key(HardwareKeyStroke::simple(KeyCode::F7)));
     assert!(is_ime_control_key(ctrl(KeyCode::K)));
     assert!(!is_ime_control_key(ctrl(KeyCode::A)));
@@ -517,10 +539,231 @@ fn ime_classification_and_log_predicate() {
         KeyDecision::RouteToIme,
         true
     ));
+    for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
+        assert!(should_log_key(
+            InputContext::Editor,
+            HardwareKeyStroke::simple(key),
+            KeyDecision::RouteToIme,
+            false
+        ));
+    }
     assert!(should_log_key(
         InputContext::Editor,
         HardwareKeyStroke::simple(KeyCode::Backspace),
         KeyDecision::Blocked(BlockReason::ReadOnly),
         false
     ));
+}
+
+#[test]
+fn muhenkan_and_henkan_route_to_ime_without_leaking_ctrl_alt_chords() {
+    let mut readonly = caps();
+    readonly.read_only = true;
+    let mut draft_focus = caps();
+    draft_focus.draft_focus_mode = true;
+
+    for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
+        for state in [caps(), readonly, draft_focus] {
+            assert_eq!(
+                resolve_key(InputContext::Editor, state, HardwareKeyStroke::simple(key)),
+                KeyDecision::RouteToIme
+            );
+            assert_eq!(
+                resolve_key(
+                    InputContext::Editor,
+                    state,
+                    HardwareKeyStroke::with_mods(key, true, false, false)
+                ),
+                KeyDecision::RouteToIme
+            );
+        }
+        assert_eq!(
+            resolve_key(InputContext::Editor, caps(), ctrl(key)),
+            KeyDecision::Ignore
+        );
+        assert_eq!(
+            resolve_key(InputContext::Editor, caps(), alt(key)),
+            KeyDecision::Ignore
+        );
+    }
+}
+
+#[test]
+fn function_and_dedicated_key_routing_across_contexts_and_guards() {
+    let shift = |key: KeyCode| HardwareKeyStroke::with_mods(key, true, false, false);
+
+    // Frontlight keys (F1/F2, Shift+F1/F2) apply uniformly across ALL 6 contexts incl. OverlayMenu.
+    for ctx in [
+        InputContext::PairingModal,
+        InputContext::OverlayMenu,
+        InputContext::RecoveryModal,
+        InputContext::EditorOverlay,
+        InputContext::OutlineList,
+        InputContext::Editor,
+    ] {
+        for (stroke, expected) in [
+            (
+                HardwareKeyStroke::simple(KeyCode::F1),
+                AppCommand::AdjustBrightness(-2),
+            ),
+            (
+                HardwareKeyStroke::simple(KeyCode::F2),
+                AppCommand::AdjustBrightness(2),
+            ),
+            (shift(KeyCode::F1), AppCommand::AdjustWarmth(-5)),
+            (shift(KeyCode::F2), AppCommand::AdjustWarmth(5)),
+        ] {
+            assert_eq!(
+                resolve_key(ctx, caps(), stroke),
+                KeyDecision::Command(expected),
+                "ctx={ctx:?} stroke={stroke:?}"
+            );
+        }
+    }
+
+    // F5 matches ForceFullRefresh in all 5 non-menu contexts.
+    for ctx in [
+        InputContext::PairingModal,
+        InputContext::RecoveryModal,
+        InputContext::EditorOverlay,
+        InputContext::OutlineList,
+        InputContext::Editor,
+    ] {
+        assert_eq!(
+            resolve_key(ctx, caps(), HardwareKeyStroke::simple(KeyCode::F5)),
+            KeyDecision::Command(AppCommand::ForceFullRefresh),
+            "ctx={ctx:?} F5"
+        );
+    }
+    assert_eq!(
+        resolve_key(
+            InputContext::PairingModal,
+            caps(),
+            HardwareKeyStroke::simple(KeyCode::F5)
+        ),
+        super::super::surfaces::pairing::resolve_key(HardwareKeyStroke::simple(KeyCode::F5))
+    );
+    assert_eq!(
+        resolve_key(
+            InputContext::RecoveryModal,
+            caps(),
+            HardwareKeyStroke::simple(KeyCode::F5)
+        ),
+        super::super::surfaces::recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::F5))
+    );
+    assert_eq!(
+        resolve_key(
+            InputContext::EditorOverlay,
+            caps(),
+            HardwareKeyStroke::simple(KeyCode::F5)
+        ),
+        super::super::surfaces::editor_overlay::resolve_key(HardwareKeyStroke::simple(KeyCode::F5))
+    );
+
+    // Workspace/typography keys work in Editor (idle/composing/readonly/draft_focus) and OutlineList.
+    let mut composing = caps();
+    composing.ime_idle = false;
+    let mut readonly = caps();
+    readonly.read_only = true;
+    let mut draft_focus = caps();
+    draft_focus.draft_focus_mode = true;
+
+    let workspace_cases = [
+        (
+            HardwareKeyStroke::simple(KeyCode::F4),
+            AppCommand::ToggleSplitScreen,
+        ),
+        (shift(KeyCode::F4), AppCommand::ToggleSplitDiff),
+        (
+            HardwareKeyStroke::simple(KeyCode::F5),
+            AppCommand::ForceFullRefresh,
+        ),
+        (shift(KeyCode::F5), AppCommand::CycleFontFamily),
+        (
+            HardwareKeyStroke::simple(KeyCode::F11),
+            AppCommand::AdjustFontSize(-2),
+        ),
+        (
+            HardwareKeyStroke::simple(KeyCode::F12),
+            AppCommand::AdjustFontSize(2),
+        ),
+        (shift(KeyCode::F11), AppCommand::AdjustFontWeight(-1)),
+        (shift(KeyCode::F12), AppCommand::AdjustFontWeight(1)),
+        (
+            HardwareKeyStroke::simple(KeyCode::LeftMeta),
+            AppCommand::ToggleOutline,
+        ),
+    ];
+    for ctx in [InputContext::Editor, InputContext::OutlineList] {
+        for state in [caps(), composing, readonly, draft_focus] {
+            for (stroke, expected) in workspace_cases {
+                assert_eq!(
+                    resolve_key(ctx, state, stroke),
+                    KeyDecision::Command(expected),
+                    "ctx={ctx:?} stroke={stroke:?}"
+                );
+            }
+        }
+    }
+
+    // Editor-only tool keys work while composing, readonly, and draft_focus.
+    for state in [caps(), composing, readonly, draft_focus] {
+        assert_eq!(
+            resolve_key(
+                InputContext::Editor,
+                state,
+                HardwareKeyStroke::simple(KeyCode::F3)
+            ),
+            KeyDecision::Command(AppCommand::OpenLexicon)
+        );
+        assert_eq!(
+            resolve_key(
+                InputContext::Editor,
+                state,
+                HardwareKeyStroke::simple(KeyCode::KatakanaHiragana)
+            ),
+            KeyDecision::Command(AppCommand::OpenFuriganaEdit)
+        );
+    }
+
+    // Unbound Shift variants and Ctrl/Alt chords are ignored.
+    for key in [KeyCode::F3, KeyCode::KatakanaHiragana, KeyCode::LeftMeta] {
+        assert_eq!(
+            resolve_key(InputContext::Editor, composing, shift(key)),
+            KeyDecision::Ignore,
+            "Shift+{key:?}"
+        );
+    }
+    for key in [
+        KeyCode::F1,
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F5,
+        KeyCode::F11,
+        KeyCode::F12,
+        KeyCode::KatakanaHiragana,
+        KeyCode::LeftMeta,
+    ] {
+        assert_eq!(
+            resolve_key(InputContext::Editor, caps(), ctrl(key)),
+            KeyDecision::Ignore,
+            "Ctrl+{key:?}"
+        );
+        assert_eq!(
+            resolve_key(InputContext::Editor, caps(), alt(key)),
+            KeyDecision::Ignore,
+            "Alt+{key:?}"
+        );
+        assert!(should_log_key(
+            InputContext::Editor,
+            HardwareKeyStroke::simple(key),
+            KeyDecision::Ignore,
+            false
+        ));
+    }
+
+    assert!(!is_ime_control_key(HardwareKeyStroke::simple(
+        KeyCode::KatakanaHiragana
+    )));
 }

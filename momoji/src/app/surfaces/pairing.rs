@@ -9,7 +9,10 @@ use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{hit_test_pairing_dialog, render_pairing_dialog, PairingDialogAction};
 
 pub(in crate::app) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
-    if stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::R {
+    if let Some(cmd) = crate::app::keymap::resolve_frontlight_key(stroke) {
+        return KeyDecision::Command(cmd);
+    }
+    if crate::app::keymap::is_global_refresh_key(stroke) {
         return KeyDecision::Command(AppCommand::ForceFullRefresh);
     }
     if !stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::Escape {

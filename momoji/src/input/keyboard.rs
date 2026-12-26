@@ -181,12 +181,19 @@ pub fn linux_keycode_to_ime(code: u16) -> Option<KeyCode> {
         52 => KeyCode::Period,
         53 => KeyCode::Slash,
         57 => KeyCode::Space,
+        59 => KeyCode::F1,
+        60 => KeyCode::F2,
+        61 => KeyCode::F3,
+        62 => KeyCode::F4,
+        63 => KeyCode::F5,
         64 => KeyCode::F6,
         65 => KeyCode::F7,
         66 => KeyCode::F8,
         67 => KeyCode::F9,
         68 => KeyCode::F10,
-        85 => KeyCode::ZenkakuHankaku,   // KEY_ZENKAKUHANKAKU
+        85 => KeyCode::ZenkakuHankaku, // KEY_ZENKAKUHANKAKU
+        87 => KeyCode::F11,
+        88 => KeyCode::F12,
         89 => KeyCode::Ro,               // KEY_RO
         92 => KeyCode::Henkan,           // KEY_HENKAN
         93 => KeyCode::KatakanaHiragana, // KEY_KATAKANAHIRAGANA
@@ -200,9 +207,10 @@ pub fn linux_keycode_to_ime(code: u16) -> Option<KeyCode> {
         108 => KeyCode::Down,
         109 => KeyCode::PageDown,
         111 => KeyCode::ForwardDelete,
-        122 => KeyCode::Kana, // KEY_HANGEUL (Mac JIS かな)
-        123 => KeyCode::Eisu, // KEY_HANJA (Mac JIS 英数)
-        124 => KeyCode::Yen,  // KEY_YEN
+        122 => KeyCode::Kana,     // KEY_HANGEUL (Mac JIS かな)
+        123 => KeyCode::Eisu,     // KEY_HANJA (Mac JIS 英数)
+        124 => KeyCode::Yen,      // KEY_YEN
+        125 => KeyCode::LeftMeta, // KEY_LEFTMETA (Start / Super)
         _ => return None,
     })
 }

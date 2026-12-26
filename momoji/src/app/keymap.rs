@@ -5,14 +5,15 @@
 //! `keyboard/`, `surfaces/`, `outline.rs`, and `diff_mode.rs`.
 //!
 //! The IME boundary is preserved: Japanese mode toggles
-//! (`Ctrl+Space`, `Ctrl+;`, `Alt+Grave`, JIS keys) and conversion-period
-//! transliteration (`Ctrl+U/I/K/P`, `F6..F10`, `Muhenkan`) are only
+//! (`Ctrl+Space`, `Ctrl+;`, `Alt+Grave`, JIS keys), conversion-period
+//! transliteration (`Ctrl+U/I/K/P`, `F6..F10`, `Muhenkan`), and plain
+//! `Henkan`/`Muhenkan` dual-use conversion / idle mode-switch keys are only
 //! *classified* here ([`is_ime_control_key`]); `ime::JapaneseImeController`
 //! still executes them via `handle_key`.
 
 use super::WriterApp;
 use crate::ime::ImePhase;
-use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
+use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection, FONT_SIZE_STEP_PX};
 
 /// Single source of truth for keyboard/touch focus priority.
 ///
@@ -68,6 +69,11 @@ pub(super) enum OutlineSelectionMove {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AppCommand {
     ForceFullRefresh,
+    AdjustBrightness(i8),
+    AdjustWarmth(i8),
+    AdjustFontSize(i16),
+    AdjustFontWeight(i8),
+    CycleFontFamily,
     CycleOrientation,
     ToggleDirection,
     SaveDraft,
@@ -146,14 +152,54 @@ pub(super) fn alt_move_direction(direction: WritingDirection, key: KeyCode) -> O
 
 /// Whether the IME would treat this stroke as a Japanese-mode toggle
 /// (mirrors `ime/controller::is_mode_toggle_stroke` plus the
-/// `Kana`/`Eisu`/`KatakanaHiragana` arms of `handle_key`).
+/// `Kana`/`Eisu` arms of `handle_key`).
 pub(super) fn is_ime_mode_toggle_key(stroke: HardwareKeyStroke) -> bool {
     stroke.key == KeyCode::ZenkakuHankaku
         || stroke.key == KeyCode::Kana
-        || stroke.key == KeyCode::KatakanaHiragana
         || stroke.key == KeyCode::Eisu
         || (stroke.ctrl && !stroke.alt && matches!(stroke.key, KeyCode::Space | KeyCode::Semicolon))
         || (stroke.alt && !stroke.ctrl && stroke.key == KeyCode::Grave)
+}
+
+/// Global frontlight shortcuts (`F1`/`F2` brightness ±2%, `Shift+F1`/`F2` warmth ±5%).
+/// Active in every context, including keeping `OverlayMenu` open for live slider feedback.
+pub(in crate::app) fn resolve_frontlight_key(stroke: HardwareKeyStroke) -> Option<AppCommand> {
+    if stroke.ctrl || stroke.alt {
+        return None;
+    }
+    match (stroke.shift, stroke.key) {
+        (false, KeyCode::F1) => Some(AppCommand::AdjustBrightness(-2)),
+        (false, KeyCode::F2) => Some(AppCommand::AdjustBrightness(2)),
+        (true, KeyCode::F1) => Some(AppCommand::AdjustWarmth(-5)),
+        (true, KeyCode::F2) => Some(AppCommand::AdjustWarmth(5)),
+        _ => None,
+    }
+}
+
+/// Global full-refresh shortcut (`Ctrl+R` or plain `F5`).
+pub(in crate::app) fn is_global_refresh_key(stroke: HardwareKeyStroke) -> bool {
+    !stroke.alt
+        && !stroke.shift
+        && ((stroke.ctrl && stroke.key == KeyCode::R)
+            || (!stroke.ctrl && stroke.key == KeyCode::F5))
+}
+
+fn resolve_workspace_fn_key(stroke: HardwareKeyStroke) -> Option<AppCommand> {
+    if stroke.ctrl || stroke.alt {
+        return None;
+    }
+    match (stroke.shift, stroke.key) {
+        (false, KeyCode::F4) => Some(AppCommand::ToggleSplitScreen),
+        (true, KeyCode::F4) => Some(AppCommand::ToggleSplitDiff),
+        (false, KeyCode::F5) => Some(AppCommand::ForceFullRefresh),
+        (true, KeyCode::F5) => Some(AppCommand::CycleFontFamily),
+        (false, KeyCode::F11) => Some(AppCommand::AdjustFontSize(-(FONT_SIZE_STEP_PX as i16))),
+        (false, KeyCode::F12) => Some(AppCommand::AdjustFontSize(FONT_SIZE_STEP_PX as i16)),
+        (true, KeyCode::F11) => Some(AppCommand::AdjustFontWeight(-1)),
+        (true, KeyCode::F12) => Some(AppCommand::AdjustFontWeight(1)),
+        (false, KeyCode::LeftMeta) => Some(AppCommand::ToggleOutline),
+        _ => None,
+    }
 }
 
 /// Whether the IME owns this stroke for transliteration while composing
@@ -179,10 +225,13 @@ pub(super) fn is_ime_translit_key(stroke: HardwareKeyStroke) -> bool {
     )
 }
 
-/// Classification helper for IME-owned strokes (mode toggles and
-/// conversion-period transliteration). Execution stays in the IME.
+/// Classification helper for IME-owned strokes (unconditional mode toggles,
+/// conversion-period transliteration, and plain `Henkan`/`Muhenkan` dual-use
+/// conversion / idle mode-switch keys). Execution stays in the IME.
 pub(super) fn is_ime_control_key(stroke: HardwareKeyStroke) -> bool {
-    is_ime_mode_toggle_key(stroke) || is_ime_translit_key(stroke)
+    is_ime_mode_toggle_key(stroke)
+        || is_ime_translit_key(stroke)
+        || (!stroke.ctrl && !stroke.alt && stroke.key == KeyCode::Henkan)
 }
 
 /// System/control/IME function keys that are always worth a `[key]`
@@ -191,11 +240,18 @@ pub(super) fn is_system_or_control_key(stroke: HardwareKeyStroke) -> bool {
     matches!(
         stroke.key,
         KeyCode::Escape
+            | KeyCode::F1
+            | KeyCode::F2
+            | KeyCode::F3
+            | KeyCode::F4
+            | KeyCode::F5
             | KeyCode::F6
             | KeyCode::F7
             | KeyCode::F8
             | KeyCode::F9
             | KeyCode::F10
+            | KeyCode::F11
+            | KeyCode::F12
             | KeyCode::PageUp
             | KeyCode::PageDown
             | KeyCode::Home
@@ -206,6 +262,7 @@ pub(super) fn is_system_or_control_key(stroke: HardwareKeyStroke) -> bool {
             | KeyCode::Henkan
             | KeyCode::Muhenkan
             | KeyCode::KatakanaHiragana
+            | KeyCode::LeftMeta
     )
 }
 
@@ -320,6 +377,9 @@ fn resolve_outline(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecisio
             KeyCode::B => KeyDecision::Command(AppCommand::ToggleSplitDiff),
             _ => KeyDecision::Ignore,
         };
+    }
+    if let Some(cmd) = resolve_workspace_fn_key(stroke) {
+        return KeyDecision::Command(cmd);
     }
     match stroke.key {
         KeyCode::Up => {
@@ -465,6 +525,21 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
         };
     }
 
+    // Plain/Shift workspace and tool function keys work even while composing.
+    if let Some(cmd) = resolve_workspace_fn_key(stroke) {
+        return KeyDecision::Command(cmd);
+    }
+    match (stroke.shift, stroke.key) {
+        (false, KeyCode::F3) => return KeyDecision::Command(AppCommand::OpenLexicon),
+        (false, KeyCode::KatakanaHiragana) => {
+            return KeyDecision::Command(AppCommand::OpenFuriganaEdit);
+        }
+        (true, KeyCode::F3 | KeyCode::KatakanaHiragana | KeyCode::LeftMeta) => {
+            return KeyDecision::Ignore;
+        }
+        _ => {}
+    }
+
     // Plain strokes: while composing the IME owns them (declined strokes
     // are swallowed instead of editing behind composition); while idle,
     // navigation/edit keys go direct and text input routes through the IME.
@@ -509,6 +584,9 @@ pub(super) fn resolve_key(
     caps: EditorKeyCaps,
     stroke: HardwareKeyStroke,
 ) -> KeyDecision {
+    if let Some(cmd) = resolve_frontlight_key(stroke) {
+        return KeyDecision::Command(cmd);
+    }
     match ctx {
         InputContext::PairingModal => super::surfaces::pairing::resolve_key(stroke),
         InputContext::RecoveryModal => super::surfaces::recovery::resolve_key(stroke),

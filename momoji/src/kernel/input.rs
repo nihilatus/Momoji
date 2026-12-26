@@ -157,11 +157,18 @@ pub enum KeyCode {
     ForwardDelete,
     Home,
     End,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
     F6,
     F7,
     F8,
     F9,
     F10,
+    F11,
+    F12,
     // Japanese JIS dedicated keys (including Mac JIS 英数 / かな)
     ZenkakuHankaku,
     Eisu,
@@ -171,6 +178,7 @@ pub enum KeyCode {
     Yen,
     Ro,
     Kana,
+    LeftMeta, // KEY_LEFTMETA (Start / Super key)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
