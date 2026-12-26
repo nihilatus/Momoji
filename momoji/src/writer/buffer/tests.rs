@@ -398,106 +398,211 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
 }
 
 #[test]
-fn projected_ruby_backspace_delete_forward_and_selection_preserve_boundaries() {
-    use crate::writer::inline_text::{InlineProjectionMode, InlineRun, ProjectedParagraph};
+fn explicit_ruby_buffer_navigation_and_typing_respect_external_boundary_stops() {
+    use crate::writer::inline_text::InlineProjectionMode;
 
-    fn single_ruby<'a>(
-        raw: &'a str,
-        pre: &str,
-        base: &str,
-        reading: &str,
-        post: &str,
-    ) -> ProjectedParagraph<'a> {
-        let mut runs = Vec::new();
-        let pre_end = pre.len();
-        if pre_end > 0 {
-            runs.push(InlineRun::Plain {
-                raw_range: 0..pre_end,
-            });
-        }
-        let base_start = pre_end + "｜".len();
-        let base_end = base_start + base.len();
-        let ruby_start = base_end + "《".len();
-        let ruby_end = ruby_start + reading.len();
-        let raw_end = ruby_end + "》".len();
-        runs.push(InlineRun::Ruby {
-            raw_range: pre_end..raw_end,
-            base_range: base_start..base_end,
-            ruby_range: ruby_start..ruby_end,
-        });
-        if !post.is_empty() {
-            runs.push(InlineRun::Plain {
-                raw_range: raw_end..raw.len(),
-            });
-        }
-        ProjectedParagraph::from_runs(raw, InlineProjectionMode::Plain, runs)
-    }
+    // Default buffer mode stays Plain in Phase 1.
+    let mut buf = WriterDocumentBuffer::new("前｜漢字《かんじ》後");
+    assert_eq!(buf.projection_mode(), InlineProjectionMode::Plain);
 
-    // Backspace partial base (`字`) keeps the Ruby wrapper intact.
+    // Enabling ExplicitRuby re-snaps any mid-markup cursor/anchor cleanly.
+    buf.move_cursor(15, false); // inside reading `かんじ`
+    buf.set_projection_mode(InlineProjectionMode::ExplicitRuby);
+    assert_eq!(buf.cursor(), 27);
+
+    // Leading, middle, trailing, and adjacent Ruby navigation.
+    let leading = "｜漢字《かんじ》";
+    buf.set_text(leading, Some(3), true);
+    assert_eq!(buf.cursor(), 0);
+    assert!(buf.insert("先"));
+    assert_eq!(buf.text().as_ref(), "先｜漢字《かんじ》");
+
     let raw = "前｜漢字《かんじ》後";
-    let mut buf = WriterDocumentBuffer::new(raw);
-    buf.move_cursor(27, false);
-    assert!(buf.backspace_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
-    assert_eq!(buf.text().as_ref(), "前｜漢《かんじ》後");
+    buf.set_text(raw, Some(6), true); // base_start maps to r.start (3)
+    assert_eq!(buf.cursor(), 3);
+    assert!(buf.insert("X"));
+    assert_eq!(buf.text().as_ref(), "前X｜漢字《かんじ》後");
 
-    // Backspace last remaining base (`漢`) removes the entire Ruby run.
-    let raw2 = "前｜漢《かんじ》後";
-    buf.move_cursor(24, false);
-    assert!(buf.backspace_in_projected(0, &single_ruby(raw2, "前", "漢", "かんじ", "後")));
+    // Step backward across adjacent Rubies never lands inside delimiters/readings.
+    let adj = "｜漢《かん》｜字《じ》";
+    buf.set_text(adj, None, true);
+    let mut stops = vec![buf.cursor()];
+    while buf.move_left(false) {
+        stops.push(buf.cursor());
+    }
+    stops.reverse();
+    assert_eq!(stops, vec![0, 18, 33]);
+
+    // Typing at `raw_start` of adjacent Ruby inserts outside `｜`.
+    buf.move_cursor(18, false);
+    assert!(buf.insert("中"));
+    assert_eq!(buf.text().as_ref(), "｜漢《かん》中｜字《じ》");
+
+    // Partial base Backspace / Forward Delete / full-base removal.
+    buf.set_text(raw, Some(27), true);
+    assert!(buf.backspace());
+    assert_eq!(buf.text().as_ref(), "前｜漢《かんじ》後");
+    assert_eq!(buf.cursor(), 24);
+    assert!(buf.backspace());
     assert_eq!(buf.text().as_ref(), "前後");
     assert_eq!(buf.cursor(), 3);
 
-    // Forward delete on first base char removes only `漢`; on last removes full Ruby.
-    let mut buf = WriterDocumentBuffer::new(raw);
-    buf.move_cursor(6, false);
-    assert!(buf.delete_forward_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
+    buf.set_text(raw, Some(3), true);
+    assert!(buf.delete_forward());
     assert_eq!(buf.text().as_ref(), "前｜字《かんじ》後");
-    buf.move_cursor(6, false);
-    assert!(buf.delete_forward_in_projected(
-        0,
-        &single_ruby("前｜字《かんじ》後", "前", "字", "かんじ", "後")
-    ));
+    assert_eq!(buf.cursor(), 3);
+    assert!(buf.delete_forward());
     assert_eq!(buf.text().as_ref(), "前後");
+    assert_eq!(buf.cursor(), 3);
 
-    // Selection covering `前` (0..6) trims the leading delimiter and leaves Ruby intact.
-    let mut buf = WriterDocumentBuffer::new(raw);
-    buf.set_cursor_and_selection(6, Some(0));
-    assert!(buf.delete_selection_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
-    assert_eq!(buf.text().as_ref(), "｜漢字《かんじ》後");
-
-    // Selection covering `字` (9..27) deletes only `字`.
-    let mut buf = WriterDocumentBuffer::new(raw);
-    buf.set_cursor_and_selection(27, Some(9));
-    assert!(buf.delete_selection_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
-    assert_eq!(buf.text().as_ref(), "前｜漢《かんじ》後");
-
-    // Selection covering full base `漢字` (6..27) deletes the whole Ruby span.
-    let mut buf = WriterDocumentBuffer::new(raw);
-    buf.set_cursor_and_selection(27, Some(6));
-    assert!(buf.delete_selection_in_projected(0, &single_ruby(raw, "前", "漢字", "かんじ", "後")));
-    assert_eq!(buf.text().as_ref(), "前後");
-
-    // Adjacent Rubies: deleting `漢` (3..21) leaves `｜字《じ》` completely intact.
-    let adj = "｜漢《かん》｜字《じ》";
-    let mut buf = WriterDocumentBuffer::new(adj);
-    buf.set_cursor_and_selection(21, Some(3));
-    let adj_proj = ProjectedParagraph::from_runs(
-        adj,
-        InlineProjectionMode::Plain,
-        vec![
-            InlineRun::Ruby {
-                raw_range: 0..18,
-                base_range: 3..6,
-                ruby_range: 9..15,
-            },
-            InlineRun::Ruby {
-                raw_range: 18..33,
-                base_range: 21..24,
-                ruby_range: 27..30,
-            },
-        ],
-    );
-    assert!(buf.delete_selection_in_projected(0, &adj_proj));
+    // Adjacent Ruby deletion preserves neighbor intact.
+    buf.set_text(adj, Some(18), true);
+    buf.set_cursor_and_selection(18, Some(0));
+    assert!(buf.delete_selection());
     assert_eq!(buf.text().as_ref(), "｜字《じ》");
     assert_eq!(buf.cursor(), 0);
+}
+
+#[test]
+fn explicit_ruby_word_navigation_does_not_trap_behind_closing_bracket() {
+    use crate::writer::inline_text::InlineProjectionMode;
+
+    let mut buf = WriterDocumentBuffer::new("前｜漢字《かんじ》後");
+    buf.set_projection_mode(InlineProjectionMode::ExplicitRuby);
+    buf.move_cursor(30, false);
+    assert!(buf.move_word_left(false));
+    assert_eq!(buf.cursor(), 0);
+    assert!(buf.move_word_right(false));
+    assert_eq!(buf.cursor(), 30);
+
+    // Mixed char classes: Hiragana / Kanji-Ruby / Hiragana.
+    let mixed = "あいう｜漢字《かんじ》えお";
+    buf.set_text(mixed, None, true);
+    assert_eq!(buf.cursor(), mixed.len());
+    assert!(buf.move_word_left(false));
+    assert_eq!(buf.cursor(), 33); // just after `》`, before `えお`
+    assert!(buf.move_word_left(false));
+    assert_eq!(buf.cursor(), 9); // jumps across `漢字《かんじ》`, no trap behind `》`
+    assert!(buf.move_word_left(false));
+    assert_eq!(buf.cursor(), 0);
+
+    assert!(buf.move_word_right(false));
+    assert_eq!(buf.cursor(), 9);
+    assert!(buf.move_word_right(false));
+    assert_eq!(buf.cursor(), 33);
+    assert!(buf.move_word_right(false));
+    assert_eq!(buf.cursor(), mixed.len());
+}
+
+#[test]
+fn explicit_ruby_ime_commit_partial_edits_and_context_never_corrupt_markup() {
+    use crate::writer::inline_text::InlineProjectionMode;
+
+    let raw = "前｜漢字《かんじ》後";
+    let mut buf = WriterDocumentBuffer::new(raw);
+    buf.set_projection_mode(InlineProjectionMode::ExplicitRuby);
+
+    // preceding_context at raw_end returns visible base chars, never `じ》`.
+    buf.move_cursor(27, false);
+    assert_eq!(buf.preceding_context(2), "漢字");
+    assert_eq!(buf.preceding_context(3), "前漢字");
+
+    // Cross-paragraph preceding_context skips Ruby reading bytes cleanly.
+    let multi_ctx = "｜漢字《かんじ》\n次";
+    buf.set_text(multi_ctx, None, true);
+    assert_eq!(buf.preceding_context(4), "漢字\n次");
+
+    // IME commit deleting 1 char at raw_end replaces `字` inside base, NOT `》`.
+    buf.set_text(raw, Some(27), true);
+    assert!(buf.apply_ime_commit("語", 1));
+    assert_eq!(buf.text().as_ref(), "前｜漢語《かんじ》後");
+
+    // IME commit over partial Ruby selection `0..9` ("前漢") preserves `字`.
+    buf.set_text(raw, Some(9), true);
+    buf.set_cursor_and_selection(9, Some(0));
+    assert!(buf.apply_ime_commit("替", 0));
+    assert_eq!(buf.text().as_ref(), "替字後");
+    assert_eq!(buf.cursor(), "替".len());
+
+    // Selecting `前漢` (`0..9`): Backspace, Delete, and Insert("X") all preserve `字`.
+    buf.set_text(raw, None, true);
+    buf.set_cursor_and_selection(9, Some(0));
+    assert!(buf.backspace());
+    assert_eq!(buf.text().as_ref(), "字後");
+    assert!(buf.undo());
+    assert_eq!(buf.text().as_ref(), raw);
+    assert_eq!(buf.selection_range(), Some((0, 9)));
+    assert!(buf.redo());
+    assert_eq!(buf.text().as_ref(), "字後");
+
+    buf.set_text(raw, None, true);
+    buf.set_cursor_and_selection(9, Some(0));
+    assert!(buf.delete_forward());
+    assert_eq!(buf.text().as_ref(), "字後");
+
+    buf.set_text(raw, None, true);
+    buf.set_cursor_and_selection(9, Some(0));
+    assert!(buf.insert("X"));
+    assert_eq!(buf.text().as_ref(), "X字後");
+    assert_eq!(buf.cursor(), 1);
+}
+
+#[test]
+fn explicit_ruby_multi_paragraph_delimiter_unwrap_and_clipboard_sanitization() {
+    use crate::writer::inline_text::InlineProjectionMode;
+
+    // Multi-paragraph selection starting mid-Ruby and ending mid-Ruby preserves both ends atomically.
+    let multi = "甲｜漢字《かんじ》\n｜東京《とうきょう》乙";
+    let mut buf = WriterDocumentBuffer::new(multi);
+    buf.set_projection_mode(InlineProjectionMode::ExplicitRuby);
+    let p0_mid = "甲｜漢".len();
+    let p1_mid = "甲｜漢字《かんじ》\n｜東".len();
+    buf.set_cursor_and_selection(p1_mid, Some(p0_mid));
+
+    let copied = buf.copy_selection_or_paragraph().unwrap();
+    assert_eq!(copied.text, "字\n東");
+    assert!(!copied.is_whole_paragraph);
+
+    assert!(buf.delete_selection());
+    assert_eq!(buf.text().as_ref(), "甲漢京乙");
+    assert!(buf.undo());
+    assert_eq!(buf.text().as_ref(), multi);
+    assert!(
+        !buf.undo(),
+        "multi-paragraph unwrap must be one atomic edit"
+    );
+    assert!(buf.redo());
+    assert_eq!(buf.text().as_ref(), "甲漢京乙");
+
+    // Pressing Enter or typing delimiters strictly inside base unwraps atomically.
+    let raw = "前｜漢字《かんじ》後";
+    for (ins, expected) in [
+        ("\n", "前漢\n字後"),
+        ("｜", "前漢｜字後"),
+        ("《", "前漢《字後"),
+        ("》", "前漢》字後"),
+    ] {
+        buf.set_text(raw, Some(9), true);
+        assert!(buf.insert(ins));
+        assert_eq!(buf.text().as_ref(), expected, "ins={ins:?}");
+        assert!(buf.undo());
+        assert_eq!(buf.text().as_ref(), raw, "undo ins={ins:?}");
+    }
+
+    // Clipboard preserves complete Ruby and strips broken partial delimiters.
+    buf.set_text(raw, None, true);
+    buf.set_cursor_and_selection(27, Some(3));
+    let full = buf.copy_selection_or_paragraph().unwrap();
+    assert_eq!(full.text, "｜漢字《かんじ》");
+
+    buf.set_cursor_and_selection(30, Some(9));
+    let partial = buf.copy_selection_or_paragraph().unwrap();
+    assert_eq!(partial.text, "字後");
+
+    let cut = buf.cut_selection_or_paragraph().unwrap();
+    assert_eq!(cut.text, "字後");
+    assert_eq!(buf.text().as_ref(), "前漢");
+    assert!(buf.undo());
+    assert_eq!(buf.text().as_ref(), raw);
+    assert_eq!(buf.cursor(), 30);
 }

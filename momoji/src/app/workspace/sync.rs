@@ -70,11 +70,11 @@ impl Workspace {
             } else {
                 cursor = self.documents[doc_idx]
                     .buffer
-                    .snap_position_to_cluster_boundary(cursor.min(len));
+                    .snap_to_editable_position_at(cursor.min(len));
                 anchor = anchor.map(|a| {
                     self.documents[doc_idx]
                         .buffer
-                        .snap_position_to_cluster_boundary(a.min(len))
+                        .snap_to_editable_position_at(a.min(len))
                 });
             }
         } else if seen_version != version {
@@ -91,21 +91,21 @@ impl Workspace {
                     }
                     cursor = self.documents[doc_idx]
                         .buffer
-                        .snap_position_to_cluster_boundary(cursor.min(len));
+                        .snap_to_editable_position_at(cursor.min(len));
                     anchor = anchor.map(|a| {
                         self.documents[doc_idx]
                             .buffer
-                            .snap_position_to_cluster_boundary(a.min(len))
+                            .snap_to_editable_position_at(a.min(len))
                     });
                 }
                 Err(()) => {
                     cursor = self.documents[doc_idx]
                         .buffer
-                        .snap_position_to_cluster_boundary(cursor.min(len));
+                        .snap_to_editable_position_at(cursor.min(len));
                     anchor = anchor.map(|a| {
                         self.documents[doc_idx]
                             .buffer
-                            .snap_position_to_cluster_boundary(a.min(len))
+                            .snap_to_editable_position_at(a.min(len))
                     });
                 }
             }

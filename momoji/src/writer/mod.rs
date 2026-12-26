@@ -1,7 +1,7 @@
 //! - **Layer**: Layer 3（文件模型、排版與持久化核心）
 //! - **唯一職責**: 維護段落樹與編輯緩衝、內聯投影（`inline_text`）、字簇禁則、直橫排版快取、視窗收斂、兩層差分、草稿與 WAL 持久化。
 //! - **禁止事項**: 禁止依賴 `render`／`config`／`ime`、禁止繪製像素或排程存檔、`DocHash`／`byte_len` 永不經過 `inline_text`、禁止可變全域狀態。
-//! - **擴充接縫**: 振假名（Ruby）擴充集中於 `inline_text.rs`、`layout/`（`AnnotationTrack`）、`cjk_rules/metrics.rs` 與 `diff/inline.rs`。
+//! - **擴充接縫**: 振假名（Ruby）擴充集中於 `inline_text/`、`layout/`（`AnnotationTrack`）、`cjk_rules/metrics.rs` 與 `diff/inline.rs`。
 
 pub mod buffer;
 pub mod cjk_rules;
@@ -44,8 +44,10 @@ pub use drafts::{
 };
 
 pub use inline_text::{
-    project_paragraph, project_paragraph_with_mode, InlineProjectionMode, InlineRun,
-    ProjectedParagraph, VisibleCluster, VisibleSegment,
+    extract_lookup_target, format_ruby_span, plan_backspace, plan_deletion, plan_forward_delete,
+    plan_insert, plan_replacement, project_paragraph, project_paragraph_with_mode,
+    sanitize_clipboard_slice, strip_ruby_markup, InlineProjectionMode, InlineRun, LookupTarget,
+    PlannedParagraphEdit, ProjectedParagraph, VisibleCluster, VisibleSegment,
 };
 pub use layout::{
     measure_horizontal_paragraph_units, measure_horizontal_paragraph_units_with_policy,

@@ -5,7 +5,7 @@ use super::model::{
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
-use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
+use crate::writer::inline_text::{project_paragraph_with_mode, ProjectedParagraph};
 
 /// Bundled parameters for [`PaneLayoutCache::move_cursor_horizontal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,9 +218,9 @@ fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forwar
             return para_end;
         }
         let body = buf.slice_cow(para_start..body_end);
-        let projected = project_paragraph(&body);
+        let projected = project_paragraph_with_mode(&body, buf.projection_mode());
         projected
-            .step_editable_cluster(cursor - para_start, true)
+            .step_editable_cluster(cursor - para_start, 1)
             .map_or(para_end, |rel| para_start + rel)
     } else {
         if cursor == 0 {
@@ -231,13 +231,13 @@ fn step_cursor_cluster(buf: &WriterDocumentBuffer, clamped_cursor: usize, forwar
             return body_end;
         }
         let body = buf.slice_cow(para_start..body_end);
-        let projected = project_paragraph(&body);
-        if let Some(rel) = projected.step_editable_cluster(cursor - para_start, false) {
+        let projected = project_paragraph_with_mode(&body, buf.projection_mode());
+        if let Some(rel) = projected.step_editable_cluster(cursor - para_start, -1) {
             para_start + rel
         } else if para_start > 0 {
             buf.snap_to_editable_position_at(buf.prev_cluster_start_at(para_start))
         } else {
-            0
+            projected.snap_raw_offset_to_editable(0)
         }
     }
 }
@@ -259,14 +259,12 @@ pub fn move_cursor_in_projected_vertical(
     match dir {
         CursorMoveDirection::Up => Some(
             projected
-                .step_editable_cluster(cursor, false)
+                .step_editable_cluster(cursor, -1)
                 .unwrap_or(cursor),
         ),
-        CursorMoveDirection::Down => Some(
-            projected
-                .step_editable_cluster(cursor, true)
-                .unwrap_or(cursor),
-        ),
+        CursorMoveDirection::Down => {
+            Some(projected.step_editable_cluster(cursor, 1).unwrap_or(cursor))
+        }
         CursorMoveDirection::Right | CursorMoveDirection::Left => {
             let stop = vertical_stop_at(stops, cursor);
             let cur_col = stop.local_col as usize;
@@ -313,14 +311,12 @@ pub fn move_cursor_in_projected_horizontal(
     match dir {
         CursorMoveDirection::Left => Some(
             projected
-                .step_editable_cluster(cursor, false)
+                .step_editable_cluster(cursor, -1)
                 .unwrap_or(cursor),
         ),
-        CursorMoveDirection::Right => Some(
-            projected
-                .step_editable_cluster(cursor, true)
-                .unwrap_or(cursor),
-        ),
+        CursorMoveDirection::Right => {
+            Some(projected.step_editable_cluster(cursor, 1).unwrap_or(cursor))
+        }
         CursorMoveDirection::Up | CursorMoveDirection::Down => {
             let stop = horizontal_stop_at(stops, cursor);
             let cur_line = stop.local_line as usize;

@@ -808,7 +808,7 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
     // Vertical cursor movement: inline skips markup; cross-column lands on editable stops.
     assert_eq!(
         move_cursor_in_projected_vertical(&projected, &v_layout, 0, CursorMoveDirection::Down),
-        Some(6)
+        Some(3)
     );
     assert_eq!(
         move_cursor_in_projected_vertical(&projected, &v_layout, 12, CursorMoveDirection::Up),
@@ -820,7 +820,7 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
     );
     assert_eq!(
         move_cursor_in_projected_vertical(&projected, &v_layout, 27, CursorMoveDirection::Right),
-        Some(6)
+        Some(3)
     );
     assert_eq!(
         move_cursor_in_projected_vertical(&projected, &v_layout, 0, CursorMoveDirection::Right),
@@ -875,7 +875,7 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
     // Horizontal cursor movement: inline skips markup; cross-line lands on editable stops.
     assert_eq!(
         move_cursor_in_projected_horizontal(&projected, &h_layout, 0, CursorMoveDirection::Right),
-        Some(6)
+        Some(3)
     );
     assert_eq!(
         move_cursor_in_projected_horizontal(&projected, &h_layout, 15, CursorMoveDirection::Left),
@@ -887,7 +887,7 @@ fn non_contiguous_ruby_lays_out_only_visible_base_in_vertical_and_horizontal() {
     );
     assert_eq!(
         move_cursor_in_projected_horizontal(&projected, &h_layout, 27, CursorMoveDirection::Up),
-        Some(6)
+        Some(3)
     );
     assert_eq!(
         move_cursor_in_projected_horizontal(&projected, &h_layout, 0, CursorMoveDirection::Up),

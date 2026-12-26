@@ -195,8 +195,8 @@ impl WriterDocumentBuffer {
             old_end_byte: seg_end,
             new_end_byte: seg_end,
         });
-        let after_cursor = self.snap_to_cluster_boundary_at(new_cursor.min(self.byte_len()));
-        let after_sel_anchor = new_anchor.map(|a| self.snap_to_cluster_boundary_at(a));
+        let after_cursor = self.snap_to_editable_position_at(new_cursor.min(self.byte_len()));
+        let after_sel_anchor = new_anchor.map(|a| self.snap_to_editable_position_at(a));
         self.cursor = after_cursor;
         self.selection_anchor = after_sel_anchor;
         self.content_state_id = after_state_id;

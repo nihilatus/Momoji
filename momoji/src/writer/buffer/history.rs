@@ -248,10 +248,10 @@ impl WriterDocumentBuffer {
                 });
             }
         }
-        self.cursor = self.snap_to_cluster_boundary_at(rec.before_cursor);
+        self.cursor = self.snap_to_editable_position_at(rec.before_cursor);
         self.selection_anchor = rec
             .before_sel_anchor
-            .map(|a| self.snap_to_cluster_boundary_at(a));
+            .map(|a| self.snap_to_editable_position_at(a));
         self.content_state_id = rec.before_state_id;
         self.redo_stack.push_back(rec);
         true
@@ -285,10 +285,10 @@ impl WriterDocumentBuffer {
                 });
             }
         }
-        self.cursor = self.snap_to_cluster_boundary_at(rec.after_cursor);
+        self.cursor = self.snap_to_editable_position_at(rec.after_cursor);
         self.selection_anchor = rec
             .after_sel_anchor
-            .map(|a| self.snap_to_cluster_boundary_at(a));
+            .map(|a| self.snap_to_editable_position_at(a));
         self.content_state_id = rec.after_state_id;
         self.undo_bytes += edit_record_bytes(&rec);
         self.undo_stack.push_back(rec);

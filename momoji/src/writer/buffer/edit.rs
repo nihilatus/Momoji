@@ -1,48 +1,14 @@
 use super::history::{EditPayload, EditRecord};
 use super::{BufferEdit, ClipboardOpResult, DocumentEditKind, WriterDocumentBuffer};
-use crate::writer::cjk_rules::snap_to_cluster_boundary;
-use crate::writer::inline_text::ProjectedParagraph;
+use crate::writer::inline_text::{
+    classify_cluster, plan_replacement, project_paragraph_with_mode, sanitize_clipboard_slice,
+    unwrap_left_boundary, unwrap_right_boundary, InlineProjectionMode, PlannedParagraphEdit,
+    WordCharClass,
+};
 use crate::writer::paragraph_tree::ParagraphTree;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CharClass {
-    Newline,
-    Whitespace,
-    Kanji,
-    Hiragana,
-    Katakana,
-    LatinDigit,
-    Punctuation,
-}
-
-fn char_class_of(ch: char) -> CharClass {
-    if ch == '\n' {
-        return CharClass::Newline;
-    }
-    if ch.is_whitespace() || ch == '\u{3000}' {
-        return CharClass::Whitespace;
-    }
-    let cp = ch as u32;
-    if (0x3041..=0x309F).contains(&cp) {
-        return CharClass::Hiragana;
-    }
-    if (0x30A0..=0x30FF).contains(&cp) || (0xFF66..=0xFF9F).contains(&cp) {
-        return CharClass::Katakana;
-    }
-    if (0x4E00..=0x9FFF).contains(&cp)
-        || (0x3400..=0x4DBF).contains(&cp)
-        || (0x20000..=0x2EBEF).contains(&cp)
-    {
-        return CharClass::Kanji;
-    }
-    if ch.is_ascii_alphanumeric() {
-        return CharClass::LatinDigit;
-    }
-    CharClass::Punctuation
-}
-
 impl WriterDocumentBuffer {
-    /// Sets cursor and selection anchor together, snapping both to grapheme
+    /// Sets cursor and selection anchor together, snapping both to editable
     /// cluster boundaries. Used to restore a pane's independent cursor when
     /// two panes share one document buffer. An anchor equal to the cursor
     /// is normalized away, matching `move_cursor` semantics.
@@ -84,11 +50,10 @@ impl WriterDocumentBuffer {
     ) {
         self.pending_swaps.clear();
         let new_text = new_text.into();
-        let target_cursor =
-            snap_to_cluster_boundary(&new_text, new_cursor.unwrap_or(new_text.len()));
         if clear_history {
             self.tree = ParagraphTree::from_str(&new_text);
-            self.cursor = target_cursor;
+            let target_cursor = new_cursor.unwrap_or_else(|| self.byte_len());
+            self.cursor = self.snap_to_editable_position_at(target_cursor);
             self.selection_anchor = None;
             self.undo_stack.clear();
             self.redo_stack.clear();
@@ -105,7 +70,7 @@ impl WriterDocumentBuffer {
             0,
             end,
             &new_text,
-            Some(target_cursor),
+            new_cursor,
             None,
             DocumentEditKind::Atomic,
         );
@@ -141,12 +106,12 @@ impl WriterDocumentBuffer {
             new_end_byte: safe_start + replacement.len(),
         });
 
-        let after_cursor = self.snap_to_cluster_boundary_at(
+        let after_cursor = self.snap_to_editable_position_at(
             new_cursor
                 .unwrap_or(safe_start + replacement.len())
                 .min(self.byte_len()),
         );
-        let after_sel_anchor = new_sel_anchor.map(|a| self.snap_to_cluster_boundary_at(a));
+        let after_sel_anchor = new_sel_anchor.map(|a| self.snap_to_editable_position_at(a));
 
         self.cursor = after_cursor;
         self.selection_anchor = after_sel_anchor;
@@ -170,32 +135,114 @@ impl WriterDocumentBuffer {
         true
     }
 
+    fn plan_doc_replacement(
+        &self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) -> PlannedParagraphEdit {
+        let len = self.byte_len();
+        let s = start.min(len);
+        let e = end.min(len).max(s);
+        if self.projection_mode == InlineProjectionMode::Plain {
+            return PlannedParagraphEdit {
+                raw_span: s..e,
+                replacement: replacement.to_string(),
+                post_cursor: s + replacement.len(),
+            };
+        }
+        let (sp_start, sp_body_end, _) = self.paragraph_raw_bounds_at(s);
+        let (ep_start, ep_body_end, _) = self.paragraph_raw_bounds_at(e);
+        if sp_start == ep_start && e <= sp_body_end {
+            let body = self.slice_cow(sp_start..sp_body_end);
+            let projected = project_paragraph_with_mode(&body, self.projection_mode);
+            let mut plan =
+                plan_replacement(&projected, (s - sp_start)..(e - sp_start), replacement);
+            plan.raw_span.start += sp_start;
+            plan.raw_span.end += sp_start;
+            plan.post_cursor += sp_start;
+            return plan;
+        }
+
+        // Cross-paragraph (or includes line ending): unwrap any Ruby touched
+        // by either end in one atomic edit so unselected base characters on
+        // both ends are never silently destroyed.
+        let mut span_start = s;
+        let mut left_prefix = String::new();
+        if s < sp_body_end {
+            let body = self.slice_cow(sp_start..sp_body_end);
+            let projected = project_paragraph_with_mode(&body, self.projection_mode);
+            let (local_s, prefix) = unwrap_left_boundary(&projected, s - sp_start);
+            span_start = sp_start + local_s;
+            if !prefix.is_empty() {
+                left_prefix.push_str(prefix);
+            }
+        }
+        let mut span_end = e;
+        let mut right_suffix = String::new();
+        if ep_start != sp_start && e > ep_start && e <= ep_body_end {
+            let body = self.slice_cow(ep_start..ep_body_end);
+            let projected = project_paragraph_with_mode(&body, self.projection_mode);
+            let (local_e, suffix) = unwrap_right_boundary(&projected, e - ep_start);
+            span_end = ep_start + local_e;
+            if !suffix.is_empty() {
+                right_suffix.push_str(suffix);
+            }
+        }
+        let mut out =
+            String::with_capacity(left_prefix.len() + replacement.len() + right_suffix.len());
+        out.push_str(&left_prefix);
+        out.push_str(replacement);
+        out.push_str(&right_suffix);
+        PlannedParagraphEdit {
+            raw_span: span_start..span_end,
+            replacement: out,
+            post_cursor: span_start + left_prefix.len() + replacement.len(),
+        }
+    }
+
     pub fn insert(&mut self, s: &str) -> bool {
         let inserted = crate::writer::drafts::normalize_line_endings(s);
-        if inserted.is_empty() && !self.has_selection() {
+        let had_sel = self.has_selection();
+        if inserted.is_empty() && !had_sel {
             return false;
         }
-        let (start, end) = match self.selection_range() {
-            Some((s, e)) => self.normalize_editable_deletion_range(s, e),
-            None => (self.cursor, self.cursor),
-        };
+        let (start, end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        let plan = self.plan_doc_replacement(start, end, &inserted);
+        if plan.raw_span.is_empty() && plan.replacement.is_empty() {
+            return had_sel && self.clear_selection();
+        }
         let kind = if start != end {
             DocumentEditKind::Replace
         } else {
             DocumentEditKind::Insert
         };
-        self.replace_range(start, end, &inserted, None, None, kind)
+        self.replace_range(
+            plan.raw_span.start,
+            plan.raw_span.end,
+            &plan.replacement,
+            Some(plan.post_cursor),
+            None,
+            kind,
+        )
     }
 
     pub fn delete_selection(&mut self) -> bool {
         let Some((raw_s, raw_e)) = self.selection_range() else {
             return false;
         };
-        let (s, e) = self.normalize_editable_deletion_range(raw_s, raw_e);
-        if s >= e {
+        let plan = self.plan_doc_replacement(raw_s, raw_e, "");
+        if plan.raw_span.is_empty() && plan.replacement.is_empty() {
             return self.clear_selection();
         }
-        self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Replace)
+        self.replace_range(
+            plan.raw_span.start,
+            plan.raw_span.end,
+            &plan.replacement,
+            Some(plan.post_cursor),
+            None,
+            DocumentEditKind::Replace,
+        )
     }
 
     pub fn apply_ime_commit(&mut self, commit_text: &str, delete_before_chars: usize) -> bool {
@@ -203,32 +250,43 @@ impl WriterDocumentBuffer {
         let mut start = base_start;
         if base_start == base_end && delete_before_chars > 0 {
             for _ in 0..delete_before_chars {
-                start = self.prev_cluster_start_at(start);
+                start = self.step_editable_position_backward(start);
             }
         }
         if start == base_end && commit_text.is_empty() {
             return false;
+        }
+        let plan = self.plan_doc_replacement(start, base_end, commit_text);
+        if plan.raw_span.is_empty() && plan.replacement.is_empty() {
+            return self.has_selection() && self.clear_selection();
         }
         let kind = if start == base_end {
             DocumentEditKind::Insert
         } else {
             DocumentEditKind::Replace
         };
-        self.replace_range(start, base_end, commit_text, None, None, kind)
+        self.replace_range(
+            plan.raw_span.start,
+            plan.raw_span.end,
+            &plan.replacement,
+            Some(plan.post_cursor),
+            None,
+            kind,
+        )
     }
 
     pub fn backspace(&mut self) -> bool {
         if self.has_selection() {
             return self.delete_selection();
         }
-        let Some((start, end)) = self.backspace_range_at(self.cursor) else {
+        let Some(plan) = self.backspace_plan_at(self.cursor) else {
             return false;
         };
         self.replace_range(
-            start,
-            end,
-            "",
-            Some(start),
+            plan.raw_span.start,
+            plan.raw_span.end,
+            &plan.replacement,
+            Some(plan.post_cursor),
             None,
             DocumentEditKind::Backspace,
         )
@@ -238,123 +296,17 @@ impl WriterDocumentBuffer {
         if self.has_selection() {
             return self.delete_selection();
         }
-        let Some((start, end)) = self.forward_delete_range_at(self.cursor) else {
+        let Some(plan) = self.forward_delete_plan_at(self.cursor) else {
             return false;
         };
         self.replace_range(
-            start,
-            end,
-            "",
-            Some(start),
+            plan.raw_span.start,
+            plan.raw_span.end,
+            &plan.replacement,
+            Some(plan.post_cursor),
             None,
             DocumentEditKind::DeleteForward,
         )
-    }
-
-    /// Executes a Backspace against an explicit [`ProjectedParagraph`] aligned
-    /// at `para_start`, enforcing Ruby editable deletion boundaries.
-    pub fn backspace_in_projected(
-        &mut self,
-        para_start: usize,
-        projected: &ProjectedParagraph<'_>,
-    ) -> bool {
-        if self.has_selection() {
-            return self.delete_selection_in_projected(para_start, projected);
-        }
-        let body_end = para_start + projected.raw_text().len();
-        let (start, end) = if self.cursor >= para_start && self.cursor <= body_end {
-            match projected.backspace_deletion_range(self.cursor - para_start) {
-                Some(range) => (para_start + range.start, para_start + range.end),
-                None if para_start > 0 => (self.prev_cluster_start_at(para_start), para_start),
-                None => return false,
-            }
-        } else {
-            let Some(range) = self.backspace_range_at(self.cursor) else {
-                return false;
-            };
-            range
-        };
-        self.replace_range(
-            start,
-            end,
-            "",
-            Some(start),
-            None,
-            DocumentEditKind::Backspace,
-        )
-    }
-
-    /// Executes a Forward Delete against an explicit [`ProjectedParagraph`]
-    /// aligned at `para_start`, enforcing Ruby editable deletion boundaries.
-    pub fn delete_forward_in_projected(
-        &mut self,
-        para_start: usize,
-        projected: &ProjectedParagraph<'_>,
-    ) -> bool {
-        if self.has_selection() {
-            return self.delete_selection_in_projected(para_start, projected);
-        }
-        let body_end = para_start + projected.raw_text().len();
-        let (start, end) = if self.cursor >= para_start && self.cursor < body_end {
-            match projected.forward_delete_range(self.cursor - para_start) {
-                Some(range) => (para_start + range.start, para_start + range.end),
-                None => {
-                    let Some(range) = self.forward_delete_range_at(body_end) else {
-                        return false;
-                    };
-                    range
-                }
-            }
-        } else {
-            let Some(range) = self.forward_delete_range_at(self.cursor) else {
-                return false;
-            };
-            range
-        };
-        self.replace_range(
-            start,
-            end,
-            "",
-            Some(start),
-            None,
-            DocumentEditKind::DeleteForward,
-        )
-    }
-
-    /// Deletes the active selection using editable boundaries from an explicit
-    /// [`ProjectedParagraph`] aligned at `para_start`.
-    pub fn delete_selection_in_projected(
-        &mut self,
-        para_start: usize,
-        projected: &ProjectedParagraph<'_>,
-    ) -> bool {
-        let Some((raw_s, raw_e)) = self.selection_range() else {
-            return false;
-        };
-        let body_end = para_start + projected.raw_text().len();
-        let (s, e) = if raw_s >= para_start && raw_e <= body_end {
-            let norm =
-                projected.normalize_deletion_range((raw_s - para_start)..(raw_e - para_start));
-            (para_start + norm.start, para_start + norm.end)
-        } else {
-            let mut s = raw_s;
-            let mut e = raw_e;
-            if s >= para_start && s < body_end {
-                let local_end = e.min(body_end) - para_start;
-                let norm = projected.normalize_deletion_range((s - para_start)..local_end);
-                s = para_start + norm.start;
-            }
-            if e > para_start && e <= body_end {
-                let local_start = s.max(para_start) - para_start;
-                let norm = projected.normalize_deletion_range(local_start..(e - para_start));
-                e = para_start + norm.end;
-            }
-            self.normalize_editable_deletion_range(s, e)
-        };
-        if s >= e {
-            return self.clear_selection();
-        }
-        self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Replace)
     }
 
     pub fn move_cursor(&mut self, target_byte: usize, extend_selection: bool) -> bool {
@@ -386,43 +338,90 @@ impl WriterDocumentBuffer {
         if !extend_selection {
             if let Some((s, _)) = self.selection_range() {
                 self.selection_anchor = None;
-                self.cursor = s;
+                self.cursor = self.snap_to_editable_position_at(s);
                 return true;
             }
         }
-        let prev = self.prev_cluster_start_at(self.cursor);
+        let prev = self.step_editable_position_backward(self.cursor);
         self.move_cursor(prev, extend_selection)
     }
 
+    fn paragraph_visible_word_steps(&self, para_idx: usize) -> (Vec<WordCharClass>, Vec<usize>) {
+        let (p_start, meta) = self.tree.paragraph_meta(para_idx);
+        let body_len = meta.byte_len as usize - meta.nl_len as usize;
+        let body = self.slice_cow(p_start..p_start + body_len);
+        let projected = project_paragraph_with_mode(&body, self.projection_mode);
+        let classes = projected
+            .iter_visible_clusters()
+            .map(|c| classify_cluster(c.text))
+            .collect();
+        let stops = projected
+            .editable_caret_stops()
+            .into_iter()
+            .map(|rel| p_start + rel)
+            .collect();
+        (classes, stops)
+    }
+
     pub fn move_word_left(&mut self, extend_selection: bool) -> bool {
-        let mut pos = self.cursor;
+        let pos = self.snap_to_editable_position_at(self.cursor);
         if pos == 0 {
             return self.move_cursor(0, extend_selection);
         }
-        pos = self.prev_cluster_start_at(pos);
-        let target_class = self.char_class_at_byte(pos);
-        while pos > 0 {
-            let p = self.prev_cluster_start_at(pos);
-            if self.char_class_at_byte(p) != target_class {
-                break;
-            }
-            pos = p;
+        let para_idx = self.tree.para_idx_at_byte(pos);
+        let (para_start, body_end, _para_end) = self.paragraph_raw_bounds_at(pos);
+        if pos > body_end {
+            return self.move_cursor(body_end, extend_selection);
         }
-        self.move_cursor(pos, extend_selection)
+        if pos == para_start {
+            let prev_para = self.tree.para_idx_at_byte(para_start - 1);
+            let (prev_start, prev_meta) = self.tree.paragraph_meta(prev_para);
+            let prev_body_end =
+                prev_start + prev_meta.byte_len as usize - prev_meta.nl_len as usize;
+            return self.move_cursor(prev_body_end, extend_selection);
+        }
+        let (classes, stops) = self.paragraph_visible_word_steps(para_idx);
+        if classes.is_empty() {
+            return self.move_cursor(para_start, extend_selection);
+        }
+        let idx = stops
+            .binary_search(&pos)
+            .unwrap_or_else(|i| i.min(classes.len()));
+        if idx == 0 {
+            return self.move_cursor(para_start, extend_selection);
+        }
+        let mut i = idx - 1;
+        let target_class = classes[i];
+        while i > 0 && classes[i - 1] == target_class {
+            i -= 1;
+        }
+        self.move_cursor(stops[i], extend_selection)
     }
 
     pub fn move_word_right(&mut self, extend_selection: bool) -> bool {
         let len = self.byte_len();
-        let mut pos = self.cursor;
+        let pos = self.snap_to_editable_position_at(self.cursor);
         if pos >= len {
             return self.move_cursor(len, extend_selection);
         }
-        let target_class = self.char_class_at_byte(pos);
-        pos = self.next_cluster_end_at(pos);
-        while pos < len && self.char_class_at_byte(pos) == target_class {
-            pos = self.next_cluster_end_at(pos);
+        let para_idx = self.tree.para_idx_at_byte(pos);
+        let (_para_start, body_end, para_end) = self.paragraph_raw_bounds_at(pos);
+        if pos >= body_end {
+            return self.move_cursor(para_end, extend_selection);
         }
-        self.move_cursor(pos, extend_selection)
+        let (classes, stops) = self.paragraph_visible_word_steps(para_idx);
+        let idx = stops
+            .binary_search(&pos)
+            .unwrap_or_else(|i| i.min(classes.len()));
+        if idx >= classes.len() {
+            return self.move_cursor(para_end, extend_selection);
+        }
+        let target_class = classes[idx];
+        let mut i = idx + 1;
+        while i < classes.len() && classes[i] == target_class {
+            i += 1;
+        }
+        self.move_cursor(stops[i], extend_selection)
     }
 
     pub fn move_line_start(&mut self, extend_selection: bool) -> bool {
@@ -435,10 +434,46 @@ impl WriterDocumentBuffer {
         self.move_cursor(end, extend_selection)
     }
 
+    fn extract_sanitized_clipboard_range(&self, start: usize, end: usize) -> String {
+        let len = self.byte_len();
+        let s = start.min(len);
+        let e = end.min(len).max(s);
+        if s == e {
+            return String::new();
+        }
+        if self.projection_mode == InlineProjectionMode::Plain {
+            return self.slice_cow(s..e).into_owned();
+        }
+        let start_para = self.tree.para_idx_at_byte(s);
+        let end_para = self.tree.para_idx_at_byte(e.saturating_sub(1));
+        let mut out = String::with_capacity(e - s);
+        for para_idx in start_para..=end_para {
+            let (p_start, meta) = self.tree.paragraph_meta(para_idx);
+            let p_end = p_start + meta.byte_len as usize;
+            let body_end = p_end - meta.nl_len as usize;
+            let seg_s = s.max(p_start);
+            let seg_e = e.min(p_end);
+            if seg_s < body_end {
+                let body_e = seg_e.min(body_end);
+                let body = self.slice_cow(p_start..body_end);
+                out.push_str(&sanitize_clipboard_slice(
+                    &body,
+                    (seg_s - p_start)..(body_e - p_start),
+                    self.projection_mode,
+                ));
+            }
+            if seg_e > body_end {
+                let nl_s = seg_s.max(body_end);
+                out.push_str(&self.slice_cow(nl_s..seg_e));
+            }
+        }
+        out
+    }
+
     pub fn copy_selection_or_paragraph(&self) -> Option<ClipboardOpResult> {
         if let Some((s, e)) = self.selection_range() {
             return Some(ClipboardOpResult {
-                text: self.slice_cow(s..e).into_owned(),
+                text: self.extract_sanitized_clipboard_range(s, e),
                 is_whole_paragraph: false,
             });
         }
@@ -458,13 +493,20 @@ impl WriterDocumentBuffer {
 
     pub fn cut_selection_or_paragraph(&mut self) -> Option<ClipboardOpResult> {
         if let Some((raw_s, raw_e)) = self.selection_range() {
-            let (s, e) = self.normalize_editable_deletion_range(raw_s, raw_e);
-            if s >= e {
+            let cut = self.extract_sanitized_clipboard_range(raw_s, raw_e);
+            let plan = self.plan_doc_replacement(raw_s, raw_e, "");
+            if plan.raw_span.is_empty() && plan.replacement.is_empty() {
                 self.clear_selection();
                 return None;
             }
-            let cut = self.slice_cow(s..e).into_owned();
-            self.replace_range(s, e, "", Some(s), None, DocumentEditKind::Atomic);
+            self.replace_range(
+                plan.raw_span.start,
+                plan.raw_span.end,
+                &plan.replacement,
+                Some(plan.post_cursor),
+                None,
+                DocumentEditKind::Atomic,
+            );
             return Some(ClipboardOpResult {
                 text: cut,
                 is_whole_paragraph: false,
@@ -494,16 +536,5 @@ impl WriterDocumentBuffer {
             text: cut,
             is_whole_paragraph: true,
         })
-    }
-
-    fn char_class_at_byte(&self, byte_idx: usize) -> CharClass {
-        if byte_idx >= self.byte_len() {
-            return CharClass::Punctuation;
-        }
-        let (leaf_start, leaf_text) = self.tree.leaf_containing(byte_idx);
-        let Some(ch) = leaf_text[byte_idx - leaf_start..].chars().next() else {
-            return CharClass::Punctuation;
-        };
-        char_class_of(ch)
     }
 }
