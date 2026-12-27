@@ -20,7 +20,7 @@
 //!    (Fenced code blocks, HTML comments, external URLs, and pure
 //!    `#anchor` links are skipped; `#anchor` suffixes are stripped.)
 //! 5. Non-test, non-comment string literals in `momoji/src/` never
-//!    reference `/var/log` or `/var/lib`.
+//!    reference `/var/log`, `/var/lib`, or `/var/run`.
 //! 6. Non-test Rust code uses the central `MOMOJI_*` env registry rather than
 //!    raw names outside `sys_util/env.rs`; registry entries are unique and documented.
 //! 7. Non-test `momoji/src/` uses no blanket `allow`: no inner
@@ -35,8 +35,9 @@
 //!     and the LLM context packer.
 //! 11. Root `AGENTS.md` stays within its byte budget (`ROOT_AGENTS_MD_MAX_BYTES`).
 //! 12. Non-test runtime code in `momoji/src/` performs direct file writes
-//!     (`fs::write`, `File::create`/`File::options`, `OpenOptions::new`,
-//!     `fs::rename`, `.sync_all()`/`.sync_data()`) only in the allowlisted
+//!     (`fs::write`, `fs::copy`, `File::create`/`File::create_new`/
+//!     `File::options`, `OpenOptions::new`, `fs::rename`,
+//!     `.sync_all()`/`.sync_data()`) only in the allowlisted
 //!     designated paths: the `sys_util` atomic-write helpers, the WAL
 //!     append/slab contract, the sole draft write path and recovery
 //!     adoption in `writer/drafts/`, `/tmp` log trimming in `runtime/sleep.rs`, and

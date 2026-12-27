@@ -48,10 +48,16 @@ fn var_paths_flagged_only_in_real_string_literals() {
     );
     let bad_lib = "let p = concat!(\"/var/lib\", \"/x\");\n";
     assert_eq!(var_path_violations(bad_lib).len(), 1);
+    let bad_run = "fn f() {\n    let p = \"/var/run/momoji.pid\";\n}\n";
+    assert_eq!(
+        var_path_violations(bad_run),
+        vec![(2usize, "/var/run".to_string())]
+    );
     // Comments and test modules are out of scope.
-    let innocuous = "// never write to /var/log or /var/lib\nlet p = \"/tmp/momoji.log\";\n";
+    let innocuous =
+        "// never write to /var/log, /var/lib, or /var/run\nlet p = \"/tmp/momoji.log\";\n";
     assert!(var_path_violations(innocuous).is_empty());
-    let in_tests = "#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"/var/log/x\"; }\n}\n";
+    let in_tests = "#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"/var/log/x\"; let _ = \"/var/run/momoji.pid\"; }\n}\n";
     assert!(var_path_violations(in_tests).is_empty());
     // Raw string literals are still string literals.
     assert_eq!(var_path_violations("let p = r\"/var/log\";\n").len(), 1);
@@ -160,7 +166,7 @@ fn blanket_allow_permits_pinpoint_allows_and_masked_code() {
 
 #[test]
 fn direct_write_scan_flags_unguarded_apis() {
-    let bad = "fn f() -> std::io::Result<()> {\n    std::fs::write(\"a\", b\"x\")?;\n    let _ = File::create(\"b\")?;\n    let _ = File::options();\n    let _ = OpenOptions::new().write(true).open(\"c\")?;\n    fs::rename(\"d\", \"e\")?;\n    file.sync_all()?;\n    file.sync_data()?;\n    Ok(())\n}\n";
+    let bad = "fn f() -> std::io::Result<()> {\n    std::fs::write(\"a\", b\"x\")?;\n    let _ = File::create(\"b\")?;\n    let _ = File::create_new(\"b2\")?;\n    let _ = File::options();\n    let _ = OpenOptions::new().write(true).open(\"c\")?;\n    fs::rename(\"d\", \"e\")?;\n    fs::copy(\"f\", \"g\")?;\n    file.sync_all()?;\n    file.sync_data()?;\n    Ok(())\n}\n";
     let violations = direct_write_violations(bad);
     let needles: Vec<&str> = violations.iter().map(|(_, n)| n.as_str()).collect();
     assert_eq!(
@@ -168,9 +174,11 @@ fn direct_write_scan_flags_unguarded_apis() {
         vec![
             "fs::write(",
             "File::create(",
+            "File::create_new(",
             "File::options(",
             "OpenOptions::new(",
             "fs::rename(",
+            "fs::copy(",
             ".sync_all(",
             ".sync_data(",
         ]

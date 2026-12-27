@@ -1,5 +1,5 @@
-//! Checks 5, 6, 7, 12: `/var/log`/`/var/lib` ban, env registry, blanket-allow ban,
-//! and direct runtime file-write allowlist.
+//! Checks 5, 6, 7, 12: `/var/log`/`/var/lib`/`/var/run` ban, env registry,
+//! blanket-allow ban, and direct runtime file-write allowlist.
 
 use crate::common::{
     assert_no_violations, collect_src_rs_files, find_word_occurrences, is_dedicated_test_file,
@@ -10,10 +10,10 @@ use momoji_test_support::rust_lex::mask_test_code;
 use std::collections::{HashMap, HashSet};
 use std::path::Component;
 
-const VAR_PATH_NEEDLES: [&str; 2] = ["/var/log", "/var/lib"];
+const VAR_PATH_NEEDLES: [&str; 3] = ["/var/log", "/var/lib", "/var/run"];
 
 // ---------------------------------------------------------------------------
-// 5. No /var/log or /var/lib in non-test string literals
+// 5. No /var/log, /var/lib, or /var/run in non-test string literals
 // ---------------------------------------------------------------------------
 
 pub(crate) fn var_path_violations(source: &str) -> Vec<(usize, String)> {
@@ -33,7 +33,7 @@ pub(crate) fn var_path_violations(source: &str) -> Vec<(usize, String)> {
 }
 
 #[test]
-fn src_strings_do_not_reference_var_log_or_var_lib() {
+fn src_strings_do_not_reference_forbidden_var_paths() {
     let src_root = src_root_path();
     let mut violations = Vec::new();
     for file in collect_src_rs_files(&src_root) {
@@ -50,7 +50,7 @@ fn src_strings_do_not_reference_var_log_or_var_lib() {
             ));
         }
     }
-    assert_no_violations("/var/log and /var/lib references", &violations);
+    assert_no_violations("/var/log, /var/lib, and /var/run references", &violations);
 }
 
 // ---------------------------------------------------------------------------
@@ -274,12 +274,14 @@ fn non_test_src_has_no_blanket_allow() {
 /// non-test view of a source file. This is a lexical guard (like the
 /// blanket-allow scan): it cannot follow aliases, so it fences the normal
 /// spelling of the APIs, not deliberate obfuscation.
-const DIRECT_WRITE_NEEDLES: [&str; 7] = [
+const DIRECT_WRITE_NEEDLES: [&str; 9] = [
     "fs::write(",
     "File::create(",
+    "File::create_new(",
     "File::options(",
     "OpenOptions::new(",
     "fs::rename(",
+    "fs::copy(",
     ".sync_all(",
     ".sync_data(",
 ];
