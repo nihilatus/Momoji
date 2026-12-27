@@ -294,11 +294,12 @@ handle_signal() {
 # `/proc/<pid>/comm` is compared with `basename "$APP_BIN"` ("momoji", 6
 # bytes <= 15 = Linux TASK_COMM_LEN - 1); the Rust binary does not call
 # prctl(PR_SET_NAME), so comm stays the executable basename.
+STALE_PID_NOTE=
 if [ -f "$PID_FILE" ]; then
     OLD_PID=$(cat "$PID_FILE" 2>/dev/null) || OLD_PID=
     case "$OLD_PID" in
-        ''|0|*[!0-9]*)
-            echo "[$LOG_TAG] Ignoring stale PID file with invalid PID '$OLD_PID'" >>"$LOG_FILE"
+        ''|0*|*[!0-9]*)
+            STALE_PID_NOTE="[$LOG_TAG] Ignoring stale PID file with invalid PID '$OLD_PID'"
             rm -f "$PID_FILE"
             ;;
         *)
@@ -311,7 +312,7 @@ if [ -f "$PID_FILE" ]; then
                     kill -TERM "$OLD_PID" 2>/dev/null
                     exit 0
                 fi
-                echo "[$LOG_TAG] Ignoring stale PID file: pid $OLD_PID belongs to '${OLD_COMM:-unknown}', not $(basename "$APP_BIN")" >>"$LOG_FILE"
+                STALE_PID_NOTE="[$LOG_TAG] Ignoring stale PID file: pid $OLD_PID belongs to '${OLD_COMM:-unknown}', not $(basename "$APP_BIN")"
             fi
             rm -f "$PID_FILE"
             ;;
@@ -338,6 +339,9 @@ if [ "$DEBUG_MODE" -eq 1 ]; then
     sync 2>/dev/null
 else
     echo "[start] launching standalone momoji $(date 2>/dev/null)" > "$LOG_FILE"
+fi
+if [ -n "$STALE_PID_NOTE" ]; then
+    echo "$STALE_PID_NOTE" >> "$LOG_FILE"
 fi
 
 disable_wifi

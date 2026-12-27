@@ -63,7 +63,7 @@ jobs:
           path: |
             target/momoji-assets
             target/asset-cache
-          key: momoji-assets-${{ hashFiles('xtask/src/main.rs') }}
+          key: momoji-assets-${{ hashFiles('xtask/src/main.rs', 'momoji/src/assets/mod.rs') }}
       - name: Prepare bundled Japanese fonts & compile mmap Mozc dictionary
         run: |
           if [ "${{ steps.momoji-assets-cache.outputs.cache-hit }}" != "true" ]; then
@@ -124,7 +124,7 @@ jobs:
           path: |
             target/momoji-assets
             target/asset-cache
-          key: momoji-assets-${{ hashFiles('xtask/src/main.rs') }}
+          key: momoji-assets-${{ hashFiles('xtask/src/main.rs', 'momoji/src/assets/mod.rs') }}
 
       - name: Stage bundled fonts and compiled Mozc assets
         run: |
