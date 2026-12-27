@@ -655,3 +655,22 @@ fn compact_budget_clamps_to_limits() {
     assert_eq!(wal_compact_budget(8 * 1024 * 1024), WAL_COMPACT_MAX_BYTES);
     assert_eq!(wal_compact_budget(1024 * 1024), 128 * 1024);
 }
+
+#[test]
+fn wal_io_probe_succeeds_and_cleans_probe_tmp() {
+    let drafts_dir = temp_drafts_dir("probe_ok");
+    let probe_dir = wal_dir_path(&drafts_dir).join(".probe_tmp");
+    run_wal_io_probe(&drafts_dir).unwrap();
+    assert!(!probe_dir.exists());
+    let _ = fs::remove_dir_all(&drafts_dir);
+}
+
+#[test]
+fn wal_io_probe_reports_failure_when_wal_root_is_not_a_directory() {
+    let drafts_dir = temp_drafts_dir("probe_fail");
+    fs::create_dir_all(&drafts_dir).unwrap();
+    fs::write(wal_dir_path(&drafts_dir), b"blocking file").unwrap();
+    assert!(run_wal_io_probe(&drafts_dir).is_err());
+    assert!(!wal_dir_path(&drafts_dir).join(".probe_tmp").exists());
+    let _ = fs::remove_dir_all(&drafts_dir);
+}

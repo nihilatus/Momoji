@@ -11,7 +11,7 @@ use std::time::Instant;
 /// writes only under `<drafts_dir>/.wal/.probe_tmp`, always removes
 /// that directory afterwards, never touches real drafts). All output
 /// goes through `eprintln!("[wal-probe] ...")`.
-pub fn run_wal_io_probe(drafts_dir: &Path) {
+pub fn run_wal_io_probe(drafts_dir: &Path) -> io::Result<()> {
     let wal_root = wal_dir_path(drafts_dir);
     let probe_dir = wal_root.join(".probe_tmp");
     let result = run_wal_io_probe_inner(&wal_root, &probe_dir);
@@ -19,10 +19,11 @@ pub fn run_wal_io_probe(drafts_dir: &Path) {
     if wal_root.is_dir() {
         let _ = sync_dir(&wal_root);
     }
-    match result {
+    match &result {
         Ok(()) => eprintln!("[wal-probe] probe finished"),
         Err(err) => eprintln!("[wal-probe] probe FAILED: {}", err),
     }
+    result
 }
 
 fn probe_stats_ms(durations: &[std::time::Duration]) -> (f64, f64, f64) {
@@ -122,6 +123,12 @@ fn run_wal_io_probe_inner(wal_root: &Path, probe_dir: &Path) -> io::Result<()> {
         if content_ok { "OK" } else { "MISMATCH" },
         if crc_ok { "OK" } else { "MISMATCH" }
     );
+    if !content_ok || !crc_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("readback verify failed: content_ok={content_ok}, crc_ok={crc_ok}"),
+        ));
+    }
 
     // 3. Ten 1 KiB in-place overwrites + sync_all for contrast.
     let mut sync_all_durations: Vec<std::time::Duration> = Vec::new();

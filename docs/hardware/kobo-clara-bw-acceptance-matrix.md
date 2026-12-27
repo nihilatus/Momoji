@@ -241,7 +241,7 @@ MOMOJI_HOME=/mnt/onboard/.adds/momoji-acceptance \
 
 **預期：** 無效 home 全部在寫入前拒絕；有效案例所有 readback 均為 `OK`，結尾為 `[wal-probe] probe finished`，沒有 `FAILED`，`.probe_tmp` 不存在。`sync_data` 若依設計降級為 `sync_all`，應記錄但不單獨判失敗。
 
-**注意：** 此入口目前即使 probe 內部失敗也可能正常返回，因此 **exit code 0 不是通過依據**。不得在正式 `MOMOJI_HOME` 執行，也不得把它寫成唯讀 WAL 檢查。
+**注意：** 此入口的 probe 內部失敗（含 readback content／CRC32 驗證）現在會回傳非零 exit code，但 **exit code 0 仍不是唯一的通過依據**：驗收時不可只看 exit code，仍須檢查日誌（`readback verify` 為 `OK`、`probe finished`、無 `FAILED`）與 `.probe_tmp` 已清理。不得在正式 `MOMOJI_HOME` 執行，也不得把它寫成唯讀 WAL 檢查。
 
 ## 5. 保存與復舊
 

@@ -49,7 +49,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--probe-wal") {
         let base_dir = base_dir_or_exit(BaseDirRequirement::IsolatedWalProbe);
-        momoji::writer::wal::run_wal_io_probe(&base_dir.join("drafts"));
+        if let Err(error) = momoji::writer::wal::run_wal_io_probe(&base_dir.join("drafts")) {
+            eprintln!("[wal-probe] probe failed: {error}");
+            std::process::exit(1);
+        }
         return;
     }
     let probe_only = args.iter().any(|a| a == "--probe-hw");
