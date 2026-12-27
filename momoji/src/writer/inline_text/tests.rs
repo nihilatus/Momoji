@@ -469,6 +469,15 @@ fn ruby_skip_tracker_matches_explicit_ruby_projection_across_chunk_sizes() {
         "｜A《x《y》後",
         "｜A》B《あ》後",
         "｜A《x｜B《あ》後",
+        "｜A《》｜B《あ》",
+        "｜A《｜B《あ》",
+        "｜漢《かん》｜字《じ》",
+        "｜漢《》｜字《じ》",
+        "｜漢《｜字《じ》",
+        "｜漢\n字《かんじ》",
+        "｜漢\r字《かんじ》",
+        "｜漢字《かん\nじ》後",
+        "｜漢《かん》\r\n｜字《じ》",
         "🚀｜漢字《かんじ》✨abc｜東京《とうきょう》🎉",
     ];
     fn assert_copy<T: Copy>() {}
@@ -489,6 +498,45 @@ fn ruby_skip_tracker_matches_explicit_ruby_projection_across_chunk_sizes() {
             assert_eq!(
                 visible_body_bytes, expected_visible,
                 "body={body:?} chunk_size={chunk_size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ruby_skip_tracker_finish_para_resets_state_between_paragraphs() {
+    let mut tracker = RubySkipTracker::new();
+    let next_paragraphs = [
+        "《あ》｜漢字《かんじ》",
+        "あ》｜漢字《かんじ》",
+        "あ《い》｜漢字《かんじ》",
+    ];
+    let first_paragraphs = [
+        ("｜未完", "｜未完".len()),
+        ("｜base《未完", "｜base《未完".len()),
+        ("｜漢《かん》", "漢".len()),
+    ];
+    for (first, expected_first_visible) in first_paragraphs {
+        for &byte in first.as_bytes() {
+            tracker.feed_byte(byte);
+        }
+        assert_eq!(
+            tracker.finish_para(first.len()),
+            expected_first_visible,
+            "first paragraph={first:?}"
+        );
+        for next in next_paragraphs {
+            let expected_next =
+                project_paragraph_with_mode(next, InlineProjectionMode::ExplicitRuby)
+                    .visible_base_text()
+                    .len();
+            for &byte in next.as_bytes() {
+                tracker.feed_byte(byte);
+            }
+            assert_eq!(
+                tracker.finish_para(next.len()),
+                expected_next,
+                "state leaked from {first:?} into {next:?}"
             );
         }
     }

@@ -5,8 +5,9 @@
 
 use crate::kernel::{
     clamp_font_size, clamp_font_weight, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation,
-    SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily, WritingDirection, FONT_SIZE_DEFAULT_PX,
-    FONT_WEIGHT_DEFAULT,
+    SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily, WritingDirection,
+    AUTO_RUBY_MODE_DEFAULT, DRAFT_FOCUS_MODE_DEFAULT, FONT_FAMILY_DEFAULT, FONT_SIZE_DEFAULT_PX,
+    FONT_WEIGHT_DEFAULT, SCREEN_ORIENTATION_DEFAULT, WRITING_DIRECTION_DEFAULT,
 };
 use std::fmt;
 use std::fs;
@@ -52,16 +53,16 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            orientation: ScreenOrientation::Landscape90,
-            direction: WritingDirection::VerticalRl,
-            font_family: WriterFontFamily::Mincho,
+            orientation: SCREEN_ORIENTATION_DEFAULT,
+            direction: WRITING_DIRECTION_DEFAULT,
+            font_family: FONT_FAMILY_DEFAULT,
             font_size_px: FONT_SIZE_DEFAULT_PX,
             font_weight: FONT_WEIGHT_DEFAULT,
             brightness: None,
             warmth: None,
             ime: ImePrefs::default(),
-            draft_focus_mode: false,
-            auto_ruby_mode: false,
+            draft_focus_mode: DRAFT_FOCUS_MODE_DEFAULT,
+            auto_ruby_mode: AUTO_RUBY_MODE_DEFAULT,
             last_draft_id: None,
             bt_last_mac: None,
             bt_last_name: None,

@@ -715,3 +715,30 @@ fn estimate_units_excludes_explicit_ruby_markup_and_reading_bytes() {
         ) > 1
     );
 }
+
+#[test]
+fn scan_paragraph_span_excludes_ruby_markup_across_all_line_break_styles() {
+    use super::super::index::scan_paragraph_span;
+    use crate::writer::inline_text::project_paragraph;
+
+    let text = "｜漢《かん》｜字《じ》\r\n｜A《》｜B《あ》\r｜漢《｜字《じ》\n｜H\rX\r\n";
+    let parts = scan_paragraph_span(text, true);
+    let bodies_and_nl = [
+        ("｜漢《かん》｜字《じ》", 2u8),
+        ("｜A《》｜B《あ》", 1),
+        ("｜漢《｜字《じ》", 1),
+        ("｜H", 1),
+        ("X", 2),
+        ("", 0),
+    ];
+    assert_eq!(parts.len(), bodies_and_nl.len());
+    for (part, (body, nl_len)) in parts.iter().zip(bodies_and_nl) {
+        assert_eq!(part.nl_len, nl_len, "body={body:?}");
+        assert_eq!(part.byte_len, body.len() + nl_len as usize, "body={body:?}");
+        assert_eq!(
+            part.visible_body_bytes,
+            project_paragraph(body).visible_base_text().len(),
+            "body={body:?}"
+        );
+    }
+}

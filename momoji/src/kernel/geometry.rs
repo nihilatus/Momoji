@@ -6,6 +6,8 @@ pub enum ScreenOrientation {
     Landscape270,
 }
 
+pub const SCREEN_ORIENTATION_DEFAULT: ScreenOrientation = ScreenOrientation::Landscape90;
+
 impl ScreenOrientation {
     pub const ALL: [Self; 4] = [
         Self::Portrait0,

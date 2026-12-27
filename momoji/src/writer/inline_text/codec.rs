@@ -57,6 +57,10 @@ impl RubySkipTracker {
     pub(crate) fn feed_byte(&mut self, b: u8) {
         // Fast path: ASCII bytes outside a UTF-8 sequence cannot be `｜`/`《`/`》` (all 3-byte UTF-8).
         if self.utf8_len == 0 && b < 0x80 {
+            if b == b'\n' || b == b'\r' {
+                self.state = RubySkipState::Plain;
+                return;
+            }
             match self.state {
                 RubySkipState::Plain => {}
                 RubySkipState::InBase { base_bytes } => {
@@ -119,7 +123,7 @@ impl RubySkipTracker {
                         RubySkipState::Plain
                     }
                 }
-                RUBY_CLOSE => RubySkipState::Plain,
+                RUBY_CLOSE | '\n' | '\r' => RubySkipState::Plain,
                 _ => RubySkipState::InBase {
                     base_bytes: base_bytes + len,
                 },
@@ -138,7 +142,7 @@ impl RubySkipTracker {
                     RubySkipState::Plain
                 }
                 RUBY_BAR => RubySkipState::InBase { base_bytes: 0 },
-                RUBY_OPEN => RubySkipState::Plain,
+                RUBY_OPEN | '\n' | '\r' => RubySkipState::Plain,
                 _ => RubySkipState::InReading {
                     base_bytes,
                     reading_bytes: reading_bytes + len,

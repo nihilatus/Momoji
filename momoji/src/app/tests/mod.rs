@@ -156,3 +156,19 @@ pub(super) fn logical_to_native_tap(
     };
     (nx as u16, ny as u16)
 }
+
+#[test]
+fn overlay_menu_state_default_matches_app_config_default_by_field() {
+    // `ui` cannot depend on `config`, so this cross-layer SSOT guard lives in
+    // `app` where both `AppConfig` and `OverlayMenuState` are visible.
+    let config = AppConfig::default();
+    let state = crate::ui::OverlayMenuState::default();
+    assert_eq!(state.direction, config.direction);
+    assert_eq!(state.orientation, config.orientation);
+    assert_eq!(state.font_family, config.font_family);
+    assert_eq!(state.font_size_px, config.font_size_px);
+    assert_eq!(state.font_weight, config.font_weight);
+    assert_eq!(state.ime, config.ime);
+    assert_eq!(state.draft_focus_mode, config.draft_focus_mode);
+    assert_eq!(state.auto_ruby_mode, config.auto_ruby_mode);
+}

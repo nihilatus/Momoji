@@ -291,17 +291,22 @@ handle_signal() {
     exit "$APP_RC"
 }
 
+# `/proc/<pid>/comm` is compared with `basename "$APP_BIN"` ("momoji", 6
+# bytes <= 15 = Linux TASK_COMM_LEN - 1); the Rust binary does not call
+# prctl(PR_SET_NAME), so comm stays the executable basename.
 if [ -f "$PID_FILE" ]; then
-    OLD_PID=$(cat "$PID_FILE")
+    OLD_PID=$(cat "$PID_FILE" 2>/dev/null) || OLD_PID=
     case "$OLD_PID" in
-        ''|*[!0-9]*)
+        ''|0|*[!0-9]*)
             echo "[$LOG_TAG] Ignoring stale PID file with invalid PID '$OLD_PID'" >>"$LOG_FILE"
             rm -f "$PID_FILE"
             ;;
         *)
             if kill -0 "$OLD_PID" 2>/dev/null; then
                 OLD_COMM=
-                IFS= read -r OLD_COMM < "/proc/$OLD_PID/comm" 2>/dev/null
+                if [ -r "/proc/$OLD_PID/comm" ]; then
+                    IFS= read -r OLD_COMM 2>/dev/null < "/proc/$OLD_PID/comm" || true
+                fi
                 if [ "$OLD_COMM" = "$(basename "$APP_BIN")" ]; then
                     kill -TERM "$OLD_PID" 2>/dev/null
                     exit 0

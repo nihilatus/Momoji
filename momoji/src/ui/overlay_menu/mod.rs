@@ -10,8 +10,9 @@ pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::kernel::{
     BtDeviceRow, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
-    VerticalImeArrowMode, WriterFontFamily, WritingDirection, FONT_SIZE_DEFAULT_PX,
-    FONT_WEIGHT_DEFAULT,
+    VerticalImeArrowMode, WriterFontFamily, WritingDirection, AUTO_RUBY_MODE_DEFAULT,
+    DRAFT_FOCUS_MODE_DEFAULT, FONT_FAMILY_DEFAULT, FONT_SIZE_DEFAULT_PX, FONT_WEIGHT_DEFAULT,
+    SCREEN_ORIENTATION_DEFAULT, WRITING_DIRECTION_DEFAULT,
 };
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
@@ -98,14 +99,14 @@ impl Default for OverlayMenuState {
             has_warmth: false,
             battery_pct: 0,
             is_charging: false,
-            direction: WritingDirection::VerticalRl,
-            orientation: ScreenOrientation::Landscape90,
+            direction: WRITING_DIRECTION_DEFAULT,
+            orientation: SCREEN_ORIENTATION_DEFAULT,
             font_size_px: FONT_SIZE_DEFAULT_PX,
             font_weight: FONT_WEIGHT_DEFAULT,
-            font_family: WriterFontFamily::Mincho,
+            font_family: FONT_FAMILY_DEFAULT,
             ime: ImePrefs::default(),
-            draft_focus_mode: false,
-            auto_ruby_mode: false,
+            draft_focus_mode: DRAFT_FOCUS_MODE_DEFAULT,
+            auto_ruby_mode: AUTO_RUBY_MODE_DEFAULT,
             drafts: Vec::new(),
             current_draft_id: String::new(),
             draft_page: 0,
