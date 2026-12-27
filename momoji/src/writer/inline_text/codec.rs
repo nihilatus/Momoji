@@ -9,11 +9,163 @@ use std::ops::Range;
 const RUBY_BAR: char = '｜';
 const RUBY_OPEN: char = '《';
 const RUBY_CLOSE: char = '》';
+const RUBY_MARKUP_DELIM_BYTES: usize =
+    RUBY_BAR.len_utf8() + RUBY_OPEN.len_utf8() + RUBY_CLOSE.len_utf8();
 
 /// Returns `true` if `s` contains any character disallowed inside a Ruby base
 /// or reading (`\n`, `\r`, `｜`, `《`, `》`).
 pub(crate) fn contains_ruby_forbidden_char(s: &str) -> bool {
     s.contains(['\n', '\r', RUBY_BAR, RUBY_OPEN, RUBY_CLOSE])
+}
+
+/// Zero-allocation streaming tracker mirroring [`parse_explicit_ruby`] to
+/// count skipped Ruby delimiter and reading bytes inside one paragraph body.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RubySkipTracker {
+    state: RubySkipState,
+    hidden_bytes: usize,
+    utf8_buf: [u8; 4],
+    utf8_len: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RubySkipState {
+    Plain,
+    InBase {
+        base_bytes: usize,
+    },
+    InReading {
+        base_bytes: usize,
+        reading_bytes: usize,
+    },
+}
+
+impl RubySkipTracker {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: RubySkipState::Plain,
+            hidden_bytes: 0,
+            utf8_buf: [0; 4],
+            utf8_len: 0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub(crate) fn feed_byte(&mut self, b: u8) {
+        // Fast path: ASCII bytes outside a UTF-8 sequence cannot be `｜`/`《`/`》` (all 3-byte UTF-8).
+        if self.utf8_len == 0 && b < 0x80 {
+            match self.state {
+                RubySkipState::Plain => {}
+                RubySkipState::InBase { base_bytes } => {
+                    self.state = RubySkipState::InBase {
+                        base_bytes: base_bytes + 1,
+                    };
+                }
+                RubySkipState::InReading {
+                    base_bytes,
+                    reading_bytes,
+                } => {
+                    self.state = RubySkipState::InReading {
+                        base_bytes,
+                        reading_bytes: reading_bytes + 1,
+                    };
+                }
+            }
+            return;
+        }
+        if b < 0x80 || (b & 0xC0) == 0xC0 {
+            self.utf8_len = 0;
+        }
+        if self.utf8_len < self.utf8_buf.len() {
+            self.utf8_buf[self.utf8_len] = b;
+            self.utf8_len += 1;
+        }
+        let expected = utf8_char_len(self.utf8_buf[0]);
+        if self.utf8_len < expected {
+            return;
+        }
+        let len = self.utf8_len;
+        self.utf8_len = 0;
+        let ch = std::str::from_utf8(&self.utf8_buf[..len])
+            .ok()
+            .and_then(|s| s.chars().next());
+        let Some(ch) = ch else {
+            return;
+        };
+        self.feed_char(ch, len);
+    }
+
+    fn feed_char(&mut self, ch: char, len: usize) {
+        self.state = match self.state {
+            RubySkipState::Plain => {
+                if ch == RUBY_BAR {
+                    RubySkipState::InBase { base_bytes: 0 }
+                } else {
+                    RubySkipState::Plain
+                }
+            }
+            RubySkipState::InBase { base_bytes } => match ch {
+                RUBY_BAR => RubySkipState::InBase { base_bytes: 0 },
+                RUBY_OPEN => {
+                    if base_bytes > 0 {
+                        RubySkipState::InReading {
+                            base_bytes,
+                            reading_bytes: 0,
+                        }
+                    } else {
+                        RubySkipState::Plain
+                    }
+                }
+                RUBY_CLOSE => RubySkipState::Plain,
+                _ => RubySkipState::InBase {
+                    base_bytes: base_bytes + len,
+                },
+            },
+            RubySkipState::InReading {
+                base_bytes,
+                reading_bytes,
+            } => match ch {
+                RUBY_CLOSE => {
+                    if reading_bytes > 0 {
+                        // Hidden bytes = `｜` + `《` + reading + `》`; base bytes stay visible.
+                        self.hidden_bytes = self
+                            .hidden_bytes
+                            .saturating_add(RUBY_MARKUP_DELIM_BYTES + reading_bytes);
+                    }
+                    RubySkipState::Plain
+                }
+                RUBY_BAR => RubySkipState::InBase { base_bytes: 0 },
+                RUBY_OPEN => RubySkipState::Plain,
+                _ => RubySkipState::InReading {
+                    base_bytes,
+                    reading_bytes: reading_bytes + len,
+                },
+            },
+        };
+    }
+
+    pub(crate) fn finish_para(&mut self, body_len: usize) -> usize {
+        let hidden = self.hidden_bytes;
+        self.reset();
+        body_len.saturating_sub(hidden)
+    }
+}
+
+fn utf8_char_len(first_byte: u8) -> usize {
+    if first_byte < 0x80 {
+        1
+    } else if first_byte & 0xE0 == 0xC0 {
+        2
+    } else if first_byte & 0xF0 == 0xE0 {
+        3
+    } else if first_byte & 0xF8 == 0xF0 {
+        4
+    } else {
+        1
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

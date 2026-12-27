@@ -456,6 +456,45 @@ fn from_runs_rejects_malformed_ranges_in_debug_and_release() {
 }
 
 #[test]
+fn ruby_skip_tracker_matches_explicit_ruby_projection_across_chunk_sizes() {
+    let bodies = [
+        "吾輩は猫である。",
+        "plain ASCII text",
+        "前｜漢字《かんじ》後",
+        "前｜漢字《かんじ》中｜東京《とうきょう》後",
+        "｜《るび》",
+        "｜漢《》",
+        "｜base《reading",
+        "｜A｜B《あ》後",
+        "｜A《x《y》後",
+        "｜A》B《あ》後",
+        "｜A《x｜B《あ》後",
+        "🚀｜漢字《かんじ》✨abc｜東京《とうきょう》🎉",
+    ];
+    fn assert_copy<T: Copy>() {}
+    assert_copy::<RubySkipTracker>();
+
+    for body in bodies {
+        let projected = project_paragraph_with_mode(body, InlineProjectionMode::ExplicitRuby);
+        let expected_visible = projected.visible_base_text().len();
+        for chunk_size in [1usize, 2, 3, 5, 7] {
+            let mut tracker = RubySkipTracker::new();
+            for chunk in body.as_bytes().chunks(chunk_size) {
+                for &byte in chunk {
+                    tracker.feed_byte(byte);
+                }
+            }
+            // `finish_para` computes `body.len() - hidden_bytes`.
+            let visible_body_bytes = tracker.finish_para(body.len());
+            assert_eq!(
+                visible_body_bytes, expected_visible,
+                "body={body:?} chunk_size={chunk_size}"
+            );
+        }
+    }
+}
+
+#[test]
 fn classify_cluster_and_lookup_target_include_iteration_marks_and_cjk_compat() {
     for sample in ["々", "〆", "〇", "\u{FA10}"] {
         assert_eq!(
