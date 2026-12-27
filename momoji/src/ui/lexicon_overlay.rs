@@ -6,8 +6,8 @@
 
 use crate::kernel::{RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::truncate_to_width;
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
-use unicode_segmentation::UnicodeSegmentation;
 
 const HEADER_HEIGHT: f32 = 62.0;
 const FOOTER_HEIGHT: f32 = 42.0;
@@ -100,39 +100,6 @@ impl LexiconOverlayLayout {
             LexiconTouchAction::OutsideCard
         }
     }
-}
-
-fn truncate_to_width(
-    fonts: &mut SwashFontEngine,
-    text: &str,
-    max_width: f32,
-    size_px: f32,
-    weight_level: i8,
-) -> String {
-    if max_width <= 0.0 {
-        return String::new();
-    }
-    if fonts.measure_text(text, WriterFontFamily::Gothic, size_px, weight_level) <= max_width {
-        return text.to_string();
-    }
-    let ellipsis = "…";
-    let ellipsis_w = fonts.measure_text(ellipsis, WriterFontFamily::Gothic, size_px, weight_level);
-    let budget = (max_width - ellipsis_w).max(0.0);
-    let mut out = String::new();
-    let mut used_w = 0.0f32;
-    for cluster in text.graphemes(true) {
-        let cluster_w =
-            fonts.measure_text(cluster, WriterFontFamily::Gothic, size_px, weight_level);
-        if used_w + cluster_w > budget {
-            break;
-        }
-        used_w += cluster_w;
-        out.push_str(cluster);
-    }
-    if used_w + ellipsis_w <= max_width {
-        out.push_str(ellipsis);
-    }
-    out
 }
 
 fn compute_card_rect(logical_w: usize, logical_h: usize) -> RectF {

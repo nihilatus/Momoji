@@ -7,8 +7,8 @@
 use crate::ime::{ImePhase, ImeRenderState};
 use crate::kernel::{RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, truncate_to_width, ButtonSpec};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Bottom margin reserved strictly below the card so `CandidateBar` and its
 /// optional homophone note strip never overlap the card on any orientation.
@@ -72,39 +72,6 @@ impl FuriganaOverlayLayout {
     }
 }
 
-fn truncate_to_width(
-    fonts: &mut SwashFontEngine,
-    text: &str,
-    max_width: f32,
-    size_px: f32,
-    weight_level: i8,
-) -> String {
-    if max_width <= 0.0 {
-        return String::new();
-    }
-    if fonts.measure_text(text, WriterFontFamily::Gothic, size_px, weight_level) <= max_width {
-        return text.to_string();
-    }
-    let ellipsis = "…";
-    let ellipsis_w = fonts.measure_text(ellipsis, WriterFontFamily::Gothic, size_px, weight_level);
-    let budget = (max_width - ellipsis_w).max(0.0);
-    let mut out = String::new();
-    let mut used_w = 0.0f32;
-    for cluster in text.graphemes(true) {
-        let cluster_w =
-            fonts.measure_text(cluster, WriterFontFamily::Gothic, size_px, weight_level);
-        if used_w + cluster_w > budget {
-            break;
-        }
-        used_w += cluster_w;
-        out.push_str(cluster);
-    }
-    if used_w + ellipsis_w <= max_width {
-        out.push_str(ellipsis);
-    }
-    out
-}
-
 fn compute_card_rect(logical_w: usize, logical_h: usize) -> RectF {
     let avail_w = logical_w as f32;
     let avail_h = (logical_h as f32 - CANDIDATE_RESERVE_H).max(240.0);
@@ -119,33 +86,6 @@ fn compute_card_rect(logical_w: usize, logical_h: usize) -> RectF {
         (left + card_w).min(avail_w),
         (top + card_h).min(avail_h),
     )
-}
-
-fn draw_button(
-    canvas: &mut GrayCanvas,
-    fonts: &mut SwashFontEngine,
-    rect: RectF,
-    label: &str,
-    primary: bool,
-) {
-    if primary {
-        canvas.fill_rect(rect, 0x00);
-        fonts.draw_text_centered(
-            canvas,
-            label,
-            rect,
-            TextStyle::new(WriterFontFamily::Gothic, 22.0, 2, 0xFF),
-        );
-    } else {
-        canvas.fill_rect(rect, 0xFF);
-        canvas.stroke_rect(rect, 2.0, 0x00);
-        fonts.draw_text_centered(
-            canvas,
-            label,
-            rect,
-            TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x00),
-        );
-    }
 }
 
 fn render_header(
@@ -479,16 +419,28 @@ pub fn render_furigana_overlay(
             btn_bottom,
         );
         let cancel = RectF::new(remove.right + BTN_GAP, btn_top, inner_right, btn_bottom);
-        draw_button(canvas, fonts, confirm, "確定", true);
-        draw_button(canvas, fonts, remove, "ルビ削除", false);
-        draw_button(canvas, fonts, cancel, "キャンセル", false);
+        draw_button(canvas, fonts, ButtonSpec::new(confirm, "確定", true, 22.0));
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(remove, "ルビ削除", false, 22.0),
+        );
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(cancel, "キャンセル", false, 22.0),
+        );
         (confirm, Some(remove), cancel)
     } else {
         let btn_w = ((inner_w - BTN_GAP) / 2.0).max(40.0);
         let confirm = RectF::new(inner_left, btn_top, inner_left + btn_w, btn_bottom);
         let cancel = RectF::new(confirm.right + BTN_GAP, btn_top, inner_right, btn_bottom);
-        draw_button(canvas, fonts, confirm, "確定", true);
-        draw_button(canvas, fonts, cancel, "キャンセル", false);
+        draw_button(canvas, fonts, ButtonSpec::new(confirm, "確定", true, 22.0));
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(cancel, "キャンセル", false, 22.0),
+        );
         (confirm, None, cancel)
     };
 

@@ -1,10 +1,11 @@
-use super::layout::{draw_bar, draw_button, slider_row_rects, MenuLayout};
+use super::layout::{draw_bar, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{
     font_weight_jp_label, RectF, WriterFontFamily, FONT_SIZE_DEFAULT_PX, FONT_SIZE_MAX_PX,
     FONT_SIZE_MIN_PX, FONT_SIZE_STEP_PX, FONT_WEIGHT_DEFAULT, FONT_WEIGHT_MAX, FONT_WEIGHT_MIN,
 };
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 
 const SIZE_ROW_OFFSET: f32 = 170.0;
 const WEIGHT_ROW_OFFSET: f32 = 286.0;
@@ -61,16 +62,18 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        s_rst,
-        "標準",
-        state.font_size_px == FONT_SIZE_DEFAULT_PX,
-        22.0,
+        ButtonSpec::new(
+            s_rst,
+            "標準",
+            state.font_size_px == FONT_SIZE_DEFAULT_PX,
+            22.0,
+        ),
     );
-    draw_button(canvas, fonts, s_m, "−", false, 26.0);
+    draw_button(canvas, fonts, ButtonSpec::new(s_m, "−", false, 26.0));
     let s_ratio = (state.font_size_px - FONT_SIZE_MIN_PX) as f32
         / (FONT_SIZE_MAX_PX - FONT_SIZE_MIN_PX) as f32;
     draw_bar(canvas, s_bar, s_ratio);
-    draw_button(canvas, fonts, s_p, "＋", false, 26.0);
+    draw_button(canvas, fonts, ButtonSpec::new(s_p, "＋", false, 26.0));
 
     let y3 = top + WEIGHT_ROW_OFFSET;
     let w_label = format!("文字の太さ　{}", font_weight_jp_label(state.font_weight));
@@ -86,16 +89,18 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        w_rst,
-        "標準",
-        state.font_weight == FONT_WEIGHT_DEFAULT,
-        22.0,
+        ButtonSpec::new(
+            w_rst,
+            "標準",
+            state.font_weight == FONT_WEIGHT_DEFAULT,
+            22.0,
+        ),
     );
-    draw_button(canvas, fonts, w_m, "−", false, 26.0);
+    draw_button(canvas, fonts, ButtonSpec::new(w_m, "−", false, 26.0));
     let w_ratio =
         (state.font_weight - FONT_WEIGHT_MIN) as f32 / (FONT_WEIGHT_MAX - FONT_WEIGHT_MIN) as f32;
     draw_bar(canvas, w_bar, w_ratio);
-    draw_button(canvas, fonts, w_p, "＋", false, 26.0);
+    draw_button(canvas, fonts, ButtonSpec::new(w_p, "＋", false, 26.0));
 
     let y4 = top + FAMILY_ROW_OFFSET;
     fonts.draw_text(

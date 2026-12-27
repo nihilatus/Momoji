@@ -8,6 +8,7 @@ pub mod lexicon_overlay;
 pub mod outline_view;
 pub mod overlay_menu;
 pub mod pairing_dialog;
+pub(crate) mod primitives;
 pub mod recovery_dialog;
 pub mod sleep_screen;
 pub mod split_view;

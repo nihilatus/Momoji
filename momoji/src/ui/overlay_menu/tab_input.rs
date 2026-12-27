@@ -1,9 +1,10 @@
-use super::layout::{draw_button, pair_row_rects, MenuLayout};
+use super::layout::{pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{
     PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily,
 };
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 
 const ROW_STRIDE: f32 = 102.0;
 
@@ -64,8 +65,16 @@ pub(super) fn render(
             None,
         );
         let (lbtn, rbtn) = pair_row_rects(left, right, ry + 32.0, 54.0);
-        draw_button(canvas, fonts, lbtn, left_lbl, left_sel, 22.0);
-        draw_button(canvas, fonts, rbtn, right_lbl, !left_sel, 22.0);
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(lbtn, left_lbl, left_sel, 22.0),
+        );
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(rbtn, right_lbl, !left_sel, 22.0),
+        );
     }
 }
 

@@ -14,8 +14,8 @@ use crate::kernel::{
     VerticalImeArrowMode, WriterFontFamily, WritingDirection,
 };
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 use crate::writer::DraftSummary;
-use layout::draw_button;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuTab {
@@ -223,10 +223,7 @@ pub fn render_overlay_menu(
         draw_button(
             canvas,
             fonts,
-            rect,
-            tab.jp_label(),
-            state.active_tab == tab,
-            23.0,
+            ButtonSpec::new(rect, tab.jp_label(), state.active_tab == tab, 23.0),
         );
     }
     canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.tab_div_y, 2.0, 0x00);
@@ -249,10 +246,7 @@ pub fn render_overlay_menu(
     draw_button(
         canvas,
         fonts,
-        layout.refresh_btn,
-        "画面リフレッシュ",
-        false,
-        23.0,
+        ButtonSpec::new(layout.refresh_btn, "画面リフレッシュ", false, 23.0),
     );
     let exit_label = if state.exit_confirm_armed {
         "もう一度タップで終了"
@@ -262,10 +256,7 @@ pub fn render_overlay_menu(
     draw_button(
         canvas,
         fonts,
-        layout.exit_btn,
-        exit_label,
-        state.exit_confirm_armed,
-        23.0,
+        ButtonSpec::new(layout.exit_btn, exit_label, state.exit_confirm_armed, 23.0),
     );
 }
 

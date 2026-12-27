@@ -1,5 +1,6 @@
 use crate::kernel::{PairingPrompt, PairingPromptKind, RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingDialogAction {
@@ -67,33 +68,6 @@ pub fn compute_pairing_dialog_layout(
         confirm_btn,
         cancel_btn,
     }
-}
-
-fn draw_modal_button(
-    canvas: &mut GrayCanvas,
-    fonts: &mut SwashFontEngine,
-    rect: RectF,
-    label: &str,
-    primary: bool,
-    font_size: f32,
-) {
-    if primary {
-        canvas.fill_rect(rect, 0x00);
-    } else {
-        canvas.fill_rect(rect, 0xFF);
-        canvas.stroke_rect(rect, 2.0, 0x00);
-    }
-    fonts.draw_text_centered(
-        canvas,
-        label,
-        rect,
-        TextStyle::new(
-            WriterFontFamily::Gothic,
-            font_size,
-            if primary { 2 } else { 0 },
-            if primary { 0xFF } else { 0x00 },
-        ),
-    );
 }
 
 pub fn render_pairing_dialog(
@@ -221,9 +195,17 @@ pub fn render_pairing_dialog(
     );
 
     if let Some(confirm_btn) = layout.confirm_btn {
-        draw_modal_button(canvas, fonts, confirm_btn, "ペア設定（確認）", true, 23.0);
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(confirm_btn, "ペア設定（確認）", true, 23.0),
+        );
     }
-    draw_modal_button(canvas, fonts, layout.cancel_btn, "キャンセル", false, 22.0);
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(layout.cancel_btn, "キャンセル", false, 22.0),
+    );
 }
 
 pub fn hit_test_pairing_dialog(

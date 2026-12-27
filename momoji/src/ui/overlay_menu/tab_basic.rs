@@ -1,7 +1,8 @@
-use super::layout::{draw_bar, draw_button, pair_row_rects, slider_row_rects, MenuLayout};
+use super::layout::{draw_bar, pair_row_rects, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily, WritingDirection};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 
 const WARMTH_ROW_OFFSET: f32 = 116.0;
 const DIRECTION_ROW_OFFSET: f32 = 232.0;
@@ -60,10 +61,14 @@ pub(super) fn render(
         None,
     );
     let (b_off, b_m, b_bar, b_p) = slider_row_rects(left, right, top + 36.0, 56.0);
-    draw_button(canvas, fonts, b_off, "消灯", state.brightness == 0, 22.0);
-    draw_button(canvas, fonts, b_m, "−", false, 26.0);
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(b_off, "消灯", state.brightness == 0, 22.0),
+    );
+    draw_button(canvas, fonts, ButtonSpec::new(b_m, "−", false, 26.0));
     draw_bar(canvas, b_bar, state.brightness as f32 / 100.0);
-    draw_button(canvas, fonts, b_p, "＋", false, 26.0);
+    draw_button(canvas, fonts, ButtonSpec::new(b_p, "＋", false, 26.0));
 
     let y2 = top + WARMTH_ROW_OFFSET;
     let w_label = if state.has_warmth {
@@ -80,10 +85,14 @@ pub(super) fn render(
         None,
     );
     let (w_rst, w_m, w_bar, w_p) = slider_row_rects(left, right, y2 + 36.0, 56.0);
-    draw_button(canvas, fonts, w_rst, "標準", state.warmth == 0, 22.0);
-    draw_button(canvas, fonts, w_m, "−", false, 26.0);
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(w_rst, "標準", state.warmth == 0, 22.0),
+    );
+    draw_button(canvas, fonts, ButtonSpec::new(w_m, "−", false, 26.0));
     draw_bar(canvas, w_bar, state.warmth as f32 / 100.0);
-    draw_button(canvas, fonts, w_p, "＋", false, 26.0);
+    draw_button(canvas, fonts, ButtonSpec::new(w_p, "＋", false, 26.0));
 
     let y3 = top + DIRECTION_ROW_OFFSET;
     fonts.draw_text(
@@ -98,18 +107,22 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        v_btn,
-        "縦書き",
-        state.direction == WritingDirection::VerticalRl,
-        24.0,
+        ButtonSpec::new(
+            v_btn,
+            "縦書き",
+            state.direction == WritingDirection::VerticalRl,
+            24.0,
+        ),
     );
     draw_button(
         canvas,
         fonts,
-        h_btn,
-        "横書き",
-        state.direction == WritingDirection::Horizontal,
-        24.0,
+        ButtonSpec::new(
+            h_btn,
+            "横書き",
+            state.direction == WritingDirection::Horizontal,
+            24.0,
+        ),
     );
 
     let y4 = top + ORIENTATION_ROW_OFFSET;
@@ -126,10 +139,7 @@ pub(super) fn render(
         draw_button(
             canvas,
             fonts,
-            r,
-            orient.jp_label(),
-            state.orientation == *orient,
-            22.0,
+            ButtonSpec::new(r, orient.jp_label(), state.orientation == *orient, 22.0),
         );
     }
 }

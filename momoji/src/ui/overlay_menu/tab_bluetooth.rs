@@ -1,7 +1,8 @@
-use super::layout::{draw_button, pair_row_rects, MenuLayout};
+use super::layout::{pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{BtDeviceRow, RectF, WriterFontFamily, BT_STATUS_IDLE};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 use std::collections::HashMap;
 
 const DEVICES_PER_PAGE: usize = 4;
@@ -111,26 +112,30 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        pwr_btn,
-        if state.bt_powered {
-            "Bluetooth: ON"
-        } else {
-            "Bluetooth: OFF"
-        },
-        state.bt_powered,
-        23.0,
+        ButtonSpec::new(
+            pwr_btn,
+            if state.bt_powered {
+                "Bluetooth: ON"
+            } else {
+                "Bluetooth: OFF"
+            },
+            state.bt_powered,
+            23.0,
+        ),
     );
     draw_button(
         canvas,
         fonts,
-        scan_btn,
-        if state.bt_scanning {
-            "スキャン停止"
-        } else {
-            "周辺をスキャン"
-        },
-        state.bt_scanning,
-        23.0,
+        ButtonSpec::new(
+            scan_btn,
+            if state.bt_scanning {
+                "スキャン停止"
+            } else {
+                "周辺をスキャン"
+            },
+            state.bt_scanning,
+            23.0,
+        ),
     );
 
     let kb_info = match &state.bt_active_keyboard_name {
@@ -197,13 +202,10 @@ pub(super) fn render(
             draw_button(
                 canvas,
                 fonts,
-                main_rect,
-                &label,
-                dev.connected || is_connecting,
-                20.0,
+                ButtonSpec::new(main_rect, &label, dev.connected || is_connecting, 20.0),
             );
             if let Some(rm) = remove_rect {
-                draw_button(canvas, fonts, rm, "解除", false, 20.0);
+                draw_button(canvas, fonts, ButtonSpec::new(rm, "解除", false, 20.0));
             }
         }
     }
@@ -212,8 +214,16 @@ pub(super) fn render(
         let (prev_b, next_b) = layout.pagination_rects();
         let prev_label = format!("◀ 前のページ ({}/{})", page + 1, total_pages);
         let next_label = format!("次のページ ({}/{}) ▶", page + 1, total_pages);
-        draw_button(canvas, fonts, prev_b, &prev_label, false, 20.0);
-        draw_button(canvas, fonts, next_b, &next_label, false, 20.0);
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(prev_b, &prev_label, false, 20.0),
+        );
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(next_b, &next_label, false, 20.0),
+        );
     }
 }
 

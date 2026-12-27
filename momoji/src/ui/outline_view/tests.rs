@@ -152,15 +152,15 @@ fn render_panel_and_truncation_smoke() {
     // Truncation never exceeds the measured budget.
     let mut fonts = SwashFontEngine::empty();
     let long = "あいうえおかきくけこさしすせそたちつてと".repeat(4);
-    let clipped = truncate_to_width(&mut fonts, &long, 100.0, OUTLINE_FONT_SIZE);
+    let clipped = truncate_to_width(&mut fonts, &long, 100.0, OUTLINE_FONT_SIZE, 0);
     assert!(fonts.measure_text(&clipped, WriterFontFamily::Gothic, OUTLINE_FONT_SIZE, 0) <= 100.0);
     assert!(clipped.ends_with('…'));
     assert_eq!(
-        truncate_to_width(&mut fonts, "短い", 1000.0, OUTLINE_FONT_SIZE),
+        truncate_to_width(&mut fonts, "短い", 1000.0, OUTLINE_FONT_SIZE, 0),
         "短い"
     );
     assert_eq!(
-        truncate_to_width(&mut fonts, "短い", 0.0, OUTLINE_FONT_SIZE),
+        truncate_to_width(&mut fonts, "短い", 0.0, OUTLINE_FONT_SIZE, 0),
         ""
     );
 }

@@ -1,5 +1,6 @@
 use crate::kernel::{RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 use crate::writer::{format_genko_sheets, RecoveryCandidate, RecoveryKind};
 use std::cmp::Ordering;
 
@@ -68,33 +69,6 @@ fn format_duration_jp(secs: u64) -> String {
     } else {
         format!("{}日", secs / 86_400)
     }
-}
-
-fn draw_dialog_button(
-    canvas: &mut GrayCanvas,
-    fonts: &mut SwashFontEngine,
-    rect: RectF,
-    label: &str,
-    primary: bool,
-    font_size: f32,
-) {
-    if primary {
-        canvas.fill_rect(rect, 0x00);
-    } else {
-        canvas.fill_rect(rect, 0xFF);
-        canvas.stroke_rect(rect, 2.0, 0x00);
-    }
-    fonts.draw_text_centered(
-        canvas,
-        label,
-        rect,
-        TextStyle::new(
-            WriterFontFamily::Gothic,
-            font_size,
-            if primary { 2 } else { 0 },
-            if primary { 0xFF } else { 0x00 },
-        ),
-    );
 }
 
 pub fn render_recovery_dialog(
@@ -269,29 +243,25 @@ pub fn render_recovery_dialog(
     } else {
         "候補を破棄する (N)"
     };
-    draw_dialog_button(
+    draw_button(
         canvas,
         fonts,
-        layout.accept_btn,
-        "復旧して開く (Y)",
-        true,
-        23.0,
+        ButtonSpec::new(layout.accept_btn, "復旧して開く (Y)", true, 23.0),
     );
-    draw_dialog_button(
+    draw_button(
         canvas,
         fonts,
-        layout.discard_btn,
-        discard_label,
-        false,
-        21.0,
+        ButtonSpec::new(layout.discard_btn, discard_label, false, 21.0),
     );
-    draw_dialog_button(
+    draw_button(
         canvas,
         fonts,
-        layout.defer_btn,
-        "今は保留する（次回起動時に再確認 / Esc）",
-        false,
-        21.0,
+        ButtonSpec::new(
+            layout.defer_btn,
+            "今は保留する（次回起動時に再確認 / Esc）",
+            false,
+            21.0,
+        ),
     );
 }
 

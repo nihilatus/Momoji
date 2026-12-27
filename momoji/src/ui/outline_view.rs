@@ -12,9 +12,9 @@
 
 use crate::kernel::{RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::truncate_to_width;
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
 use crate::writer::OutlineEntry;
-use unicode_segmentation::UnicodeSegmentation;
 
 pub const OUTLINE_DIVIDER_THICKNESS: f32 = 2.0;
 pub const OUTLINE_TITLE_HEIGHT: f32 = 44.0;
@@ -163,40 +163,6 @@ pub fn compute_outline_geometry(
     }
 }
 
-/// Truncates `text` by grapheme clusters so its measured width fits
-/// `max_width`, appending `…` when anything was dropped and it fits.
-fn truncate_to_width(
-    fonts: &mut SwashFontEngine,
-    text: &str,
-    max_width: f32,
-    size_px: f32,
-) -> String {
-    if max_width <= 0.0 {
-        return String::new();
-    }
-    let full = fonts.measure_text(text, WriterFontFamily::Gothic, size_px, 0);
-    if full <= max_width {
-        return text.to_string();
-    }
-    let ellipsis = "…";
-    let ellipsis_w = fonts.measure_text(ellipsis, WriterFontFamily::Gothic, size_px, 0);
-    let budget = (max_width - ellipsis_w).max(0.0);
-    let mut out = String::new();
-    let mut used_w = 0.0f32;
-    for cluster in text.graphemes(true) {
-        let cluster_w = fonts.measure_text(cluster, WriterFontFamily::Gothic, size_px, 0);
-        if used_w + cluster_w > budget {
-            break;
-        }
-        used_w += cluster_w;
-        out.push_str(cluster);
-    }
-    if used_w + ellipsis_w <= max_width {
-        out.push_str(ellipsis);
-    }
-    out
-}
-
 fn intersect(a: RectF, b: RectF) -> RectF {
     RectF::new(
         a.left.max(b.left),
@@ -290,7 +256,7 @@ pub fn render_outline_panel(
             let baseline = row.center_y() + OUTLINE_FONT_SIZE * 0.34;
             let max_title_w = (count_x - 8.0 - title_x).max(0.0);
             let display_title =
-                truncate_to_width(fonts, &entry.title, max_title_w, OUTLINE_FONT_SIZE);
+                truncate_to_width(fonts, &entry.title, max_title_w, OUTLINE_FONT_SIZE, 0);
             let title_clip = RectF::new(title_x, row.top, count_x - 8.0, row.bottom);
             fonts.draw_text(
                 canvas,

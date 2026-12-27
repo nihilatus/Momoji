@@ -1,7 +1,8 @@
-use super::layout::{draw_button, MenuLayout};
+use super::layout::MenuLayout;
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
+use crate::ui::primitives::{draw_button, ButtonSpec};
 use crate::writer::format_genko_sheets;
 
 /// Phase 4C: four drafts per page (was five) so the workspace action row
@@ -57,20 +58,29 @@ pub(super) fn render(
 ) {
     let (left, right, top) = layout.body_bounds();
     let (new_btn, save_btn, dict_btn) = top_action_rects(left, right, top);
-    draw_button(canvas, fonts, new_btn, "＋ 新規原稿", false, 22.0);
-    draw_button(canvas, fonts, save_btn, "今すぐ保存", false, 22.0);
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(new_btn, "＋ 新規原稿", false, 22.0),
+    );
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(save_btn, "今すぐ保存", false, 22.0),
+    );
     let dict_lbl = format!("辞書再読込({})", state.user_dict_word_count);
-    draw_button(canvas, fonts, dict_btn, &dict_lbl, false, 20.0);
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(dict_btn, &dict_lbl, false, 20.0),
+    );
 
     let (outline_btn, split_btn, secondary_btn, diff_btn) =
         workspace_action_rects(left, right, top);
     draw_button(
         canvas,
         fonts,
-        outline_btn,
-        "アウトライン",
-        state.outline_open,
-        20.0,
+        ButtonSpec::new(outline_btn, "アウトライン", state.outline_open, 20.0),
     );
     let split_label = if state.split_enabled {
         "分割終了"
@@ -80,26 +90,22 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        split_btn,
-        split_label,
-        state.split_enabled,
-        20.0,
+        ButtonSpec::new(split_btn, split_label, state.split_enabled, 20.0),
     );
     draw_button(
         canvas,
         fonts,
-        secondary_btn,
-        "副画面で開く",
-        state.open_draft_in_secondary,
-        20.0,
+        ButtonSpec::new(
+            secondary_btn,
+            "副画面で開く",
+            state.open_draft_in_secondary,
+            20.0,
+        ),
     );
     draw_button(
         canvas,
         fonts,
-        diff_btn,
-        "差分比較",
-        state.split_diff_enabled,
-        20.0,
+        ButtonSpec::new(diff_btn, "差分比較", state.split_diff_enabled, 20.0),
     );
 
     let total_pages = state.drafts.len().div_ceil(DRAFTS_PER_PAGE).max(1);
@@ -134,13 +140,21 @@ pub(super) fn render(
             draft.char_count,
             format_genko_sheets(draft.genko_cells)
         );
-        draw_button(canvas, fonts, rect, &label, is_cur, 22.0);
+        draw_button(canvas, fonts, ButtonSpec::new(rect, &label, is_cur, 22.0));
     }
 
     if total_pages > 1 {
         let (prev_b, next_b) = layout.pagination_rects();
-        draw_button(canvas, fonts, prev_b, "◀ 前のページ", false, 21.0);
-        draw_button(canvas, fonts, next_b, "次のページ ▶", false, 21.0);
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(prev_b, "◀ 前のページ", false, 21.0),
+        );
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(next_b, "次のページ ▶", false, 21.0),
+        );
     }
 }
 
