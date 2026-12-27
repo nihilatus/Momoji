@@ -716,5 +716,195 @@ class LineNumberTests(unittest.TestCase):
         self.assertIn("original-file line numbers", header)
 
 
+class ClassifyAndArchPresetTests(unittest.TestCase):
+    def test_classify_standalone_unit_test_files(self):
+        cases = {
+            "momoji/src/sys_util/tests.rs": ("sys_util", "unit-test", ""),
+            "momoji/src/ui/writer_view/tests.rs": (
+                "ui",
+                "unit-test",
+                "writer_view",
+            ),
+            "momoji/src/writer/layout/tests/layout.rs": (
+                "writer",
+                "unit-test",
+                "layout/tests",
+            ),
+            "momoji/src/ime/tests/viterbi_dp.rs": (
+                "ime",
+                "unit-test",
+                "tests",
+            ),
+            "xtask/src/sim/tests.rs": ("xtask", "unit-test", "src/sim"),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(pf.classify(path), expected)
+
+    def test_classify_production_and_integration_files_unchanged(self):
+        cases = {
+            "momoji/src/writer/layout/model.rs": ("writer", "source", "layout"),
+            # "tests" as a substring of a file name is not a test directory.
+            "momoji/src/app/contest.rs": ("app", "source", ""),
+            "momoji/src/config.rs": ("config", "source", ""),
+            "momoji/src/lib.rs": ("core", "source", ""),
+            "momoji/tests/arch_deps.rs": ("tests", "integration-test", ""),
+            "tests/support/src/rust_lex.rs": ("tests", "integration-test", "support"),
+            "xtask/src/verify.rs": ("xtask", "source", "src"),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(pf.classify(path), expected)
+
+    def test_unit_test_kind_gated_by_include_tests_but_explicit_wins(self):
+        entries = [
+            make_entry("momoji/src/writer/mod.rs", "pub fn w() {}\n", module="writer"),
+            make_entry(
+                "momoji/src/writer/tests.rs",
+                "#[test] fn t() {}\n",
+                module="writer",
+                kind="unit-test",
+            ),
+        ]
+
+        def selected_paths(selection):
+            selected, _, _ = pf.select_entries(entries, selection, None)
+            return {entry.relative_path for entry in selected}
+
+        self.assertEqual(
+            selected_paths(pf.Selection(modules={"writer"})),
+            {"momoji/src/writer/mod.rs"},
+        )
+        self.assertEqual(
+            selected_paths(
+                pf.Selection(modules={"writer"}, include_tests=True)
+            ),
+            {"momoji/src/writer/mod.rs", "momoji/src/writer/tests.rs"},
+        )
+        # An explicit --files entry bypasses the kind gate, like other kinds.
+        self.assertEqual(
+            selected_paths(
+                pf.Selection(
+                    modules={"writer"},
+                    files=["momoji/src/writer/tests.rs"],
+                )
+            ),
+            {"momoji/src/writer/mod.rs", "momoji/src/writer/tests.rs"},
+        )
+
+    def test_arch_preset_files_exist(self):
+        for path in pf.PRESETS["arch"].files:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file(), path)
+
+    def test_arch_preset_includes_all_repo_hygiene_guard_files(self):
+        on_disk = {
+            f"momoji/tests/repo_hygiene/{path.name}"
+            for path in (ROOT / "momoji/tests/repo_hygiene").glob("*.rs")
+        }
+        self.assertLessEqual(on_disk, set(pf.PRESETS["arch"].files))
+
+    def test_unit_test_file_keeps_outline_and_dependency_behaviour(self):
+        source = (
+            "use crate::render::Canvas;\n"
+            "fn helper() {\n    let x = 1;\n}\n"
+        )
+        test_entry = make_entry(
+            "momoji/src/app/tests/helper.rs",
+            source,
+            module="app",
+            kind="unit-test",
+        )
+        # Explicitly included unit-test files still obey --outline.
+        blocks = pf.render_entry(
+            test_entry,
+            pf.Selection(
+                files=[test_entry.relative_path],
+                include_tests=True,
+                outline=True,
+            ),
+        )
+        text = "".join(block.block for block in blocks)
+        self.assertIn("// …", text)
+        self.assertIn("fn helper()", text)
+
+        # Test-only references stay out of hints unless tests are included.
+        prod_entry = make_entry(
+            "momoji/src/app/mod.rs",
+            "use crate::ime::Foo;\n",
+            module="app",
+        )
+        entries = [prod_entry, test_entry]
+        excluded = pf.dependency_hints(entries, {"app"}, include_tests=False)
+        self.assertEqual(set(excluded), {"ime"})
+        included = pf.dependency_hints(entries, {"app"}, include_tests=True)
+        self.assertEqual(set(included), {"ime", "render"})
+
+    def test_arch_preset_selects_guards_and_ssot_not_unit_tests_or_logs(self):
+        entries = []
+        for path in pf.PRESETS["arch"].files:
+            module, kind, _ = pf.classify(path)
+            entries.append(make_entry(path, "x\n", module=module, kind=kind))
+        extra = [
+            ("momoji/src/writer/mod.rs", "writer", "source"),
+            ("momoji/src/writer/tests.rs", "writer", "unit-test"),
+            ("momoji/src/ui/writer_view/tests.rs", "ui", "unit-test"),
+            (
+                "docs/hardware/logs/2026-01-01_root-shell_example.md",
+                "docs",
+                "doc",
+            ),
+            ("xtask/src/ime_eval.rs", "xtask", "source"),
+            ("tests/fixtures/ime/eval_corpus.tsv", "tests", "fixture"),
+            ("momoji/tests/app_replay.rs", "tests", "integration-test"),
+        ]
+        for path, module, kind in extra:
+            entries.append(make_entry(path, "x\n", module=module, kind=kind))
+
+        selection = pf.Selection()
+        pf.apply_preset(selection, list(pf.MODULE_ORDER), "arch")
+        self.assertEqual(
+            selection.modules,
+            set(pf.MODULE_ORDER) - {"docs", "tests", "xtask"},
+        )
+        self.assertFalse(selection.include_tests)
+        self.assertFalse(selection.include_fixtures)
+        self.assertFalse(selection.include_meta)
+        self.assertFalse(selection.outline)
+
+        selected, _, _ = pf.select_entries(entries, selection, None)
+        paths = {entry.relative_path for entry in selected}
+        for expected in (
+            "AGENTS.md",
+            "docs/decisions.md",
+            "docs/developer-map.md",
+            "docs/environment.md",
+            "docs/ime-mozc-oss-limitations.md",
+            "docs/hardware/kobo-clara-bw.md",
+            "docs/hardware/kobo-clara-bw-acceptance-matrix.md",
+            "momoji/tests/arch_deps.rs",
+            "momoji/tests/repo_hygiene/main.rs",
+            "momoji/tests/repo_hygiene/source_guards.rs",
+            "xtask/src/main.rs",
+            "xtask/src/verify.rs",
+            "tests/support/src/rust_lex.rs",
+            "rust-toolchain.toml",
+            ".github/workflows/build-kobo.yml",
+            ".gitattributes",
+            ".gitignore",
+            "momoji/src/writer/mod.rs",
+        ):
+            self.assertIn(expected, paths)
+        for excluded in (
+            "momoji/src/writer/tests.rs",
+            "momoji/src/ui/writer_view/tests.rs",
+            "docs/hardware/logs/2026-01-01_root-shell_example.md",
+            "xtask/src/ime_eval.rs",
+            "tests/fixtures/ime/eval_corpus.tsv",
+            "momoji/tests/app_replay.rs",
+        ):
+            self.assertNotIn(excluded, paths)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -83,6 +83,7 @@ MODULE_DESCRIPTIONS = {
 }
 KIND_LABELS = {
     "source": "原始碼",
+    "unit-test": "單元測試",
     "integration-test": "整合測試",
     "fixture": "測試 Fixtures",
     "replay": "Replay 資料",
@@ -92,6 +93,9 @@ KIND_LABELS = {
     "instruction": "指引 (AGENTS.md)",
     "meta": "Meta (LICENSE, Cargo.lock)",
 }
+# Rust source-tree kinds that get inline-test stripping, outlining and item
+# splitting when their kind is enabled.
+MODULE_SOURCE_KINDS = frozenset({"source", "unit-test"})
 META_FILES = {"Cargo.lock", "LICENSE", "THIRD_PARTY_NOTICES.md"}
 
 LANGUAGES = {
@@ -289,6 +293,17 @@ class SourceEntry:
     chars: int
 
 
+def _is_unit_test_file(parts: tuple[str, ...]) -> bool:
+    """True for standalone unit-test files under a crate's `src/` tree.
+
+    Covers the two Rust conventions used in this repo: a `tests.rs`
+    sibling module and sources under a `tests/` directory. Only call
+    this for `src/` paths; `momoji/tests/` and `tests/support/` are
+    integration tests and are classified separately.
+    """
+    return parts[-1] == "tests.rs" or "tests" in parts[:-1]
+
+
 def classify(relative_path: str) -> tuple[str, str, str]:
     """Return (module, kind, topic) for a tracked path."""
     parts = PurePosixPath(relative_path).parts
@@ -307,18 +322,25 @@ def classify(relative_path: str) -> tuple[str, str, str]:
         return "docs", "doc", ""
     if parts[0] == "momoji":
         if len(parts) >= 4 and parts[1] == "src":
-            return parts[2], "source", "/".join(parts[3:-1])
+            kind = "unit-test" if _is_unit_test_file(parts) else "source"
+            return parts[2], kind, "/".join(parts[3:-1])
         if len(parts) == 3 and parts[1] == "src" and parts[2] == "config.rs":
             return "config", "source", ""
         if len(parts) >= 2 and parts[1] == "src":
-            return "core", "source", ""
+            kind = "unit-test" if _is_unit_test_file(parts) else "source"
+            return "core", kind, ""
         if len(parts) >= 2 and parts[1] == "tests":
             return "tests", "integration-test", ""
         if len(parts) >= 2 and parts[1] == "scripts":
             return "core", "script", ""
         return "core", "config", ""
     if parts[0] == "xtask":
-        kind = "config" if lower.endswith(".toml") else "source"
+        if lower.endswith(".toml"):
+            kind = "config"
+        elif len(parts) >= 3 and parts[1] == "src" and _is_unit_test_file(parts):
+            kind = "unit-test"
+        else:
+            kind = "source"
         return "xtask", kind, "/".join(parts[1:-1])
     if parts[0] == "tests":
         if len(parts) >= 2 and parts[1] == "fixtures":
@@ -1221,7 +1243,7 @@ class Selection:
 
 
 def kind_allowed(kind: str, selection: Selection) -> bool:
-    if kind == "integration-test":
+    if kind in {"integration-test", "unit-test"}:
         return selection.include_tests
     if kind in {"fixture", "replay"}:
         return selection.include_fixtures
@@ -1425,7 +1447,11 @@ def dependency_hints(
         )
 
     for entry in entries:
-        if entry.kind != "source" or entry.module not in selected_modules:
+        if entry.kind not in MODULE_SOURCE_KINDS or entry.module not in selected_modules:
+            continue
+        # Without `include_tests`, standalone unit-test files are stripped
+        # from the bundle and must not contribute hints at all.
+        if entry.kind == "unit-test" and not include_tests:
             continue
         targets = targets_for(
             _crate_module_names(masked_code(entry.text)), entry.module
@@ -1487,8 +1513,61 @@ class Preset:
 
 PRESETS = {
     "arch": Preset(
-        description="架構問答：全部模組原始碼（去測試）+ AGENTS 指引",
-        modules="all",
+        description=(
+            "架構審核：16 個產品模組原始碼（去單元/整合測試）"
+            "+ SSOT 文件、守門測試與建置設定"
+        ),
+        modules=(
+            "kernel",
+            "sys_util",
+            "assets",
+            "display",
+            "hardware",
+            "input",
+            "bluetooth",
+            "config",
+            "render",
+            "writer",
+            "ime",
+            "lexicon",
+            "ui",
+            "app",
+            "runtime",
+            "core",
+        ),
+        files=(
+            "AGENTS.md",
+            "docs/decisions.md",
+            "docs/developer-map.md",
+            "docs/environment.md",
+            "docs/ime-mozc-oss-limitations.md",
+            "docs/hardware/kobo-clara-bw.md",
+            "docs/hardware/kobo-clara-bw-acceptance-matrix.md",
+            "momoji/tests/arch_deps.rs",
+            "momoji/tests/repo_hygiene/common.rs",
+            "momoji/tests/repo_hygiene/deps_toolchain.rs",
+            "momoji/tests/repo_hygiene/docs_scripts.rs",
+            "momoji/tests/repo_hygiene/file_hygiene.rs",
+            "momoji/tests/repo_hygiene/layer_guards.rs",
+            "momoji/tests/repo_hygiene/main.rs",
+            "momoji/tests/repo_hygiene/parser_tests_files.rs",
+            "momoji/tests/repo_hygiene/parser_tests_source.rs",
+            "momoji/tests/repo_hygiene/ratchets.rs",
+            "momoji/tests/repo_hygiene/source_guards.rs",
+            "xtask/src/main.rs",
+            "xtask/src/verify.rs",
+            "tests/support/src/rust_lex.rs",
+            "Cargo.toml",
+            "momoji/Cargo.toml",
+            "xtask/Cargo.toml",
+            "tests/support/Cargo.toml",
+            "clippy.toml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".github/workflows/build-kobo.yml",
+            ".gitattributes",
+            ".gitignore",
+        ),
     ),
     "bt-debug": Preset(
         description="藍牙除錯：bluetooth + input 與呼叫端檔案",
@@ -1587,7 +1666,11 @@ def render_entry(
             orig is None for orig, _ in stripped
         )
         annotated = stripped
-    if (selection.outline or forced_outline) and entry.kind == "source" and is_rust:
+    if (
+        (selection.outline or forced_outline)
+        and entry.kind in MODULE_SOURCE_KINDS
+        and is_rust
+    ):
         outlined = outline_rust_annotated(annotated)
         transformed = transformed or outlined != annotated
         annotated = outlined
@@ -1621,7 +1704,7 @@ def render_entry(
     if (
         not selection.split_large
         or len(unsplit.block) <= budget
-        or entry.kind != "source"
+        or entry.kind not in MODULE_SOURCE_KINDS
         or not is_rust
     ):
         return [unsplit]
@@ -2478,7 +2561,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--files", nargs="+", metavar="PATH", help="明確納入的檔案（無視模組與 kind 開關）。")
     parser.add_argument("--pathspec", action="append", default=[], metavar="GLOB", help="以 glob 納入檔案（可重複）。")
     parser.add_argument("--grep", metavar="REGEX", help="只打包命中樣式的檔案，並在 INDEX 記錄命中行。")
-    parser.add_argument("--include-tests", action="store_true", help="保留內嵌 #[cfg(test)] 與整合測試。")
+    parser.add_argument("--include-tests", action="store_true", help="保留內嵌 #[cfg(test)]、單元測試與整合測試。")
     parser.add_argument("--include-fixtures", action="store_true", help="包含 tests fixtures 與 replay 資料。")
     parser.add_argument("--include-meta", action="store_true", help="包含 LICENSE、Cargo.lock 等 Meta 檔。")
     parser.add_argument("--everything", action="store_true", help="全部模組 + 全部 kind（舊 -a 行為）。")
