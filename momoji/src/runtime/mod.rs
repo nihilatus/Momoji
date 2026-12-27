@@ -14,7 +14,6 @@ use crate::config::AppConfig;
 use crate::input::find_existing_keyboard;
 use crate::sys_util;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -67,7 +66,10 @@ pub(crate) struct KoboRuntimePlatform;
 
 impl RuntimePlatform for KoboRuntimePlatform {
     fn sync_filesystem(&mut self) {
-        let _ = Command::new("sync").status();
+        // SAFETY: `sync(2)` takes no pointer arguments and has no preconditions; it is always safe to call on Linux.
+        unsafe {
+            libc::sync();
+        }
     }
 
     fn find_existing_keyboard(&mut self, width: u16, height: u16) -> Option<(String, bool)> {

@@ -91,7 +91,7 @@ input 送出 InputEvent::PowerKey → runtime/event_loop.rs 主迴圈檢查喚�
   → momoji/src/hardware/frontlight.rs: KoboHardware::suspend_frontlight 保存並關閉前光
   → app::render_sleep_screen → display draw_gray（Gc16）＋ wait_for_complete
   → momoji/src/bluetooth/service/: prepare_suspend 向背景 worker 要停機確認
-  → Command "sync" → momoji/src/hardware/power.rs: suspend_to_ram()
+  → sync_filesystem (libc::sync) → momoji/src/hardware/power.rs: suspend_to_ram()
      失敗時留在 runtime/sleep.rs 的軟休眠迴圈（handle_soft_sleep_input_event，只追蹤鍵盤名、定期重試）
 喚醒後：丟棄佇列殘留輸入 → find_existing_keyboard 重新探測 → hardware 讀取狀態並檢查低電量退出條件（成立時直接請求退出，不還原前光也不重繪）
   → resume_frontlight 還原前光 → momoji/src/bluetooth/service/: notify_wake(evdev_connected)

@@ -293,11 +293,24 @@ handle_signal() {
 
 if [ -f "$PID_FILE" ]; then
     OLD_PID=$(cat "$PID_FILE")
-    if kill -0 "$OLD_PID" 2>/dev/null; then
-        kill -TERM "$OLD_PID" 2>/dev/null
-        exit 0
-    fi
-    rm -f "$PID_FILE"
+    case "$OLD_PID" in
+        ''|*[!0-9]*)
+            echo "[$LOG_TAG] Ignoring stale PID file with invalid PID '$OLD_PID'" >>"$LOG_FILE"
+            rm -f "$PID_FILE"
+            ;;
+        *)
+            if kill -0 "$OLD_PID" 2>/dev/null; then
+                OLD_COMM=
+                IFS= read -r OLD_COMM < "/proc/$OLD_PID/comm" 2>/dev/null
+                if [ "$OLD_COMM" = "$(basename "$APP_BIN")" ]; then
+                    kill -TERM "$OLD_PID" 2>/dev/null
+                    exit 0
+                fi
+                echo "[$LOG_TAG] Ignoring stale PID file: pid $OLD_PID belongs to '${OLD_COMM:-unknown}', not $(basename "$APP_BIN")" >>"$LOG_FILE"
+            fi
+            rm -f "$PID_FILE"
+            ;;
+    esac
 fi
 
 chmod +x "$APP_BIN" 2>/dev/null
