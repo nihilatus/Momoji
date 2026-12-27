@@ -2,6 +2,7 @@ use super::*;
 use crate::ime::KkcCandidate;
 use crate::kernel::{
     BtDeviceRow, ImePrefs, RectF, ScreenOrientation, WriterFontFamily, WritingDirection,
+    FONT_SIZE_DEFAULT_PX, FONT_WEIGHT_DEFAULT,
 };
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::ui::overlay_menu::compute_menu_layout;
@@ -57,19 +58,17 @@ fn render_test_screen(
 }
 
 #[test]
-fn overlay_menu_state_default_aligns_with_app_config_defaults() {
-    use crate::config::AppConfig;
-
+fn overlay_menu_state_default_aligns_with_kernel_defaults() {
     let state = OverlayMenuState::default();
-    let config = AppConfig::default();
     assert_eq!(state.active_tab, MenuTab::Basic);
-    assert_eq!(state.direction, config.direction);
-    assert_eq!(state.orientation, config.orientation);
-    assert_eq!(state.font_family, config.font_family);
-    assert_eq!(state.font_size_px, config.font_size_px);
-    assert_eq!(state.font_weight, config.font_weight);
-    assert_eq!(state.ime, config.ime);
-    assert_eq!(state.draft_focus_mode, config.draft_focus_mode);
+    assert_eq!(state.direction, WritingDirection::VerticalRl);
+    assert_eq!(state.orientation, ScreenOrientation::Landscape90);
+    assert_eq!(state.font_family, WriterFontFamily::Mincho);
+    assert_eq!(state.font_size_px, FONT_SIZE_DEFAULT_PX);
+    assert_eq!(state.font_weight, FONT_WEIGHT_DEFAULT);
+    assert_eq!(state.ime, ImePrefs::default());
+    assert!(!state.draft_focus_mode);
+    assert!(!state.auto_ruby_mode);
     assert_eq!(state.brightness, 0);
     assert_eq!(state.warmth, 0);
     assert!(!state.has_brightness && !state.has_warmth);

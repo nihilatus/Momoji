@@ -8,10 +8,10 @@ mod tab_text;
 #[allow(unused_imports)] // public re-export kept for menu layout callers and tests
 pub use layout::{compute_menu_layout, MenuLayout};
 
-use crate::config::AppConfig;
 use crate::kernel::{
     BtDeviceRow, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
-    VerticalImeArrowMode, WriterFontFamily, WritingDirection,
+    VerticalImeArrowMode, WriterFontFamily, WritingDirection, FONT_SIZE_DEFAULT_PX,
+    FONT_WEIGHT_DEFAULT,
 };
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
@@ -86,9 +86,9 @@ pub struct OverlayMenuState {
 
 impl Default for OverlayMenuState {
     fn default() -> Self {
-        // Writing defaults track `AppConfig::default()` so the menu DTO
-        // and the persisted config can never drift apart silently.
-        let config = AppConfig::default();
+        // Writing defaults use the `kernel` types and constants shared with
+        // the persisted configuration defaults so the menu DTO and config
+        // cannot drift apart silently without a `ui -> config` edge.
         Self {
             active_tab: MenuTab::Basic,
             exit_confirm_armed: false,
@@ -98,14 +98,14 @@ impl Default for OverlayMenuState {
             has_warmth: false,
             battery_pct: 0,
             is_charging: false,
-            direction: config.direction,
-            orientation: config.orientation,
-            font_size_px: config.font_size_px,
-            font_weight: config.font_weight,
-            font_family: config.font_family,
-            ime: config.ime,
-            draft_focus_mode: config.draft_focus_mode,
-            auto_ruby_mode: config.auto_ruby_mode,
+            direction: WritingDirection::VerticalRl,
+            orientation: ScreenOrientation::Landscape90,
+            font_size_px: FONT_SIZE_DEFAULT_PX,
+            font_weight: FONT_WEIGHT_DEFAULT,
+            font_family: WriterFontFamily::Mincho,
+            ime: ImePrefs::default(),
+            draft_focus_mode: false,
+            auto_ruby_mode: false,
             drafts: Vec::new(),
             current_draft_id: String::new(),
             draft_page: 0,
