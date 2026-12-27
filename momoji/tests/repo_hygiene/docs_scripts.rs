@@ -306,6 +306,21 @@ fn ci_triggers_for_documentation_and_llm_context_changes() {
                 .any(|line| line.trim() == "- \"!**/AGENTS.md\""),
             "{event} path filters must not exclude the root AGENTS.md"
         );
+        for line in paths.lines() {
+            let Some(entry) = line.trim().strip_prefix("- ") else {
+                continue;
+            };
+            let entry = entry.trim();
+            let value = entry
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| entry.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(entry);
+            assert!(
+                !(value.starts_with('!') && value.ends_with("AGENTS.md")),
+                "{event} path filters must not exclude any AGENTS.md file via `{value}`"
+            );
+        }
     }
 }
 

@@ -16,7 +16,6 @@ on:
       - "xtask/**"
       - "tests/**"
       - ".github/workflows/build-kobo.yml"
-      - "!momoji/**/AGENTS.md"
   pull_request:
     paths:
       - ".cargo/config.toml"
@@ -32,7 +31,6 @@ on:
       - "xtask/**"
       - "tests/**"
       - ".github/workflows/build-kobo.yml"
-      - "!momoji/**/AGENTS.md"
   workflow_dispatch:
 
 jobs:
