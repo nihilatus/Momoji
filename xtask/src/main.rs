@@ -2,6 +2,9 @@ mod ime_eval;
 mod sim;
 mod verify;
 
+use momoji::assets::{
+    AssetId, FONTS_SUBDIR, IME_SUBDIR, MOZC_CONN_MAGIC, MOZC_DICT_MAGIC, MOZC_DICT_VERSION,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
@@ -13,17 +16,17 @@ use std::process::Command;
 const FONTS_COMMIT: &str = "1179807583d55291a13604e30b6affd988d08bb4";
 const FONT_SPECS: &[(&str, &str, &str)] = &[
     (
-        "NotoSerifJP-VF.ttf",
+        AssetId::FontMincho.spec().file_name,
         "ofl/notoserifjp/NotoSerifJP%5Bwght%5D.ttf",
         "2fd527ba12b6a44ec30d796d633360da0aeba6c5d4af1304ce12bb4dc15a7dfc",
     ),
     (
-        "NotoSansJP-VF.ttf",
+        AssetId::FontGothic.spec().file_name,
         "ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf",
         "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f",
     ),
     (
-        "KleeOne-Regular.ttf",
+        AssetId::FontKyokasho.spec().file_name,
         "ofl/kleeone/KleeOne-Regular.ttf",
         "bf4063f030cc2ae6adf0a11424a1888e5c0eb4438f1f6d02f52294af868e9b3a",
     ),
@@ -135,16 +138,16 @@ fn main() {
 
     match cmd {
         "prepare-assets" => {
-            prepare_fonts(&out_dir.join("fonts")).expect("failed preparing fonts");
-            compile_mozc_dictionary(&out_dir.join("ime"), &cache_dir.join("mozc"))
+            prepare_fonts(&out_dir.join(FONTS_SUBDIR)).expect("failed preparing fonts");
+            compile_mozc_dictionary(&out_dir.join(IME_SUBDIR), &cache_dir.join("mozc"))
                 .expect("failed compiling Mozc dictionary");
             println!("[xtask] Assets ready in {}", out_dir.display());
         }
         "prepare-fonts" => {
-            prepare_fonts(&out_dir.join("fonts")).expect("failed preparing fonts");
+            prepare_fonts(&out_dir.join(FONTS_SUBDIR)).expect("failed preparing fonts");
         }
         "compile-mozc" => {
-            compile_mozc_dictionary(&out_dir.join("ime"), &cache_dir.join("mozc"))
+            compile_mozc_dictionary(&out_dir.join(IME_SUBDIR), &cache_dir.join("mozc"))
                 .expect("failed compiling Mozc dictionary");
         }
         _ => {
@@ -291,8 +294,8 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
     fs::create_dir_all(ime_dir)?;
     fs::create_dir_all(cache_dir)?;
 
-    let dict_out = ime_dir.join("momoji_mozc.bin");
-    let conn_out = ime_dir.join("momoji_conn.bin");
+    let dict_out = ime_dir.join(AssetId::MozcDict.spec().file_name);
+    let conn_out = ime_dir.join(AssetId::MozcConn.spec().file_name);
 
     if dict_out.exists()
         && fs::metadata(&dict_out).map(|m| m.len()).unwrap_or(0) > 5_000_000
@@ -402,10 +405,10 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
             pos_count, pos_count, total_cells
         );
 
-        let conn_tmp = ime_dir.join("momoji_conn.bin.tmp");
+        let conn_tmp = ime_dir.join(format!("{}.tmp", AssetId::MozcConn.spec().file_name));
         {
             let mut out = BufWriter::with_capacity(131_072, File::create(&conn_tmp)?);
-            out.write_all(b"KDCN")?;
+            out.write_all(MOZC_CONN_MAGIC)?;
             out.write_all(&(pos_count as u32).to_le_bytes())?;
             let mut line = String::new();
             for idx in 0..total_cells {
@@ -528,12 +531,12 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
         surface_blob_size / 1024
     );
 
-    let dict_tmp = ime_dir.join("momoji_mozc.bin.tmp");
+    let dict_tmp = ime_dir.join(format!("{}.tmp", AssetId::MozcDict.spec().file_name));
     {
         let mut out = BufWriter::with_capacity(131_072, File::create(&dict_tmp)?);
         // 32-byte Header ("KDMD" v1)
-        out.write_all(b"KDMD")?;
-        out.write_all(&1u32.to_le_bytes())?;
+        out.write_all(MOZC_DICT_MAGIC)?;
+        out.write_all(&MOZC_DICT_VERSION.to_le_bytes())?;
         out.write_all(&(reading_count as u32).to_le_bytes())?;
         out.write_all(&(total_tokens as u32).to_le_bytes())?;
         out.write_all(&(pos_count as u32).to_le_bytes())?;
