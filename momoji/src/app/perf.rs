@@ -25,6 +25,15 @@ pub fn classify_stroke_for_perf(stroke: HardwareKeyStroke) -> &'static str {
         KeyCode::Enter => "Enter",
         KeyCode::Tab => "Tab",
         KeyCode::Space => "Space",
+        KeyCode::F1
+        | KeyCode::F2
+        | KeyCode::F3
+        | KeyCode::F4
+        | KeyCode::F5
+        | KeyCode::F11
+        | KeyCode::F12
+        | KeyCode::KatakanaHiragana
+        | KeyCode::LeftMeta => "shortcut",
         KeyCode::Escape
         | KeyCode::F6
         | KeyCode::F7
@@ -35,7 +44,6 @@ pub fn classify_stroke_for_perf(stroke: HardwareKeyStroke) -> &'static str {
         | KeyCode::Eisu
         | KeyCode::Muhenkan
         | KeyCode::Henkan
-        | KeyCode::KatakanaHiragana
         | KeyCode::Kana => "ime_ctrl",
         _ => "char",
     }

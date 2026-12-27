@@ -68,7 +68,7 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
 
 All three fonts and both binary Mozc dictionary files are required assets. If any file is missing, unreadable, or incompatible, NickelMenu displays the full-package and backup notice and stays on Kobo's native system rather than starting in a degraded state with an empty dictionary or missing fonts.
 
-For full usage instructions (shortcuts, five-tab menu, recovery flow, user dictionary, and debugging), see [docs/user-guide.md](docs/user-guide.md) (in Traditional Chinese).
+For scenario-based usage instructions, see [docs/user-guide.md](docs/user-guide.md); for shortcuts, the five-tab menu map, and debugging/diagnostics, see [docs/quick-reference.md](docs/quick-reference.md) (both in Traditional Chinese).
 
 ## Acknowledgments
 

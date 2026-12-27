@@ -9,10 +9,10 @@
 
 use super::editor_overlay::EditorOverlay;
 use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keyboard::CommitImeOptions;
+use crate::app::keyboard::{AutoRubyCommitPolicy, CommitImeOptions};
 use crate::app::keymap::KeyDecision;
 use crate::app::menu::TouchOutcome;
-use crate::app::{RefreshMode, WriterApp};
+use crate::app::{ImeTarget, RefreshMode, WriterApp};
 use crate::ime::ImePhase;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{render_furigana_overlay, FuriganaOverlayView, FuriganaTouchAction};
@@ -26,7 +26,7 @@ use crate::writer::inline_text::{
 use crate::writer::WriterDocumentBuffer;
 use std::ops::Range;
 
-const MAX_RUBY_BASE_GRAPHEMES: usize = 32;
+pub(in crate::app) const MAX_RUBY_BASE_GRAPHEMES: usize = 32;
 
 const NOTICE_DRAFT_FOCUS: &str = "集中打稿モード中はルビ編集できません";
 const NOTICE_READ_ONLY: &str = "読取専用のためルビ編集できません";
@@ -253,6 +253,33 @@ impl WriterApp {
     /// Opens the isolated furigana (Ruby) editor for the current selection,
     /// existing Ruby span, or plain word/Kanji run (bound to `Ctrl+J`).
     pub fn open_furigana_edit_from_cursor(&mut self) -> RefreshMode {
+        if self.ime_target() == ImeTarget::BodyEditor
+            && matches!(
+                self.ime.phase(),
+                ImePhase::InlineConvert | ImePhase::CandidateBar
+            )
+        {
+            if self.active_document().is_read_only() {
+                let _ = self.ime.discard_composition();
+                self.last_candidate_bar = None;
+                self.set_notice(NOTICE_READ_ONLY);
+                return RefreshMode::QualityGc16;
+            }
+            let _ = self.close_editor_overlay_inner();
+            self.menu.close();
+            let _ = self.commit_ime_into_active_document_with(CommitImeOptions {
+                show_read_only_notice: false,
+                sync_inactive_pane: true,
+                clear_phantom_gap: true,
+                reset_viewport: true,
+                auto_ruby: AutoRubyCommitPolicy::ForceEnable,
+            });
+            self.last_candidate_bar = None;
+            self.clear_phantom_gap();
+            self.workspace.sync_active_pane_from_buffer();
+            self.sync_split_diff_other_viewport();
+            return RefreshMode::QualityGc16;
+        }
         if self.config().draft_focus_mode {
             self.set_notice(NOTICE_DRAFT_FOCUS);
             return RefreshMode::QualityGc16;
@@ -269,6 +296,7 @@ impl WriterApp {
             sync_inactive_pane: true,
             clear_phantom_gap: true,
             reset_viewport: false,
+            auto_ruby: AutoRubyCommitPolicy::ForceDisable,
         });
         self.last_candidate_bar = None;
         self.clear_phantom_gap();
@@ -304,6 +332,7 @@ impl WriterApp {
         }
         if self.ime.phase() != ImePhase::Idle {
             let flushed = self.ime.flush_and_commit_all();
+            let _ = self.ime.take_last_committed_conversion();
             self.last_candidate_bar = None;
             if !flushed.is_empty() {
                 let _ = self.insert_ruby_text_into_overlay(&flushed, 0);

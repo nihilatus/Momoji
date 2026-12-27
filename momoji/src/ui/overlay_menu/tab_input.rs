@@ -45,6 +45,12 @@ pub(super) fn render(
             "集中打稿",
             !state.draft_focus_mode,
         ),
+        (
+            "自動ルビ (Ctrl+Shift+J)",
+            "OFF",
+            "ON",
+            !state.auto_ruby_mode,
+        ),
     ];
 
     for (i, &(title, left_lbl, right_lbl, left_sel)) in rows.iter().enumerate() {
@@ -66,7 +72,7 @@ pub(super) fn render(
 pub(super) fn hit_test(layout: &MenuLayout, x: f32, y: f32) -> MenuTouchAction {
     let (left, right, top) = layout.body_bounds();
 
-    for i in 0..5 {
+    for i in 0..6 {
         let ry = top + (i as f32) * ROW_STRIDE;
         let (lbtn, rbtn) = pair_row_rects(left, right, ry + 32.0, 54.0);
         if lbtn.contains(x, y) {
@@ -75,7 +81,8 @@ pub(super) fn hit_test(layout: &MenuLayout, x: f32, y: f32) -> MenuTouchAction {
                 1 => MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Us),
                 2 => MenuTouchAction::SetSpaceWidthMode(SpaceWidthMode::GenkoFullWidth),
                 3 => MenuTouchAction::SetVerticalArrowMode(VerticalImeArrowMode::StandardIme),
-                _ => MenuTouchAction::SetDraftFocusMode(false),
+                4 => MenuTouchAction::SetDraftFocusMode(false),
+                _ => MenuTouchAction::SetAutoRubyMode(false),
             };
         }
         if rbtn.contains(x, y) {
@@ -84,7 +91,8 @@ pub(super) fn hit_test(layout: &MenuLayout, x: f32, y: f32) -> MenuTouchAction {
                 1 => MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Jis),
                 2 => MenuTouchAction::SetSpaceWidthMode(SpaceWidthMode::MarkdownHalfWidth),
                 3 => MenuTouchAction::SetVerticalArrowMode(VerticalImeArrowMode::VisualDirection),
-                _ => MenuTouchAction::SetDraftFocusMode(true),
+                4 => MenuTouchAction::SetDraftFocusMode(true),
+                _ => MenuTouchAction::SetAutoRubyMode(true),
             };
         }
     }

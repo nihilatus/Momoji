@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 impl SimSession {
     pub fn press(&mut self, stroke: HardwareKeyStroke) -> RefreshMode {
-        let mode = self.app.handle_key_stroke(stroke);
+        let mode = self.app.handle_key_stroke_with_hw(stroke, &mut self.hw);
         if mode != RefreshMode::None && !self.app.exit_requested() {
             self.app.render_and_flush(&self.display, mode);
         }

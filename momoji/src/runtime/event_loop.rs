@@ -95,7 +95,8 @@ pub(crate) fn run_event_loop_with<D: DisplayBackend, H: HardwareBackend, P: Runt
                                 key_labels.push(classify_stroke_for_perf(stroke));
                             }
                             let t_key = perf_enabled.then(Instant::now);
-                            pending_refresh = pending_refresh.merge(app.handle_key_stroke(stroke));
+                            pending_refresh =
+                                pending_refresh.merge(app.handle_key_stroke_with_hw(stroke, hw));
                             if let Some(t) = t_key {
                                 key_dur = key_dur.saturating_add(t.elapsed());
                             }

@@ -104,6 +104,7 @@ impl WriterApp {
             committed_genko_cells: snapshot.committed_genko_cells,
             ime_mode_badge: self.config().ime.mode_badge(),
             draft_focus_mode: self.config().draft_focus_mode,
+            auto_ruby_mode: self.config().auto_ruby_mode,
             battery_pct: self.device_state().battery_pct,
             is_charging: self.device_state().is_charging,
             bt_keyboard_connected: self.active_keyboard_name().is_some(),

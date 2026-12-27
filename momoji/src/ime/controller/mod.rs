@@ -86,6 +86,25 @@ pub(super) enum TranslitCmd {
     KanaCycle,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedMorpheme {
+    pub surface: String,
+    pub yomi: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedClause {
+    pub surface: String,
+    pub yomi: String,
+    pub morphemes: Vec<CommittedMorpheme>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedConversion {
+    pub surface: String,
+    pub clauses: Vec<CommittedClause>,
+}
+
 pub struct JapaneseImeController {
     pub kkc_engine: ViterbiKkcEngine,
     pub(super) phase: ImePhase,
@@ -96,6 +115,7 @@ pub struct JapaneseImeController {
     pub(super) latin_cycle_stage: usize,
     pub(super) clauses: Vec<BunsetsuClause>,
     pub(super) focused_clause_index: usize,
+    pub(super) last_committed_conversion: Option<CommittedConversion>,
 }
 
 impl JapaneseImeController {
@@ -110,7 +130,12 @@ impl JapaneseImeController {
             latin_cycle_stage: 0,
             clauses: Vec::new(),
             focused_clause_index: 0,
+            last_committed_conversion: None,
         }
+    }
+
+    pub fn take_last_committed_conversion(&mut self) -> Option<CommittedConversion> {
+        self.last_committed_conversion.take()
     }
 
     pub fn phase(&self) -> ImePhase {
@@ -129,6 +154,7 @@ impl JapaneseImeController {
     /// without returning committed text and without mutating `user_store`.
     /// Returns `true` iff any composition state was non-idle.
     pub fn discard_composition(&mut self) -> bool {
+        self.last_committed_conversion = None;
         let was_active = self.phase != ImePhase::Idle
             || !self.hiragana_buf.is_empty()
             || !self.raw_romaji_buf.is_empty()
@@ -143,7 +169,17 @@ impl JapaneseImeController {
         let (hiragana, pending) = pre_edit::replay_pre_edit_romaji(&self.raw_romaji_buf);
         hiragana == self.hiragana_buf && pending == self.pending_romaji
     }
+}
 
+#[cfg(test)]
+pub(crate) fn convert_truncate_for_test(
+    slot: &mut Option<CommittedConversion>,
+    truncate_at: usize,
+) {
+    convert::truncate_committed_conversion(slot, truncate_at);
+}
+
+impl JapaneseImeController {
     pub fn render_state(&self) -> ImeRenderState {
         match self.phase {
             ImePhase::Idle => ImeRenderState::idle(),
@@ -208,6 +244,7 @@ impl JapaneseImeController {
     }
 
     pub fn flush_and_commit_all(&mut self) -> String {
+        self.last_committed_conversion = None;
         match self.phase {
             ImePhase::Idle => String::new(),
             ImePhase::PreEdit => {
@@ -221,6 +258,7 @@ impl JapaneseImeController {
     }
 
     pub fn pick_candidate_by_index(&mut self, absolute_idx: usize) -> Option<String> {
+        self.last_committed_conversion = None;
         if self.phase != ImePhase::CandidateBar && self.phase != ImePhase::InlineConvert {
             return None;
         }
@@ -262,12 +300,13 @@ impl JapaneseImeController {
         preceding_doc_text: &str,
         visible_page_range: Option<RangeInclusive<usize>>,
     ) -> ImeKeyOutcome {
+        self.last_committed_conversion = None;
         if is_mode_toggle_stroke(stroke) {
             let flushed = self.flush_and_commit_all();
             prefs.japanese_mode = !prefs.japanese_mode;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
-        if matches!(stroke.key, KeyCode::Kana | KeyCode::KatakanaHiragana) {
+        if stroke.key == KeyCode::Kana {
             let flushed = if !prefs.japanese_mode {
                 self.flush_and_commit_all()
             } else {
@@ -280,6 +319,31 @@ impl JapaneseImeController {
             let flushed = self.flush_and_commit_all();
             prefs.japanese_mode = false;
             return ImeKeyOutcome::consumed_commit(flushed);
+        }
+        // Conditional dual-use for JIS Muhenkan / Henkan (Windows MS-IME / Mozc
+        // convention, also supporting JIS keyboards whose thumb keys emit
+        // Muhenkan/Henkan instead of Mac Eisu/Kana):
+        // - Idle Muhenkan switches [あ] -> [A]; composing keeps KanaCycle.
+        // - Idle Henkan in [A] switches [A] -> [あ]; composing keeps conversion.
+        // Repeated presses when already in the target mode return NotHandled
+        // so E-Ink avoids redundant refreshes and viewport resets.
+        if self.phase == ImePhase::Idle && !stroke.ctrl && !stroke.alt {
+            if stroke.key == KeyCode::Muhenkan {
+                return if prefs.japanese_mode {
+                    prefs.japanese_mode = false;
+                    ImeKeyOutcome::consumed_empty()
+                } else {
+                    ImeKeyOutcome::NotHandled
+                };
+            }
+            if stroke.key == KeyCode::Henkan {
+                return if !prefs.japanese_mode {
+                    prefs.japanese_mode = true;
+                    ImeKeyOutcome::consumed_empty()
+                } else {
+                    ImeKeyOutcome::NotHandled
+                };
+            }
         }
 
         let snapshot_prefs = *prefs;

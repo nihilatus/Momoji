@@ -82,6 +82,19 @@ fn classify_stroke_for_perf_redacts_text_and_keeps_categories() {
         classify_stroke_for_perf(HardwareKeyStroke::simple(KeyCode::Henkan)),
         "ime_ctrl"
     );
+    for key in [
+        KeyCode::F1,
+        KeyCode::F5,
+        KeyCode::F12,
+        KeyCode::KatakanaHiragana,
+        KeyCode::LeftMeta,
+    ] {
+        assert_eq!(
+            classify_stroke_for_perf(HardwareKeyStroke::simple(key)),
+            "shortcut",
+            "key={key:?}"
+        );
+    }
     assert_eq!(
         format_perf_key_summary(&["char", "char", "Right"], 0),
         "char*2,Right"

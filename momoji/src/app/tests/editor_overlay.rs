@@ -704,3 +704,68 @@ fn shared_overlay_atomic_replacement_skips_noop_and_clears_phantom_gap() {
 
     stop_test_app(app, root);
 }
+
+#[test]
+fn furigana_edit_supports_idle_muhenkan_and_henkan_without_mutating_app_config() {
+    let (mut app, root, _) = test_app_with_ruby_dict("overlay_muhenkan_henkan");
+    app.doc_buffer_mut().set_text("漢字", None, true);
+    app.sync_last_saved_state();
+    app.set_active_doc_dirty(false);
+    assert!(app.config().ime.japanese_mode);
+    assert!(app.save_config());
+    assert!(!app.config_dirty());
+
+    app.open_furigana_edit(0..6, "漢字", "")
+        .expect("open furigana");
+    assert_eq!(app.ime_target(), ImeTarget::RubyField);
+    match app.editor_overlay() {
+        Some(EditorOverlay::FuriganaEdit(f)) => assert!(f.ruby_ime_prefs.japanese_mode),
+        other => panic!("expected FuriganaEdit, got {other:?}"),
+    }
+
+    // Idle Muhenkan switches isolated ruby_ime_prefs to [A]
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::QualityGc16
+    );
+    match app.editor_overlay() {
+        Some(EditorOverlay::FuriganaEdit(f)) => assert!(!f.ruby_ime_prefs.japanese_mode),
+        other => panic!("expected FuriganaEdit, got {other:?}"),
+    }
+    assert!(app.config().ime.japanese_mode);
+    assert!(!app.config_dirty());
+
+    // Typing "AI" inserts directly into reading_input
+    app.handle_key_stroke(HardwareKeyStroke::with_mods(KeyCode::A, true, false, false));
+    app.handle_key_stroke(HardwareKeyStroke::with_mods(KeyCode::I, true, false, false));
+    match app.editor_overlay() {
+        Some(EditorOverlay::FuriganaEdit(f)) => assert_eq!(f.reading_input, "AI"),
+        other => panic!("expected FuriganaEdit, got {other:?}"),
+    }
+
+    // Repeated Muhenkan in [A] -> RefreshMode::None
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::None
+    );
+
+    // Idle Henkan switches isolated ruby_ime_prefs back to [あ]
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
+        RefreshMode::QualityGc16
+    );
+    match app.editor_overlay() {
+        Some(EditorOverlay::FuriganaEdit(f)) => assert!(f.ruby_ime_prefs.japanese_mode),
+        other => panic!("expected FuriganaEdit, got {other:?}"),
+    }
+    assert!(app.config().ime.japanese_mode);
+    assert!(!app.config_dirty());
+
+    // Repeated Henkan in [あ] -> RefreshMode::None
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
+        RefreshMode::None
+    );
+
+    stop_test_app(app, root);
+}

@@ -121,6 +121,7 @@ fn save_file_and_load_file_round_trip_leaves_no_tmp() {
         orientation: ScreenOrientation::Portrait180,
         font_size_px: 34,
         draft_focus_mode: true,
+        auto_ruby_mode: true,
         bt_auto_connect: false,
         last_draft_id: Some("chapter1.txt".to_string()),
         ..AppConfig::default()
@@ -132,6 +133,24 @@ fn save_file_and_load_file_round_trip_leaves_no_tmp() {
 
     let loaded = AppConfig::load_file(&path);
     assert_eq!(loaded.to_conf_string(), config.to_conf_string());
+    assert!(loaded.auto_ruby_mode);
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn auto_ruby_mode_defaults_false_and_diagnoses_invalid_value() {
+    let mut config = AppConfig::default();
+    assert!(!config.auto_ruby_mode);
+    assert!(config.to_conf_string().contains("auto_ruby_mode=false\n"));
+
+    let issues = config.apply_str("auto_ruby_mode=maybe\n");
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].line, 1);
+    assert!(issues[0].message.contains("auto_ruby_mode"), "{issues:?}");
+    assert!(!config.auto_ruby_mode);
+
+    let issues = config.apply_str("auto_ruby_mode=true\n");
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(config.auto_ruby_mode);
 }

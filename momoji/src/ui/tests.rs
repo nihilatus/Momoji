@@ -95,6 +95,7 @@ fn five_tab_menu_hit_tests_bluetooth_tab_and_buttons() {
         font_family: WriterFontFamily::Mincho,
         ime: ImePrefs::default(),
         draft_focus_mode: false,
+        auto_ruby_mode: false,
         drafts: Vec::new(),
         current_draft_id: String::new(),
         draft_page: 0,
@@ -203,6 +204,7 @@ fn writer_screen_and_candidate_bar_render_without_panic() {
         committed_genko_cells: 8,
         ime_mode_badge: "あ",
         draft_focus_mode: false,
+        auto_ruby_mode: false,
         battery_pct: 90,
         is_charging: false,
         bt_keyboard_connected: true,
@@ -397,6 +399,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         committed_genko_cells: 8,
         ime_mode_badge: "あ",
         draft_focus_mode: true,
+        auto_ruby_mode: false,
         battery_pct: 90,
         is_charging: true,
         bt_keyboard_connected: true,
@@ -505,6 +508,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         font_family: WriterFontFamily::Mincho,
         ime: ImePrefs::default(),
         draft_focus_mode: false,
+        auto_ruby_mode: false,
         drafts,
         current_draft_id: "draft_1.txt".into(),
         draft_page: 0,
@@ -725,6 +729,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
                     committed_genko_cells: metrics.genko_cells,
                     ime_mode_badge: "あ",
                     draft_focus_mode: false,
+                    auto_ruby_mode: false,
                     battery_pct: 90,
                     is_charging: false,
                     bt_keyboard_connected: false,
@@ -986,4 +991,62 @@ fn furigana_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
             );
         }
     }
+}
+
+#[test]
+fn auto_ruby_menu_row_hit_test_and_status_bar_badge_render() {
+    let mut state = OverlayMenuState {
+        active_tab: MenuTab::Input,
+        auto_ruby_mode: false,
+        ..OverlayMenuState::default()
+    };
+    let (w, h) = (1448usize, 1072usize);
+    let layout = overlay_menu::compute_menu_layout(w, h);
+    let row5_y = layout.body_top + 5.0 * 102.0 + 32.0 + 27.0;
+    assert!(
+        row5_y + 27.0 <= layout.body_bottom,
+        "row 6 bottom {} must fit inside menu body bottom {}",
+        row5_y + 27.0,
+        layout.body_bottom
+    );
+    let left_x = layout.card.left + 80.0;
+    let right_x = layout.card.right - 80.0;
+    assert_eq!(
+        hit_test_overlay_menu(w, h, &state, left_x, row5_y),
+        MenuTouchAction::SetAutoRubyMode(false)
+    );
+    assert_eq!(
+        hit_test_overlay_menu(w, h, &state, right_x, row5_y),
+        MenuTouchAction::SetAutoRubyMode(true)
+    );
+
+    let mut canvas = GrayCanvas::new(w, h);
+    let mut fonts = SwashFontEngine::empty();
+    state.auto_ruby_mode = true;
+    render_overlay_menu(&mut canvas, &mut fonts, &state);
+
+    let model = WriterRenderModel {
+        file_name: "draft_1.txt",
+        doc_dirty: false,
+        committed_char_count: 10,
+        committed_genko_cells: 10,
+        ime_mode_badge: "あ",
+        draft_focus_mode: false,
+        auto_ruby_mode: true,
+        battery_pct: 90,
+        is_charging: false,
+        bt_keyboard_connected: true,
+        status_notice: None,
+        show_candidate_bar: false,
+        candidates: &[],
+        selected_candidate_index: 0,
+    };
+    let viewport = WriterViewport::default();
+    writer_view::render_status_bar(
+        &mut canvas,
+        &mut fonts,
+        &viewport,
+        WritingDirection::VerticalRl,
+        &model,
+    );
 }

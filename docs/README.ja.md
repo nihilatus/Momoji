@@ -68,7 +68,7 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-musleabihf-gcc \
 
 3 種類のフォントと 2 種類の Mozc バイナリ辞書はいずれも必須アセットです。ファイルが欠落している、読み込めない、または形式に互換性がない場合、NickelMenu は完全版パッケージと上記バックアップの案内を表示して Kobo 標準システムに留まり、空辞書や欠落フォントのまま縮退起動することはありません。
 
-詳しい操作方法（ショートカット、5 タブメニュー、復旧手順、ユーザー辞書、デバッグ）は [docs/user-guide.md](user-guide.md)（繁体字中国語）を参照してください。
+詳しい操作方法は [docs/user-guide.md](user-guide.md)（シナリオ別ガイド）、ショートカット一覧・5 タブメニュー構成・デバッグ情報は [docs/quick-reference.md](quick-reference.md)（クイックリファレンス、いずれも繁体字中国語）を参照してください。
 
 ## 謝辞
 

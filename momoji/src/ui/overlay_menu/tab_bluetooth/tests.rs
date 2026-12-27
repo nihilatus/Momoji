@@ -20,6 +20,7 @@ fn duplicate_device_names_add_mac_tail_in_ui_labels_without_mutating_rows() {
         font_family: WriterFontFamily::Mincho,
         ime: ImePrefs::default(),
         draft_focus_mode: false,
+        auto_ruby_mode: false,
         drafts: Vec::new(),
         current_draft_id: String::new(),
         draft_page: 0,

@@ -452,6 +452,337 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
 }
 
 #[test]
+fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
+    use crate::app::READ_ONLY_NOTICE;
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
+
+    let (mut app, root) = test_app("idle_muhenkan_henkan_guards");
+    assert!(app.config().ime.japanese_mode);
+    assert!(!app.config_dirty());
+
+    // [あ] + Muhenkan -> [A], marks config dirty, refreshes QualityGc16
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::QualityGc16
+    );
+    assert!(!app.config().ime.japanese_mode);
+    assert!(app.config_dirty());
+
+    // Repeated Muhenkan while [A] -> RefreshMode::None (no redundant E-Ink flash)
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::None
+    );
+    assert!(!app.config().ime.japanese_mode);
+
+    // Subsequent ASCII key inserts directly
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
+    assert_eq!(app.doc_buffer().text(), "a");
+
+    // [A] + Henkan -> [あ], restores saved default config (clean again)
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.config().ime.japanese_mode);
+    assert!(!app.config_dirty());
+
+    // Repeated Henkan while idle [あ] -> RefreshMode::None
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
+        RefreshMode::None
+    );
+
+    // Active selection is preserved when switching modes
+    app.doc_buffer_mut().set_text("hello", None, true);
+    app.doc_buffer_mut().move_cursor(0, false);
+    app.doc_buffer_mut().move_cursor(5, true);
+    assert_eq!(app.doc_buffer().selection_range(), Some((0, 5)));
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::QualityGc16
+    );
+    assert!(!app.config().ime.japanese_mode);
+    assert_eq!(app.doc_buffer().selection_range(), Some((0, 5)));
+    assert_eq!(app.doc_buffer().text(), "hello");
+
+    // Read-only document allows mode switching without READ_ONLY_NOTICE
+    app.status_notice = None;
+    app.set_active_document_read_only(true);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.config().ime.japanese_mode);
+    assert_ne!(
+        app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+        Some(READ_ONLY_NOTICE)
+    );
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::QualityGc16
+    );
+    assert!(!app.config().ime.japanese_mode);
+    assert_ne!(
+        app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+        Some(READ_ONLY_NOTICE)
+    );
+    app.set_active_document_read_only(false);
+
+    // OverlayMenu open + Muhenkan closes menu, switches to [A], returns ForceFull
+    app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan));
+    assert!(app.config().ime.japanese_mode);
+    app.set_menu_open(true);
+    assert_eq!(
+        app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.menu.is_open());
+    assert!(!app.config().ime.japanese_mode);
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn function_and_dedicated_keys_drive_frontlight_typography_and_workspace_actions() {
+    use crate::app::EditorOverlay;
+    use crate::hardware::{DeviceState, HardwareBackend};
+    use crate::ime::ImePhase;
+    use crate::kernel::{HardwareKeyStroke, KeyCode, WriterFontFamily};
+
+    struct RecordingHw {
+        state: DeviceState,
+        calls: Vec<(Option<u8>, Option<u8>)>,
+    }
+
+    impl HardwareBackend for RecordingHw {
+        fn set_frontlight(&mut self, brightness: Option<u8>, warmth: Option<u8>) {
+            self.calls.push((brightness, warmth));
+            if let Some(b) = brightness {
+                self.state.brightness = b;
+            }
+            if let Some(w) = warmth {
+                self.state.warmth = w;
+            }
+        }
+
+        fn read_state(&mut self) -> DeviceState {
+            self.state
+        }
+    }
+
+    let shift = |key: KeyCode| HardwareKeyStroke::with_mods(key, true, false, false);
+    let (mut app, root) = test_app("fn_and_dedicated_keys");
+    let mut hw = RecordingHw {
+        state: DeviceState {
+            brightness: 2,
+            warmth: 95,
+            battery_pct: 80,
+            has_brightness: true,
+            has_warmth: true,
+            is_charging: false,
+        },
+        calls: Vec::new(),
+    };
+    app.set_device_state(hw.state);
+    app.set_menu_open(false);
+
+    // F1/F2 adjust brightness by +-2% and clamp at 0% with dedup at floor.
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F1), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().brightness, Some(0));
+    assert_eq!(app.device_state().brightness, 0);
+    assert_eq!(app.status_notice(), Some("明るさ: 消灯 (0%)"));
+    assert!(app.config_dirty());
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F1), &mut hw),
+        RefreshMode::None
+    );
+
+    // Shift+F2/F1 adjust warmth by +-5% while brightness==0 (appends off-light note).
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F2), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().warmth, Some(100));
+    assert_eq!(app.status_notice(), Some("色温度: 100% (消灯中)"));
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F2), &mut hw),
+        RefreshMode::None
+    );
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F1), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().warmth, Some(95));
+    assert_eq!(app.status_notice(), Some("色温度: 95% (消灯中)"));
+
+    // OverlayMenu stays OPEN when adjusting frontlight, and slider state updates live.
+    app.set_menu_open(true);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F2), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.menu_open());
+    assert_eq!(app.build_menu_state().brightness, 2);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F1), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert!(app.menu_open());
+    assert_eq!(app.build_menu_state().warmth, 90);
+    hw.state.brightness = 100;
+    app.set_device_state(hw.state);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F2), &mut hw),
+        RefreshMode::None
+    );
+    assert!(app.menu_open());
+
+    // F5 closes OverlayMenu with ForceFullRefresh.
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F5), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.menu_open());
+
+    // F11/F12 font size +-2px clamped to 28..=72.
+    app.update_config(|c| c.font_size_px = 70);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F12), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_size_px, 72);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F12), &mut hw),
+        RefreshMode::None
+    );
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F11), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_size_px, 70);
+
+    // Shift+F11/F12 font weight +-1, Shift+F5 cycles Mincho -> Gothic -> Kyokasho -> Mincho.
+    app.update_config(|c| {
+        c.font_family = WriterFontFamily::Mincho;
+        c.font_weight = 0;
+    });
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F12), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_weight, 1);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F5), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_family, WriterFontFamily::Gothic);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F5), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_family, WriterFontFamily::Kyokasho);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F11), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_weight, 0);
+    assert!(app
+        .status_notice()
+        .is_some_and(|msg| msg.contains("教科書体は固定")));
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F5), &mut hw),
+        RefreshMode::QualityGc16
+    );
+    assert_eq!(app.config().font_family, WriterFontFamily::Mincho);
+
+    // KatakanaHiragana during PreEdit commits text and opens FuriganaEdit.
+    app.doc_buffer_mut().set_text("", None, true);
+    app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::K), &mut hw);
+    app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::A), &mut hw);
+    assert_eq!(app.ime.phase(), ImePhase::PreEdit);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(
+            HardwareKeyStroke::simple(KeyCode::KatakanaHiragana),
+            &mut hw
+        ),
+        RefreshMode::ForceFull
+    );
+    assert_eq!(app.ime.phase(), ImePhase::Idle);
+    assert_eq!(app.doc_buffer().text(), "か");
+    assert!(matches!(
+        app.editor_overlay(),
+        Some(EditorOverlay::FuriganaEdit(_))
+    ));
+    // F5 works inside EditorOverlay modal.
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F5), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::Escape), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(app.editor_overlay().is_none());
+
+    // F3 opens Lexicon overlay.
+    app.doc_buffer_mut().set_text("漢字", None, true);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F3), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(matches!(
+        app.editor_overlay(),
+        Some(EditorOverlay::Lexicon(_))
+    ));
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::Escape), &mut hw),
+        RefreshMode::ForceFull
+    );
+
+    // LeftMeta toggles Outline open from Editor and closed from OutlineList.
+    app.doc_buffer_mut().set_text("# 章1\n本文\n", None, true);
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::LeftMeta), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(app.outline_open());
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::LeftMeta), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.outline_open());
+
+    // F4 toggles split screen; Shift+F4 toggles split diff (notice when no .bak).
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F4), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(app.is_split_enabled());
+    assert_eq!(
+        app.handle_key_stroke_with_hw(HardwareKeyStroke::simple(KeyCode::F4), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.is_split_enabled());
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F4), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(app.is_split_diff_active());
+    assert_eq!(
+        app.handle_key_stroke_with_hw(shift(KeyCode::F4), &mut hw),
+        RefreshMode::ForceFull
+    );
+    assert!(!app.is_split_diff_active());
+
+    assert!(hw.calls.len() >= 4);
+    stop_test_app(app, root);
+}
+
+#[test]
 fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
     use crate::hardware::KoboHardware;
     use crate::ime::ImePhase;

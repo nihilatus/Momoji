@@ -21,6 +21,7 @@ mod model;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use codec::contains_ruby_forbidden_char;
 pub use codec::{format_ruby_span, sanitize_clipboard_slice, strip_ruby_markup};
 pub(crate) use edit::{
     classify_cluster, is_plain_cluster, unwrap_left_boundary, unwrap_right_boundary, WordCharClass,
