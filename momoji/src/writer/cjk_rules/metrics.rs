@@ -110,7 +110,7 @@ pub struct SingleParagraphMetrics {
 /// Measures a projected paragraph body plus its raw line terminator in one pass.
 ///
 /// In `Plain` mode [`ProjectedParagraph::visible_base_text`] borrows the raw
-/// body with zero allocation. In future Ruby mode, markup and readings are
+/// body with zero allocation. In `ExplicitRuby` mode, markup and readings are
 /// excluded from visible grapheme and genkō-yōshi counts.
 pub fn measure_projected_paragraph(
     projected: &ProjectedParagraph<'_>,

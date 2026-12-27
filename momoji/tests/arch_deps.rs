@@ -352,7 +352,7 @@ fn find_super_module_refs(stripped: &str) -> Vec<(String, usize)> {
 /// either `src/<mod>.rs` or `src/<mod>/mod.rs`. Only in those files does
 /// `super::` denote the crate root, so only there can `super::<module>`
 /// bypass the `crate::` / `momoji::` dependency rules. In deeper
-/// submodules (for example `src/bluetooth/mtk/connect.rs`) `super::`
+/// submodules (for example `src/bluetooth/mtk/connect/mod.rs`) `super::`
 /// denotes the parent module and must never be flagged.
 fn is_first_layer_module_file(file: &Path, src_root: &Path) -> bool {
     let Ok(relative) = file.strip_prefix(src_root) else {
