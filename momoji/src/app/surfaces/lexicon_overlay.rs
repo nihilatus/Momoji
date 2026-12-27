@@ -6,7 +6,7 @@
 //! atomic single-step replacement with `OverlayBindingToken` validation,
 //! and pure view-model rendering via `crate::ui::render_lexicon_overlay`.
 
-use super::editor_overlay::{EditorOverlay, OverlayBindingToken};
+use super::editor_overlay::{EditorOverlay, EditorOverlayLayout, OverlayBindingToken};
 use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keyboard::CommitImeOptions;
 use crate::app::keymap::KeyDecision;
@@ -370,6 +370,7 @@ impl WriterApp {
             });
         }
         self.last_candidate_bar = None;
+        self.last_editor_overlay_layout = None;
         self.clear_phantom_gap();
 
         let target = match resolve_lexicon_target_in_doc(self.doc_buffer(), self.lexicon()) {
@@ -547,8 +548,7 @@ fn apply_selected_lexicon_candidate(app: &mut WriterApp) -> ModalKeyResult {
 
 pub(super) fn handle_lexicon_touch(app: &mut WriterApp, lx: f32, ly: f32) -> ModalTouchResult {
     let Some(action) = app
-        .last_lexicon_layout
-        .as_ref()
+        .last_lexicon_layout()
         .map(|layout| layout.hit_test(lx, ly))
     else {
         return ModalTouchResult::Outside {
@@ -617,7 +617,7 @@ pub(super) fn handle_lexicon_touch(app: &mut WriterApp, lx: f32, ly: f32) -> Mod
 
 pub(super) fn render_lexicon_overlay_surface(app: &mut WriterApp) {
     let Some(EditorOverlay::Lexicon(state)) = app.editor_overlay.as_ref().cloned() else {
-        app.last_lexicon_layout = None;
+        app.last_editor_overlay_layout = None;
         return;
     };
     let entries: Vec<LexiconEntryView<'_>> = state
@@ -647,5 +647,5 @@ pub(super) fn render_lexicon_overlay_surface(app: &mut WriterApp) {
         selected_index: state.selected_index,
     };
     let layout = render_lexicon_overlay(app.display.logical_canvas_mut(), &mut app.fonts, &view);
-    app.last_lexicon_layout = Some(layout);
+    app.last_editor_overlay_layout = Some(EditorOverlayLayout::Lexicon(layout));
 }

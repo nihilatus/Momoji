@@ -7,7 +7,7 @@
 //! keyboard/touch handling, and pure view-model rendering with docked
 //! `CandidateBar` support.
 
-use super::editor_overlay::EditorOverlay;
+use super::editor_overlay::{EditorOverlay, EditorOverlayLayout};
 use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keyboard::{AutoRubyCommitPolicy, CommitImeOptions};
 use crate::app::keymap::KeyDecision;
@@ -544,8 +544,7 @@ pub(super) fn handle_furigana_touch(app: &mut WriterApp, lx: f32, ly: f32) -> Mo
 
     // 2. Card buttons / outside dismiss (never falls through to panes/outline).
     let Some(action) = app
-        .last_furigana_layout
-        .as_ref()
+        .last_furigana_layout()
         .map(|layout| layout.hit_test(lx, ly))
     else {
         return ModalTouchResult::Outside {
@@ -586,7 +585,7 @@ pub(super) fn handle_furigana_touch(app: &mut WriterApp, lx: f32, ly: f32) -> Mo
 
 pub(super) fn render_furigana_overlay_surface(app: &mut WriterApp) {
     let Some(EditorOverlay::FuriganaEdit(state)) = app.editor_overlay.as_ref() else {
-        app.last_furigana_layout = None;
+        app.last_editor_overlay_layout = None;
         return;
     };
     let cursor = snap_to_cluster_boundary(&state.reading_input, state.reading_cursor);
@@ -606,7 +605,7 @@ pub(super) fn render_furigana_overlay_surface(app: &mut WriterApp) {
         had_existing_ruby,
     };
     let layout = render_furigana_overlay(app.display.logical_canvas_mut(), &mut app.fonts, &view);
-    app.last_furigana_layout = Some(layout);
+    app.last_editor_overlay_layout = Some(EditorOverlayLayout::Furigana(layout));
 
     // Draw `CandidateBar` docked cleanly below the card so it is never obscured.
     app.render_ruby_candidate_bar();

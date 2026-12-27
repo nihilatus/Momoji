@@ -17,6 +17,7 @@ use crate::app::menu::TouchOutcome;
 use crate::app::{DocumentId, PaneId, RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, ImePrefs};
+use crate::ui::{FuriganaOverlayLayout, LexiconOverlayLayout};
 use crate::writer::buffer::DocumentEditKind;
 use crate::writer::inline_text::{plan_replacement, project_paragraph_with_mode};
 use std::ops::Range;
@@ -64,6 +65,17 @@ pub struct FuriganaEditState {
 pub enum EditorOverlay {
     FuriganaEdit(FuriganaEditState),
     Lexicon(LexiconOverlayState),
+}
+
+/// Cached hit-test layout for the currently open [`EditorOverlay`].
+///
+/// Lives outside [`EditorOverlay`] because overlay layouts contain `f32`
+/// rectangles and only implement `PartialEq`, while the overlay state derives
+/// `Eq`.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::app) enum EditorOverlayLayout {
+    Furigana(FuriganaOverlayLayout),
+    Lexicon(LexiconOverlayLayout),
 }
 
 /// Single authoritative IME owner, always derived from
@@ -168,7 +180,7 @@ impl WriterApp {
             auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
         });
         self.last_candidate_bar = None;
-        self.last_furigana_layout = None;
+        self.last_editor_overlay_layout = None;
         self.clear_phantom_gap();
 
         let token = self.capture_binding_token(raw_range);
@@ -216,6 +228,7 @@ impl WriterApp {
             });
         }
         self.last_candidate_bar = None;
+        self.last_editor_overlay_layout = None;
         self.clear_phantom_gap();
 
         let token = self.capture_binding_token(raw_range);
@@ -237,6 +250,7 @@ impl WriterApp {
     /// [`WriterApp::teardown_transient_modes`].
     pub(in crate::app) fn close_editor_overlay_inner(&mut self) -> bool {
         let Some(overlay) = self.editor_overlay.take() else {
+            self.last_editor_overlay_layout = None;
             return false;
         };
         match overlay {
@@ -251,8 +265,7 @@ impl WriterApp {
             EditorOverlay::Lexicon(_) => {}
         }
         self.last_candidate_bar = None;
-        self.last_furigana_layout = None;
-        self.last_lexicon_layout = None;
+        self.last_editor_overlay_layout = None;
         true
     }
 

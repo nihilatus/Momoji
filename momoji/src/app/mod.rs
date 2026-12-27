@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use display::DisplayState;
 use menu::MenuOverlayState;
 use persistence::PersistenceState;
+use surfaces::editor_overlay::EditorOverlayLayout;
 
 pub use display::FramePerfBreakdown;
 pub use lexicon_adapter::{
@@ -102,8 +103,7 @@ pub struct WriterApp {
     exit_requested: bool,
     exit_reason: Option<ExitReason>,
     last_candidate_bar: Option<CandidateBarLayout>,
-    last_furigana_layout: Option<FuriganaOverlayLayout>,
-    last_lexicon_layout: Option<LexiconOverlayLayout>,
+    last_editor_overlay_layout: Option<EditorOverlayLayout>,
     status_notice: Option<(String, Instant)>,
     pending_recoveries: Vec<RecoveryCandidate>,
     pub(crate) editor_overlay: Option<EditorOverlay>,
@@ -225,8 +225,7 @@ impl WriterApp {
             exit_requested: false,
             exit_reason: None,
             last_candidate_bar: None,
-            last_furigana_layout: None,
-            last_lexicon_layout: None,
+            last_editor_overlay_layout: None,
             status_notice: wal_notice.map(|msg| (msg, Instant::now() + NOTICE_DURATION)),
             pending_recoveries,
             editor_overlay: None,
@@ -373,11 +372,27 @@ impl WriterApp {
     }
 
     pub fn last_furigana_layout(&self) -> Option<&FuriganaOverlayLayout> {
-        self.last_furigana_layout.as_ref()
+        match (
+            self.editor_overlay.as_ref(),
+            self.last_editor_overlay_layout.as_ref(),
+        ) {
+            (Some(EditorOverlay::FuriganaEdit(_)), Some(EditorOverlayLayout::Furigana(layout))) => {
+                Some(layout)
+            }
+            _ => None,
+        }
     }
 
     pub fn last_lexicon_layout(&self) -> Option<&LexiconOverlayLayout> {
-        self.last_lexicon_layout.as_ref()
+        match (
+            self.editor_overlay.as_ref(),
+            self.last_editor_overlay_layout.as_ref(),
+        ) {
+            (Some(EditorOverlay::Lexicon(_)), Some(EditorOverlayLayout::Lexicon(layout))) => {
+                Some(layout)
+            }
+            _ => None,
+        }
     }
 
     pub fn status_notice(&self) -> Option<&str> {
