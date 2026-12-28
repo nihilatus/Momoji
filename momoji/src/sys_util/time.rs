@@ -168,24 +168,34 @@ extern "C" {
 /// UTC, which avoids the layout-divergent `tm_gmtoff` tail field. Returns
 /// `None` when conversion fails.
 fn libc_local_offset(epoch_secs: i64) -> Option<(i64, TimeWallClock)> {
-    // SAFETY: `epoch_secs` lives through the call; the 128-byte zeroed buffer
-    // exceeds `sizeof(struct tm)` on both supported targets (56 bytes), and
+    #[repr(C, align(8))]
+    struct TmStorage([u8; 128]);
+    const _: () = assert!(std::mem::align_of::<TmStorage>() >= 8);
+    const _: () = assert!(std::mem::size_of::<TmStorage>() >= 128);
+
+    // SAFETY: `epoch_secs` lives through the call. `TmStorage` is 8-byte
+    // aligned (`repr(C, align(8))`, verified by the const assertions above),
+    // covering the `struct tm` alignment contract on ARMv7 musl (4 bytes) and
+    // x86_64 glibc (8 bytes). Its 128-byte zeroed payload exceeds
+    // `sizeof(struct tm)` on both supported targets (56 bytes), and
     // `localtime_r` returns null without writing a complete result on
-    // failure. The leading nine `int` fields have identical offsets in
-    // glibc and musl `struct tm` layouts.
+    // failure. Only the first 36 bytes (the nine leading `int` fields, which
+    // have identical offsets in glibc and musl `struct tm` layouts) are
+    // relied upon; the code reads only through `tm_year` (offsets 0..=23) and
+    // never touches padding or trailing fields such as `tm_gmtoff`.
     unsafe {
         let time = epoch_secs;
-        let mut tm_buffer = [0u8; 128];
-        let result = localtime_r(&time, tm_buffer.as_mut_ptr());
+        let mut storage = TmStorage([0u8; 128]);
+        let result = localtime_r(&time, storage.0.as_mut_ptr());
         if result.is_null() {
             return None;
         }
         let read_int = |offset: usize| {
             i32::from_ne_bytes([
-                tm_buffer[offset],
-                tm_buffer[offset + 1],
-                tm_buffer[offset + 2],
-                tm_buffer[offset + 3],
+                storage.0[offset],
+                storage.0[offset + 1],
+                storage.0[offset + 2],
+                storage.0[offset + 3],
             ])
         };
         let wall = TimeWallClock {
