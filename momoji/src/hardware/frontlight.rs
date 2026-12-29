@@ -157,12 +157,19 @@ impl KoboHardware {
         self.refresh_cached_frontlight();
     }
 
-    /// Turns off the frontlight for Momoji sleep and returns an exact snapshot
-    /// (percentage + raw register values) to restore on wake, without overwriting
-    /// Nickel's initial startup snapshot.
-    pub fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
+    /// Turns off the frontlight for Momoji sleep and saves an exact snapshot
+    /// (percentage + raw register values) internally for restore on wake, without
+    /// overwriting Nickel's initial startup snapshot or losing an existing
+    /// pre-suspend snapshot on repeated calls.
+    pub fn suspend_frontlight(&mut self) {
         self.refresh_cached_frontlight();
-        let snap = self.snapshot_current();
+        let snap = if let Some(existing) = self.suspended_snapshot {
+            existing
+        } else {
+            let captured = self.snapshot_current();
+            self.suspended_snapshot = Some(captured);
+            captured
+        };
         eprintln!(
             "[hw] suspend_frontlight: saved b={}% (raw={:?}), w={}% (raw={:?}), channels=({:?}, {:?}, {:?})",
             snap.brightness_pct,
@@ -180,7 +187,7 @@ impl KoboHardware {
                 ledb_path,
                 ..
             } => {
-                let current_led = snap.led_raw.unwrap_or(0);
+                let current_led = self.read_lm3630a_raw().map(|r| r.0).unwrap_or(0);
                 let success = write_lm3630a_ordered(
                     Lm3630aChannelPaths {
                         led: led_path,
@@ -215,7 +222,6 @@ impl KoboHardware {
                 }
             }
         }
-        snap
     }
 
     pub(super) fn snapshot_current(&self) -> FrontlightSnapshot {
@@ -265,7 +271,11 @@ impl KoboHardware {
 
     /// Restores Momoji's frontlight brightness and warmth after waking from sleep.
     /// Waits for MTK I2C LED driver PM resume and retries a failed raw readback once.
-    pub fn resume_frontlight(&mut self, snap: FrontlightSnapshot) {
+    /// Safely no-ops if no pre-suspend snapshot is currently held.
+    pub fn resume_frontlight(&mut self) {
+        let Some(snap) = self.suspended_snapshot.take() else {
+            return;
+        };
         let has_frontlight = match &self.backend {
             FrontlightBackend::Lm3630aDualChannel { .. } => true,
             FrontlightBackend::DualAxis { brightness, warmth } => {
@@ -374,6 +384,7 @@ impl KoboHardware {
     /// Restores Nickel's original frontlight register values snapshotted at daemon startup
     /// so Momoji's brightness/warmth memory remains independent from native reading.
     pub fn restore_initial_frontlight(&mut self) {
+        self.suspended_snapshot = None;
         if !self.modified {
             return;
         }

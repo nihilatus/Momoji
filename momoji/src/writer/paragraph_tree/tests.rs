@@ -33,12 +33,12 @@ fn assert_tree_matches(tree: &ParagraphTree, reference: &str) {
     // Per-paragraph hash + body consistency.
     let mut offset = 0usize;
     for idx in 0..tree.para_count() {
-        let (start, meta) = tree.paragraph_meta(idx);
+        let (start, meta) = tree.paragraph_meta(TreeParaIdx(idx));
         if idx + 1 < tree.para_count() {
             assert!(meta.nl_len >= 1, "non-final para {idx} must end with LF");
         }
         assert_eq!(start, offset, "para {idx}");
-        let body = tree.paragraph_body(idx);
+        let body = tree.paragraph_body(TreeParaIdx(idx));
         assert_eq!(body.len() + meta.nl_len as usize, meta.byte_len as usize);
         assert_eq!(meta.content_hash, fnv1a64(body.as_bytes()), "para {idx}");
         offset += meta.byte_len as usize;
@@ -201,8 +201,8 @@ fn leaf_start_middle_end_and_cross_leaf_edits_match_reference() {
         last_para: usize,
         replacement: &str,
     ) {
-        let (start, _) = tree.paragraph_meta(first_para);
-        let (last_start, last_meta) = tree.paragraph_meta(last_para);
+        let (start, _) = tree.paragraph_meta(TreeParaIdx(first_para));
+        let (last_start, last_meta) = tree.paragraph_meta(TreeParaIdx(last_para));
         let end = last_start + last_meta.byte_len as usize;
         reference.replace_range(start..end, replacement);
         tree.replace_byte_range(start, end, replacement);
@@ -362,12 +362,12 @@ fn summary_range_paras_matches_measure_text_of_slice() {
         let start = if range.start == 0 {
             0
         } else {
-            tree.paragraph_meta(range.start).0
+            tree.paragraph_meta(TreeParaIdx(range.start)).0
         };
         let end = if range.end >= total {
             tree.byte_len()
         } else {
-            tree.paragraph_meta(range.end).0
+            tree.paragraph_meta(TreeParaIdx(range.end)).0
         };
         measure_text(&text[start..end])
     };
@@ -386,7 +386,7 @@ fn summary_range_paras_matches_measure_text_of_slice() {
         2_999..3_000,
         0..0,
     ] {
-        let summary = tree.summary_range_paras(range.clone());
+        let summary = tree.summary_range_paras(TreeParaIdx(range.start)..TreeParaIdx(range.end));
         let expected = slice_metrics(range.clone());
         assert_eq!(summary.bytes, expected.utf8_bytes, "bytes {range:?}");
         assert_eq!(
@@ -414,11 +414,11 @@ fn summary_range_paras_matches_measure_text_of_slice() {
 
     // Out-of-range clamping.
     assert_eq!(
-        tree.summary_range_paras(0..usize::MAX),
-        tree.summary_range_paras(0..total)
+        tree.summary_range_paras(TreeParaIdx(0)..TreeParaIdx(usize::MAX)),
+        tree.summary_range_paras(TreeParaIdx(0)..TreeParaIdx(total))
     );
     assert_eq!(
-        tree.summary_range_paras(total + 5..total + 9),
+        tree.summary_range_paras(TreeParaIdx(total + 5)..TreeParaIdx(total + 9)),
         TreeSummary::default()
     );
 
@@ -428,16 +428,16 @@ fn summary_range_paras_matches_measure_text_of_slice() {
     let tree2 = ParagraphTree::from_str(&text2);
     let total2 = tree2.para_count();
     for range in [0..total2, total2 - 2..total2, 10..11] {
-        let summary = tree2.summary_range_paras(range.clone());
+        let summary = tree2.summary_range_paras(TreeParaIdx(range.start)..TreeParaIdx(range.end));
         let start = if range.start == 0 {
             0
         } else {
-            tree2.paragraph_meta(range.start).0
+            tree2.paragraph_meta(TreeParaIdx(range.start)).0
         };
         let end = if range.end >= total2 {
             tree2.byte_len()
         } else {
-            tree2.paragraph_meta(range.end).0
+            tree2.paragraph_meta(TreeParaIdx(range.end)).0
         };
         let expected = measure_text(&text2[start..end]);
         assert_eq!(summary.genko_cells, expected.genko_cells, "term {range:?}");
@@ -465,19 +465,19 @@ fn collect_outline_nested_sections_titles_and_stats() {
                     本文2-1";
     let tree = ParagraphTree::from_str(text);
     let outline = tree.collect_outline();
-    let got: Vec<(usize, u8, &str, usize)> = outline
+    let got: Vec<(TreeParaIdx, u8, &str, TreeParaIdx)> = outline
         .iter()
         .map(|e| (e.para_idx, e.level, e.title.as_str(), e.section_end_para))
         .collect();
     assert_eq!(
         got,
         vec![
-            (1, 1, "第一章", 7),
-            (3, 2, "1-1", 5),
-            (5, 2, "1-2", 7),
-            (7, 1, "第二章", 12),
-            (9, 3, "3-1 深い見出し", 10),
-            (10, 2, "2-1", 12),
+            (TreeParaIdx(1), 1, "第一章", TreeParaIdx(7)),
+            (TreeParaIdx(3), 2, "1-1", TreeParaIdx(5)),
+            (TreeParaIdx(5), 2, "1-2", TreeParaIdx(7)),
+            (TreeParaIdx(7), 1, "第二章", TreeParaIdx(12)),
+            (TreeParaIdx(9), 3, "3-1 深い見出し", TreeParaIdx(10)),
+            (TreeParaIdx(10), 2, "2-1", TreeParaIdx(12)),
         ]
     );
     // start_byte bridges to the actual heading paragraph.
@@ -489,7 +489,7 @@ fn collect_outline_nested_sections_titles_and_stats() {
     // Section stats equal measure_text of the section slice.
     for entry in &outline {
         let start = entry.start_byte;
-        let end = if entry.section_end_para >= tree.para_count() {
+        let end = if entry.section_end_para.get() >= tree.para_count() {
             tree.byte_len()
         } else {
             tree.paragraph_meta(entry.section_end_para).0
@@ -577,9 +577,9 @@ fn collect_outline_million_char_document_is_fast() {
         elapsed < std::time::Duration::from_millis(200),
         "collect_outline took {elapsed:?}"
     );
-    assert_eq!(outline[0].para_idx, 0);
-    assert_eq!(outline[1].para_idx, 250);
-    assert_eq!(outline[79].section_end_para, tree.para_count());
+    assert_eq!(outline[0].para_idx, TreeParaIdx(0));
+    assert_eq!(outline[1].para_idx, TreeParaIdx(250));
+    assert_eq!(outline[79].section_end_para, TreeParaIdx(tree.para_count()));
 }
 
 struct ChunkedReader<'a> {
@@ -650,11 +650,14 @@ fn from_reader_normalized_matches_from_str_for_tiny_chunks() {
             assert_eq!(tree.byte_len(), expected.byte_len());
             for idx in 0..expected.para_count() {
                 assert_eq!(
-                    tree.paragraph_meta(idx),
-                    expected.paragraph_meta(idx),
+                    tree.paragraph_meta(TreeParaIdx(idx)),
+                    expected.paragraph_meta(TreeParaIdx(idx)),
                     "chunk={chunk} raw={raw:?} para={idx}"
                 );
-                assert_eq!(tree.paragraph_body(idx), expected.paragraph_body(idx));
+                assert_eq!(
+                    tree.paragraph_body(TreeParaIdx(idx)),
+                    expected.paragraph_body(TreeParaIdx(idx))
+                );
             }
         }
     }
@@ -844,7 +847,7 @@ fn snapshot_diff_handles_single_edit_multi_site_edit_utf8_boundaries_and_tree_gr
     let mut new_tree = old_tree.clone();
     let char_len = "第".len();
     new_tree.replace_byte_range(0, char_len, "始");
-    let last_content_para = new_tree.para_count() - 2;
+    let last_content_para = TreeParaIdx(new_tree.para_count() - 2);
     let (last_start, _) = new_tree.paragraph_meta(last_content_para);
     new_tree.replace_byte_range(last_start, last_start + char_len, "終");
     let diff = old_tree.snapshot().diff_to(&new_tree.snapshot(), 1 << 20);
@@ -871,8 +874,8 @@ fn snapshot_diff_handles_single_edit_multi_site_edit_utf8_boundaries_and_tree_gr
     // Shrinkage: deleting a middle span merges leaves back down.
     let old_tree = ParagraphTree::from_str(&big_text);
     let mut new_tree = old_tree.clone();
-    let (del_start, _) = new_tree.paragraph_meta(60);
-    let (del_end, _) = new_tree.paragraph_meta(180);
+    let (del_start, _) = new_tree.paragraph_meta(TreeParaIdx(60));
+    let (del_end, _) = new_tree.paragraph_meta(TreeParaIdx(180));
     new_tree.replace_byte_range(del_start, del_end, "");
     let diff = old_tree.snapshot().diff_to(&new_tree.snapshot(), 1 << 20);
     let SnapshotDiff::Ops(ops) = &diff else {

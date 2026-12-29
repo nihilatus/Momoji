@@ -1,4 +1,4 @@
-use super::{FramePerfBreakdown, TickPerfBreakdown};
+use crate::app::{FramePerfBreakdown, TickPerfBreakdown};
 use crate::hardware::{BatteryTelemetry, DeviceState, HardwareBackend};
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::sys_util::{perf_us_display, PerfMs};

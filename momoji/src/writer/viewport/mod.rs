@@ -194,16 +194,16 @@ pub fn max_carry_units_for_page(units_per_page: usize) -> usize {
 }
 
 pub struct WriterViewport {
-    pub manual_start_unit: Option<usize>,
-    pub last_total_units: usize,
-    pub last_units_per_page: usize,
-    pub last_cursor_start_unit: usize,
-    pub last_displayed_start_unit: usize,
-    pub last_rows_per_col: usize,
-    pub last_horizontal_max_width: f32,
-    pub manual_anchor: Option<ViewportAnchor>,
-    pub pending_manual_unit: Option<usize>,
-    pub follow_anchor: Option<FollowAnchor>,
+    manual_start_unit: Option<usize>,
+    last_total_units: usize,
+    last_units_per_page: usize,
+    last_cursor_start_unit: usize,
+    last_displayed_start_unit: usize,
+    last_rows_per_col: usize,
+    last_horizontal_max_width: f32,
+    manual_anchor: Option<ViewportAnchor>,
+    pending_manual_unit: Option<usize>,
+    follow_anchor: Option<FollowAnchor>,
 }
 
 impl Default for WriterViewport {
@@ -224,8 +224,70 @@ impl Default for WriterViewport {
 }
 
 impl WriterViewport {
+    pub fn manual_start_unit(&self) -> Option<usize> {
+        self.manual_start_unit
+    }
+
+    pub fn displayed_start_unit(&self) -> usize {
+        self.last_displayed_start_unit
+    }
+
+    pub fn units_per_page(&self) -> usize {
+        self.last_units_per_page
+    }
+
+    pub fn total_units(&self) -> usize {
+        self.last_total_units
+    }
+
+    /// `(displayed_start_unit, units_per_page, total_units)` for pagination display/comparison.
+    pub fn page_window(&self) -> (usize, usize, usize) {
+        (
+            self.last_displayed_start_unit,
+            self.last_units_per_page,
+            self.last_total_units,
+        )
+    }
+
+    pub fn last_rows_per_col(&self) -> usize {
+        self.last_rows_per_col
+    }
+
+    pub fn last_horizontal_max_width(&self) -> f32 {
+        self.last_horizontal_max_width
+    }
+
+    #[cfg(test)]
+    pub fn manual_anchor(&self) -> Option<ViewportAnchor> {
+        self.manual_anchor
+    }
+
+    #[cfg(test)]
+    pub fn follow_anchor(&self) -> Option<FollowAnchor> {
+        self.follow_anchor
+    }
+
+    #[cfg(test)]
+    pub fn seed_window_for_test(
+        &mut self,
+        units_per_page: usize,
+        cursor_start_unit: usize,
+        displayed_start_unit: usize,
+        total_units: usize,
+    ) {
+        self.last_units_per_page = units_per_page;
+        self.last_cursor_start_unit = cursor_start_unit;
+        self.last_displayed_start_unit = displayed_start_unit;
+        self.last_total_units = total_units;
+    }
+
     pub fn is_browsing(&self) -> bool {
         self.manual_start_unit.is_some()
+    }
+
+    pub fn apply_layout_refinement(&mut self, cursor_start_unit: usize, cache: &PaneLayoutCache) {
+        self.last_cursor_start_unit = cursor_start_unit;
+        self.refresh_after_layout_refinement(cache);
     }
 
     pub fn page_prev(&mut self) -> bool {

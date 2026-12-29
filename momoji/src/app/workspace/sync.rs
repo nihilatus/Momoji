@@ -8,7 +8,7 @@ impl Workspace {
     /// active pane this is the authoritative direction (buffer -> pane);
     /// `seen_*` is advanced to the buffer's current version.
     pub(in crate::app) fn save_pane_cursor_from_buffer(&mut self, pane_id: PaneId) {
-        let doc_id = self.pane(pane_id).document_id;
+        let doc_id = self.pane(pane_id).document_id();
         let Some(doc_idx) = self.document_index(doc_id) else {
             return;
         };
@@ -21,11 +21,8 @@ impl Workspace {
                 buffer.edit_version(),
             )
         };
-        let pane = self.pane_mut(pane_id);
-        pane.cursor = cursor;
-        pane.selection_anchor = anchor;
-        pane.seen_generation = generation;
-        pane.seen_edit_version = version;
+        self.pane_mut(pane_id)
+            .sync_cursor_state(cursor, anchor, generation, version);
     }
 
     pub(in crate::app) fn sync_active_pane_from_buffer(&mut self) {
@@ -39,18 +36,14 @@ impl Workspace {
     /// edit history window has moved past the pane or the document was
     /// wholesale replaced (generation change).
     pub(in crate::app) fn sync_pane_with_document(&mut self, pane_id: PaneId) {
-        let doc_id = self.pane(pane_id).document_id;
+        let doc_id = self.pane(pane_id).document_id();
         let Some(doc_idx) = self.document_index(doc_id) else {
             return;
         };
         let (mut cursor, mut anchor, seen_generation, seen_version) = {
             let pane = self.pane(pane_id);
-            (
-                pane.cursor,
-                pane.selection_anchor,
-                pane.seen_generation,
-                pane.seen_edit_version,
-            )
+            let (gen, ver) = pane.seen_version();
+            (pane.cursor(), pane.selection_anchor(), gen, ver)
         };
         let (generation, version, len) = {
             let buffer = &self.documents[doc_idx].buffer;
@@ -113,11 +106,8 @@ impl Workspace {
         if anchor == Some(cursor) {
             anchor = None;
         }
-        let pane = self.pane_mut(pane_id);
-        pane.cursor = cursor;
-        pane.selection_anchor = anchor;
-        pane.seen_generation = generation;
-        pane.seen_edit_version = version;
+        self.pane_mut(pane_id)
+            .sync_cursor_state(cursor, anchor, generation, version);
     }
 
     pub(in crate::app) fn sync_inactive_pane_with_document(&mut self) {
@@ -133,7 +123,7 @@ impl Workspace {
         self.sync_pane_with_document(pane_id);
         let (doc_id, cursor, anchor) = {
             let pane = self.pane(pane_id);
-            (pane.document_id, pane.cursor, pane.selection_anchor)
+            (pane.document_id(), pane.cursor(), pane.selection_anchor())
         };
         if let Some(doc_idx) = self.document_index(doc_id) {
             self.documents[doc_idx]
@@ -167,7 +157,7 @@ impl Workspace {
     /// Synchronizes `pane_id`'s layout cache against its bound document.
     pub(in crate::app) fn sync_pane_layout_cache(&mut self, pane_id: PaneId) {
         if let Some((pane, doc)) = self.pane_and_doc_mut(pane_id) {
-            pane.layout_cache.sync_with_buffer(&doc.buffer);
+            pane.layout_cache_mut().sync_with_buffer(&doc.buffer);
         }
     }
 
@@ -175,7 +165,7 @@ impl Workspace {
     /// directly to `byte` (clearing any selection, phantom gap, and
     /// follow anchor). Used by split-diff hunk navigation.
     pub(in crate::app) fn jump_pane_to_byte(&mut self, pane_id: PaneId, byte: usize) {
-        let doc_id = self.pane(pane_id).document_id;
+        let doc_id = self.pane(pane_id).document_id();
         let Some(doc_idx) = self.document_index(doc_id) else {
             return;
         };
@@ -187,12 +177,9 @@ impl Workspace {
             buffer.edit_version(),
         );
         let pane = self.pane_mut(pane_id);
-        pane.cursor = snapped;
-        pane.selection_anchor = None;
-        pane.seen_generation = generation;
-        pane.seen_edit_version = version;
+        pane.sync_cursor_state(snapped, None, generation, version);
         pane.clear_phantom();
-        pane.viewport.reset_to_cursor();
-        pane.viewport.clear_follow_anchor();
+        pane.viewport_mut().reset_to_cursor();
+        pane.viewport_mut().clear_follow_anchor();
     }
 }

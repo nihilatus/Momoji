@@ -1,49 +1,15 @@
+use super::perf::{log_frame_perf, LoopPerfInput};
 use super::{termination_requested, KoboRuntimePlatform, RuntimePlatform, RuntimeTimings};
-use crate::app::perf::{log_frame_perf, LoopPerfInput};
 use crate::app::{ExitReason, RefreshMode, TeardownReason, WriterApp};
 use crate::bluetooth::SuspendAck;
 use crate::display::{DisplayBackend, DrawGrayRequest, EinkDisplay, Waveform};
 use crate::hardware::{HardwareBackend, KoboHardware};
 use crate::input::InputEvent;
 use crate::sys_util::perf_debug_enabled;
-use std::io;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-
-pub(crate) fn trim_tmp_log_if_needed(
-    path: &Path,
-    max_bytes: u64,
-    keep_lines: usize,
-) -> io::Result<()> {
-    if std::fs::metadata(path)?.len() <= max_bytes {
-        return Ok(());
-    }
-
-    // Work on raw bytes: a single non-UTF-8 byte in the log must not
-    // permanently prevent truncation. Keep the last `keep_lines`
-    // `split_inclusive('\n')` lines, i.e. start just after the
-    // (keep_lines + trailing_newline)-th `\n` counting from the end.
-    let bytes = std::fs::read(path)?;
-    if keep_lines == 0 {
-        return std::fs::write(path, &[] as &[u8]);
-    }
-    let needed = keep_lines.saturating_add(usize::from(bytes.last() == Some(&b'\n')));
-    let mut seen = 0usize;
-    let mut start = 0usize;
-    for idx in (0..bytes.len()).rev() {
-        if bytes[idx] == b'\n' {
-            seen += 1;
-            if seen == needed {
-                start = idx + 1;
-                break;
-            }
-        }
-    }
-    std::fs::write(path, &bytes[start..])
-}
 
 /// Handles a single input event while holding in soft sleep.
 /// Tracks keyboard attach/detach without issuing BT/UI side effects and returns
@@ -81,7 +47,7 @@ pub fn run_sleep_cycle(
     )
 }
 
-pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatform>(
+pub fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatform>(
     app: &mut WriterApp,
     fb: &D,
     hw: &mut H,
@@ -105,7 +71,7 @@ pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: Run
         return Instant::now() + timings.wake_cooldown;
     }
 
-    let saved_fl = hw.suspend_frontlight();
+    hw.suspend_frontlight();
     app.invalidate_display_state();
     let sleep_pixels = app.render_sleep_screen();
     let (fb_w, fb_h) = (fb.width(), fb.height());
@@ -190,7 +156,7 @@ pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: Run
         app.request_exit(ExitReason::LowBattery);
     } else {
         app.drafts_mut().reset_backup_cycle();
-        hw.resume_frontlight(saved_fl);
+        hw.resume_frontlight();
         app.set_device_state(hw.read_state());
         let evdev_connected = existing_keyboard
             .as_ref()

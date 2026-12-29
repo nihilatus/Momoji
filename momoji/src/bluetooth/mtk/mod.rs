@@ -269,7 +269,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
 
         let evdev_deadline = deadline.min(Instant::now() + Duration::from_millis(1_500));
         while Instant::now() < evdev_deadline && !self.is_cancelled() {
-            if !self.hid_probe.has_uhid_keyboard() {
+            if !self.hid_probe.has_external_keyboard() {
                 break;
             }
             let step = evdev_deadline
@@ -280,7 +280,7 @@ impl BluetoothBackend for MtkBluedroidBackend {
             }
             std::thread::sleep(step);
         }
-        if !self.is_cancelled() && self.hid_probe.has_uhid_keyboard() {
+        if !self.is_cancelled() && self.hid_probe.has_external_keyboard() {
             eprintln!("[bt-suspend] Timed out waiting for evdev keyboard removal");
         }
 

@@ -2,6 +2,7 @@ use super::index::{
     estimate_units, estimated_entry, pack_blocks, scan_paragraph_span, BlockedParagraphIndex,
     ParaBlock, BLOCK_MAX, BLOCK_MIN,
 };
+use super::model::LayoutParaIdx;
 use crate::writer::buffer::{translate_position_through_edit, BufferEdit, WriterDocumentBuffer};
 
 /// One disjoint replacement segment of a multi-edit batch, in both
@@ -41,12 +42,14 @@ impl BlockedParagraphIndex {
         debug_assert!(new_start <= new_end);
         debug_assert!(new_end <= buf.byte_len());
 
-        let (mut first_para, _) = self.byte_to_para(old_start);
-        let (mut last_para, _) = self.byte_to_para(old_end);
+        let (first_para, _) = self.byte_to_para(old_start);
+        let (last_para, _) = self.byte_to_para(old_end);
+        let mut first_para = first_para.get();
+        let mut last_para = last_para.get();
         // Only a lone CR immediately before the edit can combine with a newly
         // inserted LF. Other paragraph-start edits retain the single-paragraph
         // fast path and the current paragraph's ID.
-        let first_info = self.paragraph_info(first_para).unwrap();
+        let first_info = self.paragraph_info(LayoutParaIdx(first_para)).unwrap();
         if first_para > 0
             && old_start == first_info.para_start_byte
             && new_start > 0
@@ -58,14 +61,23 @@ impl BlockedParagraphIndex {
             last_para = first_para;
         }
 
-        let old_span_start = self.paragraph_info(first_para).unwrap().para_start_byte;
-        let mut old_span_end = self.paragraph_info(last_para).unwrap().para_end_byte;
+        let old_span_start = self
+            .paragraph_info(LayoutParaIdx(first_para))
+            .unwrap()
+            .para_start_byte;
+        let mut old_span_end = self
+            .paragraph_info(LayoutParaIdx(last_para))
+            .unwrap()
+            .para_end_byte;
         if old_span_end == old_total && last_para + 1 < self.total_paras {
             // Rescanning through EOF synthesizes the required terminal empty
             // paragraph after a trailing line ending. Consume the old terminal
             // paragraph too, or that synthesized entry would be duplicated.
             last_para = self.total_paras - 1;
-            old_span_end = self.paragraph_info(last_para).unwrap().para_end_byte;
+            old_span_end = self
+                .paragraph_info(LayoutParaIdx(last_para))
+                .unwrap()
+                .para_end_byte;
         }
         // Final-coordinate paragraph span: the start shifts by every
         // edit before this segment, and the end is the segment's
@@ -190,8 +202,8 @@ impl BlockedParagraphIndex {
                 .fold(edit.new_end_byte, |pos, later| {
                     translate_position_through_edit(pos, *later)
                 });
-            let (first_para, _) = self.byte_to_para(old_start);
-            let (last_para, _) = self.byte_to_para(old_end);
+            let first_para = self.byte_to_para(old_start).0.get();
+            let last_para = self.byte_to_para(old_end).0.get();
             spans.push(DisjointEditSpan {
                 old_start,
                 old_end,

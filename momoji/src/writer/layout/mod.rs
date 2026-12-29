@@ -28,7 +28,7 @@ pub use horizontal::{
 };
 pub use model::{
     AnnotationTrack, CursorMoveDirection, HorizontalClusterStop, HorizontalLayoutSpec,
-    HorizontalPlacement, LayoutKey, ParagraphInfo, ParagraphLayout, ParagraphPlaced,
+    HorizontalPlacement, LayoutKey, LayoutParaIdx, ParagraphInfo, ParagraphLayout, ParagraphPlaced,
     PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalChar, PlacedHorizontalItem,
     PlacedRubyAnnotation, PlacedVerticalChar, PlacedVerticalItem, UnitParaLocation,
     VerticalClusterStop, VerticalPlacement, ViewportAnchor, DEFAULT_RUBY_FONT_SCALE,

@@ -278,14 +278,14 @@ fn repeated_section_moves_persist_byte_for_byte_after_reopen() {
 
     // Bubble the last section (heading paragraph 30) to the top with
     // 15 consecutive moves.
-    let mut target = 30usize;
+    let mut target = crate::writer::TreeParaIdx(30);
     for _ in 0..15 {
         target = app
             .doc_buffer_mut()
             .move_section(target, -1)
             .expect("section move must succeed");
     }
-    assert_eq!(target, 0);
+    assert_eq!(target, crate::writer::TreeParaIdx(0));
     let expected_text = app.doc_buffer().to_string_full();
     let expected_hash = app.doc_buffer().paragraph_tree().doc_hash();
     assert!(expected_text.starts_with("# 第16章\n"));
@@ -605,7 +605,11 @@ fn outline_move_section_on_large_doc_uses_compact_swap_blocks_wal_and_replays() 
     // Move the whole second chapter above the first (paragraph
     // 6001 is "# 第二章": heading A + 6000 body paras precede it),
     // then make a one-character edit after the swap.
-    assert_eq!(app.doc_buffer_mut().move_section(6001, -1), Some(0));
+    assert_eq!(
+        app.doc_buffer_mut()
+            .move_section(crate::writer::TreeParaIdx(6001), -1),
+        Some(crate::writer::TreeParaIdx(0))
+    );
     app.doc_buffer_mut().insert("!");
     app.mark_doc_dirty();
     let expected_text = app.doc_buffer().to_string_full();
@@ -747,23 +751,26 @@ fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
         .set_layout_key(crate::writer::LayoutKey::vertical(3));
     let pane_id = app.active_pane_id();
     app.workspace.sync_pane_layout_cache(pane_id);
-    app.viewport_mut().last_units_per_page = 2;
+    let units_per_page = 2;
     let cursor = app.doc_buffer().cursor();
-    let units_per_page = app.viewport().last_units_per_page;
     let cursor_start = {
         let (pane, doc) = app.workspace.active_pane_and_doc_mut();
-        pane.layout_cache
-            .cursor_start_unit_buf(&doc.buffer, cursor, units_per_page, &mut app.fonts)
+        pane.layout_cache_mut().cursor_start_unit_buf(
+            &doc.buffer,
+            cursor,
+            units_per_page,
+            &mut app.fonts,
+        )
     };
-    app.viewport_mut().last_cursor_start_unit = cursor_start;
-    app.viewport_mut().last_displayed_start_unit = app.viewport_mut().last_cursor_start_unit;
-    app.viewport_mut().last_total_units = app.layout_cache_mut().total_units();
-    let old_total_units = app.viewport_mut().last_total_units;
-    let old_pages = compute_page_numbers(
-        app.viewport_mut().last_displayed_start_unit,
-        app.viewport_mut().last_units_per_page,
-        app.viewport_mut().last_total_units,
+    let old_total_units = app.layout_cache_mut().total_units();
+    app.viewport_mut().seed_window_for_test(
+        units_per_page,
+        cursor_start,
+        cursor_start,
+        old_total_units,
     );
+    let (old_disp, old_per_page, old_total) = app.viewport().page_window();
+    let old_pages = compute_page_numbers(old_disp, old_per_page, old_total);
 
     let mut final_refresh = None;
     for _ in 0..8 {
@@ -775,11 +782,8 @@ fn converged_refinement_updates_cursor_page_when_total_pages_are_unchanged() {
     }
     assert!(!app.layout_cache_mut().has_unmeasured());
     assert_eq!(app.layout_cache_mut().total_units(), old_total_units);
-    let new_pages = compute_page_numbers(
-        app.viewport_mut().last_displayed_start_unit,
-        app.viewport_mut().last_units_per_page,
-        app.viewport_mut().last_total_units,
-    );
+    let (new_disp, new_per_page, new_total) = app.viewport().page_window();
+    let new_pages = compute_page_numbers(new_disp, new_per_page, new_total);
     assert_eq!(new_pages.1, old_pages.1);
     assert_ne!(new_pages.0, old_pages.0);
     assert_eq!(final_refresh, Some(RefreshMode::QualityGc16));

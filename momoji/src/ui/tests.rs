@@ -657,13 +657,13 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     // selected inversion, an untitled heading, the empty state,
     // and a paginated long-title list in both screen shapes.
     {
-        use crate::writer::OutlineEntry;
+        use crate::writer::{OutlineEntry, TreeParaIdx};
         let make_entry = |para_idx: usize, level: u8, title: &str, chars: usize| OutlineEntry {
-            para_idx,
+            para_idx: TreeParaIdx(para_idx),
             start_byte: para_idx * 16,
             level,
             title: title.to_string(),
-            section_end_para: para_idx + 1,
+            section_end_para: TreeParaIdx(para_idx + 1),
             section_chars: chars,
             section_genko_cells: chars,
         };
@@ -707,7 +707,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         let left_text = "共通行\n旧行\n変更前の文です\n末尾行";
         let right_text = "共通行\n変更後の文です\n新行\n末尾行";
         let left_marks = PreparedDiffMarks::new(
-            0,
+            crate::writer::LayoutParaIdx(0),
             vec![
                 None,
                 Some(ParaDiffMark {
@@ -722,7 +722,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             ],
         );
         let right_marks = PreparedDiffMarks::new(
-            0,
+            crate::writer::LayoutParaIdx(0),
             vec![
                 None,
                 Some(ParaDiffMark {

@@ -30,6 +30,7 @@ pub use nav::{
 };
 pub use tree::{diff_paragraph_trees, diff_paragraph_trees_timed};
 
+use crate::writer::paragraph_tree::TreeParaIdx;
 use std::ops::Range;
 
 /// Maximum number of remaining grapheme clusters on either side of an
@@ -88,16 +89,16 @@ pub enum DiffKind {
 /// `0..right_count` completely and in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffHunk {
-    pub left_paras: Range<usize>,
-    pub right_paras: Range<usize>,
+    pub left_paras: Range<TreeParaIdx>,
+    pub right_paras: Range<TreeParaIdx>,
     pub kind: DiffKind,
 }
 
 impl DiffHunk {
     pub(super) fn equal(left: Range<usize>, right: Range<usize>) -> Self {
         Self {
-            left_paras: left,
-            right_paras: right,
+            left_paras: TreeParaIdx(left.start)..TreeParaIdx(left.end),
+            right_paras: TreeParaIdx(right.start)..TreeParaIdx(right.end),
             kind: DiffKind::Equal,
         }
     }
@@ -110,8 +111,8 @@ impl DiffHunk {
             (false, false) => DiffKind::Modified,
         };
         Self {
-            left_paras: left,
-            right_paras: right,
+            left_paras: TreeParaIdx(left.start)..TreeParaIdx(left.end),
+            right_paras: TreeParaIdx(right.start)..TreeParaIdx(right.end),
             kind,
         }
     }

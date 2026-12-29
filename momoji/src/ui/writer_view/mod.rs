@@ -124,7 +124,7 @@ pub(super) fn for_each_visible_para(
     let overlay = window.overlay.as_ref();
     let end_unit = *window.visible_units.end();
     let mut para_idx = window.first_para_idx;
-    while para_idx < frame.cache.total_paras() {
+    while para_idx.get() < frame.cache.total_paras() {
         let para_start_unit = virtual_para_start_unit(frame.cache, overlay, para_idx);
         if para_start_unit > end_unit {
             break;
@@ -169,7 +169,7 @@ pub(super) fn for_each_visible_para(
             };
             on_event(VisibleParaEvent::Slice(&slice));
         }
-        para_idx += 1;
+        para_idx = para_idx.next();
     }
 }
 

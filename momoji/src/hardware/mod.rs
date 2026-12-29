@@ -93,7 +93,7 @@ impl SysfsAxis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrontlightSnapshot {
+pub(super) struct FrontlightSnapshot {
     pub brightness_pct: u8,
     pub brightness_raw: Option<i32>,
     pub warmth_pct: u8,
@@ -126,6 +126,7 @@ pub struct KoboHardware {
     pub(super) cached_brightness: u8,
     pub(super) cached_warmth: u8,
     pub(super) initial_snapshot: FrontlightSnapshot,
+    pub(super) suspended_snapshot: Option<FrontlightSnapshot>,
     pub(super) modified: bool,
     pub(super) brightness_modified: bool,
     pub(super) warmth_modified: bool,
@@ -192,6 +193,7 @@ impl KoboHardware {
                 leda_raw: None,
                 ledb_raw: None,
             },
+            suspended_snapshot: None,
             modified: false,
             brightness_modified: false,
             warmth_modified: false,
@@ -319,22 +321,9 @@ pub trait HardwareBackend {
     fn set_frontlight(&mut self, brightness: Option<u8>, warmth: Option<u8>);
     fn read_state(&mut self) -> DeviceState;
 
-    fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
-        let state = self.read_state();
-        FrontlightSnapshot {
-            brightness_pct: state.brightness,
-            brightness_raw: None,
-            warmth_pct: state.warmth,
-            warmth_raw: None,
-            led_raw: None,
-            leda_raw: None,
-            ledb_raw: None,
-        }
-    }
+    fn suspend_frontlight(&mut self) {}
 
-    fn resume_frontlight(&mut self, snap: FrontlightSnapshot) {
-        self.set_frontlight(Some(snap.brightness_pct), Some(snap.warmth_pct));
-    }
+    fn resume_frontlight(&mut self) {}
 
     fn restore_initial_frontlight(&mut self) {}
 
@@ -361,12 +350,12 @@ impl HardwareBackend for KoboHardware {
         KoboHardware::read_state(self)
     }
 
-    fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
-        KoboHardware::suspend_frontlight(self)
+    fn suspend_frontlight(&mut self) {
+        KoboHardware::suspend_frontlight(self);
     }
 
-    fn resume_frontlight(&mut self, snap: FrontlightSnapshot) {
-        KoboHardware::resume_frontlight(self, snap);
+    fn resume_frontlight(&mut self) {
+        KoboHardware::resume_frontlight(self);
     }
 
     fn restore_initial_frontlight(&mut self) {

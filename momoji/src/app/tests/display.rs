@@ -737,7 +737,10 @@ fn split_focus_switch_leaves_no_phantom_or_ime_ghost() {
         RefreshMode::QualityGc16
     );
     assert_eq!(app.active_pane_id(), crate::app::PaneId::Secondary);
-    assert!(app.pane(crate::app::PaneId::Primary).phantom_gap.is_none());
+    assert!(app
+        .pane(crate::app::PaneId::Primary)
+        .phantom_gap()
+        .is_none());
     app.render_and_flush(&fb, RefreshMode::QualityGc16);
     fb.take_calls();
     let without_phantom = fb.panel_pixels()[primary_top * 1072..primary_bottom * 1072].to_vec();

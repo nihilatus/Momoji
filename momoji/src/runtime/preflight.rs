@@ -6,7 +6,7 @@ use std::env;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-pub const DEFAULT_BASE_DIR: &str = "/mnt/onboard/.adds/momoji";
+pub const DEFAULT_BASE_DIR: &str = super::board::KOBO_DEFAULT_BASE_DIR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseDirRequirement {

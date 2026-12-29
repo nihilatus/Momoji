@@ -22,7 +22,7 @@ impl WriterApp {
     /// Bluetooth UI state, or incremental layout refinement.
     pub fn needs_fast_timer_tick(&self) -> bool {
         if self.save_worker_is_busy()
-            || self.active_pane().phantom_deadline.is_some()
+            || self.active_pane().phantom_deadline().is_some()
             || self.display.has_pending_retry()
             || self.status_notice.is_some()
             || self.any_modal_needs_fast_tick()
@@ -47,7 +47,7 @@ impl WriterApp {
         refresh = refresh.merge(self.poll_bt_events());
 
         // 3. Phantom deletion deferred reflow (active pane only).
-        if let Some(deadline) = self.active_pane().phantom_deadline {
+        if let Some(deadline) = self.active_pane().phantom_deadline() {
             if now >= deadline {
                 self.clear_phantom_gap();
                 refresh = refresh.merge(RefreshMode::QualityGc16);
@@ -109,8 +109,8 @@ impl WriterApp {
         pane_id: super::PaneId,
         perf: bool,
     ) -> (bool, bool, u64, bool) {
-        if !self.workspace.pane(pane_id).layout_cache.has_unmeasured()
-            || self.workspace.pane(pane_id).phantom_deadline.is_some()
+        if !self.workspace.pane(pane_id).layout_cache().has_unmeasured()
+            || self.workspace.pane(pane_id).phantom_deadline().is_some()
         {
             return (false, false, 0, false);
         }
@@ -119,30 +119,26 @@ impl WriterApp {
         }
         let t_refine = perf.then(Instant::now);
         self.workspace.sync_pane_layout_cache(pane_id);
-        if !self.workspace.pane(pane_id).layout_cache.has_unmeasured() {
+        if !self.workspace.pane(pane_id).layout_cache().has_unmeasured() {
             let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
             return (false, false, us, false);
         }
         let old_pages = {
-            let vp = &self.workspace.pane(pane_id).viewport;
-            compute_page_numbers(
-                vp.last_displayed_start_unit,
-                vp.last_units_per_page,
-                vp.last_total_units,
-            )
+            let (start, per_page, total) = self.workspace.pane(pane_id).viewport().page_window();
+            compute_page_numbers(start, per_page, total)
         };
         let has_unmeasured_left = {
             let (pane, doc) = self
                 .workspace
                 .pane_and_doc_mut(pane_id)
                 .expect("checked above");
-            pane.layout_cache.refine_batch_buf(
+            pane.layout_cache_mut().refine_batch_buf(
                 &doc.buffer,
                 &mut self.fonts,
                 256,
                 Duration::from_millis(3),
             );
-            pane.layout_cache.has_unmeasured()
+            pane.layout_cache().has_unmeasured()
         };
         if has_unmeasured_left {
             let us = t_refine.map(|t| duration_us(t.elapsed())).unwrap_or(0);
@@ -160,23 +156,22 @@ impl WriterApp {
                 .workspace
                 .pane_and_doc_mut(pane_id)
                 .expect("checked above");
-            let cursor_start = pane.layout_cache.cursor_start_unit_buf(
+            let pane_cursor = pane.cursor();
+            let (viewport, cache) = pane.viewport_and_cache_mut();
+            let cursor_start = cache.cursor_start_unit_buf(
                 &doc.buffer,
-                pane.cursor,
-                pane.viewport.last_units_per_page,
+                pane_cursor,
+                viewport.units_per_page(),
                 &mut self.fonts,
             );
-            pane.viewport.last_cursor_start_unit = cursor_start;
-            pane.viewport
-                .refresh_after_layout_refinement(&pane.layout_cache);
-            compute_page_numbers(
-                pane.viewport.last_displayed_start_unit,
-                pane.viewport.last_units_per_page,
-                pane.viewport.last_total_units,
-            )
+            viewport.apply_layout_refinement(cursor_start, cache);
+            let (start, per_page, total) = viewport.page_window();
+            compute_page_numbers(start, per_page, total)
         };
         let repaint = if new_pages != old_pages && !self.has_any_modal() {
-            self.workspace.pane_mut(pane_id).layout_refinement_dirty = true;
+            self.workspace
+                .pane_mut(pane_id)
+                .set_layout_refinement_dirty(true);
             true
         } else {
             false

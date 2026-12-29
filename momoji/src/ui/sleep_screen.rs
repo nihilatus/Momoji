@@ -2,9 +2,16 @@ use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{GENKO_COLS, GENKO_LINES_PER_SHEET};
 
-/// Fixed horizontal orientation used for the blank manuscript sleep screen
-/// regardless of the user's current editor rotation or writing direction.
-pub const SLEEP_ORIENTATION: ScreenOrientation = ScreenOrientation::Landscape90;
+/// Derives the horizontal orientation used for the blank manuscript sleep screen
+/// from the native framebuffer dimensions: native landscape panels stay unrotated
+/// (`Portrait0`), while native portrait panels rotate 90° (`Landscape90`).
+pub const fn sleep_orientation_for(native_w: usize, native_h: usize) -> ScreenOrientation {
+    if native_w >= native_h {
+        ScreenOrientation::Portrait0
+    } else {
+        ScreenOrientation::Landscape90
+    }
+}
 
 const ROWS: usize = GENKO_COLS;
 const COLS: usize = GENKO_LINES_PER_SHEET;
@@ -392,17 +399,18 @@ pub fn render_genko_sleep_canvas(canvas: &mut GrayCanvas, fonts: &mut SwashFontE
 }
 
 /// Renders the fixed landscape 400-character blank manuscript sleep screen
-/// projected into the native Kobo framebuffer orientation.
+/// projected into the native framebuffer orientation.
 pub fn render_sleep_screen_native(
     native_w: usize,
     native_h: usize,
     fonts: &mut SwashFontEngine,
 ) -> Vec<u8> {
-    let (lw, lh) = SLEEP_ORIENTATION.logical_size(native_w, native_h);
+    let orientation = sleep_orientation_for(native_w, native_h);
+    let (lw, lh) = orientation.logical_size(native_w, native_h);
     let mut canvas = GrayCanvas::new(lw, lh);
     render_genko_sleep_canvas(&mut canvas, fonts);
     let mut native = vec![PAPER_BG; native_w * native_h];
-    canvas.project_to_native(SLEEP_ORIENTATION, native_w, native_h, &mut native);
+    canvas.project_to_native(orientation, native_w, native_h, &mut native);
     native
 }
 
@@ -484,6 +492,28 @@ mod tests {
             assert_eq!(native.len(), w * h);
             assert!(native.iter().all(|&p| p == PAPER_BG));
         }
+    }
+
+    #[test]
+    fn sleep_orientation_for_keeps_native_landscape_unrotated() {
+        assert_eq!(
+            sleep_orientation_for(1448, 1072),
+            ScreenOrientation::Portrait0
+        );
+        assert_eq!(
+            sleep_orientation_for(1072, 1448),
+            ScreenOrientation::Landscape90
+        );
+        assert_eq!(
+            sleep_orientation_for(1000, 1000),
+            ScreenOrientation::Portrait0
+        );
+
+        let mut fonts = SwashFontEngine::empty();
+        let mut unrotated = GrayCanvas::new(1448, 1072);
+        render_genko_sleep_canvas(&mut unrotated, &mut fonts);
+        let native_landscape = render_sleep_screen_native(1448, 1072, &mut fonts);
+        assert_eq!(native_landscape, unrotated.pixels);
     }
 
     #[test]

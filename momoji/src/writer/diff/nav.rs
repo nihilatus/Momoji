@@ -1,7 +1,8 @@
 use super::{DiffHunk, DiffKind};
+use crate::writer::paragraph_tree::TreeParaIdx;
 use std::ops::Range;
 
-fn source_range(hunk: &DiffHunk, from_left: bool) -> Range<usize> {
+fn source_range(hunk: &DiffHunk, from_left: bool) -> Range<TreeParaIdx> {
     if from_left {
         hunk.left_paras.clone()
     } else {
@@ -9,7 +10,7 @@ fn source_range(hunk: &DiffHunk, from_left: bool) -> Range<usize> {
     }
 }
 
-fn other_range(hunk: &DiffHunk, from_left: bool) -> Range<usize> {
+fn other_range(hunk: &DiffHunk, from_left: bool) -> Range<TreeParaIdx> {
     if from_left {
         hunk.right_paras.clone()
     } else {
@@ -19,7 +20,7 @@ fn other_range(hunk: &DiffHunk, from_left: bool) -> Range<usize> {
 
 fn diff_coverage_totals(hunks: &[DiffHunk]) -> (usize, usize) {
     if let Some(last) = hunks.last() {
-        (last.left_paras.end, last.right_paras.end)
+        (last.left_paras.end.get(), last.right_paras.end.get())
     } else {
         (0, 0)
     }
@@ -30,7 +31,11 @@ fn diff_coverage_totals(hunks: &[DiffHunk]) -> (usize, usize) {
 /// seen from the left, deletions from the right) contain no paragraph and
 /// therefore never match a real index; callers needing a containing-or-next
 /// answer should use [`map_para_across_diff`] / the navigation helpers.
-pub fn diff_hunk_index_at(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> Option<usize> {
+pub fn diff_hunk_index_at(
+    hunks: &[DiffHunk],
+    from_left: bool,
+    para_idx: TreeParaIdx,
+) -> Option<usize> {
     // First hunk whose source start is > para_idx; the candidate is its
     // predecessor.
     let pos = hunks.partition_point(|hunk| source_range(hunk, from_left).start <= para_idx);
@@ -44,7 +49,11 @@ pub fn diff_hunk_index_at(hunks: &[DiffHunk], from_left: bool, para_idx: usize) 
 }
 
 /// Diff kind of the hunk containing paragraph `para_idx`, if any.
-pub fn diff_kind_at(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> Option<DiffKind> {
+pub fn diff_kind_at(
+    hunks: &[DiffHunk],
+    from_left: bool,
+    para_idx: TreeParaIdx,
+) -> Option<DiffKind> {
     diff_hunk_index_at(hunks, from_left, para_idx).map(|idx| hunks[idx].kind)
 }
 
@@ -56,8 +65,12 @@ pub fn diff_kind_at(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> Opt
 ///   the other side.
 ///
 /// The result is always a valid paragraph index on the other side when
-/// that side is non-empty, and `0` when it is empty.
-pub fn map_para_across_diff(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> usize {
+/// that side is non-empty, and `TreeParaIdx(0)` when it is empty.
+pub fn map_para_across_diff(
+    hunks: &[DiffHunk],
+    from_left: bool,
+    para_idx: TreeParaIdx,
+) -> TreeParaIdx {
     if hunks.is_empty() {
         return para_idx;
     }
@@ -67,21 +80,23 @@ pub fn map_para_across_diff(hunks: &[DiffHunk], from_left: bool, para_idx: usize
     } else {
         (right_total, left_total)
     };
-    let clamp_other = |idx: usize| -> usize {
+    let clamp_other = |idx: usize| -> TreeParaIdx {
         if other_total == 0 {
-            0
+            TreeParaIdx(0)
         } else {
-            idx.min(other_total - 1)
+            TreeParaIdx(idx.min(other_total - 1))
         }
     };
 
-    if para_idx >= source_total {
+    if para_idx.get() >= source_total {
         // At/past the source end (e.g. an insertion point at EOF): anchor
         // at the last valid other-side paragraph.
         return clamp_other(
-            para_idx
-                .min(other_total.saturating_sub(1))
-                .max(hunks.last().map_or(0, |h| other_range(h, from_left).start)),
+            para_idx.get().min(other_total.saturating_sub(1)).max(
+                hunks
+                    .last()
+                    .map_or(0, |h| other_range(h, from_left).start.get()),
+            ),
         );
     }
 
@@ -89,20 +104,17 @@ pub fn map_para_across_diff(hunks: &[DiffHunk], from_left: bool, para_idx: usize
         let hunk = &hunks[idx];
         let source = source_range(hunk, from_left);
         let other = other_range(hunk, from_left);
-        if other.is_empty() {
-            return clamp_other(other.start);
+        if other.is_empty() || source.is_empty() {
+            return clamp_other(other.start.get());
         }
-        if source.is_empty() {
-            return clamp_other(other.start);
-        }
-        let offset = para_idx - source.start;
+        let offset = para_idx.get() - source.start.get();
         let mapped = if hunk.kind == DiffKind::Equal {
-            other.start + offset
+            other.start.get() + offset
         } else {
             // Proportional mapping inside a changed hunk.
-            let source_len = source.end - source.start;
-            let other_len = other.end - other.start;
-            other.start + offset.saturating_mul(other_len) / source_len.max(1)
+            let source_len = source.end.get() - source.start.get();
+            let other_len = other.end.get() - other.start.get();
+            other.start.get() + offset.saturating_mul(other_len) / source_len.max(1)
         };
         return clamp_other(mapped);
     }
@@ -112,10 +124,10 @@ pub fn map_para_across_diff(hunks: &[DiffHunk], from_left: bool, para_idx: usize
     for hunk in hunks {
         let source = source_range(hunk, from_left);
         if source.is_empty() && source.start == para_idx {
-            return clamp_other(other_range(hunk, from_left).start);
+            return clamp_other(other_range(hunk, from_left).start.get());
         }
         if source.start > para_idx {
-            return clamp_other(other_range(hunk, from_left).start);
+            return clamp_other(other_range(hunk, from_left).start.get());
         }
     }
     clamp_other(other_total.saturating_sub(1))
@@ -125,7 +137,7 @@ pub fn map_para_across_diff(hunks: &[DiffHunk], from_left: bool, para_idx: usize
 /// the selected side: a hunk starting exactly at `para_idx` counts, a hunk
 /// the paragraph lies strictly inside does not (the following diff is the
 /// "next" one from there).
-pub fn next_diff_hunk(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> Option<usize> {
+pub fn next_diff_hunk(hunks: &[DiffHunk], from_left: bool, para_idx: TreeParaIdx) -> Option<usize> {
     hunks.iter().position(|hunk| {
         hunk.kind != DiffKind::Equal && source_range(hunk, from_left).start >= para_idx
     })
@@ -135,7 +147,7 @@ pub fn next_diff_hunk(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> O
 /// `para_idx` on the selected side (so a paragraph at a hunk's first
 /// paragraph resolves to the diff before it, and an insertion anchored
 /// exactly at `para_idx` counts as previous).
-pub fn prev_diff_hunk(hunks: &[DiffHunk], from_left: bool, para_idx: usize) -> Option<usize> {
+pub fn prev_diff_hunk(hunks: &[DiffHunk], from_left: bool, para_idx: TreeParaIdx) -> Option<usize> {
     hunks.iter().rposition(|hunk| {
         hunk.kind != DiffKind::Equal && source_range(hunk, from_left).end <= para_idx
     })

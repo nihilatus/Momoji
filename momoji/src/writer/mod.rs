@@ -32,7 +32,7 @@ pub use cjk_rules::{
     VERTICAL_RUBY_GAP_RATIO,
 };
 pub use paragraph_tree::{
-    DocHash, DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeSummary,
+    DocHash, DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeParaIdx, TreeSummary,
 };
 
 pub use diff::{
@@ -64,7 +64,7 @@ pub use layout::{
     place_vertical_paragraph_with_policy, place_vertical_projected_with_policy,
     place_vertical_projected_with_ruby, place_vertical_with_policy, AnnotationTrack,
     CursorMoveDirection, HorizontalClusterStop, HorizontalCursorMoveArgs, HorizontalLayoutSpec,
-    LayoutKey, PaneLayoutCache, ParagraphInfo, ParagraphLayout, ParagraphPlaced,
+    LayoutKey, LayoutParaIdx, PaneLayoutCache, ParagraphInfo, ParagraphLayout, ParagraphPlaced,
     PhantomDeletionGap, PhantomLayoutView, PlacedHorizontalItem, PlacedRubyAnnotation,
     PlacedVerticalItem, UnitParaLocation, VerticalClusterStop, ViewportAnchor,
     DEFAULT_RUBY_FONT_SCALE, DEFAULT_RUBY_SCALE_PERMILLE,

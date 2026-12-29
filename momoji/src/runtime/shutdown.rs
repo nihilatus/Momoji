@@ -15,7 +15,7 @@ pub fn run_shutdown(
     run_shutdown_with(app, fb, hw, running, &mut platform, RuntimeTimings::KOBO)
 }
 
-pub(crate) fn run_shutdown_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatform>(
+pub fn run_shutdown_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatform>(
     mut app: WriterApp,
     fb: &D,
     hw: &mut H,

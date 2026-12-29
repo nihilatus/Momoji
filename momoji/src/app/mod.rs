@@ -11,7 +11,6 @@ mod lexicon_adapter;
 mod lifecycle;
 mod menu;
 mod outline;
-pub mod perf;
 mod persistence;
 mod recovery;
 mod ruby_utils;
@@ -442,7 +441,7 @@ impl WriterApp {
     }
 
     pub fn has_phantom_gap(&self) -> bool {
-        self.active_pane().phantom_gap.is_some()
+        self.active_pane().phantom_gap().is_some()
     }
 
     pub fn last_candidate_bar(&self) -> Option<&CandidateBarLayout> {

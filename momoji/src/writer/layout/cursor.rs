@@ -1,7 +1,7 @@
 use super::cache::PaneLayoutCache;
 use super::model::{
-    CursorMoveDirection, HorizontalClusterStop, LayoutKey, ParagraphLayout, ParagraphPlaced,
-    VerticalClusterStop,
+    CursorMoveDirection, HorizontalClusterStop, LayoutKey, LayoutParaIdx, ParagraphLayout,
+    ParagraphPlaced, VerticalClusterStop,
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
@@ -79,7 +79,7 @@ impl PaneLayoutCache {
         buf: &WriterDocumentBuffer,
         key: LayoutKey,
         clamped_cursor: usize,
-    ) -> (usize, usize, usize) {
+    ) -> (usize, LayoutParaIdx, usize) {
         self.set_layout_key(key);
         self.sync_with_buffer(buf);
         let cursor = buf.snap_to_editable_position_at(clamped_cursor);
@@ -407,26 +407,24 @@ impl TargetUnit {
 
 fn adjacent_paragraph_unit(
     cache: &PaneLayoutCache,
-    para_idx: usize,
+    para_idx: LayoutParaIdx,
     current_unit: usize,
     current_units: usize,
     forward: bool,
-) -> Option<(usize, TargetUnit)> {
+) -> Option<(LayoutParaIdx, TargetUnit)> {
     if forward {
         if current_unit + 1 < current_units {
             Some((para_idx, TargetUnit::Exact(current_unit + 1)))
-        } else if para_idx + 1 < cache.total_paras() {
-            Some((para_idx + 1, TargetUnit::Exact(0)))
+        } else if para_idx.get() + 1 < cache.total_paras() {
+            Some((para_idx.next(), TargetUnit::Exact(0)))
         } else {
             None
         }
     } else if current_unit > 0 {
         Some((para_idx, TargetUnit::Exact(current_unit - 1)))
-    } else if para_idx > 0 {
+    } else {
         // The previous paragraph may still be an underestimate. Resolve its
         // final unit only after the caller has materialized the exact layout.
-        Some((para_idx - 1, TargetUnit::Last))
-    } else {
-        None
+        para_idx.prev().map(|prev| (prev, TargetUnit::Last))
     }
 }

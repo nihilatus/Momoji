@@ -262,9 +262,11 @@ fn suspend_resume_restores_all_channels_and_cached_values_do_not_drift() {
         assert_eq!(hw.read_state().brightness, before.brightness);
         assert_eq!(hw.read_state().warmth, before.warmth);
     }
-    let snapshot = hw.suspend_frontlight();
+    hw.suspend_frontlight();
+    let snapshot = hw.suspended_snapshot.expect("saved suspend snapshot");
     assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
-    hw.resume_frontlight(snapshot);
+    hw.resume_frontlight();
+    assert!(hw.suspended_snapshot.is_none());
     assert_eq!(
         hw.read_lm3630a_raw(),
         Some((
@@ -486,12 +488,13 @@ fn restore_initial_frontlight_restores_modified_axes_only() {
     assert_eq!(read_sysfs_int(&b_path), Some(60));
     assert_eq!(read_sysfs_int(&w_path), Some(2));
 
-    let snap = hw.suspend_frontlight();
+    hw.suspend_frontlight();
+    let snap = hw.suspended_snapshot.expect("saved suspend snapshot");
     assert_eq!((snap.brightness_pct, snap.warmth_pct), (60, 80));
     assert_eq!((snap.brightness_raw, snap.warmth_raw), (Some(60), Some(2)));
     assert_eq!(read_sysfs_int(&b_path), Some(0));
 
-    hw.resume_frontlight(snap);
+    hw.resume_frontlight();
     assert_eq!(read_sysfs_int(&b_path), Some(60));
     assert_eq!(read_sysfs_int(&w_path), Some(2));
 
@@ -527,9 +530,10 @@ fn unreadable_warmth_is_not_written_during_suspend_or_resume() {
     );
 
     fs::remove_file(&w_path).unwrap();
-    let snapshot = hw.suspend_frontlight();
+    hw.suspend_frontlight();
+    let snapshot = hw.suspended_snapshot.expect("saved suspend snapshot");
     assert_eq!(snapshot.warmth_raw, None);
-    hw.resume_frontlight(snapshot);
+    hw.resume_frontlight();
     assert!(!w_path.exists());
 }
 
@@ -715,8 +719,8 @@ fn lm3630a_snapshot_and_write_guards_enforce_combined_current_budget() {
     // resume_frontlight with over-budget initial snapshot writes <= 1.08.
     let sandbox_resume = TestSandbox::new("hw_resume_budget");
     let mut hw = lm_hardware(sandbox_resume.root(), 100, 251, 254);
-    let snap = hw.suspend_frontlight();
-    hw.resume_frontlight(snap);
+    hw.suspend_frontlight();
+    hw.resume_frontlight();
     let (led, leda, ledb) = hw.read_lm3630a_raw().expect("lm3630a raw");
     assert_safe_budget(led, leda, ledb);
 
@@ -727,4 +731,27 @@ fn lm3630a_snapshot_and_write_guards_enforce_combined_current_budget() {
     hw.restore_initial_frontlight();
     let (led, leda, ledb) = hw.read_lm3630a_raw().expect("lm3630a raw");
     assert_safe_budget(led, leda, ledb);
+}
+
+#[test]
+fn repeated_suspend_and_resume_preserve_snapshot_and_noop() {
+    let sandbox = TestSandbox::new("hw_repeat_suspend_resume");
+    let mut hw = lm_hardware(sandbox.root(), 50, 190, 175);
+    let initial = hw.read_lm3630a_raw().expect("lm3630a raw");
+
+    // Repeated suspend must keep the first pre-suspend snapshot rather than
+    // overwriting it with the turned-off (0, 0, 0) state.
+    hw.suspend_frontlight();
+    assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
+    hw.suspend_frontlight();
+    assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
+
+    hw.resume_frontlight();
+    assert_eq!(hw.read_lm3630a_raw(), Some(initial));
+
+    // Repeated resume with no snapshot held is a safe no-op.
+    hw.set_frontlight(Some(0), None);
+    assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
+    hw.resume_frontlight();
+    assert_eq!(hw.read_lm3630a_raw(), Some((0, 0, 0)));
 }

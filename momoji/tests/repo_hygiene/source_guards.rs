@@ -299,7 +299,7 @@ const DIRECT_WRITE_NEEDLES: [&str; 9] = [
 ///   write path (staging create + `sync_all` + `rename` + `sync_dir`).
 /// - `writer/drafts/recovery.rs`: recovery adoption (`sync_all` of the
 ///   existing candidate file + `rename` onto the target + `sync_dir`).
-/// - `runtime/sleep.rs`: `trim_tmp_log_if_needed` truncates the transient
+/// - `runtime/board/kobo_clara_bw.rs`: `trim_tmp_log_if_needed` truncates the transient
 ///   `/tmp/momoji.log` in place (never persistent user data).
 /// - `hardware/power.rs`: sysfs device writes only (frontlight registers,
 ///   `/sys/power/state`); `bluetooth/mtk/radio.rs`: `/dev/wmtWifi` and
@@ -339,7 +339,7 @@ const DIRECT_WRITE_ALLOWLIST: [(&str, &[&str]); 9] = [
         "writer/drafts/recovery.rs",
         &["OpenOptions::new(", "fs::rename(", ".sync_all("],
     ),
-    ("runtime/sleep.rs", &["fs::write("]),
+    ("runtime/board/kobo_clara_bw.rs", &["fs::write("]),
     ("hardware/power.rs", &["fs::write("]),
     ("bluetooth/mtk/radio.rs", &["fs::write("]),
     ("display/fbdev/linux.rs", &["OpenOptions::new("]),

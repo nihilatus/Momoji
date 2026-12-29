@@ -41,3 +41,44 @@ fn bt_power_off_on_suspend_defaults_to_true_and_honors_explicit_override() {
     assert!(bt_power_off_on_suspend_from_env(Some(true)));
     assert!(!bt_power_off_on_suspend_from_env(Some(false)));
 }
+
+#[test]
+fn null_bluetooth_backend_and_disabled_service_are_inert() {
+    let mut backend = NullBluetoothBackend;
+    let snap = backend.refresh_status();
+    assert!(!snap.powered);
+    assert!(!snap.scanning);
+    assert!(snap.devices.is_empty());
+    assert!(!snap.was_activated);
+    assert!(backend.set_powered(true).is_err());
+    assert!(backend.set_powered(false).is_ok());
+    assert!(backend.set_scanning(true).is_err());
+    assert!(backend.set_scanning(false).is_ok());
+    assert!(backend.connect_device("AA:BB:CC:DD:EE:FF").is_err());
+    assert!(matches!(
+        backend.auto_reconnect_device("AA:BB:CC:DD:EE:FF", None),
+        AutoReconnectOutcome::Cancelled
+    ));
+    assert!(backend.disconnect_device("AA:BB:CC:DD:EE:FF").is_ok());
+    assert!(backend.remove_device("AA:BB:CC:DD:EE:FF").is_err());
+    backend.prepare_suspend();
+    backend.prepare_suspend_until(Instant::now());
+    let wake = backend.on_wake_health_check();
+    assert!(!wake.powered && !wake.any_connected && !wake.agent_re_registered);
+
+    let mut svc = BluetoothService::disabled();
+    svc.send(BtCommand::SetPowered(true));
+    assert!(svc.poll_events().is_empty());
+    assert!(!svc.latest().powered);
+    assert!(svc.latest().devices.is_empty());
+    assert!(!svc.was_activated());
+    assert_eq!(
+        svc.prepare_suspend(std::time::Duration::from_millis(10)),
+        SuspendAck::Acked
+    );
+    svc.notify_wake(false);
+    assert_eq!(
+        svc.shutdown(std::time::Duration::from_millis(10)),
+        SuspendAck::Acked
+    );
+}

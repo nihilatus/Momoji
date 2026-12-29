@@ -38,8 +38,8 @@ fn same_draft_secondary_cursor_translates_through_head_and_tail_edits() {
 
     app.workspace.sync_pane_with_document(PaneId::Secondary);
     let secondary = app.pane(PaneId::Secondary);
-    assert_eq!(secondary.cursor, 55, "only the head insert shifts it");
-    assert_eq!(secondary.selection_anchor, Some(52));
+    assert_eq!(secondary.cursor(), 55, "only the head insert shifts it");
+    assert_eq!(secondary.selection_anchor(), Some(52));
     assert!(app.doc_buffer().text().starts_with("XX"));
     assert!(app.doc_buffer().text().ends_with("YY"));
 
@@ -64,8 +64,8 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
     assert!(app.workspace.is_split());
     assert_eq!(app.active_pane_id(), PaneId::Primary);
     assert_eq!(
-        app.pane(PaneId::Secondary).document_id,
-        app.pane(PaneId::Primary).document_id
+        app.pane(PaneId::Secondary).document_id(),
+        app.pane(PaneId::Primary).document_id()
     );
     assert_eq!(app.workspace.documents().len(), 1);
 
@@ -103,11 +103,11 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
     assert_eq!(app.doc_buffer().text(), format!("a{initial}"));
     let secondary = app.pane(PaneId::Secondary);
     assert_eq!(
-        secondary.cursor,
+        secondary.cursor(),
         after_u + 1,
         "secondary cursor shifted by insert"
     );
-    assert_eq!(secondary.selection_anchor, Some(after_nfd + 1));
+    assert_eq!(secondary.selection_anchor(), Some(after_nfd + 1));
 
     // Primary deletes "あ" forward: secondary positions shift back.
     assert_eq!(
@@ -119,13 +119,13 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
     let secondary = app.pane(PaneId::Secondary);
     let expected_cursor = "aか\u{3099}う".len();
     let expected_anchor = "aか\u{3099}".len();
-    assert_eq!(secondary.cursor, expected_cursor);
-    assert_eq!(secondary.selection_anchor, Some(expected_anchor));
+    assert_eq!(secondary.cursor(), expected_cursor);
+    assert_eq!(secondary.selection_anchor(), Some(expected_anchor));
     // No non-boundary drift: snap is identity at both positions.
     assert_eq!(
         app.doc_buffer()
-            .snap_position_to_cluster_boundary(secondary.cursor),
-        secondary.cursor
+            .snap_position_to_cluster_boundary(secondary.cursor()),
+        secondary.cursor()
     );
 
     // Switching back restores the translated cursor AND selection.
@@ -143,7 +143,7 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
     // primary was left at byte 1 (after "a"); insertion at 0 pushes it to 2.
     app.doc_buffer_mut().move_cursor(0, false);
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::B));
-    assert_eq!(app.pane(PaneId::Primary).cursor, 2);
+    assert_eq!(app.pane(PaneId::Primary).cursor(), 2);
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(KeyCode::W)),
         RefreshMode::QualityGc16
@@ -166,17 +166,17 @@ fn secondary_opening_same_draft_id_shares_one_document_instance() {
     // a second buffer for the same draft_id.
     assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
     assert_eq!(app.workspace.documents().len(), 1);
-    assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
+    assert_eq!(app.pane(PaneId::Secondary).document_id(), primary_doc);
 
     // A distinct draft gets its own document...
     assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
     assert_eq!(app.workspace.documents().len(), 2);
-    assert_ne!(app.pane(PaneId::Secondary).document_id, primary_doc);
+    assert_ne!(app.pane(PaneId::Secondary).document_id(), primary_doc);
 
     // ...and switching back shares (and closes) instead of duplicating.
     assert!(app.set_pane_document(PaneId::Secondary, &primary_id, false));
     assert_eq!(app.workspace.documents().len(), 1);
-    assert_eq!(app.pane(PaneId::Secondary).document_id, primary_doc);
+    assert_eq!(app.pane(PaneId::Secondary).document_id(), primary_doc);
 
     // An edit made through the secondary pane is the primary's text.
     assert_eq!(
@@ -328,11 +328,11 @@ fn single_mode_switch_drops_boot_draft_and_ctrl_e_reopens_current_draft() {
     assert!(app.workspace.is_split());
     assert_eq!(app.workspace.documents().len(), 1);
     assert_eq!(
-        app.pane(PaneId::Secondary).document_id,
-        app.pane(PaneId::Primary).document_id
+        app.pane(PaneId::Secondary).document_id(),
+        app.pane(PaneId::Primary).document_id()
     );
     assert_eq!(
-        app.document(app.pane(PaneId::Secondary).document_id)
+        app.document(app.pane(PaneId::Secondary).document_id())
             .unwrap()
             .draft_id,
         "other.txt"
@@ -420,7 +420,7 @@ fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
         .unwrap();
     assert_eq!(app.toggle_split_screen(), RefreshMode::ForceFull);
     assert!(app.set_pane_document(PaneId::Secondary, "other.txt", false));
-    let secondary_doc = app.pane(PaneId::Secondary).document_id;
+    let secondary_doc = app.pane(PaneId::Secondary).document_id();
     app.set_document_read_only(secondary_doc, true);
     assert_eq!(
         app.switch_active_pane(PaneId::Secondary),
@@ -516,13 +516,13 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     // focus switches, neither pane pages.
     let secondary_before = (
         app.pane(PaneId::Secondary)
-            .viewport
-            .last_displayed_start_unit,
-        app.pane(PaneId::Secondary).viewport.manual_start_unit,
+            .viewport()
+            .displayed_start_unit(),
+        app.pane(PaneId::Secondary).viewport().manual_start_unit(),
     );
     let primary_before = (
-        app.pane(PaneId::Primary).viewport.last_displayed_start_unit,
-        app.pane(PaneId::Primary).viewport.manual_start_unit,
+        app.pane(PaneId::Primary).viewport().displayed_start_unit(),
+        app.pane(PaneId::Primary).viewport().manual_start_unit(),
     );
     let (nx, ny) = logical_to_native_tap(
         app.config().orientation,
@@ -539,17 +539,17 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
     assert_eq!(
         (
             app.pane(PaneId::Secondary)
-                .viewport
-                .last_displayed_start_unit,
-            app.pane(PaneId::Secondary).viewport.manual_start_unit,
+                .viewport()
+                .displayed_start_unit(),
+            app.pane(PaneId::Secondary).viewport().manual_start_unit(),
         ),
         secondary_before,
         "focus tap must not page the secondary"
     );
     assert_eq!(
         (
-            app.pane(PaneId::Primary).viewport.last_displayed_start_unit,
-            app.pane(PaneId::Primary).viewport.manual_start_unit,
+            app.pane(PaneId::Primary).viewport().displayed_start_unit(),
+            app.pane(PaneId::Primary).viewport().manual_start_unit(),
         ),
         primary_before,
         "focus tap must not page the primary"
@@ -571,12 +571,12 @@ fn split_touch_tap_switches_focus_without_paging_and_pages_active_pane() {
         RefreshMode::QualityGc16
     );
     assert_ne!(
-        app.pane(PaneId::Secondary).viewport.manual_start_unit,
+        app.pane(PaneId::Secondary).viewport().manual_start_unit(),
         secondary_before.1,
         "active-pane zone tap pages the secondary"
     );
     assert_eq!(
-        app.pane(PaneId::Primary).viewport.manual_start_unit,
+        app.pane(PaneId::Primary).viewport().manual_start_unit(),
         primary_before.1,
         "active-pane zone tap leaves the primary alone"
     );

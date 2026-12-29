@@ -39,13 +39,13 @@ fn secondary_flag_menu_action_opens_draft_in_secondary_pane() {
     assert!(app.workspace.is_split());
     assert!(!app.is_split_diff_active());
     assert_eq!(
-        app.document(app.pane(PaneId::Primary).document_id)
+        app.document(app.pane(PaneId::Primary).document_id())
             .unwrap()
             .draft_id,
         primary_id
     );
     assert_eq!(
-        app.document(app.pane(PaneId::Secondary).document_id)
+        app.document(app.pane(PaneId::Secondary).document_id())
             .unwrap()
             .draft_id,
         "other.txt"
@@ -159,20 +159,20 @@ fn outline_touch_routing_close_paging_jump_and_editor_focus() {
         tap(&mut app, &mut hw, zone_x, g.editor.center_y()),
         RefreshMode::QualityGc16
     );
-    assert!(app.viewport().manual_start_unit.is_some());
+    assert!(app.viewport().manual_start_unit().is_some());
 
     // Refocus the outline, then an editor tap only returns focus
     // (the manual page position must not change).
     assert_eq!(app.toggle_outline(), RefreshMode::QualityGc16);
     assert!(app.outline_focused());
-    let manual_before = app.viewport().manual_start_unit;
+    let manual_before = app.viewport().manual_start_unit();
     let g = geometry(&app);
     assert_eq!(
         tap(&mut app, &mut hw, g.editor.center_x(), g.editor.center_y()),
         RefreshMode::QualityGc16
     );
     assert!(!app.outline_focused());
-    assert_eq!(app.viewport().manual_start_unit, manual_before);
+    assert_eq!(app.viewport().manual_start_unit(), manual_before);
 
     // Panel background (title bar away from ×) focuses the outline.
     let g = geometry(&app);

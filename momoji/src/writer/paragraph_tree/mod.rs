@@ -44,6 +44,70 @@ const TITLE_MAX_CHARS: usize = 15;
 /// in full instead of the 15-char draft-preview limit.
 pub(crate) const OUTLINE_TITLE_MAX_CHARS: usize = 64;
 
+/// Paragraph index in `ParagraphTree` coordinate space (`\n`-only splitting).
+/// Distinct from [`crate::writer::LayoutParaIdx`] (which also splits at lone `\r`)
+/// so mixing the two coordinate spaces fails at compile time.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TreeParaIdx(pub usize);
+
+impl TreeParaIdx {
+    #[inline]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+
+    #[inline]
+    pub const fn checked_add(self, rhs: usize) -> Option<Self> {
+        match self.0.checked_add(rhs) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub const fn checked_sub(self, rhs: usize) -> Option<Self> {
+        match self.0.checked_sub(rhs) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub const fn saturating_add(self, rhs: usize) -> Self {
+        Self(self.0.saturating_add(rhs))
+    }
+
+    #[inline]
+    pub const fn saturating_sub(self, rhs: usize) -> Self {
+        Self(self.0.saturating_sub(rhs))
+    }
+
+    #[inline]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
+    #[inline]
+    pub const fn prev(self) -> Option<Self> {
+        match self.0.checked_sub(1) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub const fn offset_from(self, base: Self) -> Option<usize> {
+        self.0.checked_sub(base.0)
+    }
+}
+
+impl std::fmt::Display for TreeParaIdx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// One Markdown heading of the document, as collected by
 /// [`ParagraphTree::collect_outline`] (Phase 4B outline mode).
 ///
@@ -54,7 +118,7 @@ pub(crate) const OUTLINE_TITLE_MAX_CHARS: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineEntry {
     /// Paragraph index (`ParagraphTree` space) of the heading paragraph.
-    pub para_idx: usize,
+    pub para_idx: TreeParaIdx,
     /// Byte offset of the heading paragraph start.
     pub start_byte: usize,
     /// Heading level (`1..=6`) per [`crate::writer::cjk_rules::detect_heading_level`].
@@ -66,7 +130,7 @@ pub struct OutlineEntry {
     /// heading whose level is `<= level`, or the paragraph count.
     /// The whole section (including sub-headings) is
     /// `para_idx..section_end_para`.
-    pub section_end_para: usize,
+    pub section_end_para: TreeParaIdx,
     /// Visible grapheme count of the whole section.
     pub section_chars: usize,
     /// Genkō-yōshi cells of the whole section.

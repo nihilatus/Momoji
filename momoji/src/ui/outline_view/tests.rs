@@ -1,12 +1,13 @@
 use super::*;
 
 fn sample_entry(para_idx: usize, level: u8, title: &str, chars: usize) -> OutlineEntry {
+    use crate::writer::TreeParaIdx;
     OutlineEntry {
-        para_idx,
+        para_idx: TreeParaIdx(para_idx),
         start_byte: para_idx * 10,
         level,
         title: title.to_string(),
-        section_end_para: para_idx + 1,
+        section_end_para: TreeParaIdx(para_idx + 1),
         section_chars: chars,
         section_genko_cells: chars,
     }

@@ -108,8 +108,8 @@ impl Workspace {
     /// both panes open, distinct documents, diff toggled on.
     pub(in crate::app) fn is_split_diff_active(&self) -> bool {
         self.split_diff_state().is_some()
-            && self.panes[PaneId::Primary.index()].document_id
-                != self.panes[PaneId::Secondary.index()].document_id
+            && self.panes[PaneId::Primary.index()].document_id()
+                != self.panes[PaneId::Secondary.index()].document_id()
     }
 
     /// Carries the live diff cache version (plus the clear bump the
@@ -220,17 +220,17 @@ impl Workspace {
         let this_doc = self
             .documents
             .iter()
-            .find(|d| d.id == this_pane.document_id)?;
+            .find(|d| d.id == this_pane.document_id())?;
         let other_doc = self
             .documents
             .iter()
-            .find(|d| d.id == other_pane.document_id)?;
+            .find(|d| d.id == other_pane.document_id())?;
         Some(SplitDiffPrepParts {
             hunks: &state.cache.hunks,
             from_left,
             this_buf: &this_doc.buffer,
             other_tree: other_doc.buffer.paragraph_tree(),
-            cache: &this_pane.layout_cache,
+            cache: this_pane.layout_cache(),
             inline_cache: &mut state.cache.inline_cache,
         })
     }
@@ -286,7 +286,7 @@ impl Workspace {
         pane_id: PaneId,
     ) -> Option<(&mut PaneState, &DocumentState)> {
         let pane_idx = pane_id.index();
-        let doc_id = self.panes[pane_idx].document_id;
+        let doc_id = self.panes[pane_idx].document_id();
         let doc_idx = self.documents.iter().position(|d| d.id == doc_id)?;
         Some((&mut self.panes[pane_idx], &self.documents[doc_idx]))
     }
@@ -300,20 +300,20 @@ impl Workspace {
 
     pub(in crate::app) fn clear_all_draw_stamps(&mut self) {
         for pane in &mut self.panes {
-            pane.last_drawn_stamp = None;
+            pane.set_last_drawn_stamp(None);
         }
     }
 
     pub(in crate::app) fn has_unmeasured_layout(&self) -> bool {
         if self.is_split() {
             self.panes[PaneId::Primary.index()]
-                .layout_cache
+                .layout_cache()
                 .has_unmeasured()
                 || self.panes[PaneId::Secondary.index()]
-                    .layout_cache
+                    .layout_cache()
                     .has_unmeasured()
         } else {
-            self.active_pane().layout_cache.has_unmeasured()
+            self.active_pane().layout_cache().has_unmeasured()
         }
     }
 
@@ -382,7 +382,7 @@ impl Workspace {
     }
 
     pub fn active_document_id(&self) -> DocumentId {
-        self.active_pane().document_id
+        self.active_pane().document_id()
     }
 
     pub fn active_document(&self) -> &DocumentState {
@@ -398,7 +398,7 @@ impl Workspace {
     }
 
     pub fn primary_document(&self) -> &DocumentState {
-        let id = self.pane(PaneId::Primary).document_id;
+        let id = self.pane(PaneId::Primary).document_id();
         self.document(id)
             .expect("primary pane document must be open")
     }
@@ -445,23 +445,23 @@ impl Workspace {
     }
 
     pub fn viewport(&self) -> &WriterViewport {
-        &self.active_pane().viewport
+        self.active_pane().viewport()
     }
 
     pub fn viewport_mut(&mut self) -> &mut WriterViewport {
-        &mut self.active_pane_mut().viewport
+        self.active_pane_mut().viewport_mut()
     }
 
     pub fn layout_cache(&self) -> &PaneLayoutCache {
-        &self.active_pane().layout_cache
+        self.active_pane().layout_cache()
     }
 
     pub fn layout_cache_mut(&mut self) -> &mut PaneLayoutCache {
-        &mut self.active_pane_mut().layout_cache
+        self.active_pane_mut().layout_cache_mut()
     }
 
     pub fn phantom_gap(&self) -> Option<&PhantomDeletionGap> {
-        self.active_pane().phantom_gap.as_ref()
+        self.active_pane().phantom_gap()
     }
 
     pub fn active_document_read_only(&self) -> bool {
@@ -583,21 +583,22 @@ impl Workspace {
         if projection_changed {
             let active_pane_idx = self.active_pane.index();
             for (idx, pane) in self.panes.iter_mut().enumerate() {
-                if let Some(doc) = self.documents.iter().find(|d| d.id == pane.document_id) {
-                    if idx == active_pane_idx {
-                        pane.cursor = doc.buffer.cursor();
-                        pane.selection_anchor = doc.buffer.selection_anchor();
+                let (next_cursor, next_anchor) =
+                    if let Some(doc) = self.documents.iter().find(|d| d.id == pane.document_id()) {
+                        if idx == active_pane_idx {
+                            (doc.buffer.cursor(), doc.buffer.selection_anchor())
+                        } else {
+                            let c = doc.buffer.snap_to_editable_position_at(pane.cursor());
+                            let a = pane
+                                .selection_anchor()
+                                .map(|a| doc.buffer.snap_to_editable_position_at(a))
+                                .filter(|&a| a != c);
+                            (c, a)
+                        }
                     } else {
-                        pane.cursor = doc.buffer.snap_to_editable_position_at(pane.cursor);
-                        pane.selection_anchor = pane
-                            .selection_anchor
-                            .map(|a| doc.buffer.snap_to_editable_position_at(a))
-                            .filter(|&a| a != pane.cursor);
-                    }
-                }
-                pane.layout_cache = PaneLayoutCache::new();
-                pane.viewport = WriterViewport::default();
-                pane.last_drawn_stamp = None;
+                        (pane.cursor(), pane.selection_anchor())
+                    };
+                pane.reset_layout_for_projection(next_cursor, next_anchor);
             }
             if let WorkspaceMode::Split { diff: Some(state) } = &mut self.mode {
                 state.cache.inline_cache.clear();
@@ -648,7 +649,7 @@ impl Workspace {
         // Phase 4C invariant: split-diff requires split mode with two
         // distinct documents. Any reassignment that breaks that (same
         // document in both panes, or split off) turns diff mode off.
-        let distinct = self.panes[0].document_id != self.panes[1].document_id;
+        let distinct = self.panes[0].document_id() != self.panes[1].document_id();
         if !self.is_split() || !distinct {
             self.clear_split_diff_state();
         }
@@ -662,18 +663,18 @@ impl Workspace {
     pub(in crate::app) fn close_unreferenced_documents(&mut self) {
         if !self.is_split() {
             let active_id = self.active_document_id();
-            if self.pane(PaneId::Secondary).document_id != active_id {
+            if self.pane(PaneId::Secondary).document_id() != active_id {
                 if let Some(idx) = self.document_index(active_id) {
                     let buffer = &self.documents[idx].buffer;
                     self.panes[PaneId::Secondary.index()].reset_to_document(active_id, buffer);
                 } else {
-                    self.panes[PaneId::Secondary.index()].document_id = active_id;
+                    self.panes[PaneId::Secondary.index()].set_document_id(active_id);
                 }
             }
             self.documents.retain(|d| d.id == active_id);
             return;
         }
-        let referenced: Vec<DocumentId> = self.panes.iter().map(|p| p.document_id).collect();
+        let referenced: Vec<DocumentId> = self.panes.iter().map(|p| p.document_id()).collect();
         self.documents.retain(|d| referenced.contains(&d.id));
     }
 }
