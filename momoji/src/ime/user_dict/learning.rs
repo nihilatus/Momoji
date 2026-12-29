@@ -1,12 +1,13 @@
 use super::tsv::normalize_reading_cow;
 use super::{
-    LearnedEntry, LearningSaveSnapshot, UserDictionaryStore, BASE_BIGRAM_BOOST,
+    ImeLearningStore, LearnedEntry, LearningSaveTask, UserDictionaryStore, BASE_BIGRAM_BOOST,
     BASE_LEARNING_BOOST, BIGRAM_MAX_HIT_STEPS, BIGRAM_PER_HIT_BOOST, BIGRAM_RECENCY_BONUS,
     LEARNED_OOV_BASE_COST, MAX_BIGRAM_CONTEXT_CHARS, MAX_BIGRAM_ENTRIES, MAX_HIT_BONUS_STEPS,
     MAX_LEARNING_ENTRIES, MOZC_POS_GENERAL_NOUN, PER_HIT_BOOST,
 };
 use crate::ime::mozc_dict::{DictToken, PosRole};
 use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
 
 impl UserDictionaryStore {
     pub(super) fn load_learned_tsv(&mut self, content: &str) {
@@ -264,14 +265,16 @@ impl UserDictionaryStore {
         Ok(())
     }
 
-    /// Captures optional dirty unigram and/or bigram learning bytes
-    /// for a background write without touching the dirty flags.
-    pub fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot {
+    /// Captures dirty unigram and/or bigram learning bytes into an opaque
+    /// background write task without touching dirty flags (except when there
+    /// is no backing file, in which case dirty flags are cleared immediately).
+    pub fn prepare_learning_save(&mut self) -> Option<LearningSaveTask> {
         if !self.learning_dirty || (!self.unigram_dirty && !self.bigram_dirty) {
-            return LearningSaveSnapshot::Clean;
+            return None;
         }
         if self.learning_file.is_none() && self.bigram_file.is_none() {
-            return LearningSaveSnapshot::NoBackingFile;
+            self.clear_learning_dirty();
+            return None;
         }
         let mut files = Vec::with_capacity(2);
         if self.unigram_dirty {
@@ -289,29 +292,24 @@ impl UserDictionaryStore {
             }
         }
         if files.is_empty() {
-            return LearningSaveSnapshot::NoBackingFile;
+            self.clear_learning_dirty();
+            return None;
         }
-        LearningSaveSnapshot::Ready {
-            revision: self.learning_revision(),
-            files,
-        }
+        let revision = self.learning_revision();
+        Some(LearningSaveTask::new(revision, move || {
+            write_learning_files(&files)
+        }))
     }
 
-    /// Completes a background save taken by
-    /// [`Self::snapshot_learning_for_save`]. The dirty flag is cleared
-    /// only when no selection was recorded (and no reload happened)
-    /// while the write was in flight; otherwise the store stays dirty
-    /// so the caller restarts its dirty timer.
+    /// Completes a background save produced by
+    /// [`Self::prepare_learning_save`]. The dirty flag is cleared only when
+    /// no selection was recorded (and no reload happened) while the write
+    /// was in flight; otherwise the store stays dirty so the caller restarts
+    /// its dirty timer.
     pub fn complete_learning_save(&mut self, saved_revision: u64) {
         if self.learning_revision == saved_revision {
             self.clear_learning_dirty();
         }
-    }
-
-    /// Marks learning clean when there is no backing file to write to
-    /// (the [`LearningSaveSnapshot::NoBackingFile`] case).
-    pub fn clear_learning_dirty_without_file(&mut self) {
-        self.clear_learning_dirty();
     }
 
     pub fn learning_cost_delta(&self, yomi: &str, surface: &str) -> i32 {
@@ -550,6 +548,56 @@ impl UserDictionaryStore {
             }
         }
     }
+}
+
+impl ImeLearningStore for UserDictionaryStore {
+    fn user_word_count(&self) -> usize {
+        self.user_word_count()
+    }
+
+    fn learned_count(&self) -> usize {
+        self.learned_count()
+    }
+
+    fn is_learning_dirty(&self) -> bool {
+        self.is_learning_dirty()
+    }
+
+    fn learning_revision(&self) -> u64 {
+        self.learning_revision()
+    }
+
+    fn reload_user_dict(&mut self) -> usize {
+        self.reload_user_dict()
+    }
+
+    fn flush_learning_now(&mut self) -> Result<(), String> {
+        self.flush_learning_now().map_err(|err| err.to_string())
+    }
+
+    fn prepare_learning_save(&mut self) -> Option<LearningSaveTask> {
+        self.prepare_learning_save()
+    }
+
+    fn complete_learning_save(&mut self, saved_revision: u64) {
+        self.complete_learning_save(saved_revision);
+    }
+
+    fn record_selection(&mut self, reading: &str, surface: &str) {
+        self.record_selection(reading, surface);
+    }
+
+    fn record_bigram_selection(&mut self, prev_context: &str, reading: &str, surface: &str) {
+        self.record_bigram_selection(prev_context, reading, surface);
+    }
+}
+
+fn write_learning_files(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    for (path, bytes) in files {
+        crate::sys_util::write_atomic_bytes(path, bytes)
+            .map_err(|err| format!("{}: {}", path.display(), err))?;
+    }
+    Ok(())
 }
 
 fn is_japanese_boundary_punct(ch: char) -> bool {

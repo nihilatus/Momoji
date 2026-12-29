@@ -123,10 +123,12 @@ impl WriterApp {
         self.update_last_draft_config();
 
         let t_learning = perf.then(Instant::now);
-        if self.ime.is_learning_dirty() {
-            if let Err(err) = self.ime.flush_learning_now() {
-                eprintln!("[user_dict] Failed to flush learning file: {}", err);
-                ime_learning = PersistenceOutcome::Failed(err.to_string());
+        if let Some(store) = self.ime.learning_store_mut() {
+            if store.is_learning_dirty() {
+                if let Err(err) = store.flush_learning_now() {
+                    eprintln!("[user_dict] Failed to flush learning file: {}", err);
+                    ime_learning = PersistenceOutcome::Failed(err);
+                }
             }
         }
         let learning_us = t_learning

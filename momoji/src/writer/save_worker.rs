@@ -9,6 +9,7 @@
 //! [`BackgroundSaveWorker::is_busy`] and drain completions before any
 //! synchronous save or draft switch.
 
+use crate::kernel::LearningSaveTask;
 use crate::sys_util::write_atomic_bytes;
 use crate::writer::buffer::PendingBlockSwap;
 use crate::writer::cjk_rules::TextMetrics;
@@ -313,14 +314,13 @@ fn execute_draft_part(part: DraftSavePart) -> DraftSaveDone {
 
 #[derive(Debug)]
 pub(crate) struct LearningSavePart {
-    pub revision: u64,
-    pub files: Vec<(PathBuf, Vec<u8>)>,
+    pub task: LearningSaveTask,
 }
 
 #[derive(Debug)]
 pub(crate) struct LearningSaveDone {
     pub revision: u64,
-    pub result: Result<(), (PathBuf, io::Error)>,
+    pub result: Result<(), String>,
 }
 
 #[derive(Debug)]
@@ -375,17 +375,9 @@ impl BackgroundSaveWorker {
                             // learning/config writes in the same job.
                             let draft = job.draft.map(execute_draft_part);
                             let learning = job.learning.map(|part| {
-                                let mut result: Result<(), (PathBuf, io::Error)> = Ok(());
-                                for (path, bytes) in part.files {
-                                    if let Err(err) = write_atomic_bytes(&path, &bytes) {
-                                        result = Err((path, err));
-                                        break;
-                                    }
-                                }
-                                LearningSaveDone {
-                                    revision: part.revision,
-                                    result,
-                                }
+                                let revision = part.task.revision();
+                                let result = part.task.execute();
+                                LearningSaveDone { revision, result }
                             });
                             let config = job.config.map(|part| {
                                 let result = write_atomic_bytes(&part.path, &part.bytes);

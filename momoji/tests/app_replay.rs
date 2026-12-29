@@ -646,7 +646,11 @@ fn run_app_replay(relative_path: &str) {
                         }
                     }
                     AppReplayOp::RecordLearning { yomi, surface } => {
-                        s.app.ime_mut().record_selection(&yomi, &surface);
+                        s.app
+                            .ime_mut()
+                            .learning_store_mut()
+                            .expect("learning store")
+                            .record_selection(&yomi, &surface);
                     }
                     AppReplayOp::FlushAndSave {
                         show_notice,
@@ -965,7 +969,10 @@ fn assert_app_state(
         }
         "learning_dirty" => {
             assert_eq!(
-                s.app.ime().is_learning_dirty(),
+                s.app
+                    .ime()
+                    .learning_store()
+                    .is_some_and(|store| store.is_learning_dirty()),
                 expected_bool.unwrap(),
                 "seq {seq}"
             );

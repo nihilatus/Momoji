@@ -2,9 +2,8 @@ use crate::kernel::{
     HardwareKeyStroke, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
     WritingDirection,
 };
-use std::io;
+use std::fmt;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
 
 /// Language-neutral input-method preferences owned solely by `AppConfig.ime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,29 +128,74 @@ pub struct CommittedConversion {
     pub clauses: Vec<CommittedClause>,
 }
 
-/// Point-in-time snapshot of the learned-frequency state, taken on the
-/// main thread and written by the background save worker. `Ready`
-/// captures the exact `(path, bytes)` files `flush_learning_now` would
-/// write (in write order) plus the store revision they belong to.
-#[derive(Debug)]
-pub enum LearningSaveSnapshot {
-    Clean,
-    NoBackingFile,
-    Ready {
-        revision: u64,
-        files: Vec<(PathBuf, Vec<u8>)>,
-    },
+/// Opaque point-in-time persistence task produced by an [`ImeLearningStore`]
+/// on the main thread and executed on the background save worker.
+///
+/// The concrete file paths, serialization format, and atomic write mechanics
+/// remain encapsulated inside the IME implementation so Layer 0 carries no
+/// `std::io` or `PathBuf` details.
+pub struct LearningSaveTask {
+    revision: u64,
+    write: Box<dyn FnOnce() -> Result<(), String> + Send>,
+}
+
+impl LearningSaveTask {
+    pub fn new<F>(revision: u64, write: F) -> Self
+    where
+        F: FnOnce() -> Result<(), String> + Send + 'static,
+    {
+        Self {
+            revision,
+            write: Box::new(write),
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn execute(self) -> Result<(), String> {
+        (self.write)()
+    }
+}
+
+impl fmt::Debug for LearningSaveTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LearningSaveTask")
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Optional user-dictionary and learning persistence interface owned by an
+/// [`ImeEngine`]. Implementations without persistent learning simply keep
+/// [`ImeEngine::learning_store`] returning `None`.
+pub trait ImeLearningStore {
+    fn user_word_count(&self) -> usize;
+    fn learned_count(&self) -> usize;
+    fn is_learning_dirty(&self) -> bool;
+    fn learning_revision(&self) -> u64;
+    fn reload_user_dict(&mut self) -> usize;
+    fn flush_learning_now(&mut self) -> Result<(), String>;
+    fn prepare_learning_save(&mut self) -> Option<LearningSaveTask>;
+    fn complete_learning_save(&mut self, saved_revision: u64);
+
+    /// Optional test/replay seeding hook for unigram selection learning
+    /// (retained for `momoji/tests/app_replay.rs`; production commits learn
+    /// inside [`ImeEngine::handle_key`] / [`ImeEngine::pick_candidate_by_index`]).
+    fn record_selection(&mut self, _reading: &str, _surface: &str) {}
+    /// Optional test/replay seeding hook for bigram selection learning
+    /// (retained for `momoji/tests/app_replay.rs`).
+    fn record_bigram_selection(&mut self, _prev_context: &str, _reading: &str, _surface: &str) {}
 }
 
 /// Language-neutral input-method engine contract owned by `WriterApp`.
 pub trait ImeEngine {
     fn phase(&self) -> ImePhase;
     fn render_state(&self) -> ImeRenderState;
-    fn learning_enabled(&self) -> bool;
-    fn user_word_count(&self) -> usize;
-    fn learned_count(&self) -> usize;
-    fn is_learning_dirty(&self) -> bool;
-    fn learning_revision(&self) -> u64;
+    fn learning_enabled(&self) -> bool {
+        false
+    }
 
     /// Whether `stroke` unconditionally toggles/switches the IME input mode
     /// regardless of composition phase. Must share classification logic with
@@ -175,21 +219,15 @@ pub trait ImeEngine {
     fn discard_composition(&mut self) -> bool;
     fn pick_candidate_by_index(&mut self, idx: usize) -> Option<String>;
     fn focus_candidate_by_index(&mut self, idx: usize) -> bool;
-    fn set_learning_enabled(&mut self, enabled: bool);
+    fn set_learning_enabled(&mut self, _enabled: bool) {}
     fn take_last_committed_conversion(&mut self) -> Option<CommittedConversion> {
         None
     }
 
-    /// Optional test/replay seeding hook for unigram selection learning
-    /// (retained for `momoji/tests/app_replay.rs`; production commits learn
-    /// inside [`Self::handle_key`] / [`Self::pick_candidate_by_index`]).
-    fn record_selection(&mut self, _reading: &str, _surface: &str) {}
-    /// Optional test/replay seeding hook for bigram selection learning
-    /// (retained for `momoji/tests/app_replay.rs`).
-    fn record_bigram_selection(&mut self, _prev_context: &str, _reading: &str, _surface: &str) {}
-    fn reload_user_dict(&mut self) -> usize;
-    fn flush_learning_now(&mut self) -> io::Result<()>;
-    fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot;
-    fn complete_learning_save(&mut self, saved_revision: u64);
-    fn clear_learning_dirty_without_file(&mut self);
+    fn learning_store(&self) -> Option<&dyn ImeLearningStore> {
+        None
+    }
+    fn learning_store_mut(&mut self) -> Option<&mut dyn ImeLearningStore> {
+        None
+    }
 }

@@ -235,7 +235,7 @@ fn double_esc_in_furigana_edit_has_zero_side_effects() {
     assert!(!app.config().ime.native_mode);
     assert!(!app.config_dirty());
     assert!(!app.doc_dirty());
-    assert!(!app.ime.is_learning_dirty());
+    assert!(!app.ime.learning_store().unwrap().is_learning_dirty());
     assert_eq!(app.doc_buffer().text(), "漢字");
 
     stop_test_app(app, root);
@@ -299,7 +299,7 @@ fn candidate_bar_touch_commits_sanitized_text_into_ruby_field_only() {
     }
     assert_eq!(app.doc_buffer().text(), "本文");
     assert!(!app.doc_dirty());
-    assert!(!app.ime.is_learning_dirty());
+    assert!(!app.ime.learning_store().unwrap().is_learning_dirty());
     assert!(!app.config_dirty());
 
     stop_test_app(app, root);

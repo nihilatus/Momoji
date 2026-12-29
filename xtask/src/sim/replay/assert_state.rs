@@ -117,7 +117,11 @@ pub(super) fn run_assert_state(
         "learning_dirty" => {
             let expected = parse_bool_arg("learning_dirty", expected_str)?;
             check(
-                s.app.ime().is_learning_dirty() == expected,
+                s.app
+                    .ime()
+                    .learning_store()
+                    .is_some_and(|store| store.is_learning_dirty())
+                    == expected,
                 format!("expected learning_dirty={}", expected),
             )
         }

@@ -8,9 +8,8 @@ pub use crate::kernel::{
     ImeRenderState, InlineClauseSpan,
 };
 use crate::kernel::{
-    HardwareKeyStroke, ImeEngine, ImePrefs, KeyCode, LearningSaveSnapshot, WritingDirection,
+    HardwareKeyStroke, ImeEngine, ImeLearningStore, ImePrefs, KeyCode, WritingDirection,
 };
-use std::io;
 use std::ops::RangeInclusive;
 
 #[derive(Debug, Clone, Copy)]
@@ -295,22 +294,6 @@ impl ImeEngine for JapaneseImeController {
         self.learning_enabled()
     }
 
-    fn user_word_count(&self) -> usize {
-        self.kkc_engine.user_store.user_word_count()
-    }
-
-    fn learned_count(&self) -> usize {
-        self.kkc_engine.user_store.learned_count()
-    }
-
-    fn is_learning_dirty(&self) -> bool {
-        self.kkc_engine.user_store.is_learning_dirty()
-    }
-
-    fn learning_revision(&self) -> u64 {
-        self.kkc_engine.user_store.learning_revision()
-    }
-
     fn is_mode_toggle_key(&self, stroke: HardwareKeyStroke) -> bool {
         is_mode_toggle_or_switch_stroke(stroke)
     }
@@ -360,40 +343,12 @@ impl ImeEngine for JapaneseImeController {
         self.take_last_committed_conversion()
     }
 
-    fn record_selection(&mut self, reading: &str, surface: &str) {
-        self.kkc_engine
-            .user_store
-            .record_selection(reading, surface);
+    fn learning_store(&self) -> Option<&dyn ImeLearningStore> {
+        Some(&self.kkc_engine.user_store)
     }
 
-    fn record_bigram_selection(&mut self, prev_context: &str, reading: &str, surface: &str) {
-        self.kkc_engine
-            .user_store
-            .record_bigram_selection(prev_context, reading, surface);
-    }
-
-    fn reload_user_dict(&mut self) -> usize {
-        self.kkc_engine.user_store.reload_user_dict()
-    }
-
-    fn flush_learning_now(&mut self) -> io::Result<()> {
-        self.kkc_engine.user_store.flush_learning_now()
-    }
-
-    fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot {
-        self.kkc_engine.user_store.snapshot_learning_for_save()
-    }
-
-    fn complete_learning_save(&mut self, saved_revision: u64) {
-        self.kkc_engine
-            .user_store
-            .complete_learning_save(saved_revision);
-    }
-
-    fn clear_learning_dirty_without_file(&mut self) {
-        self.kkc_engine
-            .user_store
-            .clear_learning_dirty_without_file();
+    fn learning_store_mut(&mut self) -> Option<&mut dyn ImeLearningStore> {
+        Some(&mut self.kkc_engine.user_store)
     }
 }
 

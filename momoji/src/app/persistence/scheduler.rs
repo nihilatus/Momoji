@@ -2,7 +2,6 @@
 
 use super::FlushOptions;
 use crate::app::{DocumentId, DocumentState, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
-use crate::kernel::LearningSaveSnapshot;
 use crate::writer::save_worker::{
     ConfigSavePart, DraftSavePart, DraftWriteMode, LearningSavePart, SaveJob,
 };
@@ -113,7 +112,11 @@ impl WriterApp {
         if self.persistence.config_dirty() {
             consider(self.persistence.config_dirty_since());
         }
-        if self.ime.is_learning_dirty() {
+        if self
+            .ime
+            .learning_store()
+            .is_some_and(|store| store.is_learning_dirty())
+        {
             consider(
                 self.persistence
                     .learning_dirty_since()
@@ -129,8 +132,11 @@ impl WriterApp {
     }
 
     pub(in crate::app) fn observe_learning_dirty_at(&mut self, now: Instant) {
-        let is_dirty = self.ime.is_learning_dirty();
-        let revision = self.ime.learning_revision();
+        let (is_dirty, revision) = self
+            .ime
+            .learning_store()
+            .map(|store| (store.is_learning_dirty(), store.learning_revision()))
+            .unwrap_or((false, 0));
         self.persistence
             .sync_learning_state(is_dirty, revision, now);
     }
@@ -138,7 +144,10 @@ impl WriterApp {
     pub(in crate::app) fn clear_dirty_since_if_clean(&mut self) {
         if !self.any_document_dirty()
             && !self.persistence.config_dirty()
-            && !self.ime.is_learning_dirty()
+            && !self
+                .ime
+                .learning_store()
+                .is_some_and(|store| store.is_learning_dirty())
         {
             self.persistence.clear_clean_timers();
             self.workspace.clear_clean_document_timers();
@@ -235,12 +244,17 @@ impl WriterApp {
                 // state, and the tick returns immediately.
                 let background_doc = self.next_background_save_document();
                 let config_due = self.persistence.is_config_due(now, AUTOSAVE_INTERVAL);
-                let learning_interval = if self.ime.learned_count() > LARGE_LEARNING_THRESHOLD {
+                let (learning_dirty, learned_count) = self
+                    .ime
+                    .learning_store()
+                    .map(|store| (store.is_learning_dirty(), store.learned_count()))
+                    .unwrap_or((false, 0));
+                let learning_interval = if learned_count > LARGE_LEARNING_THRESHOLD {
                     LARGE_LEARNING_AUTOSAVE_INTERVAL
                 } else {
                     AUTOSAVE_INTERVAL
                 };
-                let learning_due = self.ime.is_learning_dirty()
+                let learning_due = learning_dirty
                     && self
                         .persistence
                         .learning_dirty_since()
@@ -248,27 +262,22 @@ impl WriterApp {
                 // Small stores keep the original hitchhike behaviour
                 // (any due background job also flushes learning); large
                 // stores only write learning when it is actually due.
-                let should_save_learning = learning_due
-                    || (self.ime.is_learning_dirty()
-                        && self.ime.learned_count() <= LARGE_LEARNING_THRESHOLD);
+                let should_save_learning =
+                    learning_due || (learning_dirty && learned_count <= LARGE_LEARNING_THRESHOLD);
                 if background_doc.is_some() || config_due || learning_due {
                     let draft_part = background_doc
                         .map(|document_id| self.build_async_draft_save_part(document_id));
-                    let learning_snapshot = if should_save_learning {
-                        self.ime.snapshot_learning_for_save()
-                    } else {
-                        LearningSaveSnapshot::Clean
-                    };
-                    let learning_part = match learning_snapshot {
-                        LearningSaveSnapshot::Ready { revision, files } => {
-                            Some(LearningSavePart { revision, files })
-                        }
-                        LearningSaveSnapshot::NoBackingFile => {
-                            self.ime.clear_learning_dirty_without_file();
+                    let learning_part = if should_save_learning {
+                        let task = self
+                            .ime
+                            .learning_store_mut()
+                            .and_then(|store| store.prepare_learning_save());
+                        if task.is_none() {
                             self.observe_learning_dirty_at(now);
-                            None
                         }
-                        LearningSaveSnapshot::Clean => None,
+                        task.map(|task| LearningSavePart { task })
+                    } else {
+                        None
                     };
                     let config_part = if self.persistence.config_dirty() {
                         Some(ConfigSavePart {

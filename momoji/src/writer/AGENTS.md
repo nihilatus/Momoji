@@ -32,7 +32,7 @@
 
 ## 5. Save-Worker Execution Boundary
 
-- `save_worker.rs` is a single background thread that owns no editor state: at most one `SaveJob` is in flight, its parts execute draft → learning (`LearningSavePart::files` written sequentially in snapshot order) → config, and each part reports its own `io::Result` via one `SaveJobDone`. Callers gate submission on `is_busy()` and drain completions before any synchronous save or draft switch. When to save is `app/persistence/` policy; this module only executes.
+- `save_worker.rs` is a single background thread that owns no editor state: at most one `SaveJob` is in flight, its parts execute draft → learning (executing the opaque `kernel::LearningSaveTask` in `LearningSavePart::task`) → config, and each part reports its own result via one `SaveJobDone`. Callers gate submission on `is_busy()` and drain completions before any synchronous save or draft switch. When to save is `app/persistence/` policy; this module only executes.
 
 ## 6. Viewport & Window Preparation (`viewport/`)
 

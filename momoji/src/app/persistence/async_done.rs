@@ -157,16 +157,18 @@ impl WriterApp {
     fn apply_async_learning_done(&mut self, learning_done: LearningSaveDone, now: Instant) -> bool {
         match learning_done.result {
             Ok(()) => {
-                self.ime.complete_learning_save(learning_done.revision);
-                self.persistence.finish_learning_save(
-                    self.ime.is_learning_dirty(),
-                    self.ime.learning_revision(),
-                    now,
-                );
+                let (is_dirty, revision) = if let Some(store) = self.ime.learning_store_mut() {
+                    store.complete_learning_save(learning_done.revision);
+                    (store.is_learning_dirty(), store.learning_revision())
+                } else {
+                    (false, 0)
+                };
+                self.persistence
+                    .finish_learning_save(is_dirty, revision, now);
                 false
             }
-            Err((path, err)) => {
-                eprintln!("[user_dict] Failed to flush {}: {}", path.display(), err);
+            Err(err) => {
+                eprintln!("[user_dict] Failed to flush {}", err);
                 true
             }
         }

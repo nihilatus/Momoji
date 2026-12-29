@@ -16,7 +16,7 @@ pub(crate) mod viterbi;
 
 pub use crate::kernel::{
     CommittedClause, CommittedConversion, CommittedMorpheme, ImeCandidate, ImeEngine,
-    ImeKeyOutcome, ImePhase, ImeRenderState, LearningSaveSnapshot,
+    ImeKeyOutcome, ImeLearningStore, ImePhase, ImeRenderState, LearningSaveTask,
 };
 pub use controller::JapaneseImeController;
 pub use mozc_dict::{

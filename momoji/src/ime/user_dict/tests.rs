@@ -275,7 +275,6 @@ fn learned_oov_prefix_lookup_filters_hiragana_endings_and_supports_long_words() 
 
 #[test]
 fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
-    use super::LearningSaveSnapshot;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let nanos = SystemTime::now()
@@ -289,24 +288,21 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     ));
 
     let mut store = UserDictionaryStore::open(&root);
-    assert!(matches!(
-        store.snapshot_learning_for_save(),
-        LearningSaveSnapshot::Clean
-    ));
+    assert!(store.prepare_learning_save().is_none());
 
     store.record_selection("かたかな", "片仮名");
-    let (revision, files) = match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready { revision, files } => (revision, files),
-        other => panic!("expected Ready snapshot, got {other:?}"),
-    };
-    assert_eq!(files.len(), 1, "only dirty unigram file must be present");
-    let (path, bytes) = &files[0];
-    assert_eq!(*path, root.join("learned_freq.tsv"));
+    let task = store
+        .prepare_learning_save()
+        .expect("expected learning save task");
+    let revision = task.revision();
+    task.execute().unwrap();
+    let freq_path = root.join("learned_freq.tsv");
+    let text = std::fs::read_to_string(&freq_path).unwrap();
     assert!(
-        String::from_utf8_lossy(bytes).contains("かたかな\t片仮名\t1\t"),
-        "snapshot bytes={:?}",
-        String::from_utf8_lossy(bytes)
+        text.contains("かたかな\t片仮名\t1\t"),
+        "snapshot bytes={text:?}"
     );
+    assert!(!root.join("learned_bigram.tsv").exists());
 
     // A selection recorded after the snapshot must survive completion
     // of the older revision.
@@ -316,10 +312,10 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     assert_ne!(store.learning_revision(), revision);
 
     // Completing the newest revision clears the flag.
-    let revision2 = match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready { revision, .. } => revision,
-        other => panic!("expected Ready snapshot, got {other:?}"),
-    };
+    let revision2 = store
+        .prepare_learning_save()
+        .expect("expected learning save task")
+        .revision();
     assert_ne!(revision2, revision);
     store.complete_learning_save(revision2);
     assert!(!store.is_learning_dirty());
@@ -327,21 +323,17 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
 
     // Completing with no intervening selection also clears cleanly.
     store.record_selection("かたかな", "片仮名");
-    let revision3 = match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready { revision, .. } => revision,
-        other => panic!("expected Ready snapshot, got {other:?}"),
-    };
+    let revision3 = store
+        .prepare_learning_save()
+        .expect("expected learning save task")
+        .revision();
     store.complete_learning_save(revision3);
     assert!(!store.is_learning_dirty());
 
-    // In-memory stores report NoBackingFile and clear explicitly.
+    // In-memory stores clear dirty immediately and yield no task.
     let mut memory_store = UserDictionaryStore::in_memory();
     memory_store.record_selection("かたかな", "片仮名");
-    assert!(matches!(
-        memory_store.snapshot_learning_for_save(),
-        LearningSaveSnapshot::NoBackingFile
-    ));
-    memory_store.clear_learning_dirty_without_file();
+    assert!(memory_store.prepare_learning_save().is_none());
     assert!(!memory_store.is_learning_dirty());
 
     drop(store);
@@ -382,7 +374,6 @@ fn open_record_flush_and_reload_persists_without_tmp() {
 
 #[test]
 fn bigram_record_flush_reload_and_snapshot() {
-    use super::LearningSaveSnapshot;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let nanos = SystemTime::now()
@@ -407,17 +398,17 @@ fn bigram_record_flush_reload_and_snapshot() {
     assert!(store.bigram_cost_delta("音楽を", "きく", "聴く") < 0);
     assert_eq!(store.bigram_cost_delta("別の", "きく", "聴く"), 0);
 
-    match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready { files, .. } => {
-            assert_eq!(files.len(), 1, "only dirty bigram file must be present");
-            let (bg_path, bg_bytes) = &files[0];
-            assert_eq!(*bg_path, root.join("learned_bigram.tsv"));
-            let text = String::from_utf8_lossy(bg_bytes);
-            assert!(text.contains("音楽を\tきく\t聴く\t2\t"), "bg={text:?}");
-            assert!(text.contains("話を\tきく\t聞く\t1\t"), "bg={text:?}");
-        }
-        other => panic!("expected Ready snapshot, got {other:?}"),
-    }
+    let task = store
+        .prepare_learning_save()
+        .expect("expected bigram save task");
+    task.execute().unwrap();
+    assert!(!root.join("learned_freq.tsv").exists());
+    let bg_text = std::fs::read_to_string(root.join("learned_bigram.tsv")).unwrap();
+    assert!(
+        bg_text.contains("音楽を\tきく\t聴く\t2\t"),
+        "bg={bg_text:?}"
+    );
+    assert!(bg_text.contains("話を\tきく\t聞く\t1\t"), "bg={bg_text:?}");
 
     store.flush_learning_now().unwrap();
     assert!(!store.is_learning_dirty());
@@ -566,6 +557,54 @@ fn flush_learning_now_error_reports_failing_file_path() {
     let err = store.flush_learning_now().unwrap_err();
     assert!(
         err.to_string().contains("learned_bigram.tsv"),
+        "expected bigram path in error, got: {err}"
+    );
+    std::fs::remove_dir(&bigram_path).unwrap();
+    store.flush_learning_now().unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn prepare_learning_save_error_reports_failing_file_path() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "momoji_user_dict_prepare_err_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let mut store = UserDictionaryStore::open(&root);
+    let freq_path = root.join("learned_freq.tsv");
+    let bigram_path = root.join("learned_bigram.tsv");
+
+    std::fs::create_dir(&freq_path).unwrap();
+    store.record_selection("かたかな", "片仮名");
+    let err = store
+        .prepare_learning_save()
+        .expect("expected task")
+        .execute()
+        .unwrap_err();
+    assert!(
+        err.contains("learned_freq.tsv"),
+        "expected unigram path in error, got: {err}"
+    );
+    std::fs::remove_dir(&freq_path).unwrap();
+    store.flush_learning_now().unwrap();
+
+    std::fs::create_dir(&bigram_path).unwrap();
+    store.record_bigram_selection("音楽を", "きく", "聴く");
+    let err = store
+        .prepare_learning_save()
+        .expect("expected task")
+        .execute()
+        .unwrap_err();
+    assert!(
+        err.contains("learned_bigram.tsv"),
         "expected bigram path in error, got: {err}"
     );
     std::fs::remove_dir(&bigram_path).unwrap();

@@ -1,7 +1,7 @@
 mod learning;
 mod tsv;
 
-pub use crate::kernel::LearningSaveSnapshot;
+pub use crate::kernel::{ImeLearningStore, LearningSaveTask};
 pub use tsv::{normalize_reading_to_hiragana, DEFAULT_USER_DICT_TEMPLATE};
 
 use std::collections::HashMap;

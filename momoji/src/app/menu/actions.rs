@@ -184,7 +184,11 @@ impl WriterApp {
                 RefreshMode::ForceFull
             }
             MenuTouchAction::ReloadUserDict => {
-                let count = self.ime.reload_user_dict();
+                let count = self
+                    .ime
+                    .learning_store_mut()
+                    .map(|store| store.reload_user_dict())
+                    .unwrap_or(0);
                 self.set_notice(crate::locale::active::format_user_dict_reloaded(count));
                 RefreshMode::QualityGc16
             }
@@ -408,7 +412,11 @@ impl WriterApp {
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.menu.draft_page(),
-            user_dict_word_count: self.ime.user_word_count(),
+            user_dict_word_count: self
+                .ime
+                .learning_store()
+                .map(|store| store.user_word_count())
+                .unwrap_or(0),
             outline_open: self.workspace.is_outline_open(),
             split_enabled: self.workspace.is_split(),
             split_diff_enabled: self.is_split_diff_active(),
