@@ -396,7 +396,7 @@ fn pairing_prompt_enriches_device_name_confirms_cancels_and_clears_on_connect() 
     assert!(svc.cancel_pairing_prompt(prompt_id));
     assert!(svc.active_pairing_prompt().is_none());
     assert!(!sink.is_active());
-    assert!(svc.ctrl.current_cancel_epoch() > 0);
+    assert!(svc.ctrl().current_cancel_epoch() > 0);
     assert_eq!(
         actions.lock().unwrap().as_slice(),
         &[
@@ -490,7 +490,7 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
     });
 
     let mut svc = BluetoothService::spawn(Box::new(backend), Arc::new(NoopHidProbe));
-    let ctrl = Arc::clone(&svc.ctrl);
+    let ctrl = Arc::clone(svc.ctrl());
     svc.send(BtCommand::Refresh);
     entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -533,7 +533,7 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
     });
 
     let mut svc2 = BluetoothService::spawn(Box::new(backend2), Arc::new(NoopHidProbe));
-    let ctrl2 = Arc::clone(&svc2.ctrl);
+    let ctrl2 = Arc::clone(svc2.ctrl());
     svc2.send(BtCommand::Connect("AA:BB:CC:DD:EE:FF".into()));
     c_entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -837,7 +837,7 @@ fn scan_poll_cancelled_by_prepare_suspend_does_not_publish_stale_snapshot() {
         Box::new(backend),
         Duration::from_millis(10),
     );
-    let ctrl = Arc::clone(&svc.ctrl);
+    let ctrl = Arc::clone(svc.ctrl());
     svc.send(BtCommand::ToggleScan);
     entered_rx
         .recv_timeout(Duration::from_secs(2))

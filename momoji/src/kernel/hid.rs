@@ -8,15 +8,15 @@ pub struct SysfsKeyboardNode {
     pub sysfs_path: PathBuf,
 }
 
-/// Read-only probe interface for live `uhid` keyboard nodes in `/sys/class/input`.
-/// Implemented solely by `crate::input::SysfsHidProbe` and injected into
+/// Read-only probe interface for live external keyboard nodes.
+/// Implemented on Linux by `crate::input::SysfsHidProbe` and injected into
 /// `bluetooth` at composition time so `bluetooth` never depends on `input`.
 pub trait HidProbe: Send + Sync {
-    fn has_uhid_keyboard(&self) -> bool {
-        !self.uhid_keyboard_nodes().is_empty()
+    fn has_external_keyboard(&self) -> bool {
+        !self.external_keyboard_nodes().is_empty()
     }
 
-    fn uhid_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode>;
+    fn external_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode>;
 
     fn describe_sysfs_input_devices(&self) -> String;
 }
@@ -25,11 +25,11 @@ pub trait HidProbe: Send + Sync {
 pub struct NoopHidProbe;
 
 impl HidProbe for NoopHidProbe {
-    fn has_uhid_keyboard(&self) -> bool {
+    fn has_external_keyboard(&self) -> bool {
         false
     }
 
-    fn uhid_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode> {
+    fn external_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode> {
         Vec::new()
     }
 

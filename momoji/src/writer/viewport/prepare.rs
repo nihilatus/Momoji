@@ -10,8 +10,8 @@ use crate::writer::cjk_rules::DEFAULT_TYPESET_POLICY;
 use crate::writer::inline_text::project_paragraph_with_mode;
 use crate::writer::layout::{
     horizontal_stop_at, place_horizontal_projected_with_ruby, place_vertical_projected_with_ruby,
-    vertical_stop_at, DynMeasurer, HorizontalLayoutSpec, PaneLayoutCache, ParagraphLayout,
-    ParagraphPlaced, PhantomDeletionGap,
+    vertical_stop_at, DynMeasurer, HorizontalLayoutSpec, LayoutParaIdx, PaneLayoutCache,
+    ParagraphLayout, ParagraphPlaced, PhantomDeletionGap,
 };
 use std::ops::{Range, RangeInclusive};
 
@@ -30,10 +30,10 @@ pub struct PreparedWindow {
     pub bounds: RectF,
     pub typography: WriterTypography,
     pub visible_units: RangeInclusive<usize>,
-    pub first_para_idx: usize,
+    pub first_para_idx: LayoutParaIdx,
     pub cursor: PreparedCursor,
     pub overlay: Option<TransientOverlay>,
-    overflow_layouts: Vec<(usize, ParagraphLayout)>,
+    overflow_layouts: Vec<(LayoutParaIdx, ParagraphLayout)>,
     pub selection: Option<Range<usize>>,
 }
 
@@ -41,7 +41,7 @@ impl PreparedWindow {
     pub fn paragraph_layout<'a>(
         &'a self,
         cache: &'a PaneLayoutCache,
-        para_idx: usize,
+        para_idx: LayoutParaIdx,
     ) -> &'a ParagraphLayout {
         if let Some(layout) = cache.cached_paragraph_layout(para_idx) {
             return layout;
@@ -187,7 +187,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
     let first = virtual_unit_to_para(cache, overlay.as_ref(), start_unit);
     let mut visible_non_overlay = Vec::new();
     let mut para_idx = first.para_idx;
-    while para_idx < cache.total_paras() {
+    while para_idx.get() < cache.total_paras() {
         let para_start_unit = virtual_para_start_unit(cache, overlay.as_ref(), para_idx);
         if para_start_unit > end_unit {
             break;
@@ -199,7 +199,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
             let _ = cache.ensure_paragraph_layout_buf(buf, para_idx, measurer);
             visible_non_overlay.push(para_idx);
         }
-        para_idx += 1;
+        para_idx = para_idx.next();
     }
 
     // If the LRU item cap evicted an earlier visible paragraph during the loop

@@ -1,4 +1,4 @@
-use crate::writer::DiffKind;
+use crate::writer::{DiffKind, LayoutParaIdx};
 use std::ops::Range;
 
 /// Per-layout-paragraph diff mark painted in pure black/white:
@@ -19,20 +19,20 @@ pub struct ParaDiffMark {
 /// [`crate::writer::PreparedWindow`], indexed relative to `first_para_idx`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreparedDiffMarks {
-    first_para_idx: usize,
+    first_para_idx: LayoutParaIdx,
     marks: Vec<Option<ParaDiffMark>>,
 }
 
 impl PreparedDiffMarks {
-    pub fn new(first_para_idx: usize, marks: Vec<Option<ParaDiffMark>>) -> Self {
+    pub fn new(first_para_idx: LayoutParaIdx, marks: Vec<Option<ParaDiffMark>>) -> Self {
         Self {
             first_para_idx,
             marks,
         }
     }
 
-    pub fn mark_for_para(&self, para_idx: usize) -> Option<&ParaDiffMark> {
-        let offset = para_idx.checked_sub(self.first_para_idx)?;
+    pub fn mark_for_para(&self, para_idx: LayoutParaIdx) -> Option<&ParaDiffMark> {
+        let offset = para_idx.offset_from(self.first_para_idx)?;
         self.marks.get(offset)?.as_ref()
     }
 }

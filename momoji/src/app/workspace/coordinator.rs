@@ -210,8 +210,8 @@ impl WriterApp {
     /// shown) when that document failed to save; true when the Secondary
     /// shares the Primary document, is clean/read-only, or now saved.
     pub(in crate::app) fn flush_dirty_secondary_if_distinct(&mut self) -> bool {
-        let primary_doc = self.pane(PaneId::Primary).document_id;
-        let secondary_doc = self.pane(PaneId::Secondary).document_id;
+        let primary_doc = self.pane(PaneId::Primary).document_id();
+        let secondary_doc = self.pane(PaneId::Secondary).document_id();
         if secondary_doc == primary_doc {
             return true;
         }
@@ -242,7 +242,7 @@ impl WriterApp {
             // Safety: a distinct dirty document lingering in the hidden
             // secondary pane (should not occur in single mode) must be
             // flushed before it is dropped below.
-            let primary_doc = self.pane(PaneId::Primary).document_id;
+            let primary_doc = self.pane(PaneId::Primary).document_id();
             if !self.flush_dirty_secondary_if_distinct() {
                 return if closed_overlay {
                     RefreshMode::ForceFull
@@ -291,8 +291,8 @@ impl WriterApp {
             return true;
         }
         let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
-        let primary_doc = self.pane(PaneId::Primary).document_id;
-        let secondary_doc = self.pane(PaneId::Secondary).document_id;
+        let primary_doc = self.pane(PaneId::Primary).document_id();
+        let secondary_doc = self.pane(PaneId::Secondary).document_id();
         let distinct_secondary = secondary_doc != primary_doc;
         let flush = self.flush_and_save_draft_result(false);
         if distinct_secondary && !flush.manuscript_saved() {

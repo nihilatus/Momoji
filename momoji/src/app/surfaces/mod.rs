@@ -242,7 +242,7 @@ impl WriterApp {
     }
 
     pub(in crate::app) fn editor_key_caps(&self, stroke: HardwareKeyStroke) -> EditorKeyCaps {
-        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_doc_id = self.pane(PaneId::Primary).document_id();
         let primary_read_only = self
             .document(primary_doc_id)
             .is_some_and(|doc| doc.is_read_only());

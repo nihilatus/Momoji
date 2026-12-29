@@ -1,28 +1,21 @@
-use momoji::app::perf::{log_frame_perf, LoopPerfInput};
 use momoji::app::{
     build_ime_controller_with_lexicon, load_composite_lexicon, RefreshMode, WriterApp,
     WriterAppDeps,
 };
 use momoji::assets::{ASSETS_SUBDIR, FONTS_SUBDIR};
-use momoji::bluetooth::mtk::MtkBluedroidBackend;
-use momoji::bluetooth::BluetoothService;
 use momoji::config::AppConfig;
-use momoji::display::EinkDisplay;
-use momoji::hardware::KoboHardware;
 use momoji::ime::UserDictionaryStore;
-use momoji::input::{spawn_input_watchers, SysfsHidProbe};
-use momoji::kernel::HidProbe;
 use momoji::render::SwashFontEngine;
+use momoji::runtime::board::kobo_clara_bw as board;
 use momoji::runtime::event_loop::run_event_loop;
+use momoji::runtime::perf::{log_frame_perf, LoopPerfInput};
 use momoji::runtime::preflight::{
     base_dir_or_exit, exit_missing_required_asset, load_dictionary, validate_required_assets,
     BaseDirRequirement,
 };
 use momoji::runtime::probe::run_probe_hw;
 use momoji::runtime::shutdown::run_shutdown;
-use momoji::runtime::{
-    install_signal_handlers, schedule_startup_bluetooth, sync_and_log_kernel_timezone,
-};
+use momoji::runtime::{install_signal_handlers, schedule_startup_bluetooth};
 use momoji::sys_util::{self, duration_us, perf_debug_enabled, perf_us_display, PerfMs};
 use momoji::writer::DraftRepository;
 use std::env;
@@ -60,13 +53,13 @@ fn main() {
     let startup_t0 = perf_enabled.then(Instant::now);
 
     let t_fb = perf_enabled.then(Instant::now);
-    let fb = EinkDisplay::open().unwrap_or_else(|e| {
+    let fb = board::open_display().unwrap_or_else(|e| {
         eprintln!("[display] Failed to initialize framebuffer: {e}");
         std::process::exit(1);
     });
     let fb_open_us = t_fb.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
-    let mut hw = KoboHardware::detect();
+    let mut hw = board::detect_hardware();
     if probe_only {
         run_probe_hw(&fb, &hw);
         return;
@@ -82,11 +75,11 @@ fn main() {
         fb.width,
         fb.height
     );
-    sync_and_log_kernel_timezone("startup");
+    board::sync_and_log_kernel_timezone("startup");
 
     let running = Arc::new(AtomicBool::new(true));
     let (input_rx, existing_keyboard) =
-        spawn_input_watchers(Arc::clone(&running), fb.width, fb.height);
+        board::spawn_input(Arc::clone(&running), fb.width, fb.height);
 
     let config_path = base_dir.join("momoji.conf");
     let config = AppConfig::load_file(&config_path);
@@ -117,9 +110,7 @@ fn main() {
     let drafts_open_us = t_drafts.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_bt = perf_enabled.then(Instant::now);
-    let hid_probe: Arc<dyn HidProbe> = Arc::new(SysfsHidProbe);
-    let backend = Box::new(MtkBluedroidBackend::new(Arc::clone(&hid_probe)));
-    let bt = BluetoothService::spawn(backend, hid_probe);
+    let bt = board::spawn_bluetooth();
     let bt_spawn_us = t_bt.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let initial_kb_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());

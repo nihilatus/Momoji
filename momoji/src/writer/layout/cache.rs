@@ -3,7 +3,9 @@ use super::horizontal::{
     DynMeasurer,
 };
 use super::index::BlockedParagraphIndex;
-use super::model::{LayoutKey, ParagraphInfo, ParagraphLayout, UnitParaLocation, ViewportAnchor};
+use super::model::{
+    LayoutKey, LayoutParaIdx, ParagraphInfo, ParagraphLayout, UnitParaLocation, ViewportAnchor,
+};
 use super::vertical::{
     measure_vertical_projected_units_with_policy, place_vertical_projected_with_ruby,
 };
@@ -269,16 +271,16 @@ impl PaneLayoutCache {
             .is_some_and(|index| index.unmeasured_total > 0)
     }
 
-    pub fn paragraph_info(&self, para_idx: usize) -> Option<ParagraphInfo> {
+    pub fn paragraph_info(&self, para_idx: LayoutParaIdx) -> Option<ParagraphInfo> {
         self.index.as_ref()?.paragraph_info(para_idx)
     }
 
-    pub fn cached_paragraph_layout(&self, para_idx: usize) -> Option<&ParagraphLayout> {
+    pub fn cached_paragraph_layout(&self, para_idx: LayoutParaIdx) -> Option<&ParagraphLayout> {
         let info = self.paragraph_info(para_idx)?;
         self.lru.peek(info.para_id, info.para_version)
     }
 
-    pub fn byte_to_para(&self, byte_offset: usize) -> (usize, usize) {
+    pub fn byte_to_para(&self, byte_offset: usize) -> (LayoutParaIdx, usize) {
         self.index
             .as_ref()
             .expect("layout cache must be synchronized before byte lookup")
@@ -292,7 +294,7 @@ impl PaneLayoutCache {
             .unit_to_para(global_unit)
     }
 
-    pub fn locate_para_id(&self, para_id: u64, idx_hint: usize) -> Option<usize> {
+    pub fn locate_para_id(&self, para_id: u64, idx_hint: LayoutParaIdx) -> Option<LayoutParaIdx> {
         self.index.as_ref()?.locate_para_id(para_id, idx_hint)
     }
 
@@ -311,7 +313,7 @@ impl PaneLayoutCache {
     pub fn ensure_paragraph_layout_buf<M: TextMeasurer + ?Sized>(
         &mut self,
         buf: &WriterDocumentBuffer,
-        para_idx: usize,
+        para_idx: LayoutParaIdx,
         measurer: &mut M,
     ) -> &ParagraphLayout {
         let info = self
@@ -327,7 +329,7 @@ impl PaneLayoutCache {
     pub(super) fn ensure_vertical_paragraph_layout_buf(
         &mut self,
         buf: &WriterDocumentBuffer,
-        para_idx: usize,
+        para_idx: LayoutParaIdx,
     ) -> &ParagraphLayout {
         let info = self
             .paragraph_info(para_idx)
@@ -339,7 +341,7 @@ impl PaneLayoutCache {
     fn ensure_from_body<M: TextMeasurer + ?Sized>(
         &mut self,
         body: &str,
-        para_idx: usize,
+        para_idx: LayoutParaIdx,
         measurer: Option<&mut M>,
     ) -> &ParagraphLayout {
         let info = self

@@ -247,7 +247,7 @@ impl MtkBluedroidBackend {
         log_input_devices("post-connect", self.hid_probe.as_ref());
         let mut kbd_ready =
             self.wait_for_live_hid_keyboard_for(&target_mac, Duration::from_secs(4));
-        let has_unverified_uhid_keyboard = !kbd_ready && self.hid_probe.has_uhid_keyboard();
+        let has_unverified_uhid_keyboard = !kbd_ready && self.hid_probe.has_external_keyboard();
         let retry_result = {
             let mut retry = MtkPostPairAclRetry {
                 backend: self,
@@ -299,7 +299,7 @@ impl MtkBluedroidBackend {
                 self.status_text = "接続を中止しました".to_string();
                 return Err(ConnectError::Cancelled);
             }
-            if !self.hid_probe.has_uhid_keyboard() {
+            if !self.hid_probe.has_external_keyboard() {
                 if !self.is_cancelled() {
                     let disconnect = dbus_call_cancellable(
                         &target_path,
@@ -347,7 +347,7 @@ impl MtkBluedroidBackend {
             .filter(|device| device.connected)
             .map(|device| (device.mac.clone(), device.name.clone()))
             .collect();
-        let keyboard_nodes = self.hid_probe.uhid_keyboard_nodes();
+        let keyboard_nodes = self.hid_probe.external_keyboard_nodes();
         has_keyboard_for_device(mac, &connected_devices, &keyboard_nodes)
     }
 
@@ -378,7 +378,7 @@ impl MtkBluedroidBackend {
             );
             return AutoReconnectOutcome::AlreadyActive;
         }
-        if self.hid_probe.has_uhid_keyboard() {
+        if self.hid_probe.has_external_keyboard() {
             eprintln!("[bt-mtk] Stale/zombie uhid detected; proceeding with reconnect");
         }
         if self.is_cancelled() {

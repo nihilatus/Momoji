@@ -81,7 +81,7 @@ impl WriterApp {
         (
             self.doc_buffer().cursor(),
             self.doc_buffer().edit_version(),
-            self.viewport().manual_start_unit,
+            self.viewport().manual_start_unit(),
         )
     }
 

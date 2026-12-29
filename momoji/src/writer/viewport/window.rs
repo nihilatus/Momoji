@@ -2,7 +2,7 @@ use super::overlay::TransientOverlay;
 use super::{max_carry_units_for_page, FollowAnchor, WriterViewport};
 use crate::kernel::TextMeasurer;
 use crate::writer::buffer::WriterDocumentBuffer;
-use crate::writer::layout::{PaneLayoutCache, UnitParaLocation, ViewportAnchor};
+use crate::writer::layout::{LayoutParaIdx, PaneLayoutCache, UnitParaLocation, ViewportAnchor};
 
 #[derive(Debug, Clone, Copy)]
 pub struct AutoFollowTarget {
@@ -38,7 +38,7 @@ pub fn virtual_total_units(cache: &PaneLayoutCache, overlay: Option<&TransientOv
 pub fn virtual_para_start_unit(
     cache: &PaneLayoutCache,
     overlay: Option<&TransientOverlay>,
-    para_idx: usize,
+    para_idx: LayoutParaIdx,
 ) -> usize {
     let committed = cache.paragraph_info(para_idx).unwrap().para_start_unit;
     match overlay {
@@ -253,7 +253,7 @@ fn peek_cached_start_unit(
 }
 
 pub(super) struct VisibleWindowRequest {
-    pub(super) cursor_para: usize,
+    pub(super) cursor_para: LayoutParaIdx,
     pub(super) cursor_sub_start_unit: usize,
     pub(super) cursor_local_unit: usize,
     pub(super) units_per_page: usize,
@@ -288,13 +288,13 @@ pub(super) fn pre_materialize_visible_window<M: TextMeasurer + ?Sized>(
         let first = virtual_unit_to_para(cache, overlay, start_unit);
         let mut para_idx = first.para_idx;
         let mut changed = false;
-        while para_idx < cache.total_paras() {
+        while para_idx.get() < cache.total_paras() {
             let para_start_unit = virtual_para_start_unit(cache, overlay, para_idx);
             if para_start_unit > end_unit {
                 break;
             }
             if overlay.is_some_and(|overlay| overlay.patch_for_para(para_idx).is_some()) {
-                para_idx += 1;
+                para_idx = para_idx.next();
                 continue;
             }
             let info = cache.paragraph_info(para_idx).unwrap();
@@ -304,7 +304,7 @@ pub(super) fn pre_materialize_visible_window<M: TextMeasurer + ?Sized>(
                     .visual_units as usize;
                 changed |= exact_units != info.visual_units;
             }
-            para_idx += 1;
+            para_idx = para_idx.next();
         }
         if !changed {
             break;

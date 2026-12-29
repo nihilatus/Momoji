@@ -25,23 +25,43 @@ const SCAN_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const SCAN_MAX_DURATION: Duration = Duration::from_secs(60);
 const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 
-/// Non-blocking background worker owning the `BluetoothBackend` so slow D-Bus calls (1-3s)
-/// never stall keyboard typing or E-Ink touch responsiveness.
-pub struct BluetoothService {
+struct ActiveWorker {
     cmd_tx: mpsc::Sender<QueuedCommand>,
     evt_rx: mpsc::Receiver<BtEvent>,
     prompt_rx: mpsc::Receiver<Option<PairingPrompt>>,
-    pairing_sink: PairingSink,
     ctrl: Arc<SharedControl>,
-    last_suspend_acked: bool,
     worker_done_rx: mpsc::Receiver<()>,
+}
+
+/// Non-blocking background worker owning the `BluetoothBackend` so slow D-Bus calls (1-3s)
+/// never stall keyboard typing or E-Ink touch responsiveness.
+pub struct BluetoothService {
+    worker: Option<ActiveWorker>,
+    pairing_sink: PairingSink,
+    last_suspend_acked: bool,
     pairing_prompt: Option<PairingPrompt>,
     latest: BtStatusSnapshot,
 }
 
 impl BluetoothService {
+    /// Creates a permanently disabled Bluetooth service backed by [`super::NullBluetoothBackend`]
+    /// semantics: zero background threads, zero D-Bus connections, and no-op command/suspend hooks.
+    pub fn disabled() -> Self {
+        let (prompt_tx, _prompt_rx) = mpsc::channel();
+        Self {
+            worker: None,
+            pairing_sink: PairingSink::new(prompt_tx),
+            last_suspend_acked: true,
+            pairing_prompt: None,
+            latest: BtStatusSnapshot::default(),
+        }
+    }
+
     pub fn spawn(backend: Box<dyn BluetoothBackend>, hid_probe: Arc<dyn HidProbe>) -> Self {
-        Self::spawn_inner(backend, Box::new(move || hid_probe.uhid_keyboard_nodes()))
+        Self::spawn_inner(
+            backend,
+            Box::new(move || hid_probe.external_keyboard_nodes()),
+        )
     }
 
     pub fn spawn_with_keyboard_nodes<F>(
@@ -95,13 +115,15 @@ impl BluetoothService {
         thread::spawn(move || worker.run());
 
         Self {
-            cmd_tx,
-            evt_rx,
-            prompt_rx,
+            worker: Some(ActiveWorker {
+                cmd_tx,
+                evt_rx,
+                prompt_rx,
+                ctrl,
+                worker_done_rx,
+            }),
             pairing_sink,
-            ctrl,
             last_suspend_acked: true,
-            worker_done_rx,
             pairing_prompt: None,
             latest: BtStatusSnapshot::default(),
         }
@@ -111,7 +133,15 @@ impl BluetoothService {
         self.pairing_sink.clone()
     }
 
+    #[cfg(test)]
+    fn ctrl(&self) -> &Arc<SharedControl> {
+        &self.worker.as_ref().expect("active worker").ctrl
+    }
+
     pub fn send(&self, cmd: BtCommand) {
+        let Some(worker) = self.worker.as_ref() else {
+            return;
+        };
         let cancels = matches!(
             cmd,
             BtCommand::CancelOp
@@ -120,12 +150,16 @@ impl BluetoothService {
                 | BtCommand::PrepareSuspend { .. }
                 | BtCommand::Shutdown
         );
-        let _ = self.ctrl.enqueue(&self.cmd_tx, cmd, cancels);
+        let _ = worker.ctrl.enqueue(&worker.cmd_tx, cmd, cancels);
     }
 
     /// Synchronously asks the BT worker to stop discovery / cancel in-flight D-Bus ops
     /// before entering kernel suspend-to-RAM, bounded by `timeout`.
     pub fn prepare_suspend(&mut self, timeout: Duration) -> SuspendAck {
+        let Some(worker) = self.worker.as_ref() else {
+            self.last_suspend_acked = true;
+            return SuspendAck::Acked;
+        };
         if let Some(prompt) = self.pairing_prompt.take() {
             self.pairing_sink
                 .dispatch_ui_action(PairingUiAction::Cancel {
@@ -139,9 +173,9 @@ impl BluetoothService {
 
         let deadline = Instant::now() + timeout;
         let (ack_tx, ack_rx) = mpsc::channel();
-        let ack = match self
+        let ack = match worker
             .ctrl
-            .enqueue_prepare_suspend(&self.cmd_tx, deadline, ack_tx)
+            .enqueue_prepare_suspend(&worker.cmd_tx, deadline, ack_tx)
         {
             Err(()) => SuspendAck::WorkerStopped,
             Ok(_) => match ack_rx.recv_timeout(timeout) {
@@ -162,6 +196,10 @@ impl BluetoothService {
     /// Transitions the Bluetooth service and worker out of suspend, invalidating any stale
     /// pre-wake `PrepareSuspend` commands and draining pre-sleep UI notices/prompts.
     pub fn notify_wake(&mut self, evdev_connected: bool) {
+        let Some(worker) = self.worker.as_ref() else {
+            self.last_suspend_acked = true;
+            return;
+        };
         let cancel_late_suspend = !self.last_suspend_acked;
         self.last_suspend_acked = true;
 
@@ -171,8 +209,8 @@ impl BluetoothService {
         self.latest.scanning = false;
         self.latest.connecting_mac = None;
 
-        while self.prompt_rx.try_recv().is_ok() {}
-        while let Ok(ev) = self.evt_rx.try_recv() {
+        while worker.prompt_rx.try_recv().is_ok() {}
+        while let Ok(ev) = worker.evt_rx.try_recv() {
             if let BtEvent::StatusUpdated(mut snap) = ev {
                 snap.was_activated |= self.latest.was_activated;
                 snap.scanning = false;
@@ -183,8 +221,9 @@ impl BluetoothService {
         }
 
         let sleep_epoch =
-            self.ctrl
-                .enqueue_wake(&self.cmd_tx, evdev_connected, cancel_late_suspend);
+            worker
+                .ctrl
+                .enqueue_wake(&worker.cmd_tx, evdev_connected, cancel_late_suspend);
         eprintln!(
             "[bt-wake] Scheduled OnWake (sleep_epoch={}, evdev={}, cancel_late_suspend={})",
             sleep_epoch, evdev_connected, cancel_late_suspend
@@ -194,12 +233,15 @@ impl BluetoothService {
     /// Gracefully prepares Bluetooth for sleep (idempotent if already suspended) and waits
     /// briefly for the worker thread to drop `PairingAgent` before process exit.
     pub fn shutdown(&mut self, suspend_timeout: Duration) -> SuspendAck {
+        if self.worker.is_none() {
+            return SuspendAck::Acked;
+        }
         let ack = self.prepare_suspend(suspend_timeout);
         self.send(BtCommand::Shutdown);
         let exited = self
-            .worker_done_rx
-            .recv_timeout(WORKER_SHUTDOWN_WAIT)
-            .is_ok();
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.worker_done_rx.recv_timeout(WORKER_SHUTDOWN_WAIT).is_ok());
         eprintln!("[bt-shutdown] suspend={:?} worker_exited={}", ack, exited);
         ack
     }
@@ -272,11 +314,14 @@ impl BluetoothService {
     }
 
     pub fn poll_events(&mut self) -> Vec<BtEvent> {
+        let Some(worker) = self.worker.as_ref() else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
 
         // Pairing prompts from the D-Bus agent thread (passkey / confirmation code).
         let mut prompt_changed = false;
-        while let Ok(incoming) = self.prompt_rx.try_recv() {
+        while let Ok(incoming) = worker.prompt_rx.try_recv() {
             let next_prompt = incoming.map(|mut prompt| {
                 Self::enrich_prompt_device_name(&mut prompt, &self.latest.devices);
                 if let Some(prev) = self.pairing_prompt.as_ref() {
@@ -293,7 +338,7 @@ impl BluetoothService {
             }
         }
 
-        while let Ok(ev) = self.evt_rx.try_recv() {
+        while let Ok(ev) = worker.evt_rx.try_recv() {
             match ev {
                 BtEvent::StatusUpdated(mut snap) => {
                     if let Some(ref mut prompt) = self.pairing_prompt {

@@ -2,7 +2,7 @@ use super::history::{EditPayload, EditRecord};
 use super::{
     BufferEdit, DocumentEditKind, PendingBlockSwap, WriterDocumentBuffer, MAX_PENDING_SWAPS,
 };
-use crate::writer::paragraph_tree::ParaMeta;
+use crate::writer::paragraph_tree::{ParaMeta, TreeParaIdx};
 use crate::writer::wal::SwapBlocksOp;
 
 impl WriterDocumentBuffer {
@@ -30,10 +30,10 @@ impl WriterDocumentBuffer {
                 return false;
             }
             let block_first_para = self.tree.para_idx_at_byte(block_start);
-            if block_first_para == 0 {
+            let Some(prev_para_idx) = block_first_para.prev() else {
                 return false;
-            }
-            let (prev_start, prev_meta) = self.tree.paragraph_meta(block_first_para - 1);
+            };
+            let (prev_start, prev_meta) = self.tree.paragraph_meta(prev_para_idx);
             let prev_end = old_body_end(prev_start, &prev_meta);
             let prev_para = self.slice_cow(prev_start..prev_end).into_owned();
             let cur_block = self.slice_cow(block_start..block_end).into_owned();
@@ -78,12 +78,13 @@ impl WriterDocumentBuffer {
     /// Exclusive paragraph end with the terminal empty paragraph of a
     /// `\n`-terminated document excluded (it carries no bytes and must
     /// not count as content when measuring a trailing block).
-    fn effective_block_end_para(&self, end_para: usize) -> usize {
+    fn effective_block_end_para(&self, end_para: TreeParaIdx) -> TreeParaIdx {
         let total = self.tree.para_count();
-        if end_para == total && total > 1 {
-            let (_, meta) = self.tree.paragraph_meta(total - 1);
+        if end_para.get() == total && total > 1 {
+            let last = TreeParaIdx(total - 1);
+            let (_, meta) = self.tree.paragraph_meta(last);
             if meta.byte_len == 0 && meta.nl_len == 0 {
-                return total - 1;
+                return last;
             }
         }
         end_para
@@ -98,15 +99,15 @@ impl WriterDocumentBuffer {
     /// terminator lands in the `core_end..block_end` span instead.
     fn block_core_bounds(
         &self,
-        start_para: usize,
-        end_para: usize,
+        start_para: TreeParaIdx,
+        end_para: TreeParaIdx,
     ) -> Option<(usize, usize, usize)> {
         let total = self.tree.para_count();
-        if start_para >= end_para || end_para > total {
+        if start_para >= end_para || end_para.get() > total {
             return None;
         }
         let (start_byte, _) = self.tree.paragraph_meta(start_para);
-        let block_end = if end_para < total {
+        let block_end = if end_para.get() < total {
             self.tree.paragraph_meta(end_para).0
         } else {
             self.tree.byte_len()
@@ -115,7 +116,7 @@ impl WriterDocumentBuffer {
         if effective_end <= start_para {
             return None;
         }
-        let effective_last = effective_end - 1;
+        let effective_last = effective_end.prev()?;
         let (eff_start, eff_meta) = self.tree.paragraph_meta(effective_last);
         let core_end = eff_start + eff_meta.byte_len as usize - eff_meta.nl_len as usize;
         Some((start_byte, core_end, block_end))
@@ -130,9 +131,9 @@ impl WriterDocumentBuffer {
     /// the segment exactly.
     fn swap_adjacent_paragraph_blocks(
         &mut self,
-        x_start_para: usize,
-        x_end_para: usize,
-        y_end_para: usize,
+        x_start_para: TreeParaIdx,
+        x_end_para: TreeParaIdx,
+        y_end_para: TreeParaIdx,
     ) -> bool {
         let Some((seg_start, x_core_end, _)) = self.block_core_bounds(x_start_para, x_end_para)
         else {
@@ -239,7 +240,7 @@ impl WriterDocumentBuffer {
     /// with (already first/last) or `para_idx` is not a heading.
     /// The swap is a single `Atomic` edit: one `undo()` restores the
     /// exact original text, including trailing-newline status.
-    pub fn move_section(&mut self, para_idx: usize, direction: isize) -> Option<usize> {
+    pub fn move_section(&mut self, para_idx: TreeParaIdx, direction: isize) -> Option<TreeParaIdx> {
         if direction == 0 || self.byte_len() == 0 {
             return None;
         }
@@ -286,10 +287,11 @@ impl WriterDocumentBuffer {
                 cur.para_idx,
                 cur.section_end_para,
                 next.section_end_para,
-                self.effective_block_end_para(next.section_end_para) - next.para_idx,
+                self.effective_block_end_para(next.section_end_para)
+                    .offset_from(next.para_idx)?,
             );
             if self.swap_adjacent_paragraph_blocks(cur_para, cur_end, next_end) {
-                Some(cur_para + next_len)
+                Some(cur_para.checked_add(next_len)?)
             } else {
                 None
             }

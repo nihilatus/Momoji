@@ -129,10 +129,74 @@ impl LayoutKey {
     }
 }
 
+/// Paragraph index in `PaneLayoutCache` coordinate space (splits at `\r\n`, `\n`, and lone `\r`).
+/// Distinct from [`crate::writer::TreeParaIdx`] (which splits only at `\n`)
+/// so mixing the two coordinate spaces fails at compile time.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct LayoutParaIdx(pub usize);
+
+impl LayoutParaIdx {
+    #[inline]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+
+    #[inline]
+    pub const fn checked_add(self, rhs: usize) -> Option<Self> {
+        match self.0.checked_add(rhs) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub const fn checked_sub(self, rhs: usize) -> Option<Self> {
+        match self.0.checked_sub(rhs) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub const fn saturating_add(self, rhs: usize) -> Self {
+        Self(self.0.saturating_add(rhs))
+    }
+
+    #[inline]
+    pub const fn saturating_sub(self, rhs: usize) -> Self {
+        Self(self.0.saturating_sub(rhs))
+    }
+
+    #[inline]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
+    #[inline]
+    pub const fn prev(self) -> Option<Self> {
+        match self.0.checked_sub(1) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub const fn offset_from(self, base: Self) -> Option<usize> {
+        self.0.checked_sub(base.0)
+    }
+}
+
+impl std::fmt::Display for LayoutParaIdx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewportAnchor {
     pub para_id: u64,
-    pub para_idx_hint: usize,
+    pub para_idx_hint: LayoutParaIdx,
     pub local_unit: usize,
 }
 
@@ -150,7 +214,7 @@ pub struct ParagraphInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnitParaLocation {
-    pub para_idx: usize,
+    pub para_idx: LayoutParaIdx,
     pub para_start_byte: usize,
     pub para_start_unit: usize,
     pub local_unit: usize,

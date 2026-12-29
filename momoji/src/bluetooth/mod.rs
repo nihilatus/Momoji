@@ -219,6 +219,61 @@ pub trait BluetoothBackend: Send {
     fn attach_cancel_flag(&mut self, _cancel: Arc<AtomicBool>) {}
 }
 
+/// Zero-dependency backend for devices without Bluetooth (e.g., wired or built-in keyboards).
+/// Reports a permanently disabled adapter, an empty device list, and no-op suspend/wake hooks.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NullBluetoothBackend;
+
+impl BluetoothBackend for NullBluetoothBackend {
+    fn refresh_status(&mut self) -> BtStatusSnapshot {
+        BtStatusSnapshot::default()
+    }
+
+    fn set_powered(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled {
+            Err("Bluetooth disabled".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn set_scanning(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled {
+            Err("Bluetooth disabled".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn connect_device(&mut self, _mac: &str) -> Result<ConnectOutcome, String> {
+        Err("Bluetooth disabled".to_string())
+    }
+
+    fn auto_reconnect_device(
+        &mut self,
+        _mac: &str,
+        _fallback_name: Option<&str>,
+    ) -> AutoReconnectOutcome {
+        AutoReconnectOutcome::Cancelled
+    }
+
+    fn disconnect_device(&mut self, _mac: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn remove_device(&mut self, _mac: &str) -> Result<(), String> {
+        Err("Bluetooth disabled".to_string())
+    }
+
+    fn prepare_suspend(&mut self) {}
+
+    fn prepare_suspend_until(&mut self, _deadline: Instant) {}
+
+    fn on_wake_health_check(&mut self) -> WakeHealthReport {
+        WakeHealthReport::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuspendAck {
     Acked,

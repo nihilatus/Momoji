@@ -346,7 +346,10 @@ impl WriterDocumentBuffer {
         self.move_cursor(prev, extend_selection)
     }
 
-    fn paragraph_visible_word_steps(&self, para_idx: usize) -> (Vec<WordCharClass>, Vec<usize>) {
+    fn paragraph_visible_word_steps(
+        &self,
+        para_idx: crate::writer::paragraph_tree::TreeParaIdx,
+    ) -> (Vec<WordCharClass>, Vec<usize>) {
         let (p_start, meta) = self.tree.paragraph_meta(para_idx);
         let body_len = meta.byte_len as usize - meta.nl_len as usize;
         let body = self.slice_cow(p_start..p_start + body_len);
@@ -447,8 +450,10 @@ impl WriterDocumentBuffer {
         let start_para = self.tree.para_idx_at_byte(s);
         let end_para = self.tree.para_idx_at_byte(e.saturating_sub(1));
         let mut out = String::with_capacity(e - s);
-        for para_idx in start_para..=end_para {
-            let (p_start, meta) = self.tree.paragraph_meta(para_idx);
+        for para_idx in start_para.get()..=end_para.get() {
+            let (p_start, meta) = self
+                .tree
+                .paragraph_meta(crate::writer::paragraph_tree::TreeParaIdx(para_idx));
             let p_end = p_start + meta.byte_len as usize;
             let body_end = p_end - meta.nl_len as usize;
             let seg_s = s.max(p_start);

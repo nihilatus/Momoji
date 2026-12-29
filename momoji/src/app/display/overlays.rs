@@ -22,7 +22,7 @@ impl WriterApp {
         show_candidate: bool,
         ime_state: &ImeRenderState,
     ) {
-        let doc_id = self.pane(pane_id).document_id;
+        let doc_id = self.pane(pane_id).document_id();
         let snapshot = self.pane_render_snapshot(doc_id);
         let global_model = self.build_writer_render_model(
             &snapshot,
@@ -34,7 +34,7 @@ impl WriterApp {
         render_status_bar(
             self.display.logical_canvas_mut(),
             &mut self.fonts,
-            &self.workspace.pane(pane_id).viewport,
+            self.workspace.pane(pane_id).viewport(),
             direction,
             &global_model,
         );

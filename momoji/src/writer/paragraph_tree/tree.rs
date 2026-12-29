@@ -94,10 +94,10 @@ impl ParagraphTree {
     /// The range is clamped to the paragraph count, and empty ranges
     /// yield a zero summary. The result matches `measure_text` of the
     /// corresponding paragraph slice field-for-field.
-    pub fn summary_range_paras(&self, para_range: Range<usize>) -> TreeSummary {
+    pub fn summary_range_paras(&self, para_range: Range<TreeParaIdx>) -> TreeSummary {
         let total = self.para_count();
-        let start = para_range.start.min(total);
-        let end = para_range.end.min(total).max(start);
+        let start = para_range.start.get().min(total);
+        let end = para_range.end.get().min(total).max(start);
         if start >= end {
             return TreeSummary::default();
         }
@@ -135,7 +135,8 @@ impl ParagraphTree {
         }
         let mut entries = Vec::with_capacity(headings.len());
         for (i, (para_idx, start_byte, level, title)) in headings.into_iter().enumerate() {
-            let section_end_para = section_ends[i];
+            let para_idx = TreeParaIdx(para_idx);
+            let section_end_para = TreeParaIdx(section_ends[i]);
             let section = self.summary_range_paras(para_idx..section_end_para);
             entries.push(OutlineEntry {
                 para_idx,
@@ -262,7 +263,7 @@ impl ParagraphTree {
         out
     }
 
-    pub fn paragraph_body(&self, para_idx: usize) -> &str {
+    pub fn paragraph_body(&self, para_idx: TreeParaIdx) -> &str {
         let (start, meta) = self.paragraph_meta(para_idx);
         let body_len = meta.byte_len as usize - meta.nl_len as usize;
         match self.slice_cow(start..start + body_len) {
@@ -271,17 +272,17 @@ impl ParagraphTree {
         }
     }
 
-    pub fn paragraph_meta(&self, para_idx: usize) -> (usize, ParaMeta) {
+    pub fn paragraph_meta(&self, para_idx: TreeParaIdx) -> (usize, ParaMeta) {
         assert!(
-            para_idx < self.para_count(),
+            para_idx.get() < self.para_count(),
             "paragraph index {para_idx} out of range"
         );
-        find_para_meta(&self.root, para_idx, 0, 0)
+        find_para_meta(&self.root, para_idx.get(), 0, 0)
     }
 
     /// Index of the paragraph containing `byte` (`byte == len` maps to the last).
-    pub(crate) fn para_idx_at_byte(&self, byte: usize) -> usize {
-        find_para_idx_at(&self.root, byte.min(self.byte_len()))
+    pub(crate) fn para_idx_at_byte(&self, byte: usize) -> TreeParaIdx {
+        TreeParaIdx(find_para_idx_at(&self.root, byte.min(self.byte_len())))
     }
 
     /// `(leaf_start_byte, leaf_text)` for the leaf holding `byte`
@@ -338,7 +339,7 @@ impl ParagraphTree {
         // `last_para` being the final paragraph (not byte-end equality) is
         // the correct document-end test: a `\n`-terminated document's final
         // empty paragraph shares its byte-end with the previous paragraph.
-        let document_end = last_para + 1 == self.para_count();
+        let document_end = last_para.get() + 1 == self.para_count();
 
         let mut new_span = String::with_capacity(
             (start - old_span_start) + replacement.len() + (old_span_end - end),
@@ -348,7 +349,7 @@ impl ParagraphTree {
         new_span.push_str(&self.slice_cow(end..old_span_end));
 
         let new_paras = split_span(&new_span, document_end);
-        let nodes = replace_in_node(&self.root, 0, first_para, last_para, &new_paras);
+        let nodes = replace_in_node(&self.root, 0, first_para.get(), last_para.get(), &new_paras);
         self.root = build_root(nodes);
     }
 

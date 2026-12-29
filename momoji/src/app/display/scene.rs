@@ -162,7 +162,7 @@ impl WriterApp {
             !self.has_any_modal() && ime_state.show_candidate_bar(),
         );
 
-        let phantom_owned = self.workspace.active_pane().phantom_gap.clone();
+        let phantom_owned = self.workspace.active_pane().phantom_gap().cloned();
         let typography = self.writer_typography();
         let body_rect = single_pane_body_rect(lw, lh);
         let (window, prep_us) = {
@@ -174,12 +174,8 @@ impl WriterApp {
                 ime: &ime_state,
                 phantom_gap: phantom_owned.as_ref(),
             };
-            prepare_pane_window(
-                &mut pane.viewport,
-                &mut pane.layout_cache,
-                &mut self.fonts,
-                &req,
-            )
+            let (viewport, cache) = pane.viewport_and_cache_mut();
+            prepare_pane_window(viewport, cache, &mut self.fonts, &req)
         };
         let active_pane = self.workspace.active_pane();
         let active_doc = self.workspace.active_document();
@@ -187,10 +183,10 @@ impl WriterApp {
             pane: PreparedPaneFrame {
                 window: &window,
                 buf: &active_doc.buffer,
-                cache: &active_pane.layout_cache,
+                cache: active_pane.layout_cache(),
                 diff: None,
             },
-            viewport: &active_pane.viewport,
+            viewport: active_pane.viewport(),
             model: &model,
         };
         let output =
@@ -206,18 +202,18 @@ impl WriterApp {
     /// that determines its split body pixels right now.
     fn pane_draw_stamp(&self, pane_id: PaneId, body_rect: RectF) -> Option<PaneDrawStamp> {
         let pane = self.pane(pane_id);
-        let doc = self.document(pane.document_id)?;
+        let doc = self.document(pane.document_id())?;
         let is_active = pane_id == self.workspace.active_pane_id();
-        let has_ime_or_phantom = pane.phantom_gap.is_some()
+        let has_ime_or_phantom = pane.phantom_gap().is_some()
             || (is_active && self.body_ime_render_state().is_composing());
         Some(PaneDrawStamp {
-            document_id: pane.document_id,
+            document_id: pane.document_id(),
             doc_generation: doc.buffer.doc_generation(),
             edit_version: doc.buffer.edit_version(),
-            cursor: pane.cursor,
-            selection_anchor: pane.selection_anchor,
-            manual_start_unit: pane.viewport.manual_start_unit,
-            displayed_start_unit: pane.viewport.last_displayed_start_unit,
+            cursor: pane.cursor(),
+            selection_anchor: pane.selection_anchor(),
+            manual_start_unit: pane.viewport().manual_start_unit(),
+            displayed_start_unit: pane.viewport().displayed_start_unit(),
             is_active,
             has_ime_or_phantom,
             body_rect,
@@ -248,10 +244,10 @@ impl WriterApp {
     fn render_pane_into_body(&mut self, pane_id: PaneId, body_rect: RectF, update_stamp: bool) {
         let Some((doc_id, pane_cursor, pane_anchor)) = self
             .workspace
-            .document(self.workspace.pane(pane_id).document_id)
+            .document(self.workspace.pane(pane_id).document_id())
             .map(|_| {
                 let pane = self.workspace.pane(pane_id);
-                (pane.document_id, pane.cursor, pane.selection_anchor)
+                (pane.document_id(), pane.cursor(), pane.selection_anchor())
             })
         else {
             return;
@@ -281,7 +277,7 @@ impl WriterApp {
         };
 
         let phantom_owned = if is_active {
-            self.workspace.pane(pane_id).phantom_gap.clone()
+            self.workspace.pane(pane_id).phantom_gap().cloned()
         } else {
             None
         };
@@ -306,12 +302,8 @@ impl WriterApp {
                 ime: &ime_pane,
                 phantom_gap: phantom_owned.as_ref(),
             };
-            prepare_pane_window(
-                &mut pane.viewport,
-                &mut pane.layout_cache,
-                &mut self.fonts,
-                &req,
-            )
+            let (viewport, cache) = pane.viewport_and_cache_mut();
+            prepare_pane_window(viewport, cache, &mut self.fonts, &req)
         };
         let (diff_marks, diff_prep_us) =
             prepare_pane_diff_marks(&mut self.workspace, pane_id, &window);
@@ -319,7 +311,7 @@ impl WriterApp {
         let frame = PreparedPaneFrame {
             window: &window,
             buf: &doc.buffer,
-            cache: &self.workspace.pane(pane_id).layout_cache,
+            cache: self.workspace.pane(pane_id).layout_cache(),
             diff: diff_marks.as_ref(),
         };
         let output = render_writer_body(self.display.logical_canvas_mut(), &mut self.fonts, &frame);
@@ -334,13 +326,17 @@ impl WriterApp {
                 doc.buffer.set_cursor_and_selection(cursor, anchor);
             }
         }
-        self.workspace.pane_mut(pane_id).layout_refinement_dirty = false;
+        self.workspace
+            .pane_mut(pane_id)
+            .set_layout_refinement_dirty(false);
         if update_stamp {
             // Record what was actually drawn (post-render viewport
             // state) so the next frame can tell "unchanged" from
             // "edited since".
             if let Some(stamp) = self.pane_draw_stamp(pane_id, body_rect) {
-                self.workspace.pane_mut(pane_id).last_drawn_stamp = Some(stamp);
+                self.workspace
+                    .pane_mut(pane_id)
+                    .set_last_drawn_stamp(Some(stamp));
             }
         }
     }
@@ -390,9 +386,9 @@ impl WriterApp {
             && self
                 .display
                 .can_preserve_split_frame(geometry, font_key, overlay_now)
-            && !self.pane(inactive_id).layout_refinement_dirty
+            && !self.pane(inactive_id).layout_refinement_dirty()
             && current_inactive_stamp.is_some()
-            && self.pane(inactive_id).last_drawn_stamp == current_inactive_stamp;
+            && self.pane(inactive_id).last_drawn_stamp() == current_inactive_stamp;
 
         // In-place path: when the inactive pane can be preserved and
         // the logical canvas size is unchanged, keep its
@@ -424,22 +420,18 @@ impl WriterApp {
             .logical_canvas_mut()
             .fill_rect(geometry.divider, 0x00);
         let same_doc =
-            self.pane(PaneId::Primary).document_id == self.pane(PaneId::Secondary).document_id;
+            self.pane(PaneId::Primary).document_id() == self.pane(PaneId::Secondary).document_id();
         for pane_id in PaneId::ALL {
             let rect = geometry.pane_rect(pane_id == PaneId::Primary);
-            let doc_id = self.pane(pane_id).document_id;
+            let doc_id = self.pane(pane_id).document_id();
             let (file_name, dirty, read_only) = {
                 let doc = self.document(doc_id).expect("pane document must be open");
                 (doc.draft_id.clone(), doc.is_dirty(), doc.is_read_only())
             };
-            let (cur_page, total_pages) = {
-                let viewport = &self.pane(pane_id).viewport;
-                compute_page_numbers(
-                    viewport.last_displayed_start_unit,
-                    viewport.last_units_per_page,
-                    viewport.last_total_units,
-                )
-            };
+            let (displayed_start, units_per_page, total_units) =
+                self.pane(pane_id).viewport().page_window();
+            let (cur_page, total_pages) =
+                compute_page_numbers(displayed_start, units_per_page, total_units);
             let mut tags = String::new();
             if read_only {
                 tags.push_str(" [読専]");

@@ -68,25 +68,25 @@ pub struct PaneDrawStamp {
 
 /// One editor window (Primary or Secondary) onto a [`super::DocumentState`].
 pub struct PaneState {
-    pub document_id: DocumentId,
+    document_id: DocumentId,
     /// This pane's independent cursor (byte offset, grapheme-snapped).
-    pub cursor: usize,
-    pub selection_anchor: Option<usize>,
-    pub viewport: WriterViewport,
-    pub layout_cache: PaneLayoutCache,
-    pub phantom_gap: Option<PhantomDeletionGap>,
-    pub phantom_deadline: Option<Instant>,
+    cursor: usize,
+    selection_anchor: Option<usize>,
+    viewport: WriterViewport,
+    layout_cache: PaneLayoutCache,
+    phantom_gap: Option<PhantomDeletionGap>,
+    phantom_deadline: Option<Instant>,
     /// Document generation/edit version this pane's cursor was last
     /// synchronized against; edits past this point are translated through
     /// `BufferEdit` on the next sync.
-    pub seen_generation: u64,
-    pub seen_edit_version: u64,
+    seen_generation: u64,
+    seen_edit_version: u64,
     /// Set when layout refinement changed this pane's displayed page since
     /// its last render; forces a redraw of this pane in split mode.
-    pub layout_refinement_dirty: bool,
+    layout_refinement_dirty: bool,
     /// Stamp of this pane's last actually-rendered split body (see
     /// [`PaneDrawStamp`]); `None` until the pane is rendered in split mode.
-    pub last_drawn_stamp: Option<PaneDrawStamp>,
+    last_drawn_stamp: Option<PaneDrawStamp>,
 }
 
 impl PaneState {
@@ -122,9 +122,128 @@ impl PaneState {
         self.last_drawn_stamp = None;
     }
 
+    pub fn document_id(&self) -> DocumentId {
+        self.document_id
+    }
+
+    pub(super) fn set_document_id(&mut self, document_id: DocumentId) {
+        self.document_id = document_id;
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn selection_anchor(&self) -> Option<usize> {
+        self.selection_anchor
+    }
+
+    pub(in crate::app) fn seen_version(&self) -> (u64, u64) {
+        (self.seen_generation, self.seen_edit_version)
+    }
+
+    pub(in crate::app) fn sync_cursor_state(
+        &mut self,
+        cursor: usize,
+        selection_anchor: Option<usize>,
+        seen_generation: u64,
+        seen_edit_version: u64,
+    ) {
+        self.cursor = cursor;
+        self.selection_anchor = selection_anchor;
+        self.seen_generation = seen_generation;
+        self.seen_edit_version = seen_edit_version;
+    }
+
+    pub(in crate::app) fn reset_layout_for_projection(
+        &mut self,
+        cursor: usize,
+        selection_anchor: Option<usize>,
+    ) {
+        self.cursor = cursor;
+        self.selection_anchor = selection_anchor;
+        self.layout_cache = PaneLayoutCache::new();
+        self.viewport = WriterViewport::default();
+        self.last_drawn_stamp = None;
+    }
+
+    pub fn viewport(&self) -> &WriterViewport {
+        &self.viewport
+    }
+
+    pub(in crate::app) fn viewport_mut(&mut self) -> &mut WriterViewport {
+        &mut self.viewport
+    }
+
+    pub fn layout_cache(&self) -> &PaneLayoutCache {
+        &self.layout_cache
+    }
+
+    pub(in crate::app) fn layout_cache_mut(&mut self) -> &mut PaneLayoutCache {
+        &mut self.layout_cache
+    }
+
+    pub(in crate::app) fn viewport_and_cache_mut(
+        &mut self,
+    ) -> (&mut WriterViewport, &mut PaneLayoutCache) {
+        (&mut self.viewport, &mut self.layout_cache)
+    }
+
+    pub fn phantom_gap(&self) -> Option<&PhantomDeletionGap> {
+        self.phantom_gap.as_ref()
+    }
+
+    pub fn phantom_deadline(&self) -> Option<Instant> {
+        self.phantom_deadline
+    }
+
+    pub(in crate::app) fn apply_phantom_delete(
+        &mut self,
+        anchor_byte: usize,
+        deleted: &str,
+        forward: bool,
+        deadline: Instant,
+    ) {
+        match self.phantom_gap.as_mut() {
+            Some(existing) if !forward && existing.anchor_byte == anchor_byte + deleted.len() => {
+                existing.anchor_byte = anchor_byte;
+                existing.hidden_text.insert_str(0, deleted);
+                existing.cursor_at_gap_end = false;
+            }
+            Some(existing) if forward && existing.anchor_byte == anchor_byte => {
+                existing.hidden_text.push_str(deleted);
+                existing.cursor_at_gap_end = true;
+            }
+            _ => {
+                self.phantom_gap = Some(PhantomDeletionGap {
+                    anchor_byte,
+                    hidden_text: deleted.to_string(),
+                    cursor_at_gap_end: forward,
+                });
+            }
+        }
+        self.phantom_deadline = Some(deadline);
+    }
+
     pub fn clear_phantom(&mut self) {
         self.phantom_gap = None;
         self.phantom_deadline = None;
+    }
+
+    pub fn layout_refinement_dirty(&self) -> bool {
+        self.layout_refinement_dirty
+    }
+
+    pub(in crate::app) fn set_layout_refinement_dirty(&mut self, dirty: bool) {
+        self.layout_refinement_dirty = dirty;
+    }
+
+    pub fn last_drawn_stamp(&self) -> Option<PaneDrawStamp> {
+        self.last_drawn_stamp
+    }
+
+    pub(in crate::app) fn set_last_drawn_stamp(&mut self, stamp: Option<PaneDrawStamp>) {
+        self.last_drawn_stamp = stamp;
     }
 }
 

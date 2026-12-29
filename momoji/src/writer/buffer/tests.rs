@@ -1,5 +1,5 @@
 use super::*;
-use crate::writer::cjk_rules;
+use crate::writer::{cjk_rules, TreeParaIdx};
 
 fn assert_metrics_match_text(buf: &WriterDocumentBuffer) {
     assert_eq!(buf.text_metrics(), cjk_rules::measure_text(&buf.text()));
@@ -209,10 +209,12 @@ fn paragraph_copy_cut_on_consecutive_empty_lines_preserves_lines() {
 }
 
 /// Paragraph index of the heading line `marker` in `text`.
-fn heading_para(text: &str, marker: &str) -> usize {
-    text.split('\n')
-        .position(|line| line.trim_end_matches('\r') == marker)
-        .expect("heading line must exist")
+fn heading_para(text: &str, marker: &str) -> TreeParaIdx {
+    TreeParaIdx(
+        text.split('\n')
+            .position(|line| line.trim_end_matches('\r') == marker)
+            .expect("heading line must exist"),
+    )
 }
 
 #[test]
@@ -223,7 +225,7 @@ fn move_section_swaps_sibling_sections_with_subheadings_atomically() {
     // sub-headings) travels with it, still intact and in order.
     let mut buf = WriterDocumentBuffer::new(original);
     let second = heading_para(original, "# 第二章");
-    assert_eq!(buf.move_section(second, -1), Some(0));
+    assert_eq!(buf.move_section(second, -1), Some(TreeParaIdx(0)));
     let moved_up = "# 第二章\n本文二\n# 第一章\n本文一\n## 1-1\n本文1-1\n\
                         ## 1-2\n本文1-2\n# 第三章\n本文三";
     assert_eq!(buf.text().as_ref(), moved_up);
@@ -237,7 +239,7 @@ fn move_section_swaps_sibling_sections_with_subheadings_atomically() {
 
     // Middle chapter down (no trailing '\n' in the document).
     let mut buf = WriterDocumentBuffer::new(original);
-    assert_eq!(buf.move_section(second, 1), Some(8));
+    assert_eq!(buf.move_section(second, 1), Some(TreeParaIdx(8)));
     let moved_down = "# 第一章\n本文一\n## 1-1\n本文1-1\n## 1-2\n本文1-2\n\
                           # 第三章\n本文三\n# 第二章\n本文二";
     assert_eq!(buf.text().as_ref(), moved_down);
@@ -258,14 +260,14 @@ fn move_section_swaps_sibling_sections_with_subheadings_atomically() {
         buf.move_section(heading_para(original, "# 第三章"), 1),
         None
     );
-    assert_eq!(buf.move_section(1, -1), None);
+    assert_eq!(buf.move_section(TreeParaIdx(1), -1), None);
     assert_eq!(buf.text().as_ref(), original);
     assert!(!buf.undo());
 
     // Sub-sections swap among themselves only.
     let mut buf = WriterDocumentBuffer::new(original);
     let sub12 = heading_para(original, "## 1-2");
-    assert_eq!(buf.move_section(sub12, -1), Some(2));
+    assert_eq!(buf.move_section(sub12, -1), Some(TreeParaIdx(2)));
     assert_eq!(
         buf.text().as_ref(),
         "# 第一章\n本文一\n## 1-2\n本文1-2\n## 1-1\n本文1-1\n\
@@ -276,7 +278,7 @@ fn move_section_swaps_sibling_sections_with_subheadings_atomically() {
 
     let mut buf = WriterDocumentBuffer::new(original);
     let sub11 = heading_para(original, "## 1-1");
-    assert_eq!(buf.move_section(sub11, 1), Some(4));
+    assert_eq!(buf.move_section(sub11, 1), Some(TreeParaIdx(4)));
     assert_eq!(
         buf.text().as_ref(),
         "# 第一章\n本文一\n## 1-2\n本文1-2\n## 1-1\n本文1-1\n\
@@ -300,7 +302,7 @@ fn move_large_section_undo_redo_restores_text_without_retaining_chapters() {
 
     let mut buf = WriterDocumentBuffer::new(&original);
     let second = heading_para(&original, "# 第二章");
-    assert_eq!(buf.move_section(second, -1), Some(0));
+    assert_eq!(buf.move_section(second, -1), Some(TreeParaIdx(0)));
     assert_eq!(buf.text().as_ref(), swapped);
     // The undo record is the 40-byte swap op, not two chapter copies.
     assert_eq!(buf.undo_bytes, std::mem::size_of::<SwapBlocksOp>());
@@ -321,9 +323,12 @@ fn move_section_down_to_last_chapter_excludes_terminal_empty_para() {
     // paragraph itself.
     let original = "# 第一章\n本文一\n# 第二章\n本文二\n";
     let mut buf = WriterDocumentBuffer::new(original);
-    assert_eq!(buf.move_section(0, 1), Some(2));
+    assert_eq!(buf.move_section(TreeParaIdx(0), 1), Some(TreeParaIdx(2)));
     assert_eq!(buf.text().as_ref(), "# 第二章\n本文二\n# 第一章\n本文一\n");
-    assert_eq!(buf.paragraph_tree().paragraph_body(2), "# 第一章");
+    assert_eq!(
+        buf.paragraph_tree().paragraph_body(TreeParaIdx(2)),
+        "# 第一章"
+    );
     assert_metrics_match_text(&buf);
     assert!(buf.undo());
     assert_eq!(buf.text().as_ref(), original);
@@ -332,7 +337,7 @@ fn move_section_down_to_last_chapter_excludes_terminal_empty_para() {
     // Moving the last chapter up reports the prev sibling's
     // heading position symmetrically.
     let mut buf = WriterDocumentBuffer::new(original);
-    assert_eq!(buf.move_section(2, -1), Some(0));
+    assert_eq!(buf.move_section(TreeParaIdx(2), -1), Some(TreeParaIdx(0)));
     assert_eq!(buf.text().as_ref(), "# 第二章\n本文二\n# 第一章\n本文一\n");
     assert!(buf.undo());
     assert_eq!(buf.text().as_ref(), original);
@@ -348,7 +353,7 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
     // Park the cursor inside the third chapter's body.
     let body_at = terminated.find("本文三").unwrap();
     buf.move_cursor(body_at, false);
-    assert_eq!(buf.move_section(third, -1), Some(2));
+    assert_eq!(buf.move_section(third, -1), Some(TreeParaIdx(2)));
     let expected = "# 第一章\n本文一\n# 第三章\n本文三\n# 第二章\n本文二\n";
     assert_eq!(buf.text().as_ref(), expected);
     assert_eq!(buf.cursor(), expected.find("本文三").unwrap());
@@ -360,7 +365,7 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
 
     // First chapter down onto the '\n'-terminated last chapter.
     let mut buf = WriterDocumentBuffer::new(terminated);
-    assert_eq!(buf.move_section(0, 1), Some(2));
+    assert_eq!(buf.move_section(TreeParaIdx(0), 1), Some(TreeParaIdx(2)));
     assert_eq!(
         buf.text().as_ref(),
         "# 第二章\n本文二\n# 第一章\n本文一\n# 第三章\n本文三\n"
@@ -373,7 +378,7 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
     // not append a trailing '\n'.
     let unterminated = "# 第一章\n本文一\n# 第二章\n本文二";
     let mut buf = WriterDocumentBuffer::new(unterminated);
-    assert_eq!(buf.move_section(0, 1), Some(2));
+    assert_eq!(buf.move_section(TreeParaIdx(0), 1), Some(TreeParaIdx(2)));
     let expected = "# 第二章\n本文二\n# 第一章\n本文一";
     assert_eq!(buf.text().as_ref(), expected);
     assert!(buf.undo());
@@ -382,7 +387,7 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
 
     // Moving the unterminated last chapter to the front likewise.
     let mut buf = WriterDocumentBuffer::new(unterminated);
-    assert_eq!(buf.move_section(2, -1), Some(0));
+    assert_eq!(buf.move_section(TreeParaIdx(2), -1), Some(TreeParaIdx(0)));
     assert_eq!(buf.text().as_ref(), "# 第二章\n本文二\n# 第一章\n本文一");
     assert!(buf.undo());
     assert_eq!(buf.text().as_ref(), unterminated);
@@ -390,7 +395,7 @@ fn move_section_preserves_trailing_newline_status_and_cursor() {
     // CRLF documents keep their terminators through the swap.
     let crlf = "# 一\r\n本文一\r\n# 二\r\n本文二\r\n";
     let mut buf = WriterDocumentBuffer::new(crlf);
-    assert_eq!(buf.move_section(2, -1), Some(0));
+    assert_eq!(buf.move_section(TreeParaIdx(2), -1), Some(TreeParaIdx(0)));
     assert_eq!(buf.text().as_ref(), "# 二\r\n本文二\r\n# 一\r\n本文一\r\n");
     assert!(buf.undo());
     assert_eq!(buf.text().as_ref(), crlf);

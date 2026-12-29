@@ -1,6 +1,6 @@
 use super::{DiffHunk, DiffKind, DiffTreePerfStats};
 use crate::sys_util::duration_us;
-use crate::writer::paragraph_tree::ParagraphTree;
+use crate::writer::paragraph_tree::{ParagraphTree, TreeParaIdx};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Instant;
@@ -454,8 +454,8 @@ fn lcs_hunk_tasks(
 /// generators above never produce, is filled as one changed span).
 fn merge_hunks(raw: Vec<DiffHunk>, left_total: usize, right_total: usize) -> Vec<DiffHunk> {
     let mut out: Vec<DiffHunk> = Vec::new();
-    let mut left_cursor = 0usize;
-    let mut right_cursor = 0usize;
+    let mut left_cursor = TreeParaIdx(0);
+    let mut right_cursor = TreeParaIdx(0);
     let push = |out: &mut Vec<DiffHunk>, hunk: DiffHunk| {
         if hunk.left_paras.is_empty() && hunk.right_paras.is_empty() {
             return;
@@ -477,8 +477,8 @@ fn merge_hunks(raw: Vec<DiffHunk>, left_total: usize, right_total: usize) -> Vec
     for hunk in raw {
         if hunk.left_paras.start > left_cursor || hunk.right_paras.start > right_cursor {
             let gap = DiffHunk::changed(
-                left_cursor..hunk.left_paras.start.max(left_cursor),
-                right_cursor..hunk.right_paras.start.max(right_cursor),
+                left_cursor.get()..hunk.left_paras.start.max(left_cursor).get(),
+                right_cursor.get()..hunk.right_paras.start.max(right_cursor).get(),
             );
             push(&mut out, gap);
             left_cursor = left_cursor.max(hunk.left_paras.start);
@@ -513,10 +513,13 @@ fn merge_hunks(raw: Vec<DiffHunk>, left_total: usize, right_total: usize) -> Vec
         right_cursor = hunk.right_paras.end;
         push(&mut out, hunk);
     }
-    if left_cursor < left_total || right_cursor < right_total {
+    if left_cursor.get() < left_total || right_cursor.get() < right_total {
         push(
             &mut out,
-            DiffHunk::changed(left_cursor..left_total, right_cursor..right_total),
+            DiffHunk::changed(
+                left_cursor.get()..left_total,
+                right_cursor.get()..right_total,
+            ),
         );
     }
     out

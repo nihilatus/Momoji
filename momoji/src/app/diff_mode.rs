@@ -11,7 +11,7 @@ use super::{DocumentId, PaneId, RefreshMode, TeardownReason, WriterApp};
 use crate::sys_util::{perf_debug_enabled, perf_us_display, PerfMs};
 use crate::writer::{
     diff_hunk_index_at, diff_paragraph_trees, diff_paragraph_trees_timed, map_para_across_diff,
-    next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind,
+    next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind, TreeParaIdx,
 };
 use std::time::Instant;
 
@@ -98,8 +98,8 @@ impl WriterApp {
     }
 
     fn diff_cache_key_now(&self) -> Option<(u64, u64, u64, u64, u64, u64)> {
-        let left_id = self.pane(PaneId::Secondary).document_id;
-        let right_id = self.pane(PaneId::Primary).document_id;
+        let left_id = self.pane(PaneId::Secondary).document_id();
+        let right_id = self.pane(PaneId::Primary).document_id();
         let left_buf = &self.workspace.document(left_id)?.buffer;
         let right_buf = &self.workspace.document(right_id)?.buffer;
         Some((
@@ -117,7 +117,8 @@ impl WriterApp {
     /// cursor motion reuse the cache untouched.
     pub(super) fn ensure_diff_cache(&mut self) {
         if !self.workspace.is_split()
-            || self.pane(PaneId::Primary).document_id == self.pane(PaneId::Secondary).document_id
+            || self.pane(PaneId::Primary).document_id()
+                == self.pane(PaneId::Secondary).document_id()
         {
             self.clear_split_diff_state();
             return;
@@ -135,8 +136,8 @@ impl WriterApp {
         {
             return;
         }
-        let left_id = self.pane(PaneId::Secondary).document_id;
-        let right_id = self.pane(PaneId::Primary).document_id;
+        let left_id = self.pane(PaneId::Secondary).document_id();
+        let right_id = self.pane(PaneId::Primary).document_id();
         // ParagraphTree clones are O(1) (shared Arc root).
         let left_tree = self
             .workspace
@@ -184,7 +185,8 @@ impl WriterApp {
     /// document's `.bak` backup as a read-only Secondary comparison.
     pub fn toggle_split_diff(&mut self) -> RefreshMode {
         let distinct = self.workspace.is_split()
-            && self.pane(PaneId::Primary).document_id != self.pane(PaneId::Secondary).document_id;
+            && self.pane(PaneId::Primary).document_id()
+                != self.pane(PaneId::Secondary).document_id();
         if distinct {
             let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
             if self.workspace.split_diff_state().is_some() {
@@ -207,7 +209,7 @@ impl WriterApp {
     }
 
     fn open_backup_diff(&mut self) -> RefreshMode {
-        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_doc_id = self.pane(PaneId::Primary).document_id();
         let Some(primary_draft_id) = self
             .workspace
             .document(primary_doc_id)
@@ -273,9 +275,9 @@ impl WriterApp {
 
     /// Start byte of paragraph `para_idx` in document `doc_id`
     /// (byte length for a past-end paragraph; `None` for a missing document).
-    fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: usize) -> Option<usize> {
+    fn doc_para_start_byte(&self, doc_id: DocumentId, para_idx: TreeParaIdx) -> Option<usize> {
         let tree = self.workspace.document(doc_id)?.buffer.paragraph_tree();
-        if para_idx >= tree.para_count() {
+        if para_idx.get() >= tree.para_count() {
             Some(tree.byte_len())
         } else {
             Some(tree.paragraph_meta(para_idx).0)
@@ -285,12 +287,12 @@ impl WriterApp {
     fn diff_hunk_source_start_byte(&self, hunk: &DiffHunk, from_left: bool) -> usize {
         let (doc_id, para_idx) = if from_left {
             (
-                self.pane(PaneId::Secondary).document_id,
+                self.pane(PaneId::Secondary).document_id(),
                 hunk.left_paras.start,
             )
         } else {
             (
-                self.pane(PaneId::Primary).document_id,
+                self.pane(PaneId::Primary).document_id(),
                 hunk.right_paras.start,
             )
         };
@@ -454,14 +456,14 @@ impl WriterApp {
 
         let anchor_byte = {
             let pane = self.workspace.pane(active_id);
-            match pane.viewport.manual_start_unit {
-                Some(unit) if pane.layout_cache.total_paras() > 0 => {
-                    pane.layout_cache.unit_to_para(unit).para_start_byte
+            match pane.viewport().manual_start_unit() {
+                Some(unit) if pane.layout_cache().total_paras() > 0 => {
+                    pane.layout_cache().unit_to_para(unit).para_start_byte
                 }
-                _ => pane.cursor,
+                _ => pane.cursor(),
             }
         };
-        let active_doc_id = self.pane(active_id).document_id;
+        let active_doc_id = self.pane(active_id).document_id();
         let active_tree_para = self
             .workspace
             .document(active_doc_id)
@@ -475,15 +477,16 @@ impl WriterApp {
         let mapped_para =
             map_para_across_diff(&diff_state.cache.hunks, from_left, active_tree_para);
 
-        let other_doc_id = self.pane(other_id).document_id;
+        let other_doc_id = self.pane(other_id).document_id();
         let Some(other_byte) = self.doc_para_start_byte(other_doc_id, mapped_para) else {
             return;
         };
-        let other_pane = self.workspace.pane_mut(other_id);
-        let (layout_para, _) = other_pane.layout_cache.byte_to_para(other_byte);
-        if let Some(info) = other_pane.layout_cache.paragraph_info(layout_para) {
+        let (other_viewport, other_cache) =
+            self.workspace.pane_mut(other_id).viewport_and_cache_mut();
+        let (layout_para, _) = other_cache.byte_to_para(other_byte);
+        if let Some(info) = other_cache.paragraph_info(layout_para) {
             let start_unit = info.para_start_unit;
-            other_pane.viewport.set_manual_start_unit(start_unit);
+            other_viewport.set_manual_start_unit(start_unit);
         }
     }
 }

@@ -342,7 +342,7 @@ fn body_render_isolation_and_has_any_modal_during_furigana_edit() {
     app.render_and_flush(&fb, RefreshMode::QualityGc16);
     assert!(
         !app.active_pane()
-            .last_drawn_stamp
+            .last_drawn_stamp()
             .expect("drawn stamp")
             .has_ime_or_phantom
     );

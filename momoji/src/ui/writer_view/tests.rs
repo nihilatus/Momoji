@@ -6,8 +6,9 @@ use crate::writer::viewport::{
 };
 use crate::writer::{
     horizontal_line_baseline_y, place_horizontal, place_vertical, prepare_visible_window,
-    vertical_col_center_x, BodyInsets, InlineOverlayInput, LayoutKey, PhantomDeletionGap,
-    PhantomLayoutView, WindowPrepInput, DEFAULT_RUBY_SCALE_PERMILLE, DEFAULT_TYPESET_METRICS,
+    vertical_col_center_x, BodyInsets, InlineOverlayInput, LayoutKey, LayoutParaIdx,
+    PhantomDeletionGap, PhantomLayoutView, WindowPrepInput, DEFAULT_RUBY_SCALE_PERMILLE,
+    DEFAULT_TYPESET_METRICS,
 };
 use std::borrow::Cow;
 
@@ -337,12 +338,13 @@ fn assert_cached_transient_matches_composed_layout(
         },
     );
     assert_eq!(
-        viewport.last_total_units,
+        viewport.total_units(),
         expected_total.max(expected_cursor_unit + 1),
         "total units mismatch for composed {composed:?}: {direction:?}"
     );
     assert_eq!(
-        viewport.last_displayed_start_unit, expected_start,
+        viewport.displayed_start_unit(),
+        expected_start,
         "displayed start mismatch for composed {composed:?}: {direction:?}"
     );
     let body_len = (360 - STATUS_BAR_HEIGHT as usize) * 420;
@@ -477,14 +479,11 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
     assert!(cache.has_unmeasured());
     assert!(cache.total_paras() > 500);
 
-    let target_idx = 200;
+    let target_idx = LayoutParaIdx(200);
     let target_id = cache.paragraph_info(target_idx).unwrap().para_id;
     let target_start = cache.paragraph_info(target_idx).unwrap().para_start_unit;
-    let mut viewport = WriterViewport {
-        manual_start_unit: Some(target_start),
-        pending_manual_unit: Some(target_start),
-        ..WriterViewport::default()
-    };
+    let mut viewport = WriterViewport::default();
+    viewport.set_manual_start_unit(target_start);
     let initial_start = resolve_cached_start_unit(
         &mut viewport,
         &cache,
@@ -497,7 +496,7 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
         },
     );
     assert_eq!(initial_start, target_start);
-    assert_eq!(viewport.manual_anchor.unwrap().para_id, target_id);
+    assert_eq!(viewport.manual_anchor().unwrap().para_id, target_id);
 
     let mut batches = 0;
     while cache.has_unmeasured() {
@@ -513,7 +512,7 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
                 units_per_page: 7,
             },
         );
-        let anchor = viewport.manual_anchor.unwrap();
+        let anchor = viewport.manual_anchor().unwrap();
         assert_eq!(anchor.para_id, target_id);
         assert_eq!(
             cache.locate_para_id(target_id, anchor.para_idx_hint),
@@ -528,7 +527,7 @@ fn refinement_converges_without_moving_the_viewport_anchor() {
     );
     let anchored_para = cache.locate_para_id(target_id, target_idx).unwrap();
     let expected_start = cache.paragraph_info(anchored_para).unwrap().para_start_unit;
-    assert_eq!(viewport.manual_start_unit, Some(expected_start));
+    assert_eq!(viewport.manual_start_unit(), Some(expected_start));
 }
 
 #[test]
@@ -686,7 +685,7 @@ fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
 
     let idle = idle_ime();
     let mut observed = Vec::new();
-    for para_idx in [0, 1_000, 2_000] {
+    for para_idx in [0, 1_000, 2_000].map(LayoutParaIdx) {
         let para_start = cache.paragraph_info(para_idx).unwrap().para_start_byte;
         buf.move_cursor(para_start + "第".len(), false);
         let mut viewport = WriterViewport::default();
@@ -822,7 +821,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
     let left_text = "共通行\n旧行\n間隔一\n変更前の文です\n間隔二\n末尾行";
     let right_text = "共通行\n間隔一\n変更後の文です\n間隔二\n新行\n末尾行";
     let left_marks = PreparedDiffMarks::new(
-        0,
+        LayoutParaIdx(0),
         vec![
             None,
             Some(ParaDiffMark {
@@ -839,7 +838,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
         ],
     );
     let right_marks = PreparedDiffMarks::new(
-        0,
+        LayoutParaIdx(0),
         vec![
             None,
             None,
@@ -896,7 +895,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
     // layout paragraphs with pre-clipped inline ranges.
     let right_cr = "共通\r変更後の文です\n末尾";
     let cr_marks = PreparedDiffMarks::new(
-        0,
+        LayoutParaIdx(0),
         vec![
             Some(ParaDiffMark {
                 kind: DiffKind::Modified,
@@ -1163,7 +1162,7 @@ fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
     use crate::writer::DiffKind;
     let right_text = "共通行\n変更後の文です\n新行です\n末尾行";
     let diff_marks = PreparedDiffMarks::new(
-        0,
+        LayoutParaIdx(0),
         vec![
             None,
             Some(ParaDiffMark {
@@ -1240,13 +1239,14 @@ fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
             "diff side bar lost during combined transient: {direction:?}"
         );
         assert_eq!(
-            with_diff_viewport.manual_anchor, without_viewport.manual_anchor,
+            with_diff_viewport.manual_anchor(),
+            without_viewport.manual_anchor(),
             "manual anchor changed by diff rendering: {direction:?}"
         );
         let anchor = with_diff_viewport
-            .manual_anchor
+            .manual_anchor()
             .expect("manual anchor must survive the transient render");
-        assert_eq!(anchor.para_idx_hint, 0);
+        assert_eq!(anchor.para_idx_hint, LayoutParaIdx(0));
         assert_eq!(anchor.local_unit, 0);
     }
 }
@@ -1517,7 +1517,7 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
     use crate::writer::DiffKind;
     let right_text = "共通\n変更後の文です\n末尾";
     let diff_marks = PreparedDiffMarks::new(
-        0,
+        LayoutParaIdx(0),
         vec![
             None,
             Some(ParaDiffMark {
@@ -1722,8 +1722,8 @@ fn auto_follow_is_page_stable_intra_page_and_flips_cleanly_on_new_paragraph() {
             &buf,
             &idle,
         );
-        let per_page = viewport.last_units_per_page;
-        assert_eq!(viewport.last_displayed_start_unit, 0);
+        let per_page = viewport.units_per_page();
+        assert_eq!(viewport.displayed_start_unit(), 0);
 
         // Fill the first page line by line: start stays pinned at 0.
         for _ in 1..per_page {
@@ -1740,7 +1740,8 @@ fn auto_follow_is_page_stable_intra_page_and_flips_cleanly_on_new_paragraph() {
                 &idle,
             );
             assert_eq!(
-                viewport.last_displayed_start_unit, 0,
+                viewport.displayed_start_unit(),
+                0,
                 "intra-page typing shifted viewport in {direction:?}"
             );
         }
@@ -1759,7 +1760,8 @@ fn auto_follow_is_page_stable_intra_page_and_flips_cleanly_on_new_paragraph() {
             &idle,
         );
         assert_eq!(
-            viewport.last_displayed_start_unit, per_page,
+            viewport.displayed_start_unit(),
+            per_page,
             "new paragraph should start at top of fresh page in {direction:?}"
         );
 
@@ -1776,7 +1778,7 @@ fn auto_follow_is_page_stable_intra_page_and_flips_cleanly_on_new_paragraph() {
             &buf,
             &idle,
         );
-        assert_eq!(viewport.last_displayed_start_unit, per_page);
+        assert_eq!(viewport.displayed_start_unit(), per_page);
     }
 }
 
@@ -1836,8 +1838,8 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
                 &buf,
                 &idle,
             );
-            assert_eq!(viewport.last_units_per_page, expected_per_page);
-            assert_eq!(viewport.last_displayed_start_unit, 0);
+            assert_eq!(viewport.units_per_page(), expected_per_page);
+            assert_eq!(viewport.displayed_start_unit(), 0);
 
             // Grow the trailing paragraph until it spans 2 visual units (crossing page break).
             let mut wrapped = String::new();
@@ -1858,7 +1860,7 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
                     &probe_buf,
                     &idle,
                 );
-                probe_vp.last_total_units <= expected_per_page
+                probe_vp.total_units() <= expected_per_page
             } {
                 wrapped.push('あ');
                 assert!(wrapped.chars().count() < 400);
@@ -1876,7 +1878,8 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
                 &idle,
             );
             assert_eq!(
-                viewport.last_displayed_start_unit, short_para_start_unit,
+                viewport.displayed_start_unit(),
+                short_para_start_unit,
                 "short paragraph crossing page break must carry in full for {direction:?}"
             );
         }
@@ -1900,7 +1903,7 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
                 &buf,
                 &idle,
             );
-            assert_eq!(viewport.last_units_per_page, expected_per_page);
+            assert_eq!(viewport.units_per_page(), expected_per_page);
 
             let first_turn_expected = expected_per_page - expected_carry;
             let second_turn_expected = first_turn_expected + expected_per_page - expected_carry;
@@ -1919,7 +1922,7 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
                     &buf,
                     &idle,
                 );
-                let start = viewport.last_displayed_start_unit;
+                let start = viewport.displayed_start_unit();
                 if start > 0 && first_turn.is_none() {
                     first_turn = Some(start);
                 } else if let Some(first) = first_turn {
@@ -1971,8 +1974,8 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_units_per_page, 11);
-    assert_eq!(viewport.last_displayed_start_unit, 0);
+    assert_eq!(viewport.units_per_page(), 11);
+    assert_eq!(viewport.displayed_start_unit(), 0);
 
     // PreEdit wraps onto column 11 -> flips to new page starting at col 10 (only 1 prior col in this para).
     let composing = ImeRenderState {
@@ -1994,7 +1997,7 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
         &buf,
         &composing,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 10);
+    assert_eq!(viewport.displayed_start_unit(), 10);
 
     // Shortening back to idle (cursor returns to col 10, still inside [10, 20]) must NOT bounce back.
     render_body_at(
@@ -2008,7 +2011,7 @@ fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 10);
+    assert_eq!(viewport.displayed_start_unit(), 10);
 }
 
 #[test]
@@ -2034,8 +2037,8 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_units_per_page, 11);
-    assert_eq!(viewport.last_displayed_start_unit, 5);
+    assert_eq!(viewport.units_per_page(), 11);
+    assert_eq!(viewport.displayed_start_unit(), 5);
 
     // Typing within col 15 stays pinned at 5.
     buf.insert("い");
@@ -2050,7 +2053,7 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 5);
+    assert_eq!(viewport.displayed_start_unit(), 5);
 
     // New paragraph on col 16 flips to a fresh page starting at 16.
     buf.insert("\nう");
@@ -2065,7 +2068,7 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 16);
+    assert_eq!(viewport.displayed_start_unit(), 16);
 
     // Moving cursor backward across start (16 -> 15) flips a full page back so cursor is at end: 15 - 10 = 5.
     let back_target = buf.prev_cluster_before(buf.cursor()).unwrap().0;
@@ -2083,7 +2086,7 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 5);
+    assert_eq!(viewport.displayed_start_unit(), 5);
 
     // Moving further back inside [5, 15] stays pinned at 5.
     let prev = buf.prev_cluster_before(buf.cursor()).unwrap().0;
@@ -2099,7 +2102,7 @@ fn auto_follow_backward_past_start_flips_full_page_back_and_initial_open_shows_l
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 5);
+    assert_eq!(viewport.displayed_start_unit(), 5);
 }
 
 #[test]
@@ -2137,15 +2140,15 @@ fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 13);
+    assert_eq!(viewport.displayed_start_unit(), 13);
 
     // PageDown on a freshly turned page past max_start is a no-op (must not jump backward).
     assert!(!viewport.page_next());
-    assert!(viewport.manual_start_unit.is_none());
+    assert!(viewport.manual_start_unit().is_none());
 
     // PageUp steps back relative to last_displayed_start_unit (13 - 10 = 3).
     assert!(viewport.page_prev());
-    assert_eq!(viewport.manual_start_unit, Some(3));
+    assert_eq!(viewport.manual_start_unit(), Some(3));
     render_body_at(
         &mut canvas,
         body_rect,
@@ -2157,7 +2160,7 @@ fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 3);
+    assert_eq!(viewport.displayed_start_unit(), 3);
 
     // Exiting browse mode restores the anchored freshly turned page (13), not last_cursor_start_unit.
     assert!(viewport.reset_to_cursor());
@@ -2172,7 +2175,7 @@ fn manual_paging_on_freshly_turned_page_respects_tail_blank_space() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_displayed_start_unit, 13);
+    assert_eq!(viewport.displayed_start_unit(), 13);
 }
 
 #[test]
@@ -2199,8 +2202,8 @@ fn auto_follow_geometry_change_reanchors_without_false_forward_flip() {
         &buf,
         &idle,
     );
-    assert_eq!(viewport.last_units_per_page, 16);
-    assert_eq!(viewport.last_displayed_start_unit, 0);
+    assert_eq!(viewport.units_per_page(), 16);
+    assert_eq!(viewport.displayed_start_unit(), 0);
 
     // Shrinking the pane so cursor falls past the new window re-anchors to full page ending at cursor.
     render_body_at(
@@ -2214,10 +2217,10 @@ fn auto_follow_geometry_change_reanchors_without_false_forward_flip() {
         &buf,
         &idle,
     );
-    let narrow_per_page = viewport.last_units_per_page;
+    let narrow_per_page = viewport.units_per_page();
     assert!(narrow_per_page < 14);
     assert_eq!(
-        viewport.last_displayed_start_unit,
+        viewport.displayed_start_unit(),
         13usize.saturating_sub(narrow_per_page - 1)
     );
 }
@@ -2250,7 +2253,7 @@ fn refresh_after_layout_refinement_preserves_follow_anchor_and_epoch_change_inva
         &idle,
     );
     let initial_epoch = cache.index_epoch();
-    let anchor_before = viewport.follow_anchor.expect("follow_anchor must be set");
+    let anchor_before = viewport.follow_anchor().expect("follow_anchor must be set");
     assert_eq!(anchor_before.index_epoch, initial_epoch);
     let anchor_para_id = anchor_before.anchor.para_id;
 
@@ -2258,14 +2261,14 @@ fn refresh_after_layout_refinement_preserves_follow_anchor_and_epoch_change_inva
     while cache.has_unmeasured() {
         cache.refine_batch_buf(&buf, &mut fonts, 32, Duration::from_secs(60));
         viewport.refresh_after_layout_refinement(&cache);
-        let anchor_now = viewport.follow_anchor.expect("follow_anchor kept");
+        let anchor_now = viewport.follow_anchor().expect("follow_anchor kept");
         assert_eq!(anchor_now.anchor.para_id, anchor_para_id);
         let para_idx = cache
             .locate_para_id(anchor_para_id, anchor_now.anchor.para_idx_hint)
             .expect("anchored para still present");
         let expected_start =
             cache.paragraph_info(para_idx).unwrap().para_start_unit + anchor_now.anchor.local_unit;
-        assert_eq!(viewport.last_displayed_start_unit, expected_start);
+        assert_eq!(viewport.displayed_start_unit(), expected_start);
     }
 
     // Replacing the whole document bumps index_epoch and invalidates the stale follow_anchor.
@@ -2273,7 +2276,7 @@ fn refresh_after_layout_refinement_preserves_follow_anchor_and_epoch_change_inva
     cache.sync_with_buffer(&buf);
     assert_ne!(cache.index_epoch(), initial_epoch);
     viewport.refresh_after_layout_refinement(&cache);
-    assert!(viewport.follow_anchor.is_none());
+    assert!(viewport.follow_anchor().is_none());
 }
 
 #[test]
@@ -2304,17 +2307,17 @@ fn prepare_visible_window_materializes_evicted_exact_paragraph_for_read_only_ren
         crate::writer::BodyGeometry::compute(body_rect, typography, BodyInsets::DEFAULT).layout_key,
     );
     cache.sync_with_buffer(&buf);
-    let _ = cache.ensure_paragraph_layout_buf(&buf, 0, &mut fonts);
-    assert!(cache.paragraph_info(0).unwrap().is_exact);
-    assert!(cache.cached_paragraph_layout(0).is_some());
+    let _ = cache.ensure_paragraph_layout_buf(&buf, LayoutParaIdx(0), &mut fonts);
+    assert!(cache.paragraph_info(LayoutParaIdx(0)).unwrap().is_exact);
+    assert!(cache.cached_paragraph_layout(LayoutParaIdx(0)).is_some());
 
     // Materialize >512 later paragraphs to force LRU eviction of paragraph 0.
-    for para_idx in 1..620 {
+    for para_idx in (1..620).map(LayoutParaIdx) {
         let _ = cache.ensure_paragraph_layout_buf(&buf, para_idx, &mut fonts);
     }
-    assert!(cache.paragraph_info(0).unwrap().is_exact);
+    assert!(cache.paragraph_info(LayoutParaIdx(0)).unwrap().is_exact);
     assert!(
-        cache.cached_paragraph_layout(0).is_none(),
+        cache.cached_paragraph_layout(LayoutParaIdx(0)).is_none(),
         "test precondition: para 0 must be evicted from LRU while still exact"
     );
 

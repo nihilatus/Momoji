@@ -589,10 +589,13 @@ impl WriterDocumentBuffer {
                     chunks.push(seg);
                 }
             }
-            if remaining == 0 || para_idx == 0 {
+            if remaining == 0 {
                 break;
             }
-            para_idx -= 1;
+            let Some(prev) = para_idx.prev() else {
+                break;
+            };
+            para_idx = prev;
         }
 
         let total_len: usize = chunks.iter().map(String::len).sum();

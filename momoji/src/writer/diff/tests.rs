@@ -8,8 +8,8 @@ fn tree(text: &str) -> ParagraphTree {
 }
 
 fn assert_tiles(hunks: &[DiffHunk], left_total: usize, right_total: usize) {
-    let mut left_cursor = 0usize;
-    let mut right_cursor = 0usize;
+    let mut left_cursor = TreeParaIdx(0);
+    let mut right_cursor = TreeParaIdx(0);
     for hunk in hunks {
         assert_eq!(hunk.left_paras.start, left_cursor, "left gap at {hunk:?}");
         assert_eq!(
@@ -24,8 +24,8 @@ fn assert_tiles(hunks: &[DiffHunk], left_total: usize, right_total: usize) {
         );
         match hunk.kind {
             DiffKind::Equal => assert_eq!(
-                hunk.left_paras.len(),
-                hunk.right_paras.len(),
+                hunk.left_paras.end.offset_from(hunk.left_paras.start),
+                hunk.right_paras.end.offset_from(hunk.right_paras.start),
                 "equal hunk must be 1:1 {hunk:?}"
             ),
             DiffKind::Inserted => assert!(hunk.left_paras.is_empty(), "{hunk:?}"),
@@ -40,8 +40,16 @@ fn assert_tiles(hunks: &[DiffHunk], left_total: usize, right_total: usize) {
         left_cursor = hunk.left_paras.end;
         right_cursor = hunk.right_paras.end;
     }
-    assert_eq!(left_cursor, left_total, "left units not fully covered");
-    assert_eq!(right_cursor, right_total, "right units not fully covered");
+    assert_eq!(
+        left_cursor.get(),
+        left_total,
+        "left units not fully covered"
+    );
+    assert_eq!(
+        right_cursor.get(),
+        right_total,
+        "right units not fully covered"
+    );
 }
 
 fn kinds(hunks: &[DiffHunk]) -> Vec<DiffKind> {
@@ -90,26 +98,56 @@ fn patience_diff_handles_insert_delete_modify_and_empty_docs() {
             DiffKind::Equal,    // 結
         ]
     );
-    assert_eq!(diff_kind_at(&hunks, true, 2), Some(DiffKind::Modified));
-    assert_eq!(diff_kind_at(&hunks, false, 4), Some(DiffKind::Modified));
-    assert_eq!(diff_kind_at(&hunks, true, 4), Some(DiffKind::Modified));
-    assert_eq!(diff_kind_at(&hunks, false, 0), Some(DiffKind::Equal));
+    assert_eq!(
+        diff_kind_at(&hunks, true, TreeParaIdx(2)),
+        Some(DiffKind::Modified)
+    );
+    assert_eq!(
+        diff_kind_at(&hunks, false, TreeParaIdx(4)),
+        Some(DiffKind::Modified)
+    );
+    assert_eq!(
+        diff_kind_at(&hunks, true, TreeParaIdx(4)),
+        Some(DiffKind::Modified)
+    );
+    assert_eq!(
+        diff_kind_at(&hunks, false, TreeParaIdx(0)),
+        Some(DiffKind::Equal)
+    );
 
     // Mapping: equal offsets and changed anchors.
-    assert_eq!(map_para_across_diff(&hunks, true, 0), 0);
-    assert_eq!(map_para_across_diff(&hunks, true, 3), 3); // 丙
-    assert_eq!(map_para_across_diff(&hunks, false, 4), 4); // 挿入 -> 丁 slot
-    assert_eq!(map_para_across_diff(&hunks, true, 4), 4); // 丁 -> 挿入 slot
-    assert_eq!(map_para_across_diff(&hunks, true, 5), 5); // 結
-    assert_eq!(map_para_across_diff(&hunks, false, 5), 5);
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(0)),
+        TreeParaIdx(0)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(3)),
+        TreeParaIdx(3)
+    ); // 丙
+    assert_eq!(
+        map_para_across_diff(&hunks, false, TreeParaIdx(4)),
+        TreeParaIdx(4)
+    ); // 挿入 -> 丁 slot
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(4)),
+        TreeParaIdx(4)
+    ); // 丁 -> 挿入 slot
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(5)),
+        TreeParaIdx(5)
+    ); // 結
+    assert_eq!(
+        map_para_across_diff(&hunks, false, TreeParaIdx(5)),
+        TreeParaIdx(5)
+    );
 
     // Navigation helpers.
-    assert_eq!(next_diff_hunk(&hunks, true, 0), Some(1)); // Modified 乙
-    assert_eq!(next_diff_hunk(&hunks, true, 2), Some(1)); // at its start
-    assert_eq!(next_diff_hunk(&hunks, true, 3), Some(3)); // Modified 丁/挿入
-    assert_eq!(next_diff_hunk(&hunks, true, 5), None);
-    assert_eq!(prev_diff_hunk(&hunks, true, 5), Some(3));
-    assert_eq!(prev_diff_hunk(&hunks, true, 2), None);
+    assert_eq!(next_diff_hunk(&hunks, true, TreeParaIdx(0)), Some(1)); // Modified 乙
+    assert_eq!(next_diff_hunk(&hunks, true, TreeParaIdx(2)), Some(1)); // at its start
+    assert_eq!(next_diff_hunk(&hunks, true, TreeParaIdx(3)), Some(3)); // Modified 丁/挿入
+    assert_eq!(next_diff_hunk(&hunks, true, TreeParaIdx(5)), None);
+    assert_eq!(prev_diff_hunk(&hunks, true, TreeParaIdx(5)), Some(3));
+    assert_eq!(prev_diff_hunk(&hunks, true, TreeParaIdx(2)), None);
 
     // Pure insertion and pure deletion, isolated by equal anchors.
     let hunks = diff_paragraph_trees(&tree("一\n二\n三"), &tree("一\n二\n挿入\n三"));
@@ -118,9 +156,18 @@ fn patience_diff_handles_insert_delete_modify_and_empty_docs() {
         kinds(&hunks),
         vec![DiffKind::Equal, DiffKind::Inserted, DiffKind::Equal]
     );
-    assert_eq!(diff_kind_at(&hunks, false, 2), Some(DiffKind::Inserted));
-    assert_eq!(map_para_across_diff(&hunks, false, 2), 2); // insertion anchor
-    assert_eq!(map_para_across_diff(&hunks, true, 2), 3); // 三 after insert
+    assert_eq!(
+        diff_kind_at(&hunks, false, TreeParaIdx(2)),
+        Some(DiffKind::Inserted)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, false, TreeParaIdx(2)),
+        TreeParaIdx(2)
+    ); // insertion anchor
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(2)),
+        TreeParaIdx(3)
+    ); // 三 after insert
 
     let hunks = diff_paragraph_trees(&tree("一\n二\n三\n四"), &tree("一\n二\n四"));
     assert_tiles(&hunks, 4, 3);
@@ -128,15 +175,27 @@ fn patience_diff_handles_insert_delete_modify_and_empty_docs() {
         kinds(&hunks),
         vec![DiffKind::Equal, DiffKind::Deleted, DiffKind::Equal]
     );
-    assert_eq!(diff_kind_at(&hunks, true, 2), Some(DiffKind::Deleted));
-    assert_eq!(map_para_across_diff(&hunks, true, 2), 2); // deletion anchor
-    assert_eq!(map_para_across_diff(&hunks, true, 3), 2); // 四
+    assert_eq!(
+        diff_kind_at(&hunks, true, TreeParaIdx(2)),
+        Some(DiffKind::Deleted)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(2)),
+        TreeParaIdx(2)
+    ); // deletion anchor
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(3)),
+        TreeParaIdx(2)
+    ); // 四
 
     // Repeated empty lines (non-unique bodies exercise the LCS fallback).
     let hunks = diff_paragraph_trees(&tree("甲\n\n\n乙"), &tree("甲\n\n乙"));
     assert_tiles(&hunks, 4, 3);
     assert!(kinds(&hunks).contains(&DiffKind::Deleted));
-    assert_eq!(map_para_across_diff(&hunks, true, 3), 2); // 乙
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(3)),
+        TreeParaIdx(2)
+    ); // 乙
 
     // Trailing-newline difference: the terminal empty paragraph.
     let hunks = diff_paragraph_trees(&tree("甲\n"), &tree("甲"));
@@ -326,17 +385,50 @@ fn diff_million_char_scale_performance_sanity() {
     assert_eq!(diff_count, 6, "hunks: {:?}", kinds(&hunks));
 
     // Spot mappings across every edit kind.
-    assert_eq!(map_para_across_diff(&hunks, true, 100), 100);
-    assert_eq!(map_para_across_diff(&hunks, true, 5_000), 5_001);
-    assert_eq!(map_para_across_diff(&hunks, false, 5_000), 5_000);
-    assert_eq!(map_para_across_diff(&hunks, true, 9_999), 10_000);
-    assert_eq!(map_para_across_diff(&hunks, true, 15_000), 15_000);
-    assert_eq!(map_para_across_diff(&hunks, true, 18_000), 18_000);
-    assert_eq!(map_para_across_diff(&hunks, true, 19_999), 19_999);
-    assert_eq!(map_para_across_diff(&hunks, false, 20_000), 19_999);
-    assert_eq!(diff_kind_at(&hunks, true, 100), Some(DiffKind::Modified));
-    assert_eq!(diff_kind_at(&hunks, false, 5_000), Some(DiffKind::Inserted));
-    assert_eq!(diff_kind_at(&hunks, true, 9_999), Some(DiffKind::Deleted));
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(100)),
+        TreeParaIdx(100)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(5_000)),
+        TreeParaIdx(5_001)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, false, TreeParaIdx(5_000)),
+        TreeParaIdx(5_000)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(9_999)),
+        TreeParaIdx(10_000)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(15_000)),
+        TreeParaIdx(15_000)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(18_000)),
+        TreeParaIdx(18_000)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, true, TreeParaIdx(19_999)),
+        TreeParaIdx(19_999)
+    );
+    assert_eq!(
+        map_para_across_diff(&hunks, false, TreeParaIdx(20_000)),
+        TreeParaIdx(19_999)
+    );
+    assert_eq!(
+        diff_kind_at(&hunks, true, TreeParaIdx(100)),
+        Some(DiffKind::Modified)
+    );
+    assert_eq!(
+        diff_kind_at(&hunks, false, TreeParaIdx(5_000)),
+        Some(DiffKind::Inserted)
+    );
+    assert_eq!(
+        diff_kind_at(&hunks, true, TreeParaIdx(9_999)),
+        Some(DiffKind::Deleted)
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ use crate::app::{RefreshMode, WriterApp};
 use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection};
 use crate::writer::{
     project_paragraph_with_mode, CursorMoveDirection, HorizontalCursorMoveArgs, InlineRun,
-    PhantomDeletionGap, WriterDocumentBuffer,
+    WriterDocumentBuffer,
 };
 use std::time::Duration;
 
@@ -210,29 +210,26 @@ impl WriterApp {
                     };
                     let target = {
                         let (pane, doc) = self.workspace.active_pane_and_doc_mut();
+                        let (viewport, cache) = pane.viewport_and_cache_mut();
                         match typography.direction {
-                            WritingDirection::VerticalRl => {
-                                pane.layout_cache.move_cursor_vertical_rl(
-                                    &doc.buffer,
-                                    pane.viewport.last_rows_per_col,
-                                    typography.ruby_scale_permille,
-                                    cursor_dir,
-                                )
-                            }
-                            WritingDirection::Horizontal => {
-                                pane.layout_cache.move_cursor_horizontal(
-                                    &doc.buffer,
-                                    HorizontalCursorMoveArgs {
-                                        max_width: pane.viewport.last_horizontal_max_width,
-                                        font_family: typography.family,
-                                        font_size_px: typography.font_size_px,
-                                        font_weight: typography.weight_level,
-                                        ruby_scale_permille: typography.ruby_scale_permille,
-                                        dir: cursor_dir,
-                                    },
-                                    &mut self.fonts,
-                                )
-                            }
+                            WritingDirection::VerticalRl => cache.move_cursor_vertical_rl(
+                                &doc.buffer,
+                                viewport.last_rows_per_col(),
+                                typography.ruby_scale_permille,
+                                cursor_dir,
+                            ),
+                            WritingDirection::Horizontal => cache.move_cursor_horizontal(
+                                &doc.buffer,
+                                HorizontalCursorMoveArgs {
+                                    max_width: viewport.last_horizontal_max_width(),
+                                    font_family: typography.family,
+                                    font_size_px: typography.font_size_px,
+                                    font_weight: typography.weight_level,
+                                    ruby_scale_permille: typography.ruby_scale_permille,
+                                    dir: cursor_dir,
+                                },
+                                &mut self.fonts,
+                            ),
                         }
                     };
                     self.doc_buffer_mut().move_cursor(target, stroke.shift)
@@ -301,27 +298,9 @@ impl WriterApp {
             self.clear_phantom_gap();
             return;
         }
-        let pane = self.active_pane_mut();
-        match pane.phantom_gap.as_mut() {
-            Some(existing) if !forward && existing.anchor_byte == anchor_byte + deleted.len() => {
-                existing.anchor_byte = anchor_byte;
-                existing.hidden_text.insert_str(0, deleted);
-                existing.cursor_at_gap_end = false;
-            }
-            Some(existing) if forward && existing.anchor_byte == anchor_byte => {
-                existing.hidden_text.push_str(deleted);
-                existing.cursor_at_gap_end = true;
-            }
-            _ => {
-                pane.phantom_gap = Some(PhantomDeletionGap {
-                    anchor_byte,
-                    hidden_text: deleted.to_string(),
-                    cursor_at_gap_end: forward,
-                });
-            }
-        }
         let deadline = self.now() + DELETE_REFLOW_DELAY;
-        self.active_pane_mut().phantom_deadline = Some(deadline);
+        self.active_pane_mut()
+            .apply_phantom_delete(anchor_byte, deleted, forward, deadline);
     }
 
     pub(in crate::app) fn clear_phantom_gap(&mut self) {

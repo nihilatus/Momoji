@@ -1,9 +1,9 @@
-use super::sleep::run_sleep_cycle_with;
-use super::{termination_requested, KoboRuntimePlatform, RuntimePlatform, RuntimeTimings};
-use crate::app::perf::{
+use super::perf::{
     classify_stroke_for_perf, format_perf_key_summary, log_frame_perf, LoopPerfInput,
     PerfIdleMonitor,
 };
+use super::sleep::run_sleep_cycle_with;
+use super::{termination_requested, KoboRuntimePlatform, RuntimePlatform, RuntimeTimings};
 use crate::app::{ExitReason, RefreshMode, WriterApp};
 use crate::display::{DisplayBackend, EinkDisplay};
 use crate::hardware::{HardwareBackend, KoboHardware};
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-pub(crate) struct EventLoopConfig {
+pub struct EventLoopConfig {
     pub timings: RuntimeTimings,
     pub perf_enabled: bool,
 }
@@ -41,7 +41,7 @@ pub fn run_event_loop(
     );
 }
 
-pub(crate) fn run_event_loop_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatform>(
+pub fn run_event_loop_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatform>(
     app: &mut WriterApp,
     fb: &D,
     hw: &mut H,

@@ -5,7 +5,8 @@ use crate::writer::cjk_rules::{snap_to_cluster_boundary, DEFAULT_TYPESET_POLICY}
 use crate::writer::inline_text::project_paragraph_with_mode;
 use crate::writer::layout::{
     place_horizontal_projected_with_ruby, place_vertical_projected_with_ruby, DynMeasurer,
-    HorizontalLayoutSpec, LayoutKey, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
+    HorizontalLayoutSpec, LayoutKey, LayoutParaIdx, PaneLayoutCache, ParagraphLayout,
+    PhantomDeletionGap,
 };
 use std::ops::Range;
 
@@ -39,7 +40,7 @@ pub struct SubParagraph {
 /// phantom deletion gap). `clause_spans` and `hidden_range` are patch-local
 /// byte offsets.
 pub struct ParagraphPatch {
-    pub para_idx: usize,
+    pub para_idx: LayoutParaIdx,
     pub para_id: u64,
     pub para_start_byte: usize,
     pub text: String,
@@ -209,7 +210,7 @@ impl TransientOverlay {
         let committed_cursor = buf.snap_to_editable_position_at(buf.cursor().min(buf.byte_len()));
         let (committed_cursor_para, _) = cache.byte_to_para(committed_cursor);
 
-        let mut affected: Vec<usize> = Vec::new();
+        let mut affected: Vec<LayoutParaIdx> = Vec::new();
         if let Some((para_idx, _, _)) = ime_insert {
             affected.push(para_idx);
         }
@@ -294,13 +295,15 @@ impl TransientOverlay {
 
             let terminator = buf.slice_cow(info.para_body_end_byte..info.para_end_byte);
             let merge_trailing = text.ends_with('\r') && terminator.as_ref() == "\n";
-            let merge_leading = if para_idx > 0 && text.starts_with('\n') {
-                let prev = cache
-                    .paragraph_info(para_idx - 1)
-                    .expect("previous paragraph");
-                buf.slice_cow(prev.para_body_end_byte..prev.para_end_byte)
-                    .as_ref()
-                    == "\r"
+            let merge_leading = if text.starts_with('\n') {
+                if let Some(prev_para) = para_idx.prev() {
+                    let prev = cache.paragraph_info(prev_para).expect("previous paragraph");
+                    buf.slice_cow(prev.para_body_end_byte..prev.para_end_byte)
+                        .as_ref()
+                        == "\r"
+                } else {
+                    false
+                }
             } else {
                 false
             };
@@ -368,7 +371,7 @@ impl TransientOverlay {
         }
     }
 
-    pub fn patch_for_para(&self, para_idx: usize) -> Option<&ParagraphPatch> {
+    pub fn patch_for_para(&self, para_idx: LayoutParaIdx) -> Option<&ParagraphPatch> {
         self.patches.iter().find(|patch| patch.para_idx == para_idx)
     }
 
@@ -378,7 +381,7 @@ impl TransientOverlay {
             .fold(0isize, |acc, patch| acc.saturating_add(patch.unit_delta))
     }
 
-    pub(super) fn delta_before_para(&self, para_idx: usize) -> isize {
+    pub(super) fn delta_before_para(&self, para_idx: LayoutParaIdx) -> isize {
         self.patches
             .iter()
             .filter(|patch| patch.para_idx < para_idx)

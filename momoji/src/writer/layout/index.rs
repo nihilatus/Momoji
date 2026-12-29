@@ -1,4 +1,4 @@
-use super::model::{LayoutKey, ParagraphInfo, UnitParaLocation};
+use super::model::{LayoutKey, LayoutParaIdx, ParagraphInfo, UnitParaLocation};
 use crate::kernel::WritingDirection;
 use crate::writer::inline_text::{InlineProjectionMode, RubySkipTracker};
 
@@ -217,8 +217,8 @@ impl BlockedParagraphIndex {
             .sum()
     }
 
-    pub(super) fn paragraph_info(&self, para_idx: usize) -> Option<ParagraphInfo> {
-        let (target_block, target_entry) = self.entry_location(para_idx)?;
+    pub(super) fn paragraph_info(&self, para_idx: LayoutParaIdx) -> Option<ParagraphInfo> {
+        let (target_block, target_entry) = self.entry_location(para_idx.get())?;
         let mut para_start_byte = 0usize;
         let mut para_start_unit = 0usize;
         for block in self.blocks.iter().take(target_block) {
@@ -243,10 +243,10 @@ impl BlockedParagraphIndex {
         })
     }
 
-    pub(super) fn byte_to_para(&self, byte_offset: usize) -> (usize, usize) {
+    pub(super) fn byte_to_para(&self, byte_offset: usize) -> (LayoutParaIdx, usize) {
         let byte_offset = byte_offset.min(self.total_bytes);
         if byte_offset == self.total_bytes {
-            let last_idx = self.total_paras - 1;
+            let last_idx = LayoutParaIdx(self.total_paras - 1);
             let info = self
                 .paragraph_info(last_idx)
                 .expect("a non-empty paragraph index has a final paragraph");
@@ -263,7 +263,7 @@ impl BlockedParagraphIndex {
             for entry in &block.entries {
                 let para_end = para_start + entry.byte_len as usize;
                 if byte_offset < para_end {
-                    return (para_idx, para_start);
+                    return (LayoutParaIdx(para_idx), para_start);
                 }
                 para_idx += 1;
                 para_start = para_end;
@@ -288,7 +288,7 @@ impl BlockedParagraphIndex {
                 let units = entry.visual_units as usize;
                 if global_unit < para_start_unit + units {
                     return UnitParaLocation {
-                        para_idx,
+                        para_idx: LayoutParaIdx(para_idx),
                         para_start_byte,
                         para_start_unit,
                         local_unit: global_unit - para_start_unit,
@@ -302,9 +302,13 @@ impl BlockedParagraphIndex {
         unreachable!("a clamped visual unit belongs to a paragraph")
     }
 
-    pub(super) fn locate_para_id(&self, para_id: u64, idx_hint: usize) -> Option<usize> {
+    pub(super) fn locate_para_id(
+        &self,
+        para_id: u64,
+        idx_hint: LayoutParaIdx,
+    ) -> Option<LayoutParaIdx> {
         if self
-            .entry(idx_hint)
+            .entry(idx_hint.get())
             .is_some_and(|entry| entry.para_id == para_id)
         {
             return Some(idx_hint);
@@ -313,7 +317,7 @@ impl BlockedParagraphIndex {
         for block in &self.blocks {
             for entry in &block.entries {
                 if entry.para_id == para_id {
-                    return Some(para_idx);
+                    return Some(LayoutParaIdx(para_idx));
                 }
                 para_idx += 1;
             }
@@ -321,8 +325,8 @@ impl BlockedParagraphIndex {
         None
     }
 
-    pub(super) fn set_exact_units(&mut self, para_idx: usize, exact_units: u32) {
-        let Some((block_idx, entry_idx)) = self.entry_location(para_idx) else {
+    pub(super) fn set_exact_units(&mut self, para_idx: LayoutParaIdx, exact_units: u32) {
+        let Some((block_idx, entry_idx)) = self.entry_location(para_idx.get()) else {
             return;
         };
         let block = &mut self.blocks[block_idx];

@@ -21,7 +21,7 @@ impl WriterApp {
     /// document's `(generation, edit_version)` has changed. Scrolling
     /// and refocusing reuse the cache untouched.
     pub(super) fn refresh_outline_cache(&mut self) {
-        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_doc_id = self.pane(PaneId::Primary).document_id();
         let Some((generation, version)) = self
             .workspace
             .document(primary_doc_id)
@@ -77,7 +77,7 @@ impl WriterApp {
             cache.page_start = 0;
             return;
         }
-        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_doc_id = self.pane(PaneId::Primary).document_id();
         let cursor = self
             .document(primary_doc_id)
             .map_or(0, |doc| doc.buffer.cursor());
@@ -235,7 +235,7 @@ impl WriterApp {
         if self.config().draft_focus_mode {
             return RefreshMode::None;
         }
-        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_doc_id = self.pane(PaneId::Primary).document_id();
         if self
             .document(primary_doc_id)
             .is_some_and(|doc| doc.is_read_only())
@@ -254,7 +254,9 @@ impl WriterApp {
             return RefreshMode::None;
         };
         self.set_document_dirty(primary_doc_id, true);
-        self.pane_mut(PaneId::Primary).viewport.reset_to_cursor();
+        self.pane_mut(PaneId::Primary)
+            .viewport_mut()
+            .reset_to_cursor();
         self.workspace.save_pane_cursor_from_buffer(PaneId::Primary);
         self.workspace.sync_inactive_pane_with_document();
         self.refresh_outline_cache();

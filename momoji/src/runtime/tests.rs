@@ -1,13 +1,14 @@
+use super::board::kobo_clara_bw::{
+    bt_suspend_ack_timeout_for, trim_tmp_log_if_needed, BT_SUSPEND_ACK_TIMEOUT,
+    BT_SUSPEND_POWER_OFF_ACK_TIMEOUT, KOBO_CAPABILITIES,
+};
 use super::event_loop::{run_event_loop_with, EventLoopConfig};
 use super::preflight::{
     resolve_base_dir_from_value, validate_required_assets, BaseDirRequirement, DEFAULT_BASE_DIR,
 };
 use super::shutdown::run_shutdown_with;
-use super::sleep::{handle_soft_sleep_input_event, run_sleep_cycle_with, trim_tmp_log_if_needed};
-use super::{
-    bt_suspend_ack_timeout_for, schedule_startup_bluetooth, RuntimePlatform, RuntimeTimings,
-    BT_SUSPEND_ACK_TIMEOUT, BT_SUSPEND_POWER_OFF_ACK_TIMEOUT,
-};
+use super::sleep::{handle_soft_sleep_input_event, run_sleep_cycle_with};
+use super::{schedule_startup_bluetooth, DeviceCapabilities, RuntimePlatform, RuntimeTimings};
 use crate::app::{
     build_ime_controller_with_lexicon, load_composite_lexicon, ExitReason, WriterApp, WriterAppDeps,
 };
@@ -17,7 +18,7 @@ use crate::bluetooth::{
 };
 use crate::config::AppConfig;
 use crate::display::{DisplayBackend, DisplayError, DrawGrayRequest, Waveform};
-use crate::hardware::{DeviceState, FrontlightSnapshot, HardwareBackend};
+use crate::hardware::{DeviceState, HardwareBackend};
 use crate::ime::{EmptyKkcDictionary, UserDictionaryStore};
 use crate::input::{InputEvent, KeyboardLifecycle};
 use crate::kernel::{BtDeviceRow, HardwareKeyStroke, KeyCode, SysfsKeyboardNode};
@@ -509,20 +510,11 @@ impl HardwareBackend for MockHardware {
         self.current
     }
 
-    fn suspend_frontlight(&mut self) -> FrontlightSnapshot {
+    fn suspend_frontlight(&mut self) {
         self.suspend_fl_calls += 1;
-        FrontlightSnapshot {
-            brightness_pct: self.current.brightness,
-            brightness_raw: None,
-            warmth_pct: self.current.warmth,
-            warmth_raw: None,
-            led_raw: None,
-            leda_raw: None,
-            ledb_raw: None,
-        }
     }
 
-    fn resume_frontlight(&mut self, _snap: FrontlightSnapshot) {
+    fn resume_frontlight(&mut self) {
         self.resume_fl_calls += 1;
     }
 
@@ -545,6 +537,10 @@ struct MockPlatform {
 }
 
 impl RuntimePlatform for MockPlatform {
+    fn capabilities(&self) -> DeviceCapabilities {
+        KOBO_CAPABILITIES
+    }
+
     fn sync_filesystem(&mut self) {
         self.sync_calls += 1;
     }

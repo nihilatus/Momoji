@@ -45,7 +45,7 @@ fn ctrl_g_outline_lifecycle_and_focus_rules() {
     assert!(app.outline_open());
     assert!(!app.outline_focused());
     assert_eq!(app.doc_buffer().cursor(), heading_two_at);
-    assert!(app.viewport().manual_start_unit.is_none());
+    assert!(app.viewport().manual_start_unit().is_none());
 
     // Editor typing works again while the outline stays open
     // (move to the heading line end first so the '#' survives).
@@ -117,7 +117,10 @@ fn outline_enter_jump_uses_start_byte_across_lone_cr() {
         app.outline_entries()[1].start_byte,
         doc.find("# 二").unwrap()
     );
-    assert_eq!(app.outline_entries()[1].para_idx, 1);
+    assert_eq!(
+        app.outline_entries()[1].para_idx,
+        crate::writer::TreeParaIdx(1)
+    );
 
     assert_eq!(
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Down)),
@@ -335,8 +338,8 @@ fn outline_and_split_are_mutually_exclusive_with_save_guard() {
     assert!(!app.outline_focused());
     assert_eq!(app.active_pane_id(), PaneId::Primary);
     assert_eq!(
-        app.pane(PaneId::Secondary).document_id,
-        app.pane(PaneId::Primary).document_id
+        app.pane(PaneId::Secondary).document_id(),
+        app.pane(PaneId::Primary).document_id()
     );
 
     stop_test_app(app, root);
@@ -435,7 +438,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     assert!(app.workspace.is_split());
     assert!(app.is_split_diff_active());
     assert_eq!(app.active_pane_id(), PaneId::Primary);
-    let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
+    let secondary_doc_id = app.pane(PaneId::Secondary).document_id();
     assert_ne!(secondary_doc_id, primary_doc_id);
     let secondary = app.document(secondary_doc_id).unwrap();
     assert_eq!(secondary.draft_id, format!("{primary_id}.bak"));
@@ -492,7 +495,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     assert!(app.workspace.is_split());
     assert!(!app.is_split_diff_active());
     assert_eq!(
-        app.pane(PaneId::Secondary).document_id,
+        app.pane(PaneId::Secondary).document_id(),
         secondary_doc_id,
         "toggling diff off keeps the comparison document open"
     );
@@ -554,7 +557,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
         RefreshMode::ForceFull
     );
     assert!(app.is_split_diff_active());
-    let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
+    let secondary_doc_id = app.pane(PaneId::Secondary).document_id();
 
     let right_para1 = primary_text.find("変更後の文です").unwrap();
     let left_para1 = bak_text.find("変更前の文です").unwrap();
@@ -612,15 +615,15 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     {
         let secondary_pane = app.pane(PaneId::Secondary);
         let (layout_para, _) = secondary_pane
-            .layout_cache
+            .layout_cache()
             .byte_to_para(bak_text.find("末尾行").unwrap());
         let expected_unit = secondary_pane
-            .layout_cache
+            .layout_cache()
             .paragraph_info(layout_para)
             .unwrap()
             .para_start_unit;
         assert_eq!(
-            secondary_pane.viewport.manual_start_unit,
+            secondary_pane.viewport().manual_start_unit(),
             Some(expected_unit)
         );
     }
@@ -636,17 +639,17 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::PageDown)),
         RefreshMode::QualityGc16
     );
-    assert!(app.viewport().manual_start_unit.is_some());
+    assert!(app.viewport().manual_start_unit().is_some());
     assert!(app
         .pane(PaneId::Secondary)
-        .viewport
-        .manual_start_unit
+        .viewport()
+        .manual_start_unit()
         .is_some());
     app.render_and_flush(&fb, RefreshMode::QualityGc16);
     {
         // The Secondary's displayed first paragraph is the diff-map
         // of the Primary's displayed first paragraph (byte-bridged).
-        let primary_displayed = app.viewport().last_displayed_start_unit;
+        let primary_displayed = app.viewport().displayed_start_unit();
         let layout_para = app.layout_cache().unit_to_para(primary_displayed).para_idx;
         let info = app.layout_cache().paragraph_info(layout_para).unwrap();
         let primary_tree_para = app
@@ -661,25 +664,25 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
             .buffer
             .paragraph_tree()
             .clone();
-        let mapped_byte = if mapped >= other_tree.para_count() {
+        let mapped_byte = if mapped.get() >= other_tree.para_count() {
             other_tree.byte_len()
         } else {
             other_tree.paragraph_meta(mapped).0
         };
         let secondary_pane = app.pane(PaneId::Secondary);
-        let (other_layout_para, _) = secondary_pane.layout_cache.byte_to_para(mapped_byte);
+        let (other_layout_para, _) = secondary_pane.layout_cache().byte_to_para(mapped_byte);
         let expected_unit = secondary_pane
-            .layout_cache
+            .layout_cache()
             .paragraph_info(other_layout_para)
             .unwrap()
             .para_start_unit;
         assert_eq!(
-            secondary_pane.viewport.last_displayed_start_unit,
+            secondary_pane.viewport().displayed_start_unit(),
             expected_unit.min(
                 secondary_pane
-                    .layout_cache
+                    .layout_cache()
                     .total_units()
-                    .saturating_sub(secondary_pane.viewport.last_units_per_page.max(1))
+                    .saturating_sub(secondary_pane.viewport().units_per_page().max(1))
             )
         );
     }
@@ -690,7 +693,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     app.render_and_flush(&fb, RefreshMode::ForceFull);
     let stamp_before = app
         .pane(PaneId::Secondary)
-        .last_drawn_stamp
+        .last_drawn_stamp()
         .expect("secondary pane stamped after split render");
     let rendered_before = app.rendered_native_gray().to_vec();
     let insert_at = primary_text.find("変更後の文です").unwrap() + "変更後の文です".len();
@@ -705,13 +708,13 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
         .contains("変更後の文ですx"));
     let stamp_mid = app
         .pane(PaneId::Secondary)
-        .last_drawn_stamp
+        .last_drawn_stamp()
         .expect("stamp still recorded before re-render");
     assert_eq!(stamp_mid.diff_key, stamp_before.diff_key);
     app.render_and_flush(&fb, RefreshMode::QualityGc16);
     let stamp_after = app
         .pane(PaneId::Secondary)
-        .last_drawn_stamp
+        .last_drawn_stamp()
         .expect("secondary pane re-stamped after edit render");
     assert_ne!(stamp_after.diff_key, stamp_before.diff_key);
     assert_ne!(
@@ -723,7 +726,10 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     assert_ne!(app.rendered_native_gray(), rendered_before);
     // The paragraph is still reported Modified after the edit.
     let hunks = app.split_diff_hunks().to_vec();
-    assert_eq!(diff_kind_at(&hunks, false, 1), Some(DiffKind::Modified));
+    assert_eq!(
+        diff_kind_at(&hunks, false, crate::writer::TreeParaIdx(1)),
+        Some(DiffKind::Modified)
+    );
 
     stop_test_app(app, root);
 }
@@ -761,7 +767,7 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
         RefreshMode::ForceFull
     );
     assert!(app.is_split_diff_active());
-    let secondary_doc_id = app.pane(PaneId::Secondary).document_id;
+    let secondary_doc_id = app.pane(PaneId::Secondary).document_id();
 
     let hunks = app.split_diff_hunks().to_vec();
     let deleted_idx = hunks
@@ -774,10 +780,22 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
         .expect("pure Inserted hunk");
     let deleted = hunks[deleted_idx].clone();
     let inserted = hunks[inserted_idx].clone();
-    assert_eq!(deleted.left_paras, 1..4);
-    assert_eq!(deleted.right_paras, 1..1);
-    assert_eq!(inserted.left_paras, 5..5);
-    assert_eq!(inserted.right_paras, 2..4);
+    assert_eq!(
+        deleted.left_paras,
+        crate::writer::TreeParaIdx(1)..crate::writer::TreeParaIdx(4)
+    );
+    assert_eq!(
+        deleted.right_paras,
+        crate::writer::TreeParaIdx(1)..crate::writer::TreeParaIdx(1)
+    );
+    assert_eq!(
+        inserted.left_paras,
+        crate::writer::TreeParaIdx(5)..crate::writer::TreeParaIdx(5)
+    );
+    assert_eq!(
+        inserted.right_paras,
+        crate::writer::TreeParaIdx(2)..crate::writer::TreeParaIdx(4)
+    );
 
     let left_deleted_start = bak_text.find("削除行一").unwrap();
     let right_anchor = primary_text.find("間隔行").unwrap();
@@ -796,15 +814,18 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
         app.document(secondary_doc_id).unwrap().buffer.cursor(),
         left_deleted_start
     );
-    assert_eq!(app.pane(PaneId::Secondary).cursor, left_deleted_start);
+    assert_eq!(app.pane(PaneId::Secondary).cursor(), left_deleted_start);
     assert_eq!(
-        app.pane(PaneId::Secondary).viewport.manual_start_unit,
+        app.pane(PaneId::Secondary).viewport().manual_start_unit(),
         None,
         "jump to Deleted must not be overridden by a viewport sync"
     );
-    assert_eq!(app.pane(PaneId::Primary).viewport.manual_start_unit, None);
-    let primary_cursor_after_jump = app.pane(PaneId::Primary).cursor;
-    let secondary_cursor_after_jump = app.pane(PaneId::Secondary).cursor;
+    assert_eq!(
+        app.pane(PaneId::Primary).viewport().manual_start_unit(),
+        None
+    );
+    let primary_cursor_after_jump = app.pane(PaneId::Primary).cursor();
+    let secondary_cursor_after_jump = app.pane(PaneId::Secondary).cursor();
 
     // Ctrl+W focus switch must not change either pane's viewport or
     // cursor (the arrived-at Deleted block stays on screen).
@@ -813,13 +834,22 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
         RefreshMode::QualityGc16
     );
     assert_eq!(app.active_pane_id(), PaneId::Secondary);
-    assert_eq!(app.pane(PaneId::Primary).cursor, primary_cursor_after_jump);
     assert_eq!(
-        app.pane(PaneId::Secondary).cursor,
+        app.pane(PaneId::Primary).cursor(),
+        primary_cursor_after_jump
+    );
+    assert_eq!(
+        app.pane(PaneId::Secondary).cursor(),
         secondary_cursor_after_jump
     );
-    assert_eq!(app.pane(PaneId::Primary).viewport.manual_start_unit, None);
-    assert_eq!(app.pane(PaneId::Secondary).viewport.manual_start_unit, None);
+    assert_eq!(
+        app.pane(PaneId::Primary).viewport().manual_start_unit(),
+        None
+    );
+    assert_eq!(
+        app.pane(PaneId::Secondary).viewport().manual_start_unit(),
+        None
+    );
 
     // Symmetric case: from the Secondary, Alt+PageDown lands on the
     // pure Inserted hunk; the Primary (which owns the new
@@ -830,19 +860,22 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
     );
     assert_eq!(app.doc_buffer().cursor(), left_inserted_anchor);
     assert_eq!(
-        app.document(app.pane(PaneId::Primary).document_id)
+        app.document(app.pane(PaneId::Primary).document_id())
             .unwrap()
             .buffer
             .cursor(),
         right_inserted_start
     );
-    assert_eq!(app.pane(PaneId::Primary).cursor, right_inserted_start);
+    assert_eq!(app.pane(PaneId::Primary).cursor(), right_inserted_start);
     assert_eq!(
-        app.pane(PaneId::Primary).viewport.manual_start_unit,
+        app.pane(PaneId::Primary).viewport().manual_start_unit(),
         None,
         "jump to Inserted must not be overridden by a viewport sync"
     );
-    assert_eq!(app.pane(PaneId::Secondary).viewport.manual_start_unit, None);
+    assert_eq!(
+        app.pane(PaneId::Secondary).viewport().manual_start_unit(),
+        None
+    );
 
     // And back: Alt+PageUp re-parks both panes on the Deleted hunk.
     assert_eq!(
@@ -850,9 +883,15 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
         RefreshMode::QualityGc16
     );
     assert_eq!(app.doc_buffer().cursor(), left_deleted_start);
-    assert_eq!(app.pane(PaneId::Primary).cursor, right_anchor);
-    assert_eq!(app.pane(PaneId::Primary).viewport.manual_start_unit, None);
-    assert_eq!(app.pane(PaneId::Secondary).viewport.manual_start_unit, None);
+    assert_eq!(app.pane(PaneId::Primary).cursor(), right_anchor);
+    assert_eq!(
+        app.pane(PaneId::Primary).viewport().manual_start_unit(),
+        None
+    );
+    assert_eq!(
+        app.pane(PaneId::Secondary).viewport().manual_start_unit(),
+        None
+    );
 
     stop_test_app(app, root);
 }

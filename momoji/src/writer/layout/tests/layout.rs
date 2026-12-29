@@ -458,7 +458,7 @@ fn policy_switches_disable_kinsoku_and_hanging() {
 #[test]
 fn pane_layout_cache_matches_place_on_kinsoku_text() {
     use crate::kernel::WriterFontFamily;
-    use crate::writer::{LayoutKey, PaneLayoutCache, WriterDocumentBuffer};
+    use crate::writer::{LayoutKey, LayoutParaIdx, PaneLayoutCache, WriterDocumentBuffer};
 
     let text = "あいう。」えおかき。";
     let buf = WriterDocumentBuffer::new(text);
@@ -468,7 +468,7 @@ fn pane_layout_cache_matches_place_on_kinsoku_text() {
     let layout = cache
         .ensure_paragraph_layout_buf(
             &buf,
-            0,
+            LayoutParaIdx(0),
             &mut |_: &str, _: WriterFontFamily, _: f32, _: i8| 0.0,
         )
         .clone();
@@ -506,7 +506,7 @@ fn pane_layout_cache_matches_place_on_kinsoku_text() {
     let layout = cache
         .ensure_paragraph_layout_buf(
             &buf,
-            0,
+            LayoutParaIdx(0),
             &mut |_: &str, _: WriterFontFamily, _: f32, _: i8| 20.0,
         )
         .clone();

@@ -151,13 +151,19 @@ fn million_char_document_edits_snapshot_streaming_and_cache_stability() {
     cache.set_layout_key(LayoutKey::vertical(18));
     cache.sync_with_buffer(&buf);
     let total_before = cache.total_paras();
-    let tail_para_id = cache.paragraph_info(total_before - 2).unwrap().para_id;
+    let tail_para_id = cache
+        .paragraph_info(LayoutParaIdx(total_before - 2))
+        .unwrap()
+        .para_id;
     buf.move_cursor(0, false);
     assert!(buf.insert("X"));
     cache.sync_with_buffer(&buf);
     assert_eq!(cache.total_paras(), total_before);
     assert_eq!(
-        cache.paragraph_info(total_before - 2).unwrap().para_id,
+        cache
+            .paragraph_info(LayoutParaIdx(total_before - 2))
+            .unwrap()
+            .para_id,
         tail_para_id
     );
     // Directional cursor movement through the cache still works.

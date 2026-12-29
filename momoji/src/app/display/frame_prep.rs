@@ -72,7 +72,7 @@ fn compute_para_diff_mark(
         let rel_start = layout_para_start_byte.saturating_sub(tree_start);
         let rel_end = rel_start.saturating_add(layout_body_len);
         let other_para = map_para_across_diff(diff.hunks, diff.from_left, tree_para);
-        if other_para < diff.other_tree.para_count() {
+        if other_para.get() < diff.other_tree.para_count() {
             let (_, other_meta) = diff.other_tree.paragraph_meta(other_para);
             // Canonical (baseline, current) order regardless of which
             // pane is rendering, so both panes share cache entries.
@@ -143,7 +143,7 @@ fn prepare_window_diff_marks(
     let end_unit = *window.visible_units.end();
     let mut marks = Vec::new();
     let mut para_idx = window.first_para_idx;
-    while para_idx < cache.total_paras() {
+    while para_idx.get() < cache.total_paras() {
         let para_start_unit = virtual_para_start_unit(cache, overlay, para_idx);
         if para_start_unit > end_unit {
             break;
@@ -160,7 +160,7 @@ fn prepare_window_diff_marks(
             body_len,
             include_inline,
         ));
-        para_idx += 1;
+        para_idx = para_idx.next();
     }
     PreparedDiffMarks::new(window.first_para_idx, marks)
 }
@@ -243,7 +243,7 @@ mod tests {
     use super::*;
     use crate::kernel::{ImePhase, WriterFontFamily, WritingDirection};
     use crate::render::SwashFontEngine;
-    use crate::writer::diff_paragraph_trees;
+    use crate::writer::{diff_paragraph_trees, LayoutParaIdx};
 
     #[test]
     fn single_pane_body_rect_subtracts_status_bar() {
@@ -377,29 +377,29 @@ mod tests {
         let marks = prepare_window_diff_marks(&buf, &layout_cache, &window, &mut diff);
 
         // Layout para 0: `共通` (Equal) -> None.
-        assert_eq!(marks.mark_for_para(0), None);
+        assert_eq!(marks.mark_for_para(LayoutParaIdx(0)), None);
         // Layout para 1: `後A` has the IME overlay patch -> include_inline = false.
         let patched = marks
-            .mark_for_para(1)
+            .mark_for_para(LayoutParaIdx(1))
             .expect("patched modified para must keep side bar mark");
         assert_eq!(patched.kind, DiffKind::Modified);
         assert!(patched.inline_ranges.is_empty());
         // Layout para 2: `変更後の文です` (second half of lone-\r Modified para) -> clipped range.
         let clipped = marks
-            .mark_for_para(2)
+            .mark_for_para(LayoutParaIdx(2))
             .expect("lone-CR modified tail must carry clipped inline range");
         assert_eq!(clipped.kind, DiffKind::Modified);
         assert_eq!(clipped.inline_ranges, vec!["変更".len().."変更後".len()]);
         // Layout para 3: `間隔` (Equal anchor) -> None.
-        assert_eq!(marks.mark_for_para(3), None);
+        assert_eq!(marks.mark_for_para(LayoutParaIdx(3)), None);
         // Layout para 4: `新行` (Inserted) -> side bar only.
         let inserted = marks
-            .mark_for_para(4)
+            .mark_for_para(LayoutParaIdx(4))
             .expect("inserted para must carry mark");
         assert_eq!(inserted.kind, DiffKind::Inserted);
         assert!(inserted.inline_ranges.is_empty());
         // Layout para 5: `末尾` (Equal) -> None.
-        assert_eq!(marks.mark_for_para(5), None);
+        assert_eq!(marks.mark_for_para(LayoutParaIdx(5)), None);
         assert_eq!(inline_cache.len(), 1);
     }
 }

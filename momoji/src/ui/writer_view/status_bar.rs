@@ -100,11 +100,9 @@ pub(crate) fn render_status_bar(
         return;
     }
 
-    let (cur_page, total_pages) = compute_page_numbers(
-        viewport.last_displayed_start_unit,
-        viewport.last_units_per_page,
-        viewport.last_total_units,
-    );
+    let (displayed_start, units_per_page, total_units) = viewport.page_window();
+    let (cur_page, total_pages) =
+        compute_page_numbers(displayed_start, units_per_page, total_units);
     let dirty_mark = if model.doc_dirty { "*" } else { "" };
     let focus_tag = if model.draft_focus_mode {
         " [集中]"

@@ -3,15 +3,16 @@ use std::fs;
 use std::path::Path;
 
 /// Sole `/sys/class/input` implementation of [`HidProbe`].
+/// On Linux this probes virtual `uhid` keyboard nodes exposed in sysfs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SysfsHidProbe;
 
 impl HidProbe for SysfsHidProbe {
-    fn has_uhid_keyboard(&self) -> bool {
+    fn has_external_keyboard(&self) -> bool {
         has_uhid_keyboard()
     }
 
-    fn uhid_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode> {
+    fn external_keyboard_nodes(&self) -> Vec<SysfsKeyboardNode> {
         uhid_keyboard_nodes()
     }
 

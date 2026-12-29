@@ -65,8 +65,8 @@ fn assert_vertical_matches(cache: &mut PaneLayoutCache, buf: &WriterDocumentBuff
     let mut stop_rows = vec![0usize; text.len() + 1];
     let mut fonts = TestTextMeasurer;
     for para_idx in 0..cache.total_paras() {
-        let info = cache.paragraph_info(para_idx).unwrap();
-        let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, &mut fonts);
+        let info = cache.paragraph_info(LayoutParaIdx(para_idx)).unwrap();
+        let layout = cache.ensure_paragraph_layout_buf(buf, LayoutParaIdx(para_idx), &mut fonts);
         let ParagraphPlaced::Vertical {
             placed: para_placed,
             stops,
@@ -132,8 +132,8 @@ fn assert_horizontal_matches(
     let mut stop_lines = vec![0usize; text.len() + 1];
     let mut stop_x = vec![0.0f32; text.len() + 1];
     for para_idx in 0..cache.total_paras() {
-        let info = cache.paragraph_info(para_idx).unwrap();
-        let layout = cache.ensure_paragraph_layout_buf(buf, para_idx, &mut fonts);
+        let info = cache.paragraph_info(LayoutParaIdx(para_idx)).unwrap();
+        let layout = cache.ensure_paragraph_layout_buf(buf, LayoutParaIdx(para_idx), &mut fonts);
         let ParagraphPlaced::Horizontal {
             placed: para_placed,
             stops,
@@ -477,7 +477,7 @@ fn disjoint_head_and_tail_edits_preserve_middle_paragraph_entries() {
     let sampled = [1usize, 250, 499, 501, 599];
     let before: Vec<ParagraphInfo> = sampled
         .iter()
-        .map(|&idx| cache.paragraph_info(idx).unwrap())
+        .map(|&idx| cache.paragraph_info(LayoutParaIdx(idx)).unwrap())
         .collect();
     assert!(before.iter().all(|info| info.is_exact));
 
@@ -504,7 +504,7 @@ fn disjoint_head_and_tail_edits_preserve_middle_paragraph_entries() {
     cache.sync_with_buffer(&buf);
 
     for (idx, old) in sampled.iter().zip(before.iter()) {
-        let info = cache.paragraph_info(*idx).unwrap();
+        let info = cache.paragraph_info(LayoutParaIdx(*idx)).unwrap();
         assert_eq!(info.para_id, old.para_id, "para {idx} id must be preserved");
         assert!(info.is_exact, "para {idx} must stay exact");
         // Paragraph 0 shrank by 2 bytes ("段" -> "X"), and so did
@@ -524,7 +524,7 @@ fn layout_key_changes_preserve_paragraph_ids_and_anchor_resolution() {
     let mut cache = PaneLayoutCache::new();
     cache.set_layout_key(LayoutKey::vertical(5));
     cache.sync_with_buffer(&buf);
-    let indices = [0, 63, 127, 128, 255, 299];
+    let indices = [0, 63, 127, 128, 255, 299].map(LayoutParaIdx);
     let anchors: Vec<ViewportAnchor> = indices
         .into_iter()
         .map(|para_idx| {
@@ -604,7 +604,7 @@ fn bounded_lru_retains_one_oversized_paragraph() {
     let mut cache = PaneLayoutCache::new();
     prepare_vertical(&mut cache, &buf, 3);
     let mut fonts = TestTextMeasurer;
-    cache.ensure_paragraph_layout_buf(&buf, 0, &mut fonts);
+    cache.ensure_paragraph_layout_buf(&buf, LayoutParaIdx(0), &mut fonts);
     assert_eq!(cache.cached_paragraph_count(), 1);
 }
 
@@ -648,7 +648,7 @@ fn cursor_movement_with_writer_typography_keeps_paragraph_lru_warm() {
         let mut cache = PaneLayoutCache::new();
         cache.sync_and_prepare(&buf, geometry.layout_key, &mut fonts);
         for p in 0..cache.total_paras() {
-            let _ = cache.ensure_paragraph_layout_buf(&buf, p, &mut fonts);
+            let _ = cache.ensure_paragraph_layout_buf(&buf, LayoutParaIdx(p), &mut fonts);
         }
         let warm_count = cache.cached_paragraph_count();
         let warm_computations = cache.layout_computations();
