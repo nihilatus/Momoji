@@ -966,7 +966,7 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
     let mut app = WriterApp::new(WriterAppDeps {
         config: AppConfig::default(),
         config_path: root.root().join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon: Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(root.root().join("drafts")),
         fonts: SwashFontEngine::empty(),
@@ -1138,7 +1138,7 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
     let mut app = WriterApp::new(WriterAppDeps {
         config,
         config_path: root.root().join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon: Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(root.root().join("drafts")),
         fonts: SwashFontEngine::empty(),

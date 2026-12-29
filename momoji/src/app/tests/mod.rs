@@ -12,7 +12,9 @@ mod workspace;
 
 use super::*;
 use crate::bluetooth::{BluetoothBackend, BtStatusSnapshot, ConnectOutcome};
-use crate::ime::{EmptyKkcDictionary, UserDictionaryStore, ViterbiKkcEngine};
+use crate::ime::{
+    EmptyKkcDictionary, JapaneseImeController, UserDictionaryStore, ViterbiKkcEngine,
+};
 use crate::input::KeyboardLifecycle;
 use crate::render::SwashFontEngine;
 use crate::ui::MenuTab;
@@ -73,7 +75,7 @@ pub(super) fn test_app_with_native(
     let app = WriterApp::new(WriterAppDeps {
         config,
         config_path: root.join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon,
         drafts: DraftRepository::open(root.join("drafts")),
         fonts: SwashFontEngine::empty(),

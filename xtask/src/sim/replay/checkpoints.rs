@@ -59,7 +59,7 @@ pub(super) fn verify_checkpoint_semantics(
         )?;
     }
 
-    let ime_st = s.app.ime.render_state();
+    let ime_st = s.app.ime().render_state();
     if let Some(phase) = &cp.expect_ime_phase {
         let expected = parse_ime_phase(phase)?;
         check(
@@ -269,12 +269,12 @@ pub(super) fn verify_checkpoint_semantics(
 
     if let Some(min_drafts) = cp.expect_draft_count_min {
         check(
-            s.app.drafts.summaries().len() >= min_drafts,
+            s.app.drafts().summaries().len() >= min_drafts,
             format!(
                 "[{}] expected >= {} drafts, got {}",
                 cp.checkpoint_id,
                 min_drafts,
-                s.app.drafts.summaries().len()
+                s.app.drafts().summaries().len()
             ),
         )?;
     }
@@ -312,7 +312,7 @@ pub(super) fn verify_checkpoint_semantics(
     if let Some(confirmed) = cp.expect_pairing_confirmed {
         let actual = s
             .app
-            .bt
+            .bt()
             .active_pairing_prompt()
             .is_some_and(|p| p.confirmed_by_user);
         check(

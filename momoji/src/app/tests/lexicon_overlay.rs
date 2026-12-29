@@ -232,7 +232,7 @@ fn test_app_with_lexicon(tag: &str, lexicon: Arc<CompositeLexicon>) -> (WriterAp
     let app = WriterApp::new(WriterAppDeps {
         config: AppConfig::default(),
         config_path: root.join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon,
         drafts: DraftRepository::open(root.join("drafts")),
         fonts: SwashFontEngine::empty(),

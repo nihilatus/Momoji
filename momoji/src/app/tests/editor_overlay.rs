@@ -140,7 +140,7 @@ fn test_app_with_ruby_dict(tag: &str) -> (WriterApp, TestSandbox, Arc<CompositeL
     let app = WriterApp::new(WriterAppDeps {
         config: AppConfig::default(),
         config_path: root.join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon: Arc::clone(&lexicon),
         drafts: DraftRepository::open(root.join("drafts")),
         fonts: SwashFontEngine::empty(),
@@ -235,7 +235,7 @@ fn double_esc_in_furigana_edit_has_zero_side_effects() {
     assert!(!app.config().ime.native_mode);
     assert!(!app.config_dirty());
     assert!(!app.doc_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert_eq!(app.doc_buffer().text(), "漢字");
 
     stop_test_app(app, root);
@@ -299,7 +299,7 @@ fn candidate_bar_touch_commits_sanitized_text_into_ruby_field_only() {
     }
     assert_eq!(app.doc_buffer().text(), "本文");
     assert!(!app.doc_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(!app.config_dirty());
 
     stop_test_app(app, root);
@@ -552,15 +552,27 @@ fn binding_token_validation_and_bak_read_only_lexicon_lookup() {
 
 #[test]
 fn shared_composite_lexicon_serves_both_app_and_ime_notes() {
-    let (app, root, lexicon) = test_app_with_ruby_dict("overlay_shared_lexicon");
+    let (mut app, root, lexicon) = test_app_with_ruby_dict("overlay_shared_lexicon");
     assert!(Arc::ptr_eq(&app.lexicon_arc(), &lexicon));
     assert_eq!(
         app.lexicon().lookup_brief_note("はかる", "測る").as_deref(),
         Some("長さ・高さ・深さ・面積")
     );
-    let converted = app.ime.kkc_engine.convert_sentence("はかる");
-    let measure = converted[0]
-        .candidates
+    for key in [
+        KeyCode::H,
+        KeyCode::A,
+        KeyCode::K,
+        KeyCode::A,
+        KeyCode::R,
+        KeyCode::U,
+        KeyCode::Space,
+        KeyCode::Space,
+    ] {
+        app.handle_key_stroke(HardwareKeyStroke::simple(key));
+    }
+    let state = app.ime.render_state();
+    let measure = state
+        .active_candidates
         .iter()
         .find(|c| c.surface == "測る")
         .expect("測る candidate");

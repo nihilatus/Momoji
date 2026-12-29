@@ -4,6 +4,8 @@ fn caps() -> EditorKeyCaps {
     EditorKeyCaps {
         direction: WritingDirection::Horizontal,
         ime_idle: true,
+        ime_mode_toggle_key: false,
+        ime_control_key: false,
         split: false,
         split_diff: false,
         outline_open: false,
@@ -423,27 +425,31 @@ fn alt_moves_split_diff_and_ime_routing() {
         resolve_key(ctx, caps(), alt(KeyCode::PageDown)),
         KeyDecision::DirectEdit(DirectEditOp::PageDown)
     );
-    // IME-owned strokes route to the IME.
-    assert_eq!(
-        resolve_key(ctx, caps(), ctrl(KeyCode::Space)),
-        KeyDecision::RouteToIme
-    );
-    assert_eq!(
-        resolve_key(ctx, caps(), ctrl(KeyCode::Semicolon)),
-        KeyDecision::RouteToIme
-    );
-    assert_eq!(
-        resolve_key(ctx, caps(), alt(KeyCode::Grave)),
-        KeyDecision::RouteToIme
-    );
+    // IME-owned strokes route to the IME via pre-computed EditorKeyCaps flags.
+    let mut toggle = caps();
+    toggle.ime_mode_toggle_key = true;
+    for stroke in [
+        ctrl(KeyCode::Space),
+        ctrl(KeyCode::Semicolon),
+        alt(KeyCode::Grave),
+    ] {
+        assert_eq!(
+            resolve_key(ctx, toggle, stroke),
+            KeyDecision::RouteToIme,
+            "{stroke:?}"
+        );
+    }
     let mut composing = caps();
     composing.ime_idle = false;
+    composing.ime_control_key = true;
     assert_eq!(
         resolve_key(ctx, composing, ctrl(KeyCode::U)),
         KeyDecision::RouteToIme
     );
+    let mut idle_ime_ctrl = caps();
+    idle_ime_ctrl.ime_control_key = true;
     assert_eq!(
-        resolve_key(ctx, caps(), ctrl(KeyCode::U)),
+        resolve_key(ctx, idle_ime_ctrl, ctrl(KeyCode::U)),
         KeyDecision::Ignore
     );
     // While composing, plain text belongs to the IME.
@@ -463,42 +469,7 @@ fn alt_moves_split_diff_and_ime_routing() {
 }
 
 #[test]
-fn ime_classification_and_log_predicate() {
-    assert!(is_ime_control_key(ctrl(KeyCode::Space)));
-    assert!(is_ime_control_key(ctrl(KeyCode::Semicolon)));
-    assert!(is_ime_control_key(alt(KeyCode::Grave)));
-    assert!(is_ime_control_key(HardwareKeyStroke::simple(
-        KeyCode::ZenkakuHankaku
-    )));
-    assert!(is_ime_control_key(HardwareKeyStroke::simple(KeyCode::Eisu)));
-    assert!(is_ime_control_key(HardwareKeyStroke::simple(KeyCode::Kana)));
-    assert!(is_ime_control_key(HardwareKeyStroke::simple(
-        KeyCode::Muhenkan
-    )));
-    assert!(is_ime_control_key(HardwareKeyStroke::with_mods(
-        KeyCode::Muhenkan,
-        true,
-        false,
-        false
-    )));
-    assert!(is_ime_control_key(HardwareKeyStroke::simple(
-        KeyCode::Henkan
-    )));
-    assert!(is_ime_control_key(HardwareKeyStroke::with_mods(
-        KeyCode::Henkan,
-        true,
-        false,
-        false
-    )));
-    assert!(!is_ime_control_key(ctrl(KeyCode::Muhenkan)));
-    assert!(!is_ime_control_key(alt(KeyCode::Muhenkan)));
-    assert!(!is_ime_control_key(ctrl(KeyCode::Henkan)));
-    assert!(!is_ime_control_key(alt(KeyCode::Henkan)));
-    assert!(is_ime_control_key(HardwareKeyStroke::simple(KeyCode::F7)));
-    assert!(is_ime_control_key(ctrl(KeyCode::K)));
-    assert!(!is_ime_control_key(ctrl(KeyCode::A)));
-    assert!(!is_ime_control_key(HardwareKeyStroke::simple(KeyCode::A)));
-
+fn key_formatting_and_log_predicate() {
     assert_eq!(format_key_stroke(ctrl_shift(KeyCode::Z)), "Ctrl+Shift+Z");
     assert_eq!(
         format_key_stroke(HardwareKeyStroke::simple(KeyCode::Escape)),
@@ -510,52 +481,60 @@ fn ime_classification_and_log_predicate() {
         InputContext::Editor,
         HardwareKeyStroke::simple(KeyCode::A),
         KeyDecision::RouteToIme,
-        false
+        false,
+        false,
     ));
     assert!(!should_log_key(
         InputContext::Editor,
         HardwareKeyStroke::simple(KeyCode::Enter),
         KeyDecision::RouteToIme,
-        false
+        false,
+        false,
     ));
-    // Modals, chords, system keys, mode changes and blocks are.
+    // Modals, chords, system keys, IME control keys, mode changes and blocks are.
     assert!(should_log_key(
         InputContext::OutlineList,
         HardwareKeyStroke::simple(KeyCode::A),
         KeyDecision::Ignore,
-        false
+        false,
+        false,
     ));
     assert!(should_log_key(
         InputContext::Editor,
         ctrl(KeyCode::S),
         KeyDecision::Command(AppCommand::SaveDraft),
-        false
+        false,
+        false,
     ));
     assert!(should_log_key(
         InputContext::Editor,
         HardwareKeyStroke::simple(KeyCode::F7),
         KeyDecision::RouteToIme,
-        false
+        false,
+        true,
     ));
     assert!(should_log_key(
         InputContext::Editor,
         HardwareKeyStroke::simple(KeyCode::Kana),
         KeyDecision::RouteToIme,
-        true
+        true,
+        true,
     ));
     for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
         assert!(should_log_key(
             InputContext::Editor,
             HardwareKeyStroke::simple(key),
             KeyDecision::RouteToIme,
-            false
+            false,
+            true,
         ));
     }
     assert!(should_log_key(
         InputContext::Editor,
         HardwareKeyStroke::simple(KeyCode::Backspace),
         KeyDecision::Blocked(BlockReason::ReadOnly),
-        false
+        false,
+        false,
     ));
 }
 
@@ -772,11 +751,8 @@ fn function_and_dedicated_key_routing_across_contexts_and_guards() {
             InputContext::Editor,
             HardwareKeyStroke::simple(key),
             KeyDecision::Ignore,
-            false
+            false,
+            false,
         ));
     }
-
-    assert!(!is_ime_control_key(HardwareKeyStroke::simple(
-        KeyCode::KatakanaHiragana
-    )));
 }

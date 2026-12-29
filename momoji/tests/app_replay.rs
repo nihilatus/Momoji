@@ -224,7 +224,7 @@ struct AppReplaySession {
 
 impl Drop for AppReplaySession {
     fn drop(&mut self) {
-        self.app.bt.shutdown(Duration::from_secs(2));
+        self.app.bt_mut().shutdown(Duration::from_secs(2));
     }
 }
 
@@ -396,7 +396,7 @@ fn run_app_replay(relative_path: &str) {
                 let mut app = WriterApp::new(WriterAppDeps {
                     config,
                     config_path: root.join("momoji.conf"),
-                    ime,
+                    ime: Box::new(ime),
                     lexicon: std::sync::Arc::new(momoji::lexicon::CompositeLexicon::static_only()),
                     drafts: DraftRepository::open(root.join("drafts")),
                     fonts: SwashFontEngine::empty(),
@@ -494,13 +494,16 @@ fn run_app_replay(relative_path: &str) {
                         let actions: Arc<Mutex<Vec<PairingUiAction>>> =
                             Arc::new(Mutex::new(Vec::new()));
                         let actions_cb = Arc::clone(&actions);
-                        s.app.bt.pairing_sink().set_responder(Arc::new(move |act| {
-                            actions_cb.lock().unwrap().push(act);
-                        }));
+                        s.app
+                            .bt()
+                            .pairing_sink()
+                            .set_responder(Arc::new(move |act| {
+                                actions_cb.lock().unwrap().push(act);
+                            }));
                         s.pairing_actions = Some(actions);
                     }
                     AppReplayOp::ShowPairingPrompt { fixture, kind } => {
-                        let sink = s.app.bt.pairing_sink();
+                        let sink = s.app.bt().pairing_sink();
                         let prompt_id = sink.next_prompt_id();
                         let fx = momoji_test_support::pairing_prompt(&fixture);
                         sink.show(PairingPrompt {
@@ -641,11 +644,7 @@ fn run_app_replay(relative_path: &str) {
                         }
                     }
                     AppReplayOp::RecordLearning { yomi, surface } => {
-                        s.app
-                            .ime
-                            .kkc_engine
-                            .user_store
-                            .record_selection(&yomi, &surface);
+                        s.app.ime_mut().record_selection(&yomi, &surface);
                     }
                     AppReplayOp::FlushAndSave {
                         show_notice,
@@ -657,7 +656,7 @@ fn run_app_replay(relative_path: &str) {
                         }
                     }
                     AppReplayOp::SaveDraftDirect { draft_id, content } => {
-                        s.app.drafts.save_draft(&draft_id, &content).unwrap();
+                        s.app.drafts_mut().save_draft(&draft_id, &content).unwrap();
                     }
                     AppReplayOp::BlockPathWithDir { target } => {
                         let path = match target.as_str() {
@@ -949,7 +948,7 @@ fn assert_app_state(
         "pairing_confirmed" => {
             assert_eq!(
                 s.app
-                    .bt
+                    .bt()
                     .active_pairing_prompt()
                     .is_some_and(|p| p.confirmed_by_user),
                 expected_bool.unwrap(),
@@ -964,7 +963,7 @@ fn assert_app_state(
         }
         "learning_dirty" => {
             assert_eq!(
-                s.app.ime.kkc_engine.user_store.is_learning_dirty(),
+                s.app.ime().is_learning_dirty(),
                 expected_bool.unwrap(),
                 "seq {seq}"
             );

@@ -132,7 +132,9 @@ pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: Run
     }
 
     // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
-    let suspend_ack = app.bt.prepare_suspend(platform.bt_suspend_ack_timeout());
+    let suspend_ack = app
+        .bt_mut()
+        .prepare_suspend(platform.bt_suspend_ack_timeout());
     app.reset_pairing_modal_state();
     if suspend_ack != SuspendAck::Acked {
         eprintln!(
@@ -187,7 +189,7 @@ pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: Run
         );
         app.request_exit(ExitReason::LowBattery);
     } else {
-        app.drafts.reset_backup_cycle();
+        app.drafts_mut().reset_backup_cycle();
         hw.resume_frontlight(saved_fl);
         app.set_device_state(hw.read_state());
         let evdev_connected = existing_keyboard
@@ -197,7 +199,7 @@ pub(crate) fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: Run
         eprintln!(
             "[wake] Post-wake keyboard probe: existing={existing_keyboard:?} evdev_connected={evdev_connected}"
         );
-        app.bt.notify_wake(evdev_connected);
+        app.bt_mut().notify_wake(evdev_connected);
         app.render_and_flush(fb, RefreshMode::ForceFull);
         if perf_debug_enabled() {
             log_frame_perf(

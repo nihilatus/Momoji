@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::tests::{stop_test_app, test_app};
+use crate::app::tests::{ctrl_stroke, stop_test_app, test_app};
 use crate::kernel::KeyCode;
 
 #[test]
@@ -225,6 +225,37 @@ fn deleting_ruby_span_or_base_char_bypasses_phantom_gap() {
     );
     assert_eq!(app.doc_buffer().to_string_full(), "前｜字《かんじ》後");
     assert!(app.phantom_gap().is_none());
+
+    stop_test_app(app, root);
+}
+
+#[test]
+fn editor_key_caps_delegates_ime_classification_to_engine() {
+    use crate::app::keymap::{resolve_key, InputContext, KeyDecision};
+
+    let (app, root) = test_app("editor_key_caps_ime_engine");
+    let ctrl_space = ctrl_stroke(KeyCode::Space);
+    let toggle_caps = app.editor_key_caps(ctrl_space);
+    assert!(toggle_caps.ime_mode_toggle_key);
+    assert!(toggle_caps.ime_control_key);
+    assert_eq!(
+        resolve_key(InputContext::Editor, toggle_caps, ctrl_space),
+        KeyDecision::RouteToIme
+    );
+
+    let ctrl_u = ctrl_stroke(KeyCode::U);
+    let idle_caps = app.editor_key_caps(ctrl_u);
+    assert!(!idle_caps.ime_mode_toggle_key);
+    assert!(idle_caps.ime_control_key);
+    assert_eq!(
+        resolve_key(InputContext::Editor, idle_caps, ctrl_u),
+        KeyDecision::Ignore
+    );
+
+    let plain_a = HardwareKeyStroke::simple(KeyCode::A);
+    let plain_caps = app.editor_key_caps(plain_a);
+    assert!(!plain_caps.ime_mode_toggle_key);
+    assert!(!plain_caps.ime_control_key);
 
     stop_test_app(app, root);
 }

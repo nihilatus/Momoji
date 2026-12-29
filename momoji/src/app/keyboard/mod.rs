@@ -42,6 +42,7 @@ impl WriterApp {
     ) -> RefreshMode {
         let ctx = self.input_context();
         let ime_jp_before = self.config().ime.native_mode;
+        let ime_control_key = self.ime.is_ime_control_key(stroke, self.config().ime);
         let (mode, decision) = self.handle_key_stroke_inner(stroke, hw);
         // Keep pane cursor records authoritative after any routed edit:
         // the active pane mirrors its buffer, and a same-draft inactive
@@ -61,7 +62,7 @@ impl WriterApp {
         // (see `should_log_key`), never resolved manuscript text.
         let ime_jp_after = self.config().ime.native_mode;
         let ime_jp_changed = ime_jp_before != ime_jp_after;
-        if should_log_key(ctx, stroke, decision, ime_jp_changed) {
+        if should_log_key(ctx, stroke, decision, ime_jp_changed, ime_control_key) {
             if ime_jp_changed {
                 eprintln!(
                     "[key] ctx={ctx:?} stroke={} => {decision:?} ime_jp={ime_jp_before}->{ime_jp_after} refresh={mode:?}",
@@ -112,7 +113,7 @@ impl WriterApp {
                 }
             }
         }
-        let caps = self.editor_key_caps();
+        let caps = self.editor_key_caps(stroke);
         let target_ctx = if self.outline_open() && self.outline_focused() {
             InputContext::OutlineList
         } else {

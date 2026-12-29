@@ -7,7 +7,10 @@ pub use crate::kernel::{
     CommittedClause, CommittedConversion, CommittedMorpheme, ImeKeyOutcome, ImePhase,
     ImeRenderState, InlineClauseSpan,
 };
-use crate::kernel::{HardwareKeyStroke, ImePrefs, KeyCode, WritingDirection};
+use crate::kernel::{
+    HardwareKeyStroke, ImeEngine, ImePrefs, KeyCode, LearningSaveSnapshot, WritingDirection,
+};
+use std::io;
 use std::ops::RangeInclusive;
 
 #[derive(Debug, Clone, Copy)]
@@ -20,7 +23,7 @@ pub(super) enum TranslitCmd {
 }
 
 pub struct JapaneseImeController {
-    pub kkc_engine: ViterbiKkcEngine,
+    pub(in crate::ime) kkc_engine: ViterbiKkcEngine,
     pub(super) phase: ImePhase,
     pub(super) learning_enabled: bool,
     pub(super) hiragana_buf: String,
@@ -215,23 +218,17 @@ impl JapaneseImeController {
         visible_page_range: Option<RangeInclusive<usize>>,
     ) -> ImeKeyOutcome {
         self.last_committed_conversion = None;
-        if is_mode_toggle_stroke(stroke) {
-            let flushed = self.flush_and_commit_all();
-            prefs.native_mode = !prefs.native_mode;
-            return ImeKeyOutcome::consumed_commit(flushed);
-        }
-        if stroke.key == KeyCode::Kana {
-            let flushed = if !prefs.native_mode {
-                self.flush_and_commit_all()
-            } else {
+        if is_mode_toggle_or_switch_stroke(stroke) {
+            let flushed = if stroke.key == KeyCode::Kana && prefs.native_mode {
                 String::new()
+            } else {
+                self.flush_and_commit_all()
             };
-            prefs.native_mode = true;
-            return ImeKeyOutcome::consumed_commit(flushed);
-        }
-        if stroke.key == KeyCode::Eisu {
-            let flushed = self.flush_and_commit_all();
-            prefs.native_mode = false;
+            prefs.native_mode = match stroke.key {
+                KeyCode::Kana => true,
+                KeyCode::Eisu => false,
+                _ => !prefs.native_mode,
+            };
             return ImeKeyOutcome::consumed_commit(flushed);
         }
         // Conditional dual-use for JIS Muhenkan / Henkan (Windows MS-IME / Mozc
@@ -285,6 +282,121 @@ impl JapaneseImeController {
     }
 }
 
+impl ImeEngine for JapaneseImeController {
+    fn phase(&self) -> ImePhase {
+        self.phase()
+    }
+
+    fn render_state(&self) -> ImeRenderState {
+        self.render_state()
+    }
+
+    fn learning_enabled(&self) -> bool {
+        self.learning_enabled()
+    }
+
+    fn user_word_count(&self) -> usize {
+        self.kkc_engine.user_store.user_word_count()
+    }
+
+    fn learned_count(&self) -> usize {
+        self.kkc_engine.user_store.learned_count()
+    }
+
+    fn is_learning_dirty(&self) -> bool {
+        self.kkc_engine.user_store.is_learning_dirty()
+    }
+
+    fn learning_revision(&self) -> u64 {
+        self.kkc_engine.user_store.learning_revision()
+    }
+
+    fn is_mode_toggle_key(&self, stroke: HardwareKeyStroke) -> bool {
+        is_mode_toggle_or_switch_stroke(stroke)
+    }
+
+    fn is_ime_control_key(&self, stroke: HardwareKeyStroke, _prefs: ImePrefs) -> bool {
+        is_ime_control_stroke(stroke)
+    }
+
+    fn handle_key(
+        &mut self,
+        stroke: HardwareKeyStroke,
+        prefs: &mut ImePrefs,
+        writing_direction: WritingDirection,
+        preceding_doc_text: &str,
+        visible_page_range: Option<RangeInclusive<usize>>,
+    ) -> ImeKeyOutcome {
+        self.handle_key(
+            stroke,
+            prefs,
+            writing_direction,
+            preceding_doc_text,
+            visible_page_range,
+        )
+    }
+
+    fn flush_and_commit_all(&mut self) -> String {
+        self.flush_and_commit_all()
+    }
+
+    fn discard_composition(&mut self) -> bool {
+        self.discard_composition()
+    }
+
+    fn pick_candidate_by_index(&mut self, idx: usize) -> Option<String> {
+        self.pick_candidate_by_index(idx)
+    }
+
+    fn focus_candidate_by_index(&mut self, idx: usize) -> bool {
+        self.focus_candidate_by_index(idx)
+    }
+
+    fn set_learning_enabled(&mut self, enabled: bool) {
+        self.set_learning_enabled(enabled);
+    }
+
+    fn take_last_committed_conversion(&mut self) -> Option<CommittedConversion> {
+        self.take_last_committed_conversion()
+    }
+
+    fn record_selection(&mut self, reading: &str, surface: &str) {
+        self.kkc_engine
+            .user_store
+            .record_selection(reading, surface);
+    }
+
+    fn record_bigram_selection(&mut self, prev_context: &str, reading: &str, surface: &str) {
+        self.kkc_engine
+            .user_store
+            .record_bigram_selection(prev_context, reading, surface);
+    }
+
+    fn reload_user_dict(&mut self) -> usize {
+        self.kkc_engine.user_store.reload_user_dict()
+    }
+
+    fn flush_learning_now(&mut self) -> io::Result<()> {
+        self.kkc_engine.user_store.flush_learning_now()
+    }
+
+    fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot {
+        self.kkc_engine.user_store.snapshot_learning_for_save()
+    }
+
+    fn complete_learning_save(&mut self, saved_revision: u64) {
+        self.kkc_engine
+            .user_store
+            .complete_learning_save(saved_revision);
+    }
+
+    fn clear_learning_dirty_without_file(&mut self) {
+        self.kkc_engine
+            .user_store
+            .clear_learning_dirty_without_file();
+    }
+}
+
 fn is_mode_toggle_stroke(stroke: HardwareKeyStroke) -> bool {
     if stroke.key == KeyCode::ZenkakuHankaku {
         return true;
@@ -296,6 +408,16 @@ fn is_mode_toggle_stroke(stroke: HardwareKeyStroke) -> bool {
         return true;
     }
     false
+}
+
+fn is_mode_toggle_or_switch_stroke(stroke: HardwareKeyStroke) -> bool {
+    is_mode_toggle_stroke(stroke) || matches!(stroke.key, KeyCode::Kana | KeyCode::Eisu)
+}
+
+fn is_ime_control_stroke(stroke: HardwareKeyStroke) -> bool {
+    is_mode_toggle_or_switch_stroke(stroke)
+        || resolve_translit_cmd(stroke).is_some()
+        || (!stroke.ctrl && !stroke.alt && stroke.key == KeyCode::Henkan)
 }
 
 pub(super) fn resolve_translit_cmd(stroke: HardwareKeyStroke) -> Option<TranslitCmd> {

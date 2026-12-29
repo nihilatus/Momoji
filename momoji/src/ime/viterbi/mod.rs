@@ -179,8 +179,8 @@ impl PositionTokens {
 }
 
 pub struct ViterbiKkcEngine {
-    pub dictionary: Box<dyn KkcDictionary + Send + Sync>,
-    pub user_store: UserDictionaryStore,
+    pub(in crate::ime) dictionary: Box<dyn KkcDictionary + Send + Sync>,
+    pub(in crate::ime) user_store: UserDictionaryStore,
     pub(super) note_provider: Box<dyn CandidateNoteProvider>,
     perf_convert_seq: AtomicU64,
 }
@@ -204,6 +204,10 @@ impl ViterbiKkcEngine {
             note_provider,
             perf_convert_seq: AtomicU64::new(0),
         }
+    }
+
+    pub fn dictionary(&self) -> &(dyn KkcDictionary + Send + Sync) {
+        self.dictionary.as_ref()
     }
 
     #[cfg(test)]

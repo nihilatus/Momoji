@@ -55,8 +55,8 @@ pub(crate) fn run_shutdown_with<D: DisplayBackend, H: HardwareBackend, P: Runtim
         final_shutdown_flush.ime_learning
     );
     app.shutdown_save_worker();
-    app.drafts.flush_index_best_effort();
-    app.bt.shutdown(platform.bt_suspend_ack_timeout());
+    app.drafts_mut().flush_index_best_effort();
+    app.bt_mut().shutdown(platform.bt_suspend_ack_timeout());
     hw.restore_initial_frontlight();
 
     let exit_reason = app.exit_reason().unwrap_or(ExitReason::ReturnToKobo);
@@ -72,7 +72,7 @@ pub(crate) fn run_shutdown_with<D: DisplayBackend, H: HardwareBackend, P: Runtim
     eprintln!(
         "[momoji] Exit reason={:?}, Bluetooth activated={}",
         exit_reason,
-        app.bt.was_activated()
+        app.bt().was_activated()
     );
     eprintln!("[momoji] {}", status.replace('\n', " "));
     let status_pixels = app.render_status_screen(status);

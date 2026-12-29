@@ -176,14 +176,8 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
     app.doc_buffer_mut().insert("manuscript");
     app.mark_doc_dirty();
     app.update_config(|config| config.font_size_px += 2);
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_bigram_selection("音楽を", "きく", "聴く");
+    app.ime.record_selection("かな", "仮名");
+    app.ime.record_bigram_selection("音楽を", "きく", "聴く");
 
     assert!(app.flush_all_dirty(FlushOptions::forced(false)));
     assert_eq!(
@@ -205,7 +199,7 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
         .contains(&format!("font_size_px={}", app.config().font_size_px)));
     assert!(!app.doc_dirty());
     assert!(!app.config_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(!app.has_dirty_since());
     stop_test_app(app, root);
 }
@@ -214,16 +208,13 @@ fn unified_flush_persists_draft_learning_and_config_then_clears_dirty() {
 fn async_autosave_persists_bigram_learning_file() {
     let (mut app, root) = test_app("async_bigram_save");
     app.enable_async_autosave();
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_bigram_selection("音楽を", "きく", "聴く");
+    app.ime.record_bigram_selection("音楽を", "きく", "聴く");
 
     app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
     app.tick_timers();
     app.drain_in_flight_save();
 
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(!root.root().join("dict").join("learned_freq.tsv").exists());
     assert!(
         fs::read_to_string(root.root().join("dict").join("learned_bigram.tsv"))
@@ -244,15 +235,12 @@ fn async_autosave_bigram_only_skips_unigram_write_and_retains_dirty_on_bigram_er
     // 1. Blocking learned_freq.tsv with a directory must not prevent a
     // bigram-only async autosave from succeeding and clearing dirty.
     fs::create_dir(&learned_path).unwrap();
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_bigram_selection("音楽を", "きく", "聴く");
+    app.ime.record_bigram_selection("音楽を", "きく", "聴く");
     app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
     app.tick_timers();
     app.drain_in_flight_save();
 
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(fs::read_to_string(&bigram_path)
         .unwrap()
         .contains("音楽を\tきく\t聴く"));
@@ -262,18 +250,15 @@ fn async_autosave_bigram_only_skips_unigram_write_and_retains_dirty_on_bigram_er
     // bigram-only async autosave and keep learning dirty.
     fs::remove_file(&bigram_path).unwrap();
     fs::create_dir(&bigram_path).unwrap();
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_bigram_selection("話を", "きく", "聞く");
+    app.ime.record_bigram_selection("話を", "きく", "聞く");
     app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
     app.tick_timers();
     app.drain_in_flight_save();
 
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(app.ime.is_learning_dirty());
 
     fs::remove_dir(&bigram_path).unwrap();
-    assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
+    assert!(app.ime.flush_learning_now().is_ok());
     stop_test_app(app, root);
 }
 
@@ -282,20 +267,17 @@ fn advance_virtual_time_shifts_learning_dirty_since_without_premature_autosave()
     let (mut app, root) = test_app("virtual_time_learning");
     app.advance_virtual_time(Duration::from_secs(100));
 
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
     assert_eq!(app.tick_timers(), RefreshMode::None);
     assert!(
-        app.ime.kkc_engine.user_store.is_learning_dirty(),
+        app.ime.is_learning_dirty(),
         "learning made after advancing 100s must not flush prematurely"
     );
     assert!(!root.root().join("dict/learned_freq.tsv").exists());
 
     app.advance_virtual_time(AUTOSAVE_INTERVAL + Duration::from_secs(1));
     app.tick_timers();
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(
         fs::read_to_string(root.root().join("dict/learned_freq.tsv"))
             .unwrap()
@@ -310,30 +292,21 @@ fn learning_dirty_clock_pins_first_dirty_and_restarts_after_inflight_save() {
 
     let (mut app, root) = test_app("learning_clock_semantics");
     app.freeze_sim_clock();
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
     app.observe_learning_dirty();
     let t0 = app.persistence.learning_dirty_since().unwrap();
 
     // Repeated selections while already dirty must not reset the quiet timer.
     app.advance_virtual_time(Duration::from_secs(10));
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かんじ", "漢字");
+    app.ime.record_selection("かんじ", "漢字");
     app.observe_learning_dirty();
     assert_eq!(app.persistence.learning_dirty_since(), Some(t0));
 
     // Snapshot rev1, then record new learning before rev1's save completes:
     // completing rev1 must leave learning dirty and restart the timer at `now`.
-    let rev1 = app.ime.kkc_engine.user_store.learning_revision();
+    let rev1 = app.ime.learning_revision();
     app.advance_virtual_time(Duration::from_secs(5));
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("もじ", "文字");
+    app.ime.record_selection("もじ", "文字");
     let completion_now = app.now();
     app.apply_async_save_done(SaveJobDone {
         draft: None,
@@ -343,11 +316,11 @@ fn learning_dirty_clock_pins_first_dirty_and_restarts_after_inflight_save() {
         }),
         config: None,
     });
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(app.ime.is_learning_dirty());
     assert_eq!(app.persistence.learning_dirty_since(), Some(completion_now));
 
     // Completing the newest revision clears both dirty state and timer.
-    let rev2 = app.ime.kkc_engine.user_store.learning_revision();
+    let rev2 = app.ime.learning_revision();
     app.apply_async_save_done(SaveJobDone {
         draft: None,
         learning: Some(LearningSaveDone {
@@ -356,7 +329,7 @@ fn learning_dirty_clock_pins_first_dirty_and_restarts_after_inflight_save() {
         }),
         config: None,
     });
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert_eq!(app.persistence.learning_dirty_since(), None);
     stop_test_app(app, root);
 }
@@ -374,14 +347,14 @@ fn body_candidate_bar_pick_observes_learning_dirty_immediately() {
         app.handle_key_stroke(HardwareKeyStroke::simple(key));
     }
     assert_eq!(app.ime.phase(), ImePhase::CandidateBar);
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert_eq!(app.persistence.learning_dirty_since(), None);
 
     let expected_now = app.now();
     assert!(app
         .apply_candidate_bar_tap(CandidateTapAction::PickCandidate(0))
         .is_some());
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(app.ime.is_learning_dirty());
     assert_eq!(app.persistence.learning_dirty_since(), Some(expected_now));
     stop_test_app(app, root);
 }
@@ -410,17 +383,14 @@ fn unified_flush_keeps_learning_dirty_when_learning_file_cannot_be_replaced() {
     let (mut app, root) = test_app("learning_failure");
     let learning_path = root.root().join("dict").join("learned_freq.tsv");
     fs::create_dir(&learning_path).unwrap();
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
 
     assert!(!app.flush_all_dirty(FlushOptions::forced(false)));
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(app.ime.is_learning_dirty());
     assert!(app.has_dirty_since());
 
     fs::remove_dir(&learning_path).unwrap();
-    assert!(app.ime.kkc_engine.user_store.flush_learning_now().is_ok());
+    assert!(app.ime.flush_learning_now().is_ok());
     stop_test_app(app, root);
 }
 
@@ -531,10 +501,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
     app.drafts.save_draft("other.txt", "別原稿").unwrap();
     fs::create_dir(root.root().join("dict").join("learned_freq.tsv")).unwrap();
 
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
     app.doc_buffer_mut().insert("学習失敗時保存");
     app.mark_doc_dirty();
     app.set_menu_open(true);
@@ -601,7 +568,7 @@ fn auxiliary_persistence_failure_does_not_block_draft_switch_new_draft_recovery_
             ..AppConfig::default()
         },
         config_path: rec_root.root().join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon: std::sync::Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(&drafts_dir),
         fonts: SwashFontEngine::empty(),
@@ -728,7 +695,7 @@ fn manuscript_persistence_failure_blocks_draft_switch_new_draft_recovery_and_exi
             ..AppConfig::default()
         },
         config_path: rec_root.root().join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon: std::sync::Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(&drafts_dir),
         fonts: SwashFontEngine::empty(),

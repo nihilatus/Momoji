@@ -157,13 +157,10 @@ impl WriterApp {
     fn apply_async_learning_done(&mut self, learning_done: LearningSaveDone, now: Instant) -> bool {
         match learning_done.result {
             Ok(()) => {
-                self.ime
-                    .kkc_engine
-                    .user_store
-                    .complete_learning_save(learning_done.revision);
+                self.ime.complete_learning_save(learning_done.revision);
                 self.persistence.finish_learning_save(
-                    self.ime.kkc_engine.user_store.is_learning_dirty(),
-                    self.ime.kkc_engine.user_store.learning_revision(),
+                    self.ime.is_learning_dirty(),
+                    self.ime.learning_revision(),
                     now,
                 );
                 false

@@ -86,12 +86,9 @@ fn async_tick_flushes_only_config_and_learning_via_worker() {
     let (mut app, root) = test_app("async_aux_only");
     app.enable_async_autosave();
     app.update_config(|config| config.font_size_px += 2);
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
     assert!(app.config_dirty());
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(app.ime.is_learning_dirty());
     assert!(!app.doc_dirty());
 
     app.advance_virtual_time(Duration::from_secs(31));
@@ -107,7 +104,7 @@ fn async_tick_flushes_only_config_and_learning_via_worker() {
         "config dirty cleared by worker completion"
     );
     assert!(
-        !app.ime.kkc_engine.user_store.is_learning_dirty(),
+        !app.ime.is_learning_dirty(),
         "learning dirty cleared by worker completion"
     );
     assert!(!app.has_dirty_since());
@@ -129,11 +126,9 @@ fn large_learning_defers_background_flush_to_five_minutes_but_forced_flush_is_im
     let learned_path = root.root().join("dict").join("learned_freq.tsv");
     for i in 0..2_001 {
         app.ime
-            .kkc_engine
-            .user_store
             .record_selection(&format!("よみ{i}"), &format!("語{i}"));
     }
-    assert_eq!(app.ime.kkc_engine.user_store.learned_count(), 2_001);
+    assert_eq!(app.ime.learned_count(), 2_001);
     app.doc_buffer_mut().insert("本文");
     app.mark_doc_dirty();
 
@@ -145,7 +140,7 @@ fn large_learning_defers_background_flush_to_five_minutes_but_forced_flush_is_im
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
     assert!(
-        app.ime.kkc_engine.user_store.is_learning_dirty(),
+        app.ime.is_learning_dirty(),
         "large learning store stays dirty until its 5-minute period"
     );
     assert!(
@@ -163,20 +158,17 @@ fn large_learning_defers_background_flush_to_five_minutes_but_forced_flush_is_im
         "learning part must submit at 300s"
     );
     app.drain_in_flight_save();
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(fs::read_to_string(&learned_path)
         .unwrap()
         .contains("よみ2000\t語2000"));
 
     // A forced flush ignores the 5-minute period entirely.
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("よみ追加", "語追加");
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    app.ime.record_selection("よみ追加", "語追加");
+    assert!(app.ime.is_learning_dirty());
     let result = app.flush_and_save_draft_result(false);
     assert!(result.manuscript_saved());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(fs::read_to_string(&learned_path)
         .unwrap()
         .contains("よみ追加\t語追加"));
@@ -185,7 +177,7 @@ fn large_learning_defers_background_flush_to_five_minutes_but_forced_flush_is_im
     let on_disk = fs::read_to_string(&learned_path).unwrap();
     assert!(on_disk.contains("よみ2000\t語2000"));
     assert!(on_disk.contains("よみ追加\t語追加"));
-    assert_eq!(app.ime.kkc_engine.user_store.learned_count(), 2_002);
+    assert_eq!(app.ime.learned_count(), 2_002);
     stop_test_app(app, root);
 }
 
@@ -201,11 +193,8 @@ fn small_learning_never_triggers_a_background_job_before_its_cooldown() {
     app.doc_buffer_mut().insert("x");
     app.mark_doc_dirty();
     app.advance_virtual_time(Duration::from_secs(4));
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    app.ime.record_selection("かな", "仮名");
+    assert!(app.ime.is_learning_dirty());
 
     // At t=30s neither the draft (only 5s idle) nor learning (1s into
     // its cooldown) is due: the small-store hitchhike must not let the
@@ -216,7 +205,7 @@ fn small_learning_never_triggers_a_background_job_before_its_cooldown() {
         !app.save_worker_is_busy(),
         "fresh small-store learning must not trigger a job at 30s"
     );
-    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(app.ime.is_learning_dirty());
     assert!(!fs::read_to_string(&learned_path)
         .unwrap_or_default()
         .contains("かな\t仮名"));
@@ -228,7 +217,7 @@ fn small_learning_never_triggers_a_background_job_before_its_cooldown() {
     assert!(app.save_worker_is_busy(), "10s idle must trigger");
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(fs::read_to_string(&draft_path).unwrap().ends_with('x'));
     assert!(fs::read_to_string(&learned_path)
         .unwrap()
@@ -243,10 +232,7 @@ fn small_learning_freq_updates_at_thirty_seconds_not_before() {
     let learned_path = root.root().join("dict").join("learned_freq.tsv");
 
     // Persist frequency 1 up front.
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
     assert!(app.flush_and_save_draft_result(false).manuscript_saved());
     assert!(fs::read_to_string(&learned_path)
         .unwrap()
@@ -255,10 +241,7 @@ fn small_learning_freq_updates_at_thirty_seconds_not_before() {
     // Second selection of the same word plus a draft edit, both at t=0.
     app.doc_buffer_mut().insert("本文");
     app.mark_doc_dirty();
-    app.ime
-        .kkc_engine
-        .user_store
-        .record_selection("かな", "仮名");
+    app.ime.record_selection("かな", "仮名");
 
     // At t=29s the shared 30s period has not elapsed: the on-disk
     // frequency must still be 1.
@@ -276,7 +259,7 @@ fn small_learning_freq_updates_at_thirty_seconds_not_before() {
     assert!(app.save_worker_is_busy());
     app.drain_in_flight_save();
     assert!(!app.doc_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     let on_disk = fs::read_to_string(&learned_path).unwrap();
     assert!(on_disk.contains("かな\t仮名\t2\t"));
     assert!(!on_disk.contains("かな\t仮名\t1\t"));

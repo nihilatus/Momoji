@@ -101,7 +101,7 @@ impl SimSession {
         let mut app = WriterApp::new(WriterAppDeps {
             config,
             config_path,
-            ime,
+            ime: Box::new(ime),
             lexicon,
             drafts,
             fonts,
@@ -300,7 +300,7 @@ impl SimSession {
         }
 
         let metrics = self.app.doc_buffer().text_metrics();
-        let ime_phase_label = match self.app.ime.phase() {
+        let ime_phase_label = match self.app.ime().phase() {
             ImePhase::Idle => "Idle",
             ImePhase::PreEdit => "PreEdit",
             ImePhase::InlineConvert => "InlineConvert",
@@ -338,6 +338,6 @@ impl SimSession {
 
 impl Drop for SimSession {
     fn drop(&mut self) {
-        self.app.bt.shutdown(Duration::from_secs(2));
+        self.app.bt_mut().shutdown(Duration::from_secs(2));
     }
 }
