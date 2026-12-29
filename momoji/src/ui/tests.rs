@@ -81,6 +81,9 @@ fn five_tab_menu_hit_tests_bluetooth_tab_and_buttons() {
     let mut state = OverlayMenuState {
         active_tab: MenuTab::Basic,
         exit_confirm_armed: false,
+        has_bluetooth: true,
+        device_name: "Kobo",
+        genko_cells_per_sheet: crate::writer::TYPESET_PROFILE_JA.genko_cells_per_sheet(),
         brightness: 40,
         warmth: 20,
         has_brightness: true,
@@ -498,6 +501,9 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     let mut menu_state = OverlayMenuState {
         active_tab: MenuTab::Basic,
         exit_confirm_armed: false,
+        has_bluetooth: true,
+        device_name: "Kobo",
+        genko_cells_per_sheet: crate::writer::TYPESET_PROFILE_JA.genko_cells_per_sheet(),
         brightness: 40,
         warmth: 20,
         has_brightness: true,
@@ -650,7 +656,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
             confirmed_by_user: false,
         };
-        render_pairing_dialog(&mut canvas, &mut fonts, &prompt);
+        render_pairing_dialog(&mut canvas, &mut fonts, &prompt, "Kobo");
     }
 
     // Phase 4B outline panels: focused/unfocused title bars,
@@ -1070,6 +1076,39 @@ fn auto_ruby_menu_row_hit_test_and_status_bar_badge_render() {
         &mut fonts,
         &viewport,
         WritingDirection::VerticalRl,
+        crate::writer::TYPESET_PROFILE_JA.genko_cells_per_sheet(),
         &model,
     );
+}
+
+#[test]
+fn overlay_menu_hides_bluetooth_tab_when_disabled() {
+    let state = OverlayMenuState {
+        has_bluetooth: false,
+        device_name: "WriterBox",
+        active_tab: MenuTab::Bluetooth,
+        ..OverlayMenuState::default()
+    };
+    let layout = overlay_menu::compute_menu_layout_for(1448, 1072, false);
+    let tabs: Vec<MenuTab> = layout.tab_btns.iter().map(|(tab, _)| *tab).collect();
+    assert_eq!(
+        tabs,
+        vec![
+            MenuTab::Basic,
+            MenuTab::Text,
+            MenuTab::Input,
+            MenuTab::Draft
+        ]
+    );
+    for &(tab, rect) in &layout.tab_btns {
+        assert_eq!(
+            hit_test_overlay_menu(1448, 1072, &state, rect.center_x(), rect.center_y()),
+            MenuTouchAction::SelectTab(tab)
+        );
+        assert_ne!(tab, MenuTab::Bluetooth);
+    }
+
+    let mut canvas = GrayCanvas::new(1448, 1072);
+    let mut fonts = SwashFontEngine::empty();
+    render_overlay_menu(&mut canvas, &mut fonts, &state);
 }

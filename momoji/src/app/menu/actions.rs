@@ -85,6 +85,9 @@ impl WriterApp {
                 RefreshMode::ForceFull
             }
             MenuTouchAction::SelectTab(tab) => {
+                if !self.has_bluetooth && tab == MenuTab::Bluetooth {
+                    return RefreshMode::None;
+                }
                 self.menu.set_active_tab(tab);
                 self.on_menu_tab_selected(tab);
                 RefreshMode::QualityGc16
@@ -375,9 +378,17 @@ impl WriterApp {
 
     pub fn build_menu_state(&self) -> OverlayMenuState {
         let bt_snap = self.bt.latest();
+        let active_tab = if !self.has_bluetooth && self.menu.active_tab() == MenuTab::Bluetooth {
+            MenuTab::Basic
+        } else {
+            self.menu.active_tab()
+        };
         OverlayMenuState {
-            active_tab: self.menu.active_tab(),
+            active_tab,
             exit_confirm_armed: self.menu.exit_confirm_armed(),
+            has_bluetooth: self.has_bluetooth,
+            device_name: self.device_name,
+            genko_cells_per_sheet: self.typeset_profile.genko_cells_per_sheet(),
             brightness: self.device_state().brightness,
             warmth: self.device_state().warmth,
             has_brightness: self.device_state().has_brightness,

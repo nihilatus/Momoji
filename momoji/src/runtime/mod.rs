@@ -73,6 +73,18 @@ pub fn termination_requested() -> bool {
 /// - If a live `uhid` keyboard is already attached, adopt its paired D-Bus identity via
 ///   read-only `Refresh` instead of racing `AutoReconnect` against a possibly stale saved MAC.
 /// - Otherwise, run `AutoReconnect` when enabled and a remembered MAC exists.
+pub fn schedule_startup_bluetooth_if_enabled(
+    bt: &BluetoothService,
+    config: &AppConfig,
+    existing_keyboard: Option<(String, bool)>,
+    has_bluetooth: bool,
+) {
+    if !has_bluetooth {
+        return;
+    }
+    schedule_startup_bluetooth(bt, config, existing_keyboard);
+}
+
 pub fn schedule_startup_bluetooth(
     bt: &BluetoothService,
     config: &AppConfig,

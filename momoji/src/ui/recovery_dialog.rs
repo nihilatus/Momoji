@@ -2,7 +2,7 @@ use crate::kernel::{RectF, WriterFontFamily};
 use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
-use crate::writer::{RecoveryCandidate, RecoveryKind, GENKO_CELLS_PER_SHEET};
+use crate::writer::{RecoveryCandidate, RecoveryKind, TYPESET_PROFILE_JA};
 use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,22 @@ pub fn render_recovery_dialog(
     fonts: &mut SwashFontEngine,
     candidate: &RecoveryCandidate,
     remaining_count: usize,
+) {
+    render_recovery_dialog_with_sheet_cells(
+        canvas,
+        fonts,
+        candidate,
+        remaining_count,
+        TYPESET_PROFILE_JA.genko_cells_per_sheet(),
+    );
+}
+
+pub fn render_recovery_dialog_with_sheet_cells(
+    canvas: &mut GrayCanvas,
+    fonts: &mut SwashFontEngine,
+    candidate: &RecoveryCandidate,
+    remaining_count: usize,
+    genko_cells_per_sheet: usize,
 ) {
     let layout = compute_recovery_dialog_layout(canvas.width, canvas.height);
     let c = layout.card;
@@ -161,7 +177,7 @@ pub fn render_recovery_dialog(
     };
     let rec_sheets = loc::format_genko_sheets(
         candidate.recovery_summary.genko_cells,
-        GENKO_CELLS_PER_SHEET,
+        genko_cells_per_sheet,
     );
     let line1 = loc::format_recovery_candidate_line(
         src_tag,
@@ -170,7 +186,7 @@ pub fn render_recovery_dialog(
     );
     let line2 = match &candidate.main_summary {
         Some(main) => {
-            let main_sheets = loc::format_genko_sheets(main.genko_cells, GENKO_CELLS_PER_SHEET);
+            let main_sheets = loc::format_genko_sheets(main.genko_cells, genko_cells_per_sheet);
             loc::format_recovery_main_line(main.char_count, &main_sheets)
         }
         None => loc::RECOVERY_MAIN_NONE.to_string(),

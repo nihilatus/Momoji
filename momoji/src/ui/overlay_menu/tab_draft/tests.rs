@@ -7,6 +7,9 @@ fn test_state(drafts: Vec<DraftSummary>, open_in_secondary: bool) -> OverlayMenu
     OverlayMenuState {
         active_tab: super::super::MenuTab::Draft,
         exit_confirm_armed: false,
+        has_bluetooth: true,
+        device_name: "Kobo",
+        genko_cells_per_sheet: crate::writer::TYPESET_PROFILE_JA.genko_cells_per_sheet(),
         brightness: 40,
         warmth: 20,
         has_brightness: true,

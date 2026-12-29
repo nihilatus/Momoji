@@ -52,7 +52,10 @@ pub(in crate::app) fn format_auto_ruby_conversion(conv: &CommittedConversion) ->
 fn format_clause(clause: &CommittedClause) -> String {
     let mut pieces = Vec::new();
     for morpheme in &clause.morphemes {
-        pieces.extend(split_morpheme_to_pieces(&morpheme.surface, &morpheme.yomi));
+        pieces.extend(split_morpheme_to_pieces(
+            &morpheme.surface,
+            &morpheme.reading,
+        ));
     }
     let merged = merge_short_adjacent_ruby_runs(pieces);
     let mut out = String::with_capacity(clause.surface.len() * 2);
@@ -442,15 +445,15 @@ mod tests {
     use super::*;
     use crate::ime::CommittedMorpheme;
 
-    fn conv_single(surface: &str, yomi: &str) -> CommittedConversion {
+    fn conv_single(surface: &str, reading: &str) -> CommittedConversion {
         CommittedConversion {
             surface: surface.to_string(),
             clauses: vec![CommittedClause {
                 surface: surface.to_string(),
-                yomi: yomi.to_string(),
+                reading: reading.to_string(),
                 morphemes: vec![CommittedMorpheme {
                     surface: surface.to_string(),
-                    yomi: yomi.to_string(),
+                    reading: reading.to_string(),
                 }],
             }],
         }
@@ -458,17 +461,17 @@ mod tests {
 
     fn conv_clause(pairs: &[(&str, &str)]) -> CommittedConversion {
         let surface: String = pairs.iter().map(|(s, _)| *s).collect();
-        let yomi: String = pairs.iter().map(|(_, y)| *y).collect();
+        let reading: String = pairs.iter().map(|(_, y)| *y).collect();
         CommittedConversion {
             surface: surface.clone(),
             clauses: vec![CommittedClause {
                 surface,
-                yomi,
+                reading,
                 morphemes: pairs
                     .iter()
                     .map(|(s, y)| CommittedMorpheme {
                         surface: (*s).to_string(),
-                        yomi: (*y).to_string(),
+                        reading: (*y).to_string(),
                     })
                     .collect(),
             }],
@@ -598,18 +601,18 @@ mod tests {
             clauses: vec![
                 CommittedClause {
                     surface: "新".into(),
-                    yomi: "しん".into(),
+                    reading: "しん".into(),
                     morphemes: vec![CommittedMorpheme {
                         surface: "新".into(),
-                        yomi: "しん".into(),
+                        reading: "しん".into(),
                     }],
                 },
                 CommittedClause {
                     surface: "世界".into(),
-                    yomi: "せかい".into(),
+                    reading: "せかい".into(),
                     morphemes: vec![CommittedMorpheme {
                         surface: "世界".into(),
-                        yomi: "せかい".into(),
+                        reading: "せかい".into(),
                     }],
                 },
             ],

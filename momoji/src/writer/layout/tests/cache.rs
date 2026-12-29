@@ -742,3 +742,76 @@ fn scan_paragraph_span_excludes_ruby_markup_across_all_line_break_styles() {
         );
     }
 }
+
+#[test]
+fn typeset_profile_zh_tw_disables_hanging_punctuation_in_live_window() {
+    use crate::kernel::{RectF, WritingDirection};
+    use crate::writer::cjk_rules::{TYPESET_PROFILE_JA, TYPESET_PROFILE_ZH_TW};
+    use crate::writer::viewport::{
+        prepare_visible_window, BodyInsets, WindowPrepInput, WriterTypography, WriterViewport,
+    };
+
+    let buf = WriterDocumentBuffer::new("あいうえ。");
+    let font_size_px = 40.0;
+    let cell_step_y = font_size_px * TYPESET_PROFILE_JA.metrics.vertical_cell_step_ratio;
+    let insets = BodyInsets::DEFAULT;
+    let bounds_h = 4.0 * cell_step_y + 1.0;
+    assert_eq!(insets.vertical_rows_per_col(bounds_h, font_size_px), 4);
+    let body_rect = RectF::new(0.0, 0.0, 600.0, bounds_h + insets.top + insets.bottom);
+
+    let mut viewport = WriterViewport::default();
+    let mut cache = PaneLayoutCache::new();
+    let mut measurer = TestTextMeasurer;
+
+    let ja_typography = WriterTypography::new(
+        WritingDirection::VerticalRl,
+        WriterFontFamily::Mincho,
+        font_size_px,
+        0,
+    )
+    .with_profile(TYPESET_PROFILE_JA);
+    let ja_win = prepare_visible_window(
+        &mut viewport,
+        &mut cache,
+        &mut measurer,
+        &WindowPrepInput {
+            body_rect,
+            insets,
+            typography: ja_typography,
+            buf: &buf,
+            inline: None,
+            phantom_gap: None,
+        },
+    );
+    assert_eq!(cache.layout_key().unwrap().policy.max_hanging_chars, 1);
+    assert_eq!(
+        ja_win
+            .paragraph_layout(&cache, LayoutParaIdx(0))
+            .visual_units,
+        1,
+        "JA profile hangs trailing period on row 4 inside a single column"
+    );
+
+    let zh_typography = ja_typography.with_profile(TYPESET_PROFILE_ZH_TW);
+    let zh_win = prepare_visible_window(
+        &mut viewport,
+        &mut cache,
+        &mut measurer,
+        &WindowPrepInput {
+            body_rect,
+            insets,
+            typography: zh_typography,
+            buf: &buf,
+            inline: None,
+            phantom_gap: None,
+        },
+    );
+    assert_eq!(cache.layout_key().unwrap().policy.max_hanging_chars, 0);
+    assert_eq!(
+        zh_win
+            .paragraph_layout(&cache, LayoutParaIdx(0))
+            .visual_units,
+        2,
+        "ZH_TW profile disables hanging punctuation and pushes the period to column 2"
+    );
+}

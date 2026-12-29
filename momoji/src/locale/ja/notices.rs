@@ -168,4 +168,6 @@ pub const NOTICE_SLEEP_SAVE_FAILED: &str = "保存失敗のため休眠を中止
 
 pub const STATUS_LOW_BATTERY_SAVED: &str = "Low battery.\nDraft saved. Powering off...";
 pub const STATUS_LOW_BATTERY_SAVE_FAILED: &str = "Low battery.\nDraft save failed. Powering off...";
-pub const STATUS_RETURNING_TO_HOME: &str = "Returning to Kobo...\n\nRebooting cleanly...";
+pub fn format_returning_to_home(device_name: &str) -> String {
+    format!("Returning to {device_name}...\n\nRebooting cleanly...")
+}

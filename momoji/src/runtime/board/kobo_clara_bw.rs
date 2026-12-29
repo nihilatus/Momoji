@@ -22,6 +22,7 @@ pub(crate) const BT_SUSPEND_ACK_TIMEOUT: Duration = Duration::from_secs(4);
 pub(crate) const BT_SUSPEND_POWER_OFF_ACK_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub const KOBO_CAPABILITIES: DeviceCapabilities = DeviceCapabilities {
+    device_name: "Kobo",
     has_bluetooth: true,
     default_orientation: SCREEN_ORIENTATION_DEFAULT,
     low_battery_exit_pct: LOW_BATTERY_EXIT_PCT,

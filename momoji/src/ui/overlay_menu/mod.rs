@@ -6,7 +6,7 @@ mod tab_input;
 mod tab_text;
 
 #[allow(unused_imports)] // public re-export kept for menu layout callers and tests
-pub use layout::{compute_menu_layout, MenuLayout};
+pub use layout::{compute_menu_layout, compute_menu_layout_for, MenuLayout};
 
 use crate::kernel::{
     BtDeviceRow, BtStatusKind, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
@@ -17,7 +17,7 @@ use crate::kernel::{
 use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
-use crate::writer::DraftSummary;
+use crate::writer::{DraftSummary, TYPESET_PROFILE_JA};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuTab {
@@ -36,8 +36,17 @@ impl MenuTab {
         Self::Draft,
         Self::Bluetooth,
     ];
+    pub const NO_BLUETOOTH: [Self; 4] = [Self::Basic, Self::Text, Self::Input, Self::Draft];
 
-    pub fn jp_label(self) -> &'static str {
+    pub const fn visible_tabs(has_bluetooth: bool) -> &'static [Self] {
+        if has_bluetooth {
+            &Self::ALL
+        } else {
+            &Self::NO_BLUETOOTH
+        }
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
             Self::Basic => loc::MENU_TAB_BASIC,
             Self::Text => loc::MENU_TAB_TEXT,
@@ -52,6 +61,9 @@ impl MenuTab {
 pub struct OverlayMenuState {
     pub active_tab: MenuTab,
     pub exit_confirm_armed: bool,
+    pub has_bluetooth: bool,
+    pub device_name: &'static str,
+    pub genko_cells_per_sheet: usize,
     pub brightness: u8,
     pub warmth: u8,
     pub has_brightness: bool,
@@ -94,6 +106,9 @@ impl Default for OverlayMenuState {
         Self {
             active_tab: MenuTab::Basic,
             exit_confirm_armed: false,
+            has_bluetooth: true,
+            device_name: "Kobo",
+            genko_cells_per_sheet: TYPESET_PROFILE_JA.genko_cells_per_sheet(),
             brightness: 0,
             warmth: 0,
             has_brightness: false,
@@ -168,12 +183,21 @@ pub enum MenuTouchAction {
     ConfirmExit,
 }
 
+fn effective_active_tab(state: &OverlayMenuState) -> MenuTab {
+    if !state.has_bluetooth && state.active_tab == MenuTab::Bluetooth {
+        MenuTab::Basic
+    } else {
+        state.active_tab
+    }
+}
+
 pub fn render_overlay_menu(
     canvas: &mut GrayCanvas,
     fonts: &mut SwashFontEngine,
     state: &OverlayMenuState,
 ) {
-    let layout = compute_menu_layout(canvas.width, canvas.height);
+    let layout = compute_menu_layout_for(canvas.width, canvas.height, state.has_bluetooth);
+    let active_tab = effective_active_tab(state);
     let c = layout.card;
 
     // Crisp E-Ink card with double border
@@ -221,12 +245,12 @@ pub fn render_overlay_menu(
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(rect, tab.jp_label(), state.active_tab == tab, 23.0),
+            ButtonSpec::new(rect, tab.label(), active_tab == tab, 23.0),
         );
     }
     canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.tab_div_y, 2.0, 0x00);
 
-    match state.active_tab {
+    match active_tab {
         MenuTab::Basic => tab_basic::render(canvas, fonts, &layout, state),
         MenuTab::Text => tab_text::render(canvas, fonts, &layout, state),
         MenuTab::Input => tab_input::render(canvas, fonts, &layout, state),
@@ -247,14 +271,14 @@ pub fn render_overlay_menu(
         ButtonSpec::new(layout.refresh_btn, loc::MENU_REFRESH_BTN, false, 23.0),
     );
     let exit_label = if state.exit_confirm_armed {
-        loc::MENU_EXIT_ARMED
+        loc::MENU_EXIT_ARMED.to_string()
     } else {
-        loc::MENU_EXIT_DEFAULT
+        loc::format_menu_exit_default(state.device_name)
     };
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(layout.exit_btn, exit_label, state.exit_confirm_armed, 23.0),
+        ButtonSpec::new(layout.exit_btn, &exit_label, state.exit_confirm_armed, 23.0),
     );
 }
 
@@ -265,7 +289,8 @@ pub fn hit_test_overlay_menu(
     x: f32,
     y: f32,
 ) -> MenuTouchAction {
-    let layout = compute_menu_layout(logical_w, logical_h);
+    let layout = compute_menu_layout_for(logical_w, logical_h, state.has_bluetooth);
+    let active_tab = effective_active_tab(state);
     if !layout.card.contains(x, y) || layout.close_btn.contains(x, y) {
         return MenuTouchAction::CloseMenu;
     }
@@ -285,7 +310,7 @@ pub fn hit_test_overlay_menu(
         };
     }
 
-    match state.active_tab {
+    match active_tab {
         MenuTab::Basic => tab_basic::hit_test(&layout, state, x, y),
         MenuTab::Text => tab_text::hit_test(&layout, state, x, y),
         MenuTab::Input => tab_input::hit_test(&layout, x, y),

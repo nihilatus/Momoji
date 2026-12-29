@@ -214,7 +214,14 @@ pub fn render_writer_screen(
     let mut output = render_writer_body(canvas, fonts, &frame.pane);
     let typography = frame.pane.window.typography;
     let model = frame.model;
-    render_status_bar(canvas, fonts, frame.viewport, typography.direction, model);
+    render_status_bar(
+        canvas,
+        fonts,
+        frame.viewport,
+        typography.direction,
+        typography.profile.genko_cells_per_sheet(),
+        model,
+    );
     if model.show_candidate_bar && !model.candidates.is_empty() {
         let bar_layout = compute_candidate_bar_layout(
             canvas.width,

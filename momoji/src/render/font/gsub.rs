@@ -49,10 +49,6 @@ pub(super) struct VertSubstTable {
 }
 
 impl VertSubstTable {
-    pub(super) fn parse(font_ref: &FontRef<'_>) -> Self {
-        Self::parse_with_lang(font_ref, None)
-    }
-
     pub(super) fn parse_with_lang(font_ref: &FontRef<'_>, lang_tag: Option<[u8; 4]>) -> Self {
         let Some(gsub) = font_ref.table_by_tag(tag_from_bytes(b"GSUB")) else {
             return Self::default();

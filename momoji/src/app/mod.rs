@@ -43,7 +43,7 @@ pub use timers::TickPerfBreakdown;
 use crate::bluetooth::BluetoothService;
 use crate::config::AppConfig;
 use crate::hardware::DeviceState;
-use crate::kernel::ImeEngine;
+use crate::kernel::{DeviceCapabilities, ImeEngine};
 use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
 use crate::ui::{CandidateBarLayout, FuriganaOverlayLayout, LexiconOverlayLayout};
@@ -134,6 +134,8 @@ pub struct WriterApp {
     clipboard: String,
     active_keyboard_name: Option<String>,
     device_state: DeviceState,
+    has_bluetooth: bool,
+    device_name: &'static str,
     exit_requested: bool,
     exit_reason: Option<ExitReason>,
     last_candidate_bar: Option<CandidateBarLayout>,
@@ -262,6 +264,8 @@ impl WriterApp {
             clipboard: String::new(),
             active_keyboard_name: None,
             device_state,
+            has_bluetooth: true,
+            device_name: "Kobo",
             exit_requested: false,
             exit_reason: None,
             last_candidate_bar: None,
@@ -297,6 +301,22 @@ impl WriterApp {
         &self.config
     }
 
+    pub fn has_bluetooth(&self) -> bool {
+        self.has_bluetooth
+    }
+
+    pub fn device_name(&self) -> &'static str {
+        self.device_name
+    }
+
+    pub fn set_device_capabilities(&mut self, caps: DeviceCapabilities) {
+        self.has_bluetooth = caps.has_bluetooth;
+        self.device_name = caps.device_name;
+        if !caps.has_bluetooth && self.menu.active_tab() == crate::ui::MenuTab::Bluetooth {
+            self.menu.set_active_tab(crate::ui::MenuTab::Basic);
+        }
+    }
+
     pub fn typeset_profile(&self) -> TypesetProfile {
         self.typeset_profile
     }
@@ -304,6 +324,8 @@ impl WriterApp {
     pub fn set_typeset_profile(&mut self, profile: TypesetProfile) {
         if self.typeset_profile != profile {
             self.typeset_profile = profile;
+            self.fonts
+                .set_vertical_gsub_lang_tag(profile.vertical_gsub_lang_tag);
             self.workspace.set_typeset_profile(profile);
             self.display.bump_config_epoch();
             self.invalidate_display_state();

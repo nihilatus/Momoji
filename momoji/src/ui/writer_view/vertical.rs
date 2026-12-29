@@ -4,9 +4,8 @@ use super::{
 use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine, VerticalGlyphSpec};
 use crate::writer::{
-    map_for_vertical, vertical_col_center_x, vertical_glyph_offset_for_profile, DiffKind,
-    ParagraphPlaced, PreparedCursor, TypesetProfile, DEFAULT_TYPESET_METRICS,
-    VERTICAL_RUBY_GAP_RATIO,
+    map_for_vertical, vertical_col_center_x_with_metrics, vertical_glyph_offset_for_profile,
+    DiffKind, ParagraphPlaced, PreparedCursor, TypesetProfile, VERTICAL_RUBY_GAP_RATIO,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -71,7 +70,12 @@ fn draw_vertical_side_bar(
         return;
     }
     let vis_col = first_vis_col - start_col;
-    let center_x = vertical_col_center_x(ctx.bounds.right, vis_col, font_size_px);
+    let center_x = vertical_col_center_x_with_metrics(
+        ctx.bounds.right,
+        vis_col,
+        font_size_px,
+        &ctx.typography.profile.metrics,
+    );
     // Left-side bar (Japanese 左傍線 style) keeps clear of right-side ruby glyphs.
     let bar_x = center_x - font_size_px * 0.62;
     match kind {
@@ -109,7 +113,7 @@ pub(super) fn render_vertical_body(
     let window = frame.window;
     let font_size_px = window.typography.font_size_px;
     let bounds = window.bounds;
-    let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+    let cell_step_y = font_size_px * window.typography.profile.metrics.vertical_cell_step_ratio;
     let start_col = *window.visible_units.start();
     let end_col = *window.visible_units.end();
 
@@ -142,7 +146,12 @@ pub(super) fn render_vertical_body(
     };
     if cursor_col >= start_col && cursor_col <= end_col {
         let vis_col = cursor_col - start_col;
-        let cx = vertical_col_center_x(bounds.right, vis_col, font_size_px);
+        let cx = vertical_col_center_x_with_metrics(
+            bounds.right,
+            vis_col,
+            font_size_px,
+            &window.typography.profile.metrics,
+        );
         let cy = bounds.top + (cursor_row as f32) * cell_step_y + 4.0;
         canvas.draw_hline(
             cx - font_size_px * 0.42,
@@ -187,7 +196,7 @@ pub(super) fn draw_vertical_paragraph_cached(
         .min(visual_units - 1);
     let item_start = unit_starts[first_local] as usize;
     let item_end = unit_starts[last_local + 1] as usize;
-    let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+    let cell_step_y = font_size_px * ctx.typography.profile.metrics.vertical_cell_step_ratio;
     let converting = slice.clause_spans.iter().any(|span| span.is_focused);
     let sel_half_w = font_size_px * 0.56;
     let sel_half_h = cell_step_y * 0.5;
@@ -213,7 +222,12 @@ pub(super) fn draw_vertical_paragraph_cached(
             None => slice.para_start_byte + rel_start_byte,
         };
         let vis_col = global_col - start_col;
-        let center_x = vertical_col_center_x(right, vis_col, font_size_px);
+        let center_x = vertical_col_center_x_with_metrics(
+            right,
+            vis_col,
+            font_size_px,
+            &ctx.typography.profile.metrics,
+        );
         let center_y = top + (item.row as f32) * cell_step_y + cell_step_y * 0.5;
         let is_selected = ctx.selection.as_ref().is_some_and(|range| {
             committed_start_byte >= range.start && committed_start_byte < range.end
@@ -317,7 +331,12 @@ pub(super) fn draw_vertical_paragraph_cached(
                 continue;
             }
             let vis_col = (slice.para_start_unit + unit) - start_col;
-            let col_center_x = vertical_col_center_x(right, vis_col, font_size_px);
+            let col_center_x = vertical_col_center_x_with_metrics(
+                right,
+                vis_col,
+                font_size_px,
+                &ctx.typography.profile.metrics,
+            );
             let ruby_center_x =
                 col_center_x + font_size_px * VERTICAL_RUBY_GAP_RATIO + ruby_font_size * 0.5;
             let start_y = top + ann.axis_start * cell_step_y;

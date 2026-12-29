@@ -231,7 +231,7 @@ pub const DEFAULT_TYPESET_METRICS: TypesetMetrics = TypesetMetrics {
 /// default keeps one hanging punctuation mark (`ぶら下げ`) and
 /// resolves further line-start-prohibited runs by pushing the
 /// previous character out （追い出し）.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypesetPolicy {
     pub line_start_kinsoku: bool,
     pub line_end_kinsoku: bool,

@@ -224,7 +224,10 @@ impl WriterApp {
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
                 BtEvent::Notice(notice) => {
-                    self.set_notice(crate::locale::active::bt_notice_text(&notice));
+                    self.set_notice(crate::locale::active::bt_notice_text(
+                        &notice,
+                        self.device_name,
+                    ));
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
             }

@@ -118,10 +118,11 @@ pub fn pairing_dialog_instructions(
     kind: PairingPromptKind,
     confirmed_by_user: bool,
     entered: Option<u16>,
+    device_name: &str,
 ) -> (String, &'static str) {
     match kind {
         PairingPromptKind::ConfirmPasskey if confirmed_by_user => (
-            "Kobo 側で確認しました。".to_string(),
+            format!("{device_name} 側で確認しました。"),
             "相手側でも「ペア設定」をタップして完了をお待ちください。",
         ),
         PairingPromptKind::ConfirmPasskey => (

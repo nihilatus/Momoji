@@ -12,7 +12,6 @@ use super::vertical::{
 use crate::kernel::{TextMeasurer, WriterFontFamily, WritingDirection};
 use crate::sys_util::LruCache;
 use crate::writer::buffer::WriterDocumentBuffer;
-use crate::writer::cjk_rules::DEFAULT_TYPESET_POLICY;
 use crate::writer::inline_text::project_paragraph_with_mode;
 use std::time::{Duration, Instant};
 
@@ -361,7 +360,7 @@ impl PaneLayoutCache {
             WritingDirection::VerticalRl => place_vertical_projected_with_ruby(
                 &projected,
                 key.rows_per_col(),
-                &DEFAULT_TYPESET_POLICY,
+                &key.policy,
                 key.ruby_font_scale(),
             ),
             WritingDirection::Horizontal => {
@@ -370,7 +369,7 @@ impl PaneLayoutCache {
                 place_horizontal_projected_with_ruby(
                     &projected,
                     key.horizontal_spec(),
-                    &DEFAULT_TYPESET_POLICY,
+                    &key.policy,
                     &mut dyn_measurer,
                     key.ruby_font_scale(),
                 )
@@ -467,14 +466,14 @@ impl PaneLayoutCache {
                     WritingDirection::VerticalRl => measure_vertical_projected_units_with_policy(
                         &projected,
                         key.rows_per_col(),
-                        &DEFAULT_TYPESET_POLICY,
+                        &key.policy,
                     ),
                     WritingDirection::Horizontal => {
                         let mut dyn_measurer = DynMeasurer(measurer);
                         measure_horizontal_projected_units_with_measurer(
                             &projected,
                             key.horizontal_spec(),
-                            &DEFAULT_TYPESET_POLICY,
+                            &key.policy,
                             &mut dyn_measurer,
                         )
                     }

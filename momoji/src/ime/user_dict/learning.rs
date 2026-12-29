@@ -273,31 +273,27 @@ impl UserDictionaryStore {
         if self.learning_file.is_none() && self.bigram_file.is_none() {
             return LearningSaveSnapshot::NoBackingFile;
         }
-        let unigram = if self.unigram_dirty {
-            self.learning_file.clone().map(|path| {
+        let mut files = Vec::with_capacity(2);
+        if self.unigram_dirty {
+            if let Some(path) = self.learning_file.clone() {
                 let mut buf = Vec::with_capacity(self.learned_count.saturating_mul(36));
                 let _ = self.write_learned_entries(&mut buf);
-                (path, buf)
-            })
-        } else {
-            None
-        };
-        let bigram = if self.bigram_dirty {
-            self.bigram_file.clone().map(|bg_path| {
+                files.push((path, buf));
+            }
+        }
+        if self.bigram_dirty {
+            if let Some(bg_path) = self.bigram_file.clone() {
                 let mut bg_bytes = Vec::with_capacity(self.bigram_count.saturating_mul(52));
                 let _ = self.write_bigram_entries(&mut bg_bytes);
-                (bg_path, bg_bytes)
-            })
-        } else {
-            None
-        };
-        if unigram.is_none() && bigram.is_none() {
+                files.push((bg_path, bg_bytes));
+            }
+        }
+        if files.is_empty() {
             return LearningSaveSnapshot::NoBackingFile;
         }
         LearningSaveSnapshot::Ready {
             revision: self.learning_revision(),
-            unigram,
-            bigram,
+            files,
         }
     }
 

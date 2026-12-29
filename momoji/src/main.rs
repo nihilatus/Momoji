@@ -7,17 +7,19 @@ use momoji::config::AppConfig;
 use momoji::ime::UserDictionaryStore;
 use momoji::render::SwashFontEngine;
 use momoji::runtime::board::kobo_clara_bw as board;
-use momoji::runtime::event_loop::run_event_loop;
+use momoji::runtime::event_loop::{run_event_loop_with, EventLoopConfig};
 use momoji::runtime::perf::{log_frame_perf, LoopPerfInput};
 use momoji::runtime::preflight::{
     base_dir_or_exit, exit_missing_required_asset, load_dictionary, validate_required_assets,
     BaseDirRequirement,
 };
 use momoji::runtime::probe::run_probe_hw;
-use momoji::runtime::shutdown::run_shutdown;
-use momoji::runtime::{install_signal_handlers, schedule_startup_bluetooth};
+use momoji::runtime::shutdown::run_shutdown_with;
+use momoji::runtime::{
+    install_signal_handlers, schedule_startup_bluetooth_if_enabled, RuntimePlatform,
+};
 use momoji::sys_util::{self, duration_us, perf_debug_enabled, perf_us_display, PerfMs};
-use momoji::writer::DraftRepository;
+use momoji::writer::{DraftRepository, TYPESET_PROFILE_JA};
 use std::env;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -88,10 +90,16 @@ fn main() {
     }
     let device_state = hw.read_state();
 
+    let mut platform = board::KoboRuntimePlatform;
+    let caps = platform.capabilities();
+
     let t_fonts = perf_enabled.then(Instant::now);
     let fonts_dir = base_dir.join(ASSETS_SUBDIR).join(FONTS_SUBDIR);
-    let fonts = SwashFontEngine::load_from_dir_strict(&fonts_dir)
-        .unwrap_or_else(|e| exit_missing_required_asset(&e));
+    let fonts = SwashFontEngine::load_from_dir_strict_with_lang(
+        &fonts_dir,
+        TYPESET_PROFILE_JA.vertical_gsub_lang_tag,
+    )
+    .unwrap_or_else(|e| exit_missing_required_asset(&e));
     let fonts_us = t_fonts.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let t_dict = perf_enabled.then(Instant::now);
@@ -114,7 +122,7 @@ fn main() {
     let bt_spawn_us = t_bt.map(|t| duration_us(t.elapsed())).unwrap_or(0);
 
     let initial_kb_name = existing_keyboard.as_ref().map(|(name, _)| name.clone());
-    schedule_startup_bluetooth(&bt, &config, existing_keyboard);
+    schedule_startup_bluetooth_if_enabled(&bt, &config, existing_keyboard, caps.has_bluetooth);
 
     let t_app_new = perf_enabled.then(Instant::now);
     let (w, h) = (fb.width as usize, fb.height as usize);
@@ -131,6 +139,7 @@ fn main() {
         native_h: h,
     });
     let app_new_us = t_app_new.map(|t| duration_us(t.elapsed())).unwrap_or(0);
+    app.set_device_capabilities(caps);
     app.enable_async_autosave();
     app.set_active_keyboard_name(initial_kb_name);
     install_signal_handlers();
@@ -165,8 +174,26 @@ fn main() {
         );
     }
 
-    run_event_loop(&mut app, &fb, &mut hw, &input_rx, &running, perf_enabled);
-    let exit_code = run_shutdown(app, &fb, &mut hw, &running);
+    run_event_loop_with(
+        &mut app,
+        &fb,
+        &mut hw,
+        &input_rx,
+        &running,
+        &mut platform,
+        EventLoopConfig {
+            timings: board::KOBO_RUNTIME_TIMINGS,
+            perf_enabled,
+        },
+    );
+    let exit_code = run_shutdown_with(
+        app,
+        &fb,
+        &mut hw,
+        &running,
+        &mut platform,
+        board::KOBO_RUNTIME_TIMINGS,
+    );
 
     // `EinkDisplay` owns the real fbdev mapping; release it explicitly
     // because `std::process::exit` below skips `Drop`.

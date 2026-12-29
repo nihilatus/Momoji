@@ -7,6 +7,9 @@ fn duplicate_device_names_add_mac_tail_in_ui_labels_without_mutating_rows() {
     let state = OverlayMenuState {
         active_tab: MenuTab::Bluetooth,
         exit_confirm_armed: false,
+        has_bluetooth: true,
+        device_name: "Kobo",
+        genko_cells_per_sheet: crate::writer::TYPESET_PROFILE_JA.genko_cells_per_sheet(),
         brightness: 40,
         warmth: 20,
         has_brightness: true,

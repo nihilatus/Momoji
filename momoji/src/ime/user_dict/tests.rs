@@ -295,21 +295,17 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     ));
 
     store.record_selection("かたかな", "片仮名");
-    let (revision, unigram, bigram) = match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready {
-            revision,
-            unigram,
-            bigram,
-        } => (revision, unigram, bigram),
+    let (revision, files) = match store.snapshot_learning_for_save() {
+        LearningSaveSnapshot::Ready { revision, files } => (revision, files),
         other => panic!("expected Ready snapshot, got {other:?}"),
     };
-    assert!(bigram.is_none(), "bigram snapshot must be None when clean");
-    let (path, bytes) = unigram.expect("unigram bytes must be present when dirty");
-    assert_eq!(path, root.join("learned_freq.tsv"));
+    assert_eq!(files.len(), 1, "only dirty unigram file must be present");
+    let (path, bytes) = &files[0];
+    assert_eq!(*path, root.join("learned_freq.tsv"));
     assert!(
-        String::from_utf8_lossy(&bytes).contains("かたかな\t片仮名\t1\t"),
+        String::from_utf8_lossy(bytes).contains("かたかな\t片仮名\t1\t"),
         "snapshot bytes={:?}",
-        String::from_utf8_lossy(&bytes)
+        String::from_utf8_lossy(bytes)
     );
 
     // A selection recorded after the snapshot must survive completion
@@ -412,16 +408,11 @@ fn bigram_record_flush_reload_and_snapshot() {
     assert_eq!(store.bigram_cost_delta("別の", "きく", "聴く"), 0);
 
     match store.snapshot_learning_for_save() {
-        LearningSaveSnapshot::Ready {
-            unigram, bigram, ..
-        } => {
-            assert!(
-                unigram.is_none(),
-                "unigram snapshot must be None when only bigrams are dirty"
-            );
-            let (bg_path, bg_bytes) = bigram.expect("bigram bytes must be present when dirty");
-            assert_eq!(bg_path, root.join("learned_bigram.tsv"));
-            let text = String::from_utf8_lossy(&bg_bytes);
+        LearningSaveSnapshot::Ready { files, .. } => {
+            assert_eq!(files.len(), 1, "only dirty bigram file must be present");
+            let (bg_path, bg_bytes) = &files[0];
+            assert_eq!(*bg_path, root.join("learned_bigram.tsv"));
+            let text = String::from_utf8_lossy(bg_bytes);
             assert!(text.contains("音楽を\tきく\t聴く\t2\t"), "bg={text:?}");
             assert!(text.contains("話を\tきく\t聞く\t1\t"), "bg={text:?}");
         }

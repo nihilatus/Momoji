@@ -1511,7 +1511,7 @@ fn committed_conversion_tracking_covers_commit_truncate_and_discard() {
     let conv = ime.take_last_committed_conversion().expect("enter commit");
     assert_eq!(conv.surface, "漢字");
     assert_eq!(conv.clauses.len(), 1);
-    assert_eq!(conv.clauses[0].yomi, "かんじ");
+    assert_eq!(conv.clauses[0].reading, "かんじ");
     assert!(ime.take_last_committed_conversion().is_none());
 
     // 2. pick_candidate_by_index records chosen candidate.
@@ -1533,7 +1533,7 @@ fn committed_conversion_tracking_covers_commit_truncate_and_discard() {
         .take_last_committed_conversion()
         .expect("picked conversion");
     assert_eq!(conv.surface, picked);
-    assert_eq!(conv.clauses[0].yomi, "かんじ");
+    assert_eq!(conv.clauses[0].reading, "かんじ");
 
     // 3. flush_and_commit_all during conversion records conversion.
     feed(
@@ -1584,15 +1584,15 @@ fn committed_conversion_tracking_covers_commit_truncate_and_discard() {
         surface: "漢字、".into(),
         clauses: vec![CommittedClause {
             surface: "漢字、".into(),
-            yomi: "かんじ、".into(),
+            reading: "かんじ、".into(),
             morphemes: vec![
                 CommittedMorpheme {
                     surface: "漢字".into(),
-                    yomi: "かんじ".into(),
+                    reading: "かんじ".into(),
                 },
                 CommittedMorpheme {
                     surface: "、".into(),
-                    yomi: "、".into(),
+                    reading: "、".into(),
                 },
             ],
         }],
@@ -1600,7 +1600,7 @@ fn committed_conversion_tracking_covers_commit_truncate_and_discard() {
     crate::ime::controller::convert_truncate_for_test(&mut conv_opt, "漢字".len());
     let truncated = conv_opt.expect("aligned morpheme truncation");
     assert_eq!(truncated.surface, "漢字");
-    assert_eq!(truncated.clauses[0].yomi, "かんじ");
+    assert_eq!(truncated.clauses[0].reading, "かんじ");
 
     let mut conv_mid = Some(truncated.clone());
     crate::ime::controller::convert_truncate_for_test(&mut conv_mid, 3);

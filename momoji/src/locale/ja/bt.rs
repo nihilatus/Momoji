@@ -54,15 +54,14 @@ pub fn bt_status_text(status: &BtStatusKind) -> String {
     }
 }
 
-pub fn bt_error_text(err: &BtErrorKind) -> String {
+pub fn bt_error_text(err: &BtErrorKind, device_name: &str) -> String {
     match err {
         BtErrorKind::Cancelled => "キャンセルされました".to_string(),
         BtErrorKind::Timeout => "タイムアウト".to_string(),
         BtErrorKind::Unsupported => "未対応".to_string(),
         BtErrorKind::Disabled => "Bluetooth disabled".to_string(),
         BtErrorKind::BluedroidUninitialized => {
-            "Bluedroid 未初期化（先に Kobo 本体の設定で Bluetooth を一度オンにしてください）"
-                .to_string()
+            format!("Bluedroid 未初期化（先に {device_name} 本体の設定で Bluetooth を一度オンにしてください）")
         }
         BtErrorKind::WmtDuplicateProcesses => {
             "WMT 無線ドライバ異常（再起動してください）".to_string()
@@ -88,14 +87,20 @@ pub fn bt_error_text(err: &BtErrorKind) -> String {
             format!("ペアリング失敗: {}", short_err(reason))
         }
         BtErrorKind::PairingFailed { cause } => {
-            format!("ペアリング失敗: {}", short_err(&bt_error_text(cause)))
+            format!(
+                "ペアリング失敗: {}",
+                short_err(&bt_error_text(cause, device_name))
+            )
         }
         BtErrorKind::PairingFailedPairedFalse => "ペアリング失敗: Paired=false".to_string(),
         BtErrorKind::ConnectAuthFailed { reason } => {
             format!("接続できません: {}", short_err(reason))
         }
         BtErrorKind::ConnectFailed { cause } => {
-            format!("接続できません: {}", short_err(&bt_error_text(cause)))
+            format!(
+                "接続できません: {}",
+                short_err(&bt_error_text(cause, device_name))
+            )
         }
         BtErrorKind::ConnectFailedConnectedFalse => "接続できません: Connected=false".to_string(),
         BtErrorKind::DbusSpawnFailed { detail } => format!("dbus-send 実行失敗: {}", detail),
@@ -104,19 +109,23 @@ pub fn bt_error_text(err: &BtErrorKind) -> String {
     }
 }
 
-pub fn bt_notice_text(notice: &BtNoticeKind) -> String {
+pub fn bt_notice_text(notice: &BtNoticeKind, device_name: &str) -> String {
     match notice {
         BtNoticeKind::PoweringOn => "Bluetooth を起動中...".to_string(),
         BtNoticeKind::PoweringOff => "Bluetooth を停止中...".to_string(),
-        BtNoticeKind::BtError(err) => format!("BT エラー: {}", bt_error_text(err)),
-        BtNoticeKind::ScanFailed(err) => format!("スキャン失敗: {}", bt_error_text(err)),
+        BtNoticeKind::BtError(err) => format!("BT エラー: {}", bt_error_text(err, device_name)),
+        BtNoticeKind::ScanFailed(err) => {
+            format!("スキャン失敗: {}", bt_error_text(err, device_name))
+        }
         BtNoticeKind::Connecting { mac } => format!("接続中 ({})...", mac),
         BtNoticeKind::Connected { name } => format!("接続完了: {}", name),
-        BtNoticeKind::ConnectFailed(err) => format!("接続失敗: {}", bt_error_text(err)),
+        BtNoticeKind::ConnectFailed(err) => {
+            format!("接続失敗: {}", bt_error_text(err, device_name))
+        }
         BtNoticeKind::ConnectCancelled => "接続を中止しました".to_string(),
         BtNoticeKind::Removing { mac } => format!("ペア解除中 ({})...", mac),
         BtNoticeKind::Removed => "ペア解除しました".to_string(),
-        BtNoticeKind::RemoveFailed(err) => format!("解除失敗: {}", bt_error_text(err)),
+        BtNoticeKind::RemoveFailed(err) => format!("解除失敗: {}", bt_error_text(err, device_name)),
     }
 }
 

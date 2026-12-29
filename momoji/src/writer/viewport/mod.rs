@@ -4,7 +4,7 @@ mod window;
 
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
 use crate::writer::cjk_rules::{
-    page_step_next, page_step_prev, TypesetProfile, DEFAULT_TYPESET_METRICS,
+    page_step_next, page_step_prev, TypesetMetrics, TypesetProfile, DEFAULT_TYPESET_METRICS,
     HORIZONTAL_FIRST_LINE_BASELINE_RATIO, TYPESET_PROFILE_JA, VERTICAL_FIRST_COL_RIGHT_INSET_RATIO,
 };
 use crate::writer::layout::{
@@ -47,15 +47,29 @@ impl BodyInsets {
         )
     }
 
-    /// Rows per column for vertical layout under the shared metrics.
+    /// Rows per column for vertical layout under the default metrics.
+    pub fn vertical_rows_per_col(self, bounds_height: f32, font_size_px: f32) -> usize {
+        self.vertical_rows_per_col_with_metrics(
+            bounds_height,
+            font_size_px,
+            &DEFAULT_TYPESET_METRICS,
+        )
+    }
+
+    /// Rows per column for vertical layout under `metrics`.
     /// At large font sizes, when the geometric slack below the last
     /// in-bounds row plus the bottom margin cannot fit one more cell,
     /// one row is reserved so a hanging punctuation mark (placed one
     /// row past the last in-bounds row) stays inside the body bounds
     /// instead of being clipped. Font sizes up to 48px always keep the
     /// unadjusted geometric row count (`floor(bounds_height / cell_step_y).max(1)`).
-    pub fn vertical_rows_per_col(self, bounds_height: f32, font_size_px: f32) -> usize {
-        let cell_step_y = font_size_px * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
+    pub fn vertical_rows_per_col_with_metrics(
+        self,
+        bounds_height: f32,
+        font_size_px: f32,
+        metrics: &TypesetMetrics,
+    ) -> usize {
+        let cell_step_y = font_size_px * metrics.vertical_cell_step_ratio;
         let rows = ((bounds_height / cell_step_y).floor().max(1.0)) as usize;
         let bottom_slack = (bounds_height - rows as f32 * cell_step_y) + self.bottom;
         if font_size_px > 48.0 && bottom_slack < cell_step_y {
@@ -66,19 +80,49 @@ impl BodyInsets {
     }
 }
 
-/// Shared vertical column center X coordinate inside `bounds`, keeping
+/// Shared vertical column center X coordinate inside `bounds` under default metrics, keeping
 /// column 0's right-side ruby track (`[+0.56*S, +1.01*S]`) strictly inside `body_rect`.
 pub fn vertical_col_center_x(bounds_right: f32, vis_col: usize, font_size_px: f32) -> f32 {
-    let col_step_x = font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+    vertical_col_center_x_with_metrics(
+        bounds_right,
+        vis_col,
+        font_size_px,
+        &DEFAULT_TYPESET_METRICS,
+    )
+}
+
+/// Shared vertical column center X coordinate inside `bounds` under `metrics`.
+pub fn vertical_col_center_x_with_metrics(
+    bounds_right: f32,
+    vis_col: usize,
+    font_size_px: f32,
+    metrics: &TypesetMetrics,
+) -> f32 {
+    let col_step_x = font_size_px * metrics.vertical_col_step_ratio;
     bounds_right
         - (vis_col as f32) * col_step_x
         - font_size_px * VERTICAL_FIRST_COL_RIGHT_INSET_RATIO
 }
 
-/// Shared horizontal line baseline Y coordinate inside `bounds`, keeping
+/// Shared horizontal line baseline Y coordinate inside `bounds` under default metrics, keeping
 /// line 0's top-side ruby headroom (`[-1.43*S, -0.98*S]`) strictly inside `body_rect`.
 pub fn horizontal_line_baseline_y(bounds_top: f32, vis_line: usize, font_size_px: f32) -> f32 {
-    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
+    horizontal_line_baseline_y_with_metrics(
+        bounds_top,
+        vis_line,
+        font_size_px,
+        &DEFAULT_TYPESET_METRICS,
+    )
+}
+
+/// Shared horizontal line baseline Y coordinate inside `bounds` under `metrics`.
+pub fn horizontal_line_baseline_y_with_metrics(
+    bounds_top: f32,
+    vis_line: usize,
+    font_size_px: f32,
+    metrics: &TypesetMetrics,
+) -> f32 {
+    let line_step_y = font_size_px * metrics.horizontal_line_step_ratio;
     bounds_top
         + (vis_line as f32) * line_step_y
         + font_size_px * HORIZONTAL_FIRST_LINE_BASELINE_RATIO
@@ -135,25 +179,28 @@ pub struct BodyGeometry {
 
 impl BodyGeometry {
     pub fn compute(body_rect: RectF, typography: WriterTypography, insets: BodyInsets) -> Self {
+        let metrics = &typography.profile.metrics;
         let bounds = insets.text_bounds(body_rect);
-        let rows_per_col =
-            insets.vertical_rows_per_col(bounds.bottom - bounds.top, typography.font_size_px);
+        let rows_per_col = insets.vertical_rows_per_col_with_metrics(
+            bounds.bottom - bounds.top,
+            typography.font_size_px,
+            metrics,
+        );
         let max_width = (bounds.right - bounds.left).max(typography.font_size_px);
         let (units_per_page, layout_key, constraint) = match typography.direction {
             WritingDirection::VerticalRl => {
-                let col_step_x =
-                    typography.font_size_px * DEFAULT_TYPESET_METRICS.vertical_col_step_ratio;
+                let col_step_x = typography.font_size_px * metrics.vertical_col_step_ratio;
                 let cols = ((bounds.right - bounds.left) / col_step_x).floor().max(1.0) as usize;
                 (
                     cols,
                     LayoutKey::vertical(rows_per_col)
-                        .with_ruby_scale_permille(typography.ruby_scale_permille),
+                        .with_ruby_scale_permille(typography.ruby_scale_permille)
+                        .with_policy(typography.profile.policy),
                     LayoutConstraint::Vertical { rows_per_col },
                 )
             }
             WritingDirection::Horizontal => {
-                let line_step_y =
-                    typography.font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
+                let line_step_y = typography.font_size_px * metrics.horizontal_line_step_ratio;
                 let lines = ((bounds.bottom - bounds.top) / line_step_y)
                     .floor()
                     .max(1.0) as usize;
@@ -165,7 +212,8 @@ impl BodyGeometry {
                         typography.font_size_px,
                         typography.weight_level,
                     )
-                    .with_ruby_scale_permille(typography.ruby_scale_permille),
+                    .with_ruby_scale_permille(typography.ruby_scale_permille)
+                    .with_policy(typography.profile.policy),
                     LayoutConstraint::Horizontal { max_width },
                 )
             }

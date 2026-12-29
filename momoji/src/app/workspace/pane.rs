@@ -205,7 +205,10 @@ impl PaneState {
         deadline: Instant,
     ) {
         match self.phantom_gap.as_mut() {
-            Some(existing) if !forward && existing.anchor_byte == anchor_byte + deleted.len() => {
+            Some(existing)
+                if !forward
+                    && anchor_byte.checked_add(deleted.len()) == Some(existing.anchor_byte) =>
+            {
                 existing.anchor_byte = anchor_byte;
                 existing.hidden_text.insert_str(0, deleted);
                 existing.cursor_at_gap_end = false;

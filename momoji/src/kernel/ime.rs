@@ -113,13 +113,13 @@ impl ImeKeyOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommittedMorpheme {
     pub surface: String,
-    pub yomi: String,
+    pub reading: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommittedClause {
     pub surface: String,
-    pub yomi: String,
+    pub reading: String,
     pub morphemes: Vec<CommittedMorpheme>,
 }
 
@@ -131,16 +131,15 @@ pub struct CommittedConversion {
 
 /// Point-in-time snapshot of the learned-frequency state, taken on the
 /// main thread and written by the background save worker. `Ready`
-/// captures the exact bytes `flush_learning_now` would write plus the
-/// store revision they belong to.
+/// captures the exact `(path, bytes)` files `flush_learning_now` would
+/// write (in write order) plus the store revision they belong to.
 #[derive(Debug)]
 pub enum LearningSaveSnapshot {
     Clean,
     NoBackingFile,
     Ready {
         revision: u64,
-        unigram: Option<(PathBuf, Vec<u8>)>,
-        bigram: Option<(PathBuf, Vec<u8>)>,
+        files: Vec<(PathBuf, Vec<u8>)>,
     },
 }
 
@@ -181,7 +180,12 @@ pub trait ImeEngine {
         None
     }
 
+    /// Optional test/replay seeding hook for unigram selection learning
+    /// (retained for `momoji/tests/app_replay.rs`; production commits learn
+    /// inside [`Self::handle_key`] / [`Self::pick_candidate_by_index`]).
     fn record_selection(&mut self, _reading: &str, _surface: &str) {}
+    /// Optional test/replay seeding hook for bigram selection learning
+    /// (retained for `momoji/tests/app_replay.rs`).
     fn record_bigram_selection(&mut self, _prev_context: &str, _reading: &str, _surface: &str) {}
     fn reload_user_dict(&mut self) -> usize;
     fn flush_learning_now(&mut self) -> io::Result<()>;

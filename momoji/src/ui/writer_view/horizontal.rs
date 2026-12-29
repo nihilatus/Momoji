@@ -4,7 +4,7 @@ use super::{
 use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::writer::{
-    horizontal_line_baseline_y, DiffKind, ParagraphPlaced, PreparedCursor, DEFAULT_TYPESET_METRICS,
+    horizontal_line_baseline_y_with_metrics, DiffKind, ParagraphPlaced, PreparedCursor,
     HORIZONTAL_RUBY_DESCENDER_RATIO, HORIZONTAL_RUBY_GAP_RATIO,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -17,7 +17,7 @@ fn draw_horizontal_side_bar(
     kind: DiffKind,
 ) {
     let font_size_px = ctx.typography.font_size_px;
-    let line_step_y = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio;
+    let line_step_y = font_size_px * ctx.typography.profile.metrics.horizontal_line_step_ratio;
     let start_line = *ctx.visible_units.start();
     let first_vis_line = para_start_unit.max(start_line);
     let last_vis_line = (para_start_unit + visual_units - 1).min(*ctx.visible_units.end());
@@ -83,7 +83,12 @@ pub(super) fn render_horizontal_body(
     };
     if cursor_line >= start_line && cursor_line <= end_line {
         let vis_line = cursor_line - start_line;
-        let baseline_y = horizontal_line_baseline_y(bounds.top, vis_line, font_size_px);
+        let baseline_y = horizontal_line_baseline_y_with_metrics(
+            bounds.top,
+            vis_line,
+            font_size_px,
+            &window.typography.profile.metrics,
+        );
         let cx = bounds.left + cursor_x;
         canvas.draw_vline(
             cx,
@@ -151,7 +156,12 @@ pub(super) fn draw_horizontal_paragraph_cached(
             None => slice.para_start_byte + rel_start_byte,
         };
         let vis_line = global_line - start_line;
-        let baseline_y = horizontal_line_baseline_y(top, vis_line, font_size_px);
+        let baseline_y = horizontal_line_baseline_y_with_metrics(
+            top,
+            vis_line,
+            font_size_px,
+            &ctx.typography.profile.metrics,
+        );
         let gx = left + item.x;
         let is_selected = ctx.selection.as_ref().is_some_and(|range| {
             committed_start_byte >= range.start && committed_start_byte < range.end
@@ -241,7 +251,12 @@ pub(super) fn draw_horizontal_paragraph_cached(
                 continue;
             }
             let vis_line = (slice.para_start_unit + unit) - start_line;
-            let baseline_y = horizontal_line_baseline_y(top, vis_line, font_size_px);
+            let baseline_y = horizontal_line_baseline_y_with_metrics(
+                top,
+                vis_line,
+                font_size_px,
+                &ctx.typography.profile.metrics,
+            );
             let ruby_baseline_y =
                 baseline_y - font_size_px * HORIZONTAL_RUBY_GAP_RATIO - descender_pad;
             let span_left = left + ann.axis_start;

@@ -163,6 +163,11 @@ impl WriterApp {
 
     pub(in crate::app) fn open_menu_tab(&mut self, tab: MenuTab) -> bool {
         let closed_overlay = self.teardown_transient_modes(TeardownReason::MenuOpen);
+        let tab = if !self.has_bluetooth && tab == MenuTab::Bluetooth {
+            MenuTab::Basic
+        } else {
+            tab
+        };
         self.menu.open_tab(tab);
         closed_overlay
     }
@@ -172,6 +177,11 @@ impl WriterApp {
     }
 
     pub fn set_active_tab(&mut self, tab: MenuTab) {
+        let tab = if !self.has_bluetooth && tab == MenuTab::Bluetooth {
+            MenuTab::Basic
+        } else {
+            tab
+        };
         self.menu.set_active_tab(tab);
     }
 

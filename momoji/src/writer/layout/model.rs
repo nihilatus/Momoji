@@ -1,5 +1,5 @@
 use crate::kernel::{WriterFontFamily, WritingDirection};
-use crate::writer::cjk_rules::snap_to_cluster_boundary;
+use crate::writer::cjk_rules::{snap_to_cluster_boundary, TypesetPolicy, DEFAULT_TYPESET_POLICY};
 use crate::writer::inline_text::InlineProjectionMode;
 use std::borrow::Cow;
 
@@ -38,6 +38,7 @@ pub struct LayoutKey {
     /// Ruby font-size scale in permille (`0` disables Ruby / `Plain` mode;
     /// `DEFAULT_RUBY_SCALE_PERMILLE` = `450` enables `ExplicitRuby` overlay).
     pub ruby_scale_permille: u16,
+    pub policy: TypesetPolicy,
 }
 
 impl LayoutKey {
@@ -50,6 +51,7 @@ impl LayoutKey {
             font_weight: 0,
             constraint_bits: u32::try_from(rows_per_col.max(1)).unwrap_or(u32::MAX),
             ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
+            policy: DEFAULT_TYPESET_POLICY,
         }
     }
 
@@ -66,6 +68,7 @@ impl LayoutKey {
             font_weight,
             constraint_bits: max_width.to_bits(),
             ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
+            policy: DEFAULT_TYPESET_POLICY,
         }
     }
 
@@ -101,6 +104,12 @@ impl LayoutKey {
             }
             _ => 0,
         };
+        self
+    }
+
+    /// Returns a copy of this key with an explicit line-breaking policy.
+    pub fn with_policy(mut self, policy: TypesetPolicy) -> Self {
+        self.policy = policy;
         self
     }
 

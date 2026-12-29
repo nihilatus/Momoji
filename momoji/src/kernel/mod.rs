@@ -4,6 +4,7 @@
 //! - **擴充接縫**: 新增跨層純 DTO 或硬體／引擎隔離 Trait 時於此定義。
 
 pub mod bluetooth;
+pub mod device;
 pub mod geometry;
 pub mod hid;
 pub mod ime;
@@ -14,6 +15,7 @@ pub use bluetooth::{
     BtDeviceRow, BtErrorKind, BtNoticeKind, BtStatusKind, PairingPrompt, PairingPromptKind,
     PairingSummaryKind,
 };
+pub use device::DeviceCapabilities;
 pub use geometry::{RectF, ScreenOrientation, SCREEN_ORIENTATION_DEFAULT};
 pub use hid::{HidProbe, NoopHidProbe, SysfsKeyboardNode};
 pub use ime::{
