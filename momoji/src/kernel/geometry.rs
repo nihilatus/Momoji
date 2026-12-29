@@ -35,15 +35,6 @@ impl ScreenOrientation {
         }
     }
 
-    pub fn jp_label(self) -> &'static str {
-        match self {
-            Self::Portrait0 => "縦 0°",
-            Self::Landscape90 => "横 90°",
-            Self::Portrait180 => "縦 180°",
-            Self::Landscape270 => "横 270°",
-        }
-    }
-
     pub fn next(self) -> Self {
         match self {
             Self::Portrait0 => Self::Landscape90,

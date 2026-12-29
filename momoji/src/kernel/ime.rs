@@ -28,16 +28,6 @@ impl Default for ImePrefs {
     }
 }
 
-impl ImePrefs {
-    pub fn mode_badge(self) -> &'static str {
-        if self.native_mode {
-            "あ"
-        } else {
-            "A"
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImePhase {
     Idle,

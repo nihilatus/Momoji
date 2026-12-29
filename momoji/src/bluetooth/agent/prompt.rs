@@ -1,4 +1,4 @@
-use crate::kernel::{PairingPrompt, PairingPromptKind};
+use crate::kernel::{PairingPrompt, PairingPromptKind, PairingSummaryKind};
 use std::fs::File;
 use std::io::Read;
 use std::sync::{Arc, Condvar, Mutex};
@@ -61,12 +61,9 @@ pub(super) fn make_confirm_prompt(
 ) -> PairingPrompt {
     let mac = short_dev(device);
     let summary = if confirmed_by_user {
-        "確認済：相手側でペアリング完了をお待ちください...".to_string()
+        PairingSummaryKind::ConfirmConfirmed
     } else {
-        format!(
-            "確認コード {}：相手側と一致したら「ペア設定（確認）」をタップ",
-            code
-        )
+        PairingSummaryKind::ConfirmCode { code: code.clone() }
     };
     PairingPrompt {
         id,
@@ -87,9 +84,9 @@ pub(super) fn make_enter_prompt(
     entered: Option<u16>,
 ) -> PairingPrompt {
     let mac = short_dev(device);
-    let summary = match entered {
-        Some(n) => format!("キーボードで {} を入力して Enter（{}桁入力済）", code, n),
-        None => format!("キーボードで {} を入力して Enter", code),
+    let summary = PairingSummaryKind::EnterCode {
+        code: code.clone(),
+        entered,
     };
     PairingPrompt {
         id,

@@ -114,18 +114,15 @@ fn classify_falls_back_to_other_and_preserves_message() {
 }
 
 #[test]
-fn display_and_to_user_message_split_diagnostics_from_user_wording() {
-    // Display is for diagnostic logs; to_user_message is for outward UI text.
+fn display_and_to_bt_error_split_diagnostics_from_typed_errors() {
+    // Display is for diagnostic logs; to_bt_error is the typed boundary for locale formatting.
     assert_eq!(DbusError::Cancelled.to_string(), "cancelled");
-    assert_eq!(
-        DbusError::Cancelled.to_user_message(),
-        "キャンセルされました"
-    );
+    assert_eq!(DbusError::Cancelled.to_bt_error(), BtErrorKind::Cancelled);
 
-    // Local deadline/budget expiry: distinguishable in logs, same user wording.
+    // Local deadline/budget expiry: distinguishable in logs, same typed error.
     let local_timeout = DbusError::Timeout(None);
     assert_eq!(local_timeout.to_string(), "timeout (local deadline)");
-    assert_eq!(local_timeout.to_user_message(), "タイムアウト");
+    assert_eq!(local_timeout.to_bt_error(), BtErrorKind::Timeout);
 
     // D-Bus reply timeouts keep the full raw stderr in Display.
     for raw in [
@@ -134,7 +131,7 @@ fn display_and_to_user_message_split_diagnostics_from_user_wording() {
     ] {
         let err = DbusError::Timeout(Some(raw.to_string()));
         assert_eq!(err.to_string(), raw);
-        assert_eq!(err.to_user_message(), "タイムアウト");
+        assert_eq!(err.to_bt_error(), BtErrorKind::Timeout);
     }
 
     // UnknownObject keeps the full raw stderr, including the object path.
@@ -143,30 +140,36 @@ fn display_and_to_user_message_split_diagnostics_from_user_wording() {
     let unknown = DbusError::UnknownObject(unknown_raw.to_string());
     assert_eq!(unknown.to_string(), unknown_raw);
     assert!(unknown.to_string().contains("/org/bluez/hci0/dev_AA_BB"));
-    assert_eq!(unknown.to_user_message(), unknown_raw);
+    assert_eq!(
+        unknown.to_bt_error(),
+        BtErrorKind::Raw(unknown_raw.to_string())
+    );
 
     assert_eq!(
         DbusError::AuthFailed("raw auth reason".to_string()).to_string(),
         "raw auth reason"
     );
     assert_eq!(
-        DbusError::AuthFailed("raw auth reason".to_string()).to_user_message(),
-        "raw auth reason"
+        DbusError::AuthFailed("raw auth reason".to_string()).to_bt_error(),
+        BtErrorKind::Raw("raw auth reason".to_string())
     );
     assert_eq!(
         DbusError::Other("raw other".to_string()).to_string(),
         "raw other"
     );
     assert_eq!(
-        DbusError::Other("raw other".to_string()).to_user_message(),
-        "raw other"
+        DbusError::Other("raw other".to_string()).to_bt_error(),
+        BtErrorKind::Raw("raw other".to_string())
     );
     // Unit variants keep the recognisable D-Bus error token in both views.
     assert_eq!(DbusError::AlreadyConnected.to_string(), "AlreadyConnected");
     assert_eq!(
-        DbusError::AlreadyConnected.to_user_message(),
-        "AlreadyConnected"
+        DbusError::AlreadyConnected.to_bt_error(),
+        BtErrorKind::AlreadyConnected
     );
     assert_eq!(DbusError::AlreadyExists.to_string(), "AlreadyExists");
-    assert_eq!(DbusError::AlreadyExists.to_user_message(), "AlreadyExists");
+    assert_eq!(
+        DbusError::AlreadyExists.to_bt_error(),
+        BtErrorKind::AlreadyExists
+    );
 }

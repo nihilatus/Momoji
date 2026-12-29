@@ -19,7 +19,7 @@ use momoji_test_support::rust_lex::strip_comments_and_strings;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-const TOP_LEVEL_MODULES: [&str; 15] = [
+const TOP_LEVEL_MODULES: [&str; 16] = [
     "app",
     "assets",
     "bluetooth",
@@ -30,6 +30,7 @@ const TOP_LEVEL_MODULES: [&str; 15] = [
     "input",
     "kernel",
     "lexicon",
+    "locale",
     "render",
     "runtime",
     "sys_util",
@@ -52,16 +53,18 @@ fn dep_rule(source: &str) -> &'static [&'static str] {
         "kernel" => &[],
         "sys_util" => &[],
         "assets" => &["kernel", "sys_util"],
+        "locale" => &["kernel"],
         "display" | "hardware" => &["sys_util"],
         "input" | "bluetooth" | "config" => &["kernel", "sys_util"],
         "ime" | "render" | "lexicon" => &["kernel", "sys_util", "assets"],
         // `writer` deliberately excludes `render`, `config`, and `ime`:
         // pure shared types and `TextMeasurer` live in `kernel`.
         "writer" => &["kernel", "sys_util"],
-        "ui" => &["kernel", "sys_util", "render", "writer"],
+        "ui" => &["kernel", "sys_util", "locale", "render", "writer"],
         "app" => &[
             "kernel",
             "sys_util",
+            "locale",
             "ime",
             "lexicon",
             "config",
@@ -77,6 +80,7 @@ fn dep_rule(source: &str) -> &'static [&'static str] {
             "kernel",
             "sys_util",
             "assets",
+            "locale",
             "display",
             "hardware",
             "input",
@@ -800,6 +804,7 @@ mod parser_tests {
         assert_eq!(dep_rule("kernel"), &[] as &[&str]);
         assert_eq!(dep_rule("sys_util"), &[] as &[&str]);
         assert_eq!(dep_rule("assets"), &["kernel", "sys_util"]);
+        assert_eq!(dep_rule("locale"), &["kernel"]);
         assert_eq!(dep_rule("display"), &["sys_util"]);
         assert_eq!(dep_rule("ime"), &["kernel", "sys_util", "assets"]);
         assert_eq!(dep_rule("lexicon"), &["kernel", "sys_util", "assets"]);
@@ -809,12 +814,16 @@ mod parser_tests {
         assert_eq!(dep_rule("render"), &["kernel", "sys_util", "assets"]);
         assert_eq!(dep_rule("bluetooth"), &["kernel", "sys_util"]);
         assert_eq!(dep_rule("writer"), &["kernel", "sys_util"]);
-        assert_eq!(dep_rule("ui"), &["kernel", "sys_util", "render", "writer"]);
+        assert_eq!(
+            dep_rule("ui"),
+            &["kernel", "sys_util", "locale", "render", "writer"]
+        );
         assert_eq!(
             dep_rule("app"),
             &[
                 "kernel",
                 "sys_util",
+                "locale",
                 "ime",
                 "lexicon",
                 "config",
@@ -827,6 +836,48 @@ mod parser_tests {
                 "ui",
             ]
         );
+
+        assert!(!is_forbidden_edge("locale", "kernel"));
+        for target in [
+            "sys_util",
+            "assets",
+            "display",
+            "hardware",
+            "input",
+            "bluetooth",
+            "config",
+            "render",
+            "writer",
+            "ime",
+            "lexicon",
+            "ui",
+            "app",
+            "runtime",
+        ] {
+            assert!(
+                is_forbidden_edge("locale", target),
+                "locale -> {target} must be forbidden"
+            );
+        }
+        for lower in [
+            "kernel",
+            "sys_util",
+            "assets",
+            "display",
+            "hardware",
+            "input",
+            "bluetooth",
+            "config",
+            "render",
+            "writer",
+            "ime",
+            "lexicon",
+        ] {
+            assert!(
+                is_forbidden_edge(lower, "locale"),
+                "{lower} -> locale must be forbidden"
+            );
+        }
 
         assert!(is_forbidden_edge("bluetooth", "app"));
         assert!(is_forbidden_edge("bluetooth", "ui"));
@@ -857,6 +908,7 @@ mod parser_tests {
         assert!(is_forbidden_edge("ui", "hardware"));
         assert!(is_forbidden_edge("ui", "ime"));
         assert!(is_forbidden_edge("ui", "input"));
+        assert!(!is_forbidden_edge("ui", "locale"));
         assert!(!is_forbidden_edge("ui", "writer"));
 
         for source in ["display", "hardware", "render", "config"] {
@@ -873,6 +925,7 @@ mod parser_tests {
         assert!(!is_forbidden_edge("render", "assets"));
         assert!(!is_forbidden_edge("render", "kernel"));
         assert!(!is_forbidden_edge("config", "kernel"));
+        assert!(!is_forbidden_edge("app", "locale"));
         assert!(!is_forbidden_edge("app", "ui"));
         assert!(!is_forbidden_edge("app", "lexicon"));
         assert!(is_forbidden_edge("app", "runtime"));
@@ -882,6 +935,7 @@ mod parser_tests {
                 "kernel",
                 "sys_util",
                 "assets",
+                "locale",
                 "display",
                 "hardware",
                 "input",
@@ -897,6 +951,7 @@ mod parser_tests {
             "kernel",
             "sys_util",
             "assets",
+            "locale",
             "display",
             "hardware",
             "input",

@@ -10,7 +10,10 @@ use crate::sim::harness::{ScenarioResult, SimAssets, SimRenderOptions, SimSessio
 use momoji::app::RefreshMode;
 use momoji::bluetooth::PairingUiAction;
 use momoji::hardware::HardwareBackend;
-use momoji::kernel::{BtDeviceRow, HardwareKeyStroke, KeyCode, PairingPrompt, SysfsKeyboardNode};
+use momoji::kernel::{
+    BtDeviceRow, BtStatusKind, HardwareKeyStroke, KeyCode, PairingPrompt, PairingSummaryKind,
+    SysfsKeyboardNode,
+};
 use momoji::ui::{
     compute_pairing_dialog_layout, compute_recovery_dialog_layout, menu_trigger_rect,
 };
@@ -106,7 +109,7 @@ pub fn run_replay_scenario(
                 } => {
                     let mut st = s.bt_state.lock().unwrap();
                     st.powered = *powered;
-                    st.status_text = status_text.clone();
+                    st.status = BtStatusKind::Custom(status_text.clone());
                     st.devices = devices
                         .iter()
                         .map(|d| BtDeviceRow {
@@ -244,7 +247,7 @@ pub fn run_replay_scenario(
                         device_name: fx.device_name,
                         code: fx.code,
                         entered: fx.entered,
-                        summary: fx.summary,
+                        summary: PairingSummaryKind::Custom(fx.summary),
                         confirmed_by_user: false,
                     });
                     last_prompt_id = Some(prompt_id);

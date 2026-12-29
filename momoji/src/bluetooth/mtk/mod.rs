@@ -18,7 +18,7 @@ use crate::bluetooth::{
 use crate::kernel::HidProbe;
 #[cfg(test)]
 use crate::kernel::NoopHidProbe;
-use crate::kernel::{BtDeviceRow, BT_STATUS_IDLE};
+use crate::kernel::{BtDeviceRow, BtErrorKind, BtStatusKind};
 use dbus_cli::{dbus_call_cancellable, DbusError, ADAPTER_PATH};
 use diag::log_device_introspection_once;
 use radio::is_wmt_ready;
@@ -76,7 +76,7 @@ pub(super) fn remaining_budget_ms(deadline: Option<Instant>, max_timeout_ms: u32
 pub struct MtkBluedroidBackend {
     pub(super) powered: bool,
     pub(super) scanning: bool,
-    pub(super) status_text: String,
+    pub(super) status: BtStatusKind,
     pub(super) devices: Vec<BtDeviceRow>,
     /// Remembers the last non-empty name seen for each MAC (uppercased) so when MTK Bluedroid
     /// clears `Name` to `""` right after `Pair()`, the UI keeps showing the device name instead
@@ -100,7 +100,7 @@ impl MtkBluedroidBackend {
         Self {
             powered: false,
             scanning: false,
-            status_text: BT_STATUS_IDLE.to_string(),
+            status: BtStatusKind::Idle,
             devices: Vec::new(),
             known_names: HashMap::new(),
             bt_config_path: bt_config::default_bt_config_path(),
@@ -188,17 +188,17 @@ impl BluetoothBackend for MtkBluedroidBackend {
         self.refresh_status_inner()
     }
 
-    fn set_powered(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_powered(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         self.set_powered_inner(enabled)
     }
 
-    fn set_scanning(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_scanning(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         self.set_scanning_inner(enabled)
     }
 
-    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, BtErrorKind> {
         self.connect_device_inner(mac, CONNECT_TIMEOUT_MS, BLE_CONNECT_TIMEOUT_MS)
-            .map_err(|e| e.to_user_message())
+            .map_err(|e| e.to_bt_error())
     }
 
     fn auto_reconnect_device(
@@ -315,11 +315,11 @@ impl BluetoothBackend for MtkBluedroidBackend {
         }
     }
 
-    fn disconnect_device(&mut self, mac: &str) -> Result<(), String> {
+    fn disconnect_device(&mut self, mac: &str) -> Result<(), BtErrorKind> {
         self.disconnect_device_inner(mac)
     }
 
-    fn remove_device(&mut self, mac: &str) -> Result<(), String> {
+    fn remove_device(&mut self, mac: &str) -> Result<(), BtErrorKind> {
         self.remove_device_inner(mac)
     }
 }

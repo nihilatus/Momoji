@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 // 15. Mutable global / thread-local state ban in pure and view layers
 // ---------------------------------------------------------------------------
 
-const STATE_FREE_TOP_MODULES: [&str; 9] = [
-    "kernel", "sys_util", "assets", "config", "render", "writer", "ime", "lexicon", "ui",
+const STATE_FREE_TOP_MODULES: [&str; 10] = [
+    "kernel", "sys_util", "assets", "locale", "config", "render", "writer", "ime", "lexicon", "ui",
 ];
 
 /// Zero exemptions: `PERF_BODY_RENDER` was removed; all `STATE_FREE_TOP_MODULES` remain exempt-free.

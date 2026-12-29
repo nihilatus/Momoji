@@ -31,7 +31,7 @@ fn duplicate_device_names_add_mac_tail_in_ui_labels_without_mutating_rows() {
         open_draft_in_secondary: false,
         bt_powered: true,
         bt_scanning: false,
-        bt_status_text: "Bluetooth ON".into(),
+        bt_status: BtStatusKind::Custom("Bluetooth ON".into()),
         bt_connecting_mac: None,
         bt_active_keyboard_name: Some("Momoji JIS KB".into()),
         bt_devices: vec![

@@ -396,7 +396,7 @@ fn pairing_modal_does_not_ack_rendered_when_display_submit_fails() {
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     });
 

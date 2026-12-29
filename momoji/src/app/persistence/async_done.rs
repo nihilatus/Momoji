@@ -139,7 +139,7 @@ impl WriterApp {
                     "[save] Background save failed for {}: {}",
                     draft_done.draft_id, err
                 );
-                let msg = format!("保存失敗(未保存): {}", err);
+                let msg = crate::locale::active::format_save_failed_unsaved(&err);
                 let doc_id = self.workspace.document_id_by_draft_id(&draft_done.draft_id);
                 if let Some(doc_id) = doc_id {
                     if let Some(doc) = self.document_mut(doc_id) {

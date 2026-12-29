@@ -124,7 +124,8 @@ pub struct OutlineEntry {
     /// Heading level (`1..=6`) per [`crate::writer::cjk_rules::detect_heading_level`].
     pub level: u8,
     /// Heading text with the leading `#` run and following blanks
-    /// removed, truncated; `"（無題）"` for a bare `#` heading.
+    /// removed, truncated; empty for a bare `#` heading (display layers apply
+    /// `locale::active::UNTITLED_HEADING`).
     pub title: String,
     /// Exclusive paragraph index where this section ends: the next
     /// heading whose level is `<= level`, or the paragraph count.
@@ -148,7 +149,7 @@ pub(super) fn outline_title(body: &str, level: u8) -> String {
         .trim_start_matches([' ', '\t', '\u{3000}'])
         .trim_end();
     if title.is_empty() {
-        "（無題）".to_string()
+        String::new()
     } else {
         truncate_title_to(title, OUTLINE_TITLE_MAX_CHARS)
     }

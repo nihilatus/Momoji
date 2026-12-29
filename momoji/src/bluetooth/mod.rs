@@ -11,7 +11,7 @@ mod service;
 
 pub use service::BluetoothService;
 
-use crate::kernel::{BtDeviceRow, PairingPrompt, BT_STATUS_IDLE};
+use crate::kernel::{BtDeviceRow, BtErrorKind, BtNoticeKind, BtStatusKind, PairingPrompt};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
@@ -44,7 +44,7 @@ pub fn bt_power_off_on_suspend_enabled() -> bool {
 pub struct BtStatusSnapshot {
     pub powered: bool,
     pub scanning: bool,
-    pub status_text: String,
+    pub status: BtStatusKind,
     pub pairing_prompt: Option<PairingPrompt>,
     pub connecting_mac: Option<String>,
     pub devices: Vec<BtDeviceRow>,
@@ -56,7 +56,7 @@ impl Default for BtStatusSnapshot {
         Self {
             powered: false,
             scanning: false,
-            status_text: BT_STATUS_IDLE.to_string(),
+            status: BtStatusKind::Idle,
             pairing_prompt: None,
             connecting_mac: None,
             devices: Vec::new(),
@@ -79,7 +79,7 @@ pub enum AutoReconnectOutcome {
         outcome: ConnectOutcome,
     },
     AlreadyActive,
-    NotReady(String),
+    NotReady(BtErrorKind),
     HidNotEstablished {
         mac: String,
     },
@@ -169,9 +169,9 @@ impl PairingSink {
 /// can be added later without changing UI or main loop logic.
 pub trait BluetoothBackend: Send {
     fn refresh_status(&mut self) -> BtStatusSnapshot;
-    fn set_powered(&mut self, enabled: bool) -> Result<(), String>;
-    fn set_scanning(&mut self, enabled: bool) -> Result<(), String>;
-    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String>;
+    fn set_powered(&mut self, enabled: bool) -> Result<(), BtErrorKind>;
+    fn set_scanning(&mut self, enabled: bool) -> Result<(), BtErrorKind>;
+    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, BtErrorKind>;
     fn auto_reconnect_device(
         &mut self,
         mac: &str,
@@ -188,9 +188,9 @@ pub trait BluetoothBackend: Send {
             Err(e) => AutoReconnectOutcome::NotReady(e),
         }
     }
-    fn disconnect_device(&mut self, mac: &str) -> Result<(), String>;
-    fn remove_device(&mut self, _mac: &str) -> Result<(), String> {
-        Err("未対応".to_string())
+    fn disconnect_device(&mut self, mac: &str) -> Result<(), BtErrorKind>;
+    fn remove_device(&mut self, _mac: &str) -> Result<(), BtErrorKind> {
+        Err(BtErrorKind::Unsupported)
     }
     /// Called synchronously before kernel suspend-to-RAM to stop discovery cleanly.
     fn prepare_suspend(&mut self) {
@@ -229,24 +229,24 @@ impl BluetoothBackend for NullBluetoothBackend {
         BtStatusSnapshot::default()
     }
 
-    fn set_powered(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_powered(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         if enabled {
-            Err("Bluetooth disabled".to_string())
+            Err(BtErrorKind::Disabled)
         } else {
             Ok(())
         }
     }
 
-    fn set_scanning(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_scanning(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         if enabled {
-            Err("Bluetooth disabled".to_string())
+            Err(BtErrorKind::Disabled)
         } else {
             Ok(())
         }
     }
 
-    fn connect_device(&mut self, _mac: &str) -> Result<ConnectOutcome, String> {
-        Err("Bluetooth disabled".to_string())
+    fn connect_device(&mut self, _mac: &str) -> Result<ConnectOutcome, BtErrorKind> {
+        Err(BtErrorKind::Disabled)
     }
 
     fn auto_reconnect_device(
@@ -257,12 +257,12 @@ impl BluetoothBackend for NullBluetoothBackend {
         AutoReconnectOutcome::Cancelled
     }
 
-    fn disconnect_device(&mut self, _mac: &str) -> Result<(), String> {
+    fn disconnect_device(&mut self, _mac: &str) -> Result<(), BtErrorKind> {
         Ok(())
     }
 
-    fn remove_device(&mut self, _mac: &str) -> Result<(), String> {
-        Err("Bluetooth disabled".to_string())
+    fn remove_device(&mut self, _mac: &str) -> Result<(), BtErrorKind> {
+        Err(BtErrorKind::Disabled)
     }
 
     fn prepare_suspend(&mut self) {}
@@ -327,7 +327,7 @@ pub enum BtEvent {
         mac: String,
         reason: String,
     },
-    Notice(String),
+    Notice(BtNoticeKind),
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 //! `crate::app` or `crate::lexicon` and holds no mutable state.
 
 use crate::kernel::{ImePhase, ImeRenderState, RectF, WriterFontFamily};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, truncate_to_width, ButtonSpec};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
@@ -112,7 +113,7 @@ fn render_header(
     );
 
     let badge_text = if ime_mode_label.trim().is_empty() {
-        "あ"
+        loc::IME_MODE_BADGE_NATIVE
     } else {
         ime_mode_label
     };
@@ -144,7 +145,7 @@ fn render_header(
     );
     fonts.draw_text(
         canvas,
-        "ルビ編集",
+        loc::FURIGANA_TITLE,
         inner_left,
         baseline,
         TextStyle::new(WriterFontFamily::Gothic, 24.0, 2, 0x00),
@@ -180,7 +181,7 @@ fn render_preview(
     );
     let is_placeholder = live_reading.is_empty();
     let ruby_raw = if is_placeholder {
-        "(読みを入力)"
+        loc::FURIGANA_READING_PLACEHOLDER
     } else {
         live_reading.as_str()
     };
@@ -219,7 +220,7 @@ fn render_input_box(
     row_rect: RectF,
     view: &FuriganaOverlayView<'_>,
 ) {
-    let label = "読み";
+    let label = loc::FURIGANA_READING_LABEL;
     let label_size = 20.0f32;
     let label_w = fonts.measure_text(label, WriterFontFamily::Gothic, label_size, 2);
     fonts.draw_text(
@@ -418,36 +419,44 @@ pub fn render_furigana_overlay(
             btn_bottom,
         );
         let cancel = RectF::new(remove.right + BTN_GAP, btn_top, inner_right, btn_bottom);
-        draw_button(canvas, fonts, ButtonSpec::new(confirm, "確定", true, 22.0));
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(remove, "ルビ削除", false, 22.0),
+            ButtonSpec::new(confirm, loc::FURIGANA_CONFIRM, true, 22.0),
         );
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(cancel, "キャンセル", false, 22.0),
+            ButtonSpec::new(remove, loc::FURIGANA_REMOVE, false, 22.0),
+        );
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(cancel, loc::FURIGANA_CANCEL, false, 22.0),
         );
         (confirm, Some(remove), cancel)
     } else {
         let btn_w = ((inner_w - BTN_GAP) / 2.0).max(40.0);
         let confirm = RectF::new(inner_left, btn_top, inner_left + btn_w, btn_bottom);
         let cancel = RectF::new(confirm.right + BTN_GAP, btn_top, inner_right, btn_bottom);
-        draw_button(canvas, fonts, ButtonSpec::new(confirm, "確定", true, 22.0));
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(cancel, "キャンセル", false, 22.0),
+            ButtonSpec::new(confirm, loc::FURIGANA_CONFIRM, true, 22.0),
+        );
+        draw_button(
+            canvas,
+            fonts,
+            ButtonSpec::new(cancel, loc::FURIGANA_CANCEL, false, 22.0),
         );
         (confirm, None, cancel)
     };
 
     canvas.draw_hline(card.left + 12.0, card.right - 12.0, footer_top, 1.5, 0x00);
     let hint_raw = if view.had_existing_ruby {
-        "Enter 確定 / 空欄で削除 / Esc 取消"
+        loc::FURIGANA_HINT_WITH_EXISTING
     } else {
-        "Enter 確定 / Esc 取消"
+        loc::FURIGANA_HINT_NEW
     };
     let hint_text = truncate_to_width(fonts, hint_raw, inner_w, 18.0, 0);
     let footer_clip = RectF::new(inner_left, footer_top + 2.0, inner_right, card.bottom - 2.0);

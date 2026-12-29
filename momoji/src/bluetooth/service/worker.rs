@@ -177,7 +177,9 @@ impl BtWorker {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(mac);
         let outcome = if !pre.powered && !self.reconnect.evdev_connected {
-            pre.status_text = format!("Bluetooth を起動中（{}）...", display);
+            pre.status = crate::kernel::BtStatusKind::PoweringOnFor {
+                display: display.to_string(),
+            };
             pre.connecting_mac = Some(mac.to_string());
             let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
             match self.backend.set_powered(true) {
@@ -191,7 +193,9 @@ impl BtWorker {
                         self.reconnect.clear_timer();
                         return;
                     }
-                    powered_snap.status_text = format!("自動再接続中 ({})...", display);
+                    powered_snap.status = crate::kernel::BtStatusKind::AutoReconnecting {
+                        display: display.to_string(),
+                    };
                     powered_snap.connecting_mac = Some(mac.to_string());
                     let _ = self.evt_tx.send(BtEvent::StatusUpdated(powered_snap));
                     self.backend.auto_reconnect_device(mac, fallback_name)
@@ -199,7 +203,9 @@ impl BtWorker {
                 Err(e) => AutoReconnectOutcome::NotReady(e),
             }
         } else {
-            pre.status_text = format!("自動再接続中 ({})...", display);
+            pre.status = crate::kernel::BtStatusKind::AutoReconnecting {
+                display: display.to_string(),
+            };
             pre.connecting_mac = Some(mac.to_string());
             let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
             self.backend.auto_reconnect_device(mac, fallback_name)

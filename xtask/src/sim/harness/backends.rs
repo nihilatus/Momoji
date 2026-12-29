@@ -2,7 +2,7 @@ use super::RecordedDrawCall;
 use momoji::bluetooth::{BluetoothBackend, BtStatusSnapshot, ConnectOutcome};
 use momoji::display::{DisplayBackend, DisplayError, DrawGrayRequest};
 use momoji::hardware::{DeviceState, HardwareBackend};
-use momoji::kernel::{BtDeviceRow, SysfsKeyboardNode};
+use momoji::kernel::{BtDeviceRow, BtErrorKind, BtStatusKind, SysfsKeyboardNode};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 
@@ -128,7 +128,7 @@ impl HardwareBackend for VirtualHardware {
 pub struct MockBtState {
     pub powered: bool,
     pub scanning: bool,
-    pub status_text: String,
+    pub status: BtStatusKind,
     pub devices: Vec<BtDeviceRow>,
     pub uhid_nodes: Vec<SysfsKeyboardNode>,
 }
@@ -138,7 +138,7 @@ impl Default for MockBtState {
         Self {
             powered: true,
             scanning: false,
-            status_text: "Bluetooth 待機中".to_string(),
+            status: BtStatusKind::Idle,
             devices: Vec::new(),
             uhid_nodes: Vec::new(),
         }
@@ -161,7 +161,7 @@ impl BluetoothBackend for VirtualBluetoothBackend {
         BtStatusSnapshot {
             powered: st.powered,
             scanning: st.scanning,
-            status_text: st.status_text.clone(),
+            status: st.status.clone(),
             pairing_prompt: None,
             connecting_mac: None,
             devices: st.devices.clone(),
@@ -169,30 +169,30 @@ impl BluetoothBackend for VirtualBluetoothBackend {
         }
     }
 
-    fn set_powered(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_powered(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         let mut st = self.shared.lock().unwrap();
         st.powered = enabled;
         if !enabled {
             st.scanning = false;
-            st.status_text = "Bluetooth オフ".to_string();
+            st.status = BtStatusKind::Custom("Bluetooth オフ".to_string());
         } else {
-            st.status_text = "Bluetooth 待機中".to_string();
+            st.status = BtStatusKind::Idle;
         }
         Ok(())
     }
 
-    fn set_scanning(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_scanning(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         let mut st = self.shared.lock().unwrap();
         st.scanning = enabled;
-        st.status_text = if enabled {
-            "周辺デバイスをスキャン中...".to_string()
+        st.status = if enabled {
+            BtStatusKind::Custom("周辺デバイスをスキャン中...".to_string())
         } else {
-            "Bluetooth 待機中".to_string()
+            BtStatusKind::Idle
         };
         Ok(())
     }
 
-    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, BtErrorKind> {
         let mut st = self.shared.lock().unwrap();
         for dev in &mut st.devices {
             if dev.mac.eq_ignore_ascii_case(mac) {
@@ -205,10 +205,10 @@ impl BluetoothBackend for VirtualBluetoothBackend {
                 });
             }
         }
-        Err("対象デバイスが見つかりません".to_string())
+        Err(BtErrorKind::Raw("対象デバイスが見つかりません".to_string()))
     }
 
-    fn disconnect_device(&mut self, mac: &str) -> Result<(), String> {
+    fn disconnect_device(&mut self, mac: &str) -> Result<(), BtErrorKind> {
         let mut st = self.shared.lock().unwrap();
         for dev in &mut st.devices {
             if dev.mac.eq_ignore_ascii_case(mac) {
@@ -219,7 +219,7 @@ impl BluetoothBackend for VirtualBluetoothBackend {
         Ok(())
     }
 
-    fn remove_device(&mut self, mac: &str) -> Result<(), String> {
+    fn remove_device(&mut self, mac: &str) -> Result<(), BtErrorKind> {
         let mut st = self.shared.lock().unwrap();
         st.devices.retain(|d| !d.mac.eq_ignore_ascii_case(mac));
         Ok(())

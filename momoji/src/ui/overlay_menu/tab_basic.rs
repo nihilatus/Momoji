@@ -1,6 +1,7 @@
 use super::layout::{draw_bar, pair_row_rects, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{RectF, ScreenOrientation, WriterFontFamily, WritingDirection};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
 
@@ -47,11 +48,7 @@ pub(super) fn render(
 ) {
     let (left, right, top) = layout.body_bounds();
 
-    let b_label = if state.has_brightness {
-        format!("明るさ　{}%", state.brightness)
-    } else {
-        format!("明るさ　{}% (未検出)", state.brightness)
-    };
+    let b_label = loc::format_menu_brightness(state.brightness, state.has_brightness);
     fonts.draw_text(
         canvas,
         &b_label,
@@ -64,18 +61,27 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(b_off, "消灯", state.brightness == 0, 22.0),
+        ButtonSpec::new(
+            b_off,
+            loc::MENU_LABEL_LIGHT_OFF,
+            state.brightness == 0,
+            22.0,
+        ),
     );
-    draw_button(canvas, fonts, ButtonSpec::new(b_m, "−", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(b_m, loc::MENU_SLIDER_MINUS, false, 26.0),
+    );
     draw_bar(canvas, b_bar, state.brightness as f32 / 100.0);
-    draw_button(canvas, fonts, ButtonSpec::new(b_p, "＋", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(b_p, loc::MENU_SLIDER_PLUS, false, 26.0),
+    );
 
     let y2 = top + WARMTH_ROW_OFFSET;
-    let w_label = if state.has_warmth {
-        format!("色温度　{}%", state.warmth)
-    } else {
-        format!("色温度　{}% (未検出)", state.warmth)
-    };
+    let w_label = loc::format_menu_warmth(state.warmth, state.has_warmth);
     fonts.draw_text(
         canvas,
         &w_label,
@@ -88,16 +94,24 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(w_rst, "標準", state.warmth == 0, 22.0),
+        ButtonSpec::new(w_rst, loc::MENU_LABEL_STANDARD, state.warmth == 0, 22.0),
     );
-    draw_button(canvas, fonts, ButtonSpec::new(w_m, "−", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(w_m, loc::MENU_SLIDER_MINUS, false, 26.0),
+    );
     draw_bar(canvas, w_bar, state.warmth as f32 / 100.0);
-    draw_button(canvas, fonts, ButtonSpec::new(w_p, "＋", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(w_p, loc::MENU_SLIDER_PLUS, false, 26.0),
+    );
 
     let y3 = top + DIRECTION_ROW_OFFSET;
     fonts.draw_text(
         canvas,
-        "書字方向",
+        loc::MENU_DIRECTION_TITLE,
         left,
         y3 + 24.0,
         TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
@@ -109,7 +123,7 @@ pub(super) fn render(
         fonts,
         ButtonSpec::new(
             v_btn,
-            "縦書き",
+            loc::MENU_DIRECTION_VERTICAL,
             state.direction == WritingDirection::VerticalRl,
             24.0,
         ),
@@ -119,7 +133,7 @@ pub(super) fn render(
         fonts,
         ButtonSpec::new(
             h_btn,
-            "横書き",
+            loc::MENU_DIRECTION_HORIZONTAL,
             state.direction == WritingDirection::Horizontal,
             24.0,
         ),
@@ -128,7 +142,7 @@ pub(super) fn render(
     let y4 = top + ORIENTATION_ROW_OFFSET;
     fonts.draw_text(
         canvas,
-        "画面の向き",
+        loc::MENU_ORIENTATION_TITLE,
         left,
         y4 + 24.0,
         TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
@@ -139,7 +153,12 @@ pub(super) fn render(
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(r, orient.jp_label(), state.orientation == *orient, 22.0),
+            ButtonSpec::new(
+                r,
+                loc::screen_orientation_label(*orient),
+                state.orientation == *orient,
+                22.0,
+            ),
         );
     }
 }

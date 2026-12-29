@@ -220,11 +220,11 @@ impl WriterApp {
                 }
                 BtEvent::BondInvalid { mac, reason } => {
                     eprintln!("[app] Bond invalid for {}: {}", mac, reason);
-                    self.set_notice("ペア情報が無効です。解除して再ペアリングしてください");
+                    self.set_notice(crate::locale::active::NOTICE_BT_BOND_INVALID);
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
-                BtEvent::Notice(msg) => {
-                    self.set_notice(msg);
+                BtEvent::Notice(notice) => {
+                    self.set_notice(crate::locale::active::bt_notice_text(&notice));
                     refresh = refresh.merge(RefreshMode::QualityGc16);
                 }
             }

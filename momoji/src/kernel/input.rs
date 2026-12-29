@@ -5,13 +5,6 @@ pub enum PhysicalKeyboardLayout {
 }
 
 impl PhysicalKeyboardLayout {
-    pub fn jp_label(self) -> &'static str {
-        match self {
-            Self::Us => "US 配列",
-            Self::Jis => "JIS 配列",
-        }
-    }
-
     pub fn as_conf_str(self) -> &'static str {
         match self {
             Self::Us => "us",
@@ -37,13 +30,6 @@ pub enum SpaceWidthMode {
 }
 
 impl SpaceWidthMode {
-    pub fn jp_label(self) -> &'static str {
-        match self {
-            Self::GenkoFullWidth => "原稿 (全角)",
-            Self::MarkdownHalfWidth => "MD (半角)",
-        }
-    }
-
     pub fn as_conf_str(self) -> &'static str {
         match self {
             Self::GenkoFullWidth => "full",
@@ -69,13 +55,6 @@ pub enum VerticalImeArrowMode {
 }
 
 impl VerticalImeArrowMode {
-    pub fn jp_label(self) -> &'static str {
-        match self {
-            Self::StandardIme => "標準 IME",
-            Self::VisualDirection => "視覚方向",
-        }
-    }
-
     pub fn as_conf_str(self) -> &'static str {
         match self {
             Self::StandardIme => "standard",

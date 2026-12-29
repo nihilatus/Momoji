@@ -499,12 +499,11 @@ fn collect_outline_nested_sections_titles_and_stats() {
         assert_eq!(entry.section_genko_cells, m.genko_cells, "{entry:?}");
     }
 
-    // Bare headings get the untitled label; full-width space and
-    // tab separators are stripped.
+    // Bare headings stay empty in `writer`; display layers apply the localized untitled label.
     let tree = ParagraphTree::from_str("#\n## \n###\u{3000}表題\n####\tタイトル\n");
     let outline = tree.collect_outline();
     let titles: Vec<&str> = outline.iter().map(|e| e.title.as_str()).collect();
-    assert_eq!(titles, vec!["（無題）", "（無題）", "表題", "タイトル"]);
+    assert_eq!(titles, vec!["", "", "表題", "タイトル"]);
 
     // No headings at all.
     assert!(ParagraphTree::from_str("本文のみ\n第二行")

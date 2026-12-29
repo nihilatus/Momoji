@@ -1,14 +1,6 @@
 use super::*;
 
 #[test]
-fn short_err_strips_dbus_prefixes() {
-    assert_eq!(
-        short_err("Error org.bluez.Error.AuthenticationFailed: Authentication Failed\nmore"),
-        "AuthenticationFailed: Authentication Failed"
-    );
-}
-
-#[test]
 fn mtm_alias_falls_back_to_name_and_paired_peripheral_is_hid() {
     let sample = momoji_test_support::fixture_text(
         "bluetooth/managed_objects/writerdeck_connected__empty_alias_uuid.dbus.txt",
@@ -144,11 +136,9 @@ fn prioritizes_unnamed_ble_hid_devices_and_preserves_duplicate_names() {
 
 #[test]
 fn auth_failure_classification_and_rpa_fallback_matching() {
-    let wrapped = format!(
-        "接続できません: {}",
-        short_err("Error org.bluez.Error.AuthenticationFailed: Authentication Failed")
-    );
-    assert!(is_auth_failure(&wrapped));
+    assert!(is_auth_failure(
+        "Error org.bluez.Error.AuthenticationFailed: Authentication Failed"
+    ));
     assert!(is_auth_failure("org.bluez.Error.AuthenticationRejected"));
     assert!(is_auth_failure("Pin or Key Missing"));
     assert!(!is_auth_failure("接続できません: タイムアウト"));

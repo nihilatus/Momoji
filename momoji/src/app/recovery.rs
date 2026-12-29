@@ -1,4 +1,5 @@
 use super::{RecoveryCandidate, RecoveryKind, TeardownReason, WalReconcileEvent, WriterApp};
+use crate::locale::active as loc;
 
 /// Startup WAL reconcile notice: maps the reconcile events drained
 /// from the draft repository to the status-bar message shown on boot.
@@ -7,19 +8,19 @@ pub(super) fn wal_reconcile_notice(wal_events: &[WalReconcileEvent]) -> Option<S
         .iter()
         .any(|event| matches!(event, WalReconcileEvent::QuarantinedConflict { .. }))
     {
-        Some("外部編集を検出したため差分ログを退避しました".to_string())
+        Some(loc::NOTICE_WAL_QUARANTINED_CONFLICT.to_string())
     } else if wal_events
         .iter()
         .any(|event| matches!(event, WalReconcileEvent::QuarantinedCorrupt { .. }))
     {
-        Some("差分ログ破損のため退避しました".to_string())
+        Some(loc::NOTICE_WAL_QUARANTINED_CORRUPT.to_string())
     } else if wal_events.iter().any(|event| {
         matches!(
             event,
             WalReconcileEvent::Recovered { .. } | WalReconcileEvent::RecoveredFromBackup { .. }
         )
     }) {
-        Some("前回終了時の自動保存を復元しました".to_string())
+        Some(loc::NOTICE_WAL_RECOVERED.to_string())
     } else {
         None
     }
@@ -68,15 +69,15 @@ impl WriterApp {
                 self.clear_exit_save_failure_if_no_errors();
                 self.update_last_draft_config();
                 let notice = match flush.auxiliary_failure_label() {
-                    Some(aux_label) => format!("復旧しました: {}（{}）", recovered_id, aux_label),
-                    None => format!("復旧しました: {}", recovered_id),
+                    Some(aux_label) => loc::format_recovered_with_aux(&recovered_id, aux_label),
+                    None => loc::format_recovered(&recovered_id),
                 };
                 self.set_notice(notice);
                 true
             }
             Err(err) => {
                 eprintln!("[recovery] Failed to apply {}: {}", candidate.draft_id, err);
-                let msg = format!("復旧失敗: {}", err);
+                let msg = loc::format_recovery_failed(&err);
                 self.active_document_mut()
                     .set_save_error_notice(msg.clone());
                 self.set_notice(msg);
@@ -93,7 +94,7 @@ impl WriterApp {
         match self.drafts.discard_recovery(&candidate) {
             Ok(()) => {
                 self.pending_recoveries.remove(0);
-                self.set_notice(format!("復旧候補を破棄: {}", candidate.draft_id));
+                self.set_notice(loc::format_recovery_discarded(&candidate.draft_id));
                 true
             }
             Err(err) => {
@@ -101,7 +102,7 @@ impl WriterApp {
                     "[recovery] Failed to discard {}: {}",
                     candidate.draft_id, err
                 );
-                self.set_notice(format!("破棄失敗: {}", err));
+                self.set_notice(loc::format_recovery_discard_failed(&err));
                 false
             }
         }
@@ -114,7 +115,7 @@ impl WriterApp {
             if candidate.kind == RecoveryKind::TempFile {
                 self.drafts.mark_temp_recovery_deferred(&candidate.draft_id);
             }
-            self.set_notice("復旧を保留しました（次回起動時に再確認）");
+            self.set_notice(loc::NOTICE_RECOVERY_DEFERRED);
         }
     }
 }

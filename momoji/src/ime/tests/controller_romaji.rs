@@ -268,16 +268,12 @@ fn next_character_autocommit_replaces_converted_suffix() {
 }
 
 #[test]
-fn ime_prefs_defaults_and_mode_badge() {
-    let mut prefs = ImePrefs::default();
+fn ime_prefs_defaults() {
+    let prefs = ImePrefs::default();
     assert!(prefs.native_mode);
     assert_eq!(prefs.keyboard_layout, PhysicalKeyboardLayout::Us);
     assert_eq!(prefs.space_width_mode, SpaceWidthMode::GenkoFullWidth);
     assert_eq!(prefs.vertical_arrow_mode, VerticalImeArrowMode::StandardIme);
-    assert_eq!(prefs.mode_badge(), "あ");
-
-    prefs.native_mode = false;
-    assert_eq!(prefs.mode_badge(), "A");
 }
 
 #[test]

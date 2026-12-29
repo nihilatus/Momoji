@@ -139,31 +139,28 @@ fn map_connect_error_auth_failed_uses_raw_reason_once_without_context_prefix() {
         "AA:BB:CC:DD:EE:FF",
         false,
         ConnectError::AuthFailed {
-            context: "接続できません",
+            context: AuthFailContext::Connect,
             raw_reason: raw_reason.clone(),
         },
     );
     match outcome {
         AutoReconnectOutcome::BondInvalid { mac, reason } => {
             assert_eq!(mac, "AA:BB:CC:DD:EE:FF");
-            // Exactly one short_err application on the raw reason:
-            // no "接続できません: " prefix consuming the 60-char budget.
-            assert_eq!(reason, short_err(&raw_reason));
-            assert!(!reason.starts_with("接続できません"));
-            assert_eq!(reason.chars().count(), 60);
+            // Diagnostic BondInvalid keeps the complete, untruncated raw reason.
+            assert_eq!(reason, raw_reason);
         }
         other => panic!("expected BondInvalid, got {other:?}"),
     }
 
-    // Manual-connect wording still goes through to_user_message with the
-    // context prefix and a single short_err on the raw reason.
+    // Manual-connect wording maps to typed BtErrorKind::PairingAuthFailed with the
+    // full untruncated raw reason; locale applies 60-char truncation for UI display.
     let err = ConnectError::AuthFailed {
-        context: "ペアリング失敗",
+        context: AuthFailContext::Pair,
         raw_reason: raw_reason.clone(),
     };
     assert_eq!(
-        err.to_user_message(),
-        format!("ペアリング失敗: {}", short_err(&raw_reason))
+        err.to_bt_error(),
+        BtErrorKind::PairingAuthFailed { reason: raw_reason }
     );
 }
 
@@ -179,10 +176,9 @@ fn map_connect_error_hid_cancelled_and_other_do_not_depend_on_japanese_text() {
         }
         other => panic!("expected HidNotEstablished, got {other:?}"),
     }
-    // The typed variant's outward wording is unchanged.
     assert_eq!(
-        ConnectError::HidNotEstablished.to_user_message(),
-        "HID未確立（対象デバイスのキーボード入力を確認できません）"
+        ConnectError::HidNotEstablished.to_bt_error(),
+        BtErrorKind::HidNotEstablished
     );
 
     assert!(matches!(
@@ -196,7 +192,7 @@ fn map_connect_error_hid_cancelled_and_other_do_not_depend_on_japanese_text() {
             "AA:BB:CC:DD:EE:FF",
             true,
             ConnectError::AuthFailed {
-                context: "接続できません",
+                context: AuthFailContext::Connect,
                 raw_reason: "Pin or Key Missing".to_string(),
             }
         ),
@@ -206,14 +202,14 @@ fn map_connect_error_hid_cancelled_and_other_do_not_depend_on_japanese_text() {
     match map_connect_error_to_auto_reconnect(
         "AA:BB:CC:DD:EE:FF",
         false,
-        ConnectError::Other("タイムアウト".to_string()),
+        ConnectError::Other(BtErrorKind::Timeout),
     ) {
-        AutoReconnectOutcome::NotReady(msg) => assert_eq!(msg, "タイムアウト"),
+        AutoReconnectOutcome::NotReady(err) => assert_eq!(err, BtErrorKind::Timeout),
         other => panic!("expected NotReady, got {other:?}"),
     }
     assert_eq!(
-        ConnectError::Cancelled.to_user_message(),
-        "キャンセルされました"
+        ConnectError::Cancelled.to_bt_error(),
+        BtErrorKind::Cancelled
     );
 }
 
@@ -376,7 +372,7 @@ fn post_pair_acl_retry_is_bounded_to_one_attempt_when_hid_stays_missing() {
 #[test]
 fn post_pair_acl_retry_propagates_auth_failure_without_waiting_for_hid() {
     let auth_failed = ConnectError::AuthFailed {
-        context: "接続できません",
+        context: AuthFailContext::Connect,
         raw_reason: "Pin or Key Missing".to_string(),
     };
     let mut ops = FakePostPairAclRetryOps {

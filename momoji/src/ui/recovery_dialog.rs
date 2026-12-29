@@ -1,7 +1,8 @@
 use crate::kernel::{RectF, WriterFontFamily};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
-use crate::writer::{format_genko_sheets, RecoveryCandidate, RecoveryKind};
+use crate::writer::{RecoveryCandidate, RecoveryKind, GENKO_CELLS_PER_SHEET};
 use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,18 +60,6 @@ pub fn compute_recovery_dialog_layout(logical_w: usize, logical_h: usize) -> Rec
     }
 }
 
-fn format_duration_jp(secs: u64) -> String {
-    if secs < 60 {
-        format!("{}秒", secs)
-    } else if secs < 3600 {
-        format!("{}分", secs / 60)
-    } else if secs < 86_400 {
-        format!("{}時間", secs / 3600)
-    } else {
-        format!("{}日", secs / 86_400)
-    }
-}
-
 pub fn render_recovery_dialog(
     canvas: &mut GrayCanvas,
     fonts: &mut SwashFontEngine,
@@ -89,14 +78,14 @@ pub fn render_recovery_dialog(
 
     fonts.draw_text(
         canvas,
-        "未保存・バックアップの復旧確認",
+        loc::RECOVERY_TITLE,
         inner_left,
         c.top + 46.0,
         TextStyle::new(WriterFontFamily::Gothic, 26.0, 2, 0x00),
         Some(text_clip),
     );
     if remaining_count > 1 {
-        let badge = format!("残り {}件", remaining_count);
+        let badge = loc::format_recovery_remaining(remaining_count);
         let bw = fonts.measure_text(&badge, WriterFontFamily::Gothic, 21.0, 0);
         fonts.draw_text(
             canvas,
@@ -115,9 +104,9 @@ pub fn render_recovery_dialog(
         0x00,
     );
 
-    let file_line = format!(
-        "原稿: {}  「{}」",
-        candidate.draft_id, candidate.recovery_summary.title_preview
+    let file_line = loc::format_recovery_file_line(
+        &candidate.draft_id,
+        &candidate.recovery_summary.title_preview,
     );
     fonts.draw_text(
         canvas,
@@ -131,16 +120,16 @@ pub fn render_recovery_dialog(
     let desc_line = match candidate.kind {
         RecoveryKind::BackupForMissingMain => {
             if candidate.main_summary.is_some() {
-                "正式ファイルが空ですが、バックアップ(.bak)に内容が残っています。"
+                loc::RECOVERY_DESC_BACKUP_WITH_MAIN
             } else {
-                "正式ファイルが見つかりませんが、バックアップ(.bak)が残っています。"
+                loc::RECOVERY_DESC_BACKUP_NO_MAIN
             }
         }
         RecoveryKind::TempFile => {
             if candidate.main_summary.is_some() {
-                "保存途中の暫定ファイル(.tmp)が残っています。どちらを使うか選んでください。"
+                loc::RECOVERY_DESC_TEMP_WITH_MAIN
             } else {
-                "正式ファイルはありませんが、保存途中の暫定ファイル(.tmp)が残っています。"
+                loc::RECOVERY_DESC_TEMP_NO_MAIN
             }
         }
     };
@@ -167,40 +156,38 @@ pub fn render_recovery_dialog(
         info_box.bottom - 8.0,
     );
     let src_tag = match candidate.kind {
-        RecoveryKind::BackupForMissingMain => ".bak バックアップ",
-        RecoveryKind::TempFile => ".tmp 暫定ファイル",
+        RecoveryKind::BackupForMissingMain => loc::RECOVERY_SRC_BACKUP,
+        RecoveryKind::TempFile => loc::RECOVERY_SRC_TEMP,
     };
-    let line1 = format!(
-        "復旧候補 [{}]: {}字 ({}枚)",
+    let rec_sheets = loc::format_genko_sheets(
+        candidate.recovery_summary.genko_cells,
+        GENKO_CELLS_PER_SHEET,
+    );
+    let line1 = loc::format_recovery_candidate_line(
         src_tag,
         candidate.recovery_summary.char_count,
-        format_genko_sheets(candidate.recovery_summary.genko_cells)
+        &rec_sheets,
     );
     let line2 = match &candidate.main_summary {
-        Some(main) => format!(
-            "正式ファイル: {}字 ({}枚)",
-            main.char_count,
-            format_genko_sheets(main.genko_cells)
-        ),
-        None => "正式ファイル: なし（復旧すると復元されます）".to_string(),
+        Some(main) => {
+            let main_sheets = loc::format_genko_sheets(main.genko_cells, GENKO_CELLS_PER_SHEET);
+            loc::format_recovery_main_line(main.char_count, &main_sheets)
+        }
+        None => loc::RECOVERY_MAIN_NONE.to_string(),
     };
     let line3 = match &candidate.main_summary {
         Some(main) => {
             let rec_t = candidate.recovery_summary.last_modified_secs;
             let main_t = main.last_modified_secs;
-            match rec_t.cmp(&main_t) {
-                Ordering::Greater => format!(
-                    "更新時刻比較: 復旧候補の方が {} 新しい",
-                    format_duration_jp(rec_t - main_t)
-                ),
-                Ordering::Less => format!(
-                    "更新時刻比較: 正式ファイルの方が {} 新しい",
-                    format_duration_jp(main_t - rec_t)
-                ),
-                Ordering::Equal => "更新時刻比較: 同じ時刻".to_string(),
-            }
+            let cmp = rec_t.cmp(&main_t);
+            let delta = match cmp {
+                Ordering::Greater => rec_t - main_t,
+                Ordering::Less => main_t - rec_t,
+                Ordering::Equal => 0,
+            };
+            loc::format_recovery_time_compare(cmp, delta)
         }
-        None => "復旧しない場合、候補を破棄または次回まで保留できます。".to_string(),
+        None => loc::RECOVERY_NO_MAIN_HINT.to_string(),
     };
 
     let row_step = ((info_bottom - info_top) / 3.0).max(34.0);
@@ -231,7 +218,7 @@ pub fn render_recovery_dialog(
 
     fonts.draw_text(
         canvas,
-        "キーボード操作: [Y] 復旧 / [N] 破棄 / [Esc] 保留",
+        loc::RECOVERY_KEY_HINT,
         inner_left,
         hint_y,
         TextStyle::new(WriterFontFamily::Gothic, 19.0, 0, 0x44),
@@ -239,14 +226,14 @@ pub fn render_recovery_dialog(
     );
 
     let discard_label = if candidate.main_summary.is_some() {
-        "破棄して正式版を使用 (N)"
+        loc::RECOVERY_DISCARD_WITH_MAIN
     } else {
-        "候補を破棄する (N)"
+        loc::RECOVERY_DISCARD_NO_MAIN
     };
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(layout.accept_btn, "復旧して開く (Y)", true, 23.0),
+        ButtonSpec::new(layout.accept_btn, loc::RECOVERY_ACCEPT_BTN, true, 23.0),
     );
     draw_button(
         canvas,
@@ -256,12 +243,7 @@ pub fn render_recovery_dialog(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(
-            layout.defer_btn,
-            "今は保留する（次回起動時に再確認 / Esc）",
-            false,
-            21.0,
-        ),
+        ButtonSpec::new(layout.defer_btn, loc::RECOVERY_DEFER_BTN, false, 21.0),
     );
 }
 

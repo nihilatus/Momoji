@@ -57,9 +57,9 @@ impl FlushResult {
         let config_failed = !matches!(self.configuration, PersistenceOutcome::Saved);
         let learning_failed = !matches!(self.ime_learning, PersistenceOutcome::Saved);
         match (config_failed, learning_failed) {
-            (true, true) => Some("設定・学習の保存失敗"),
-            (true, false) => Some("設定の保存失敗"),
-            (false, true) => Some("学習辞書の保存失敗"),
+            (true, true) => Some(crate::locale::active::AUX_FAIL_CONFIG_AND_LEARNING),
+            (true, false) => Some(crate::locale::active::AUX_FAIL_CONFIG),
+            (false, true) => Some(crate::locale::active::AUX_FAIL_LEARNING),
             (false, false) => None,
         }
     }

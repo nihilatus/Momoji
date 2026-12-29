@@ -59,7 +59,7 @@ pub use workspace::{
 
 /// Short status-bar notice shown when an edit is blocked on a read-only
 /// document (Phase 4A).
-pub(super) const READ_ONLY_NOTICE: &str = "読み取り専用のため編集できません";
+pub(super) use crate::locale::active::READ_ONLY_NOTICE;
 
 /// Controls whether a flushed IME conversion applies automatic Kanji furigana.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -230,7 +230,7 @@ impl WriterApp {
                     1,
                     format!("draft_{}_01.txt", now_secs),
                     doc_buffer,
-                    format!("原稿作成失敗(未保存): {}", err),
+                    crate::locale::active::format_draft_create_failed_unsaved(&err),
                     Instant::now(),
                 )
             }

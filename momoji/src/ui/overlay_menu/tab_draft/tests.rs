@@ -1,6 +1,6 @@
 use super::super::compute_menu_layout;
 use super::*;
-use crate::kernel::{ImePrefs, ScreenOrientation, WritingDirection};
+use crate::kernel::{BtStatusKind, ImePrefs, ScreenOrientation, WritingDirection};
 use crate::writer::DraftSummary;
 
 fn test_state(drafts: Vec<DraftSummary>, open_in_secondary: bool) -> OverlayMenuState {
@@ -31,7 +31,7 @@ fn test_state(drafts: Vec<DraftSummary>, open_in_secondary: bool) -> OverlayMenu
         open_draft_in_secondary: open_in_secondary,
         bt_powered: false,
         bt_scanning: false,
-        bt_status_text: String::new(),
+        bt_status: BtStatusKind::Idle,
         bt_connecting_mac: None,
         bt_active_keyboard_name: None,
         bt_devices: Vec::new(),

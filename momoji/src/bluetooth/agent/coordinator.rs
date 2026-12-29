@@ -428,7 +428,7 @@ impl PairingCoordinator {
             device_name: mac.clone(),
             code: None,
             entered: None,
-            summary: format!("ペアリング承認中 ({})...", mac),
+            summary: crate::kernel::PairingSummaryKind::Authorizing { mac: mac.clone() },
             confirmed_by_user: false,
         });
     }

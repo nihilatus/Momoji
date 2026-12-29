@@ -792,7 +792,7 @@ fn touch_buttons_outside_card_and_preemption_clear_layouts() {
         device_name: "KB".into(),
         code: Some("123456".into()),
         entered: Some(0),
-        summary: "Confirm".into(),
+        summary: crate::kernel::PairingSummaryKind::Custom("Confirm".into()),
         confirmed_by_user: false,
     });
     let _ = app.tick_timers();

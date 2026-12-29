@@ -8,6 +8,7 @@ use super::super::{
     remaining_budget_ms, MtkBluedroidBackend, ADAPTER_POWER_SET_TIMEOUT_MS,
     BLUEDROID_ON_TIMEOUT_MS, MTK_POWER_SETTLE, POWER_OFF_CALL_TIMEOUT_MS,
 };
+use crate::kernel::{BtErrorKind, BtStatusKind};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,14 +22,12 @@ pub(super) enum PowerOnError {
 }
 
 impl PowerOnError {
-    fn to_user_message(&self) -> String {
+    fn to_bt_error(&self) -> BtErrorKind {
         match self {
-            PowerOnError::Cancelled => DbusError::Cancelled.to_user_message(),
-            PowerOnError::Dbus(e) => e.to_user_message(),
-            PowerOnError::DaemonsUnresponsive => {
-                "Bluetooth デーモンが応答しません（再起動してください）".to_string()
-            }
-            PowerOnError::PoweredFalse => "Bluetooth を起動できません（Powered=false）".to_string(),
+            PowerOnError::Cancelled => DbusError::Cancelled.to_bt_error(),
+            PowerOnError::Dbus(e) => e.to_bt_error(),
+            PowerOnError::DaemonsUnresponsive => BtErrorKind::DaemonsUnresponsive,
+            PowerOnError::PoweredFalse => BtErrorKind::PoweredFalse,
         }
     }
 }
@@ -343,7 +342,7 @@ impl MtkBluedroidBackend {
     pub(in crate::bluetooth::mtk) fn set_powered_off_until(
         &mut self,
         deadline: Option<Instant>,
-    ) -> Result<(), String> {
+    ) -> Result<(), BtErrorKind> {
         self.scanning = false;
         let daemon_stop_required = {
             let mut ops = MtkPowerOffOps {
@@ -366,29 +365,26 @@ impl MtkBluedroidBackend {
         }
         self.agent_registered = false;
         self.powered = false;
-        self.status_text = "Bluetooth OFF".to_string();
+        self.status = BtStatusKind::Off;
         Ok(())
     }
 
     pub(in crate::bluetooth::mtk) fn set_powered_inner(
         &mut self,
         enabled: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), BtErrorKind> {
         if enabled {
             if !Path::new(MTK_STATE_DIR).is_dir() {
-                return Err(
-                    "Bluedroid 未初期化（先に Kobo 本体の設定で Bluetooth を一度オンにしてください）"
-                        .to_string(),
-                );
+                return Err(BtErrorKind::BluedroidUninitialized);
             }
             let already_powered = self.query_powered();
             if self.is_cancelled() {
-                return Err("キャンセルされました".to_string());
+                return Err(BtErrorKind::Cancelled);
             }
             if !already_powered {
-                let _wifi_off_guard = ensure_wmt_loaded(&mut self.status_text)?;
+                let _wifi_off_guard = ensure_wmt_loaded(&mut self.status)?;
                 let mut recovery = MtkPowerOnRecovery { backend: self };
-                run_power_on_with_recovery(&mut recovery).map_err(|e| e.to_user_message())?;
+                run_power_on_with_recovery(&mut recovery).map_err(|e| e.to_bt_error())?;
             }
             self.was_activated = true;
             self.set_adapter_bool("Pairable", true);
@@ -397,13 +393,12 @@ impl MtkBluedroidBackend {
             self.powered = true;
             self.log_introspection_once();
             self.ensure_agent();
-            self.status_text = if self.agent_registered {
-                "Bluetooth ON（Wi-Fi 省電力オフ）".to_string()
+            self.status = if self.agent_registered {
+                BtStatusKind::OnWifiPowerSaveOff
             } else {
-                format!(
-                    "Bluetooth ON（ペアリング用エージェント未登録: {}）",
-                    self.agent_error.as_deref().unwrap_or("不明")
-                )
+                BtStatusKind::OnAgentMissing {
+                    reason: self.agent_error.clone(),
+                }
             };
         } else {
             return self.set_powered_off_until(None);

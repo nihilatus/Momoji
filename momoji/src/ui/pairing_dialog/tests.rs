@@ -9,7 +9,7 @@ fn sample_prompt(kind: PairingPromptKind, confirmed: bool) -> PairingPrompt {
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: confirmed,
     }
 }

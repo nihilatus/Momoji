@@ -1,7 +1,8 @@
 use super::{WriterRenderModel, MENU_TRIGGER_W, STATUS_BAR_HEIGHT};
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
-use crate::writer::{compute_page_numbers, format_genko_sheets, WriterViewport};
+use crate::writer::{compute_page_numbers, WriterViewport, GENKO_CELLS_PER_SHEET};
 
 pub fn menu_trigger_rect(logical_w: usize, logical_h: usize) -> RectF {
     let w = logical_w as f32;
@@ -30,10 +31,10 @@ pub(crate) fn render_status_bar(
     canvas.fill_rect(RectF::new(0.0, bar_top, w, h), 0xFF);
     canvas.draw_hline(0.0, w, bar_top, 2.0, 0x00);
 
-    // Right-most menu trigger (geometric 3-bar hamburger icon + "設定")
+    // Right-most menu trigger (geometric 3-bar hamburger icon + menu label)
     canvas.draw_vline(trig.left, bar_top + 10.0, h - 10.0, 2.0, 0x00);
     let trig_font_size = 24.0;
-    let label = "設定";
+    let label = loc::STATUS_BAR_MENU_LABEL;
     let text_w = fonts.measure_text(label, WriterFontFamily::Gothic, trig_font_size, 2);
     let icon_w = 22.0f32;
     let bar_h = 3.0f32;
@@ -61,12 +62,12 @@ pub(crate) fn render_status_bar(
         return;
     }
 
-    // BT keyboard status badge (tappable to open [ 接続 ] tab)
+    // BT keyboard status badge (tappable to open the Bluetooth tab)
     canvas.draw_vline(bt_rect.left, bar_top + 14.0, h - 14.0, 1.5, 0x88);
     let bt_label = if model.bt_keyboard_connected {
-        "KB接続"
+        loc::STATUS_BAR_KB_CONNECTED
     } else {
-        "KB未接続"
+        loc::STATUS_BAR_KB_DISCONNECTED
     };
     let bt_weight = if model.bt_keyboard_connected { 2 } else { 0 };
     fonts.draw_text_centered(
@@ -105,49 +106,49 @@ pub(crate) fn render_status_bar(
         compute_page_numbers(displayed_start, units_per_page, total_units);
     let dirty_mark = if model.doc_dirty { "*" } else { "" };
     let focus_tag = if model.draft_focus_mode {
-        " [集中]"
+        loc::STATUS_BAR_TAG_FOCUS
     } else {
         ""
     };
     let ruby_tag = if model.auto_ruby_mode {
-        " [ルビ]"
+        loc::STATUS_BAR_TAG_RUBY
     } else {
         ""
     };
     let browse_tag = if viewport.is_browsing() {
-        " [閲覧]"
+        loc::STATUS_BAR_TAG_BROWSE
     } else {
         ""
     };
     let bat_str = if model.battery_pct <= 100 {
         if model.is_charging {
-            format!("充電{}%", model.battery_pct)
+            loc::format_status_bar_charging(model.battery_pct)
         } else {
             format!("{}%", model.battery_pct)
         }
     } else {
         String::new()
     };
-
-    let status_line = format!(
-        "[{}] {}  {}{}  {}字({}枚)  {}/{}{}{}{}{}",
-        model.ime_mode_badge,
-        direction.jp_short(),
-        model.file_name,
+    let sheets = loc::format_genko_sheets(model.committed_genko_cells, GENKO_CELLS_PER_SHEET);
+    let battery_suffix = if bat_str.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", bat_str)
+    };
+    let status_line = loc::format_status_bar_line(&loc::StatusBarLineArgs {
+        ime_mode_badge: model.ime_mode_badge,
+        direction_short: loc::writing_direction_short(direction),
+        file_name: model.file_name,
         dirty_mark,
-        model.committed_char_count,
-        format_genko_sheets(model.committed_genko_cells),
+        committed_char_count: model.committed_char_count,
+        sheets: &sheets,
         cur_page,
         total_pages,
         focus_tag,
         ruby_tag,
         browse_tag,
-        if bat_str.is_empty() {
-            String::new()
-        } else {
-            format!("  {}", bat_str)
-        }
-    );
+        battery_suffix: &battery_suffix,
+    });
 
     fonts.draw_text(
         canvas,

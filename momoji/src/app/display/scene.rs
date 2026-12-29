@@ -101,7 +101,7 @@ impl WriterApp {
             doc_dirty: snapshot.doc_dirty,
             committed_char_count: snapshot.committed_char_count,
             committed_genko_cells: snapshot.committed_genko_cells,
-            ime_mode_badge: self.config().ime.mode_badge(),
+            ime_mode_badge: crate::locale::active::ime_mode_badge(self.config().ime.native_mode),
             draft_focus_mode: self.config().draft_focus_mode,
             auto_ruby_mode: self.config().auto_ruby_mode
                 && self.typeset_profile.ruby_features_enabled,
@@ -434,13 +434,13 @@ impl WriterApp {
                 compute_page_numbers(displayed_start, units_per_page, total_units);
             let mut tags = String::new();
             if read_only {
-                tags.push_str(" [読専]");
+                tags.push_str(crate::locale::active::SPLIT_TAG_READ_ONLY);
             }
             if self.is_split_diff_active() {
-                tags.push_str(" [差分]");
+                tags.push_str(crate::locale::active::SPLIT_TAG_DIFF);
             }
             if same_doc {
-                tags.push_str(" [同稿]");
+                tags.push_str(crate::locale::active::SPLIT_TAG_SAME_DRAFT);
             }
             let label = format!(
                 "{}{}{} {}/{}",

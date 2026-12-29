@@ -64,10 +64,10 @@ pub fn run_shutdown_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlatfo
         matches!(exit_reason, ExitReason::LowBattery) && final_shutdown_flush.manuscript_saved();
     let (status, exit_code) = match exit_reason {
         ExitReason::LowBattery if low_battery_manuscript_saved => {
-            ("Low battery.\nDraft saved. Powering off...", 42)
+            (crate::locale::active::STATUS_LOW_BATTERY_SAVED, 42)
         }
-        ExitReason::LowBattery => ("Low battery.\nDraft save failed. Powering off...", 42),
-        ExitReason::ReturnToKobo => ("Returning to Kobo...\n\nRebooting cleanly...", 0),
+        ExitReason::LowBattery => (crate::locale::active::STATUS_LOW_BATTERY_SAVE_FAILED, 42),
+        ExitReason::ReturnToKobo => (crate::locale::active::STATUS_RETURNING_TO_HOME, 0),
     };
     eprintln!(
         "[momoji] Exit reason={:?}, Bluetooth activated={}",

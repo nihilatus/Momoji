@@ -9,7 +9,9 @@ use momoji::ime::{
     EmptyKkcDictionary, JapaneseImeController, UserDictionaryStore, ViterbiKkcEngine,
 };
 use momoji::input::KeyboardLifecycle;
-use momoji::kernel::{BtDeviceRow, PairingPrompt, PairingPromptKind};
+use momoji::kernel::{
+    BtDeviceRow, BtErrorKind, PairingPrompt, PairingPromptKind, PairingSummaryKind,
+};
 use momoji::kernel::{HardwareKeyStroke, KeyCode, SysfsKeyboardNode};
 use momoji::render::dirty_rect::NativeDirtyRect;
 use momoji::render::{logical_to_native_touch, SwashFontEngine};
@@ -155,15 +157,15 @@ impl BluetoothBackend for MockBtBackend {
         }
     }
 
-    fn set_powered(&mut self, _: bool) -> Result<(), String> {
+    fn set_powered(&mut self, _: bool) -> Result<(), BtErrorKind> {
         Ok(())
     }
 
-    fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+    fn set_scanning(&mut self, _: bool) -> Result<(), BtErrorKind> {
         Ok(())
     }
 
-    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, BtErrorKind> {
         Ok(ConnectOutcome {
             mac: mac.to_string(),
             name: None,
@@ -171,7 +173,7 @@ impl BluetoothBackend for MockBtBackend {
         })
     }
 
-    fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+    fn disconnect_device(&mut self, _: &str) -> Result<(), BtErrorKind> {
         Ok(())
     }
 }
@@ -513,7 +515,7 @@ fn run_app_replay(relative_path: &str) {
                             device_name: fx.device_name,
                             code: fx.code,
                             entered: fx.entered,
-                            summary: fx.summary,
+                            summary: PairingSummaryKind::Custom(fx.summary),
                             confirmed_by_user: false,
                         });
                         s.last_prompt_id = Some(prompt_id);

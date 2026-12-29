@@ -66,7 +66,7 @@ pub fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePla
             "[sleep] Manuscript flush failed ({:?}); aborting suspend to protect unsaved data",
             sleep_flush.manuscript
         );
-        app.set_notice("保存失敗のため休眠を中止しました");
+        app.set_notice(crate::locale::active::NOTICE_SLEEP_SAVE_FAILED);
         app.render_and_flush(fb, RefreshMode::QualityGc16);
         return Instant::now() + timings.wake_cooldown;
     }

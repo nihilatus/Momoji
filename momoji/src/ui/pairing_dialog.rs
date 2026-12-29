@@ -1,4 +1,5 @@
 use crate::kernel::{PairingPrompt, PairingPromptKind, RectF, WriterFontFamily};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
 
@@ -84,11 +85,7 @@ pub fn render_pairing_dialog(
     canvas.fill_rect(c, 0xFF);
     canvas.stroke_rect(c, 4.0, 0x00);
 
-    let title = match prompt.kind {
-        PairingPromptKind::ConfirmPasskey => "Bluetooth ペアリング確認",
-        PairingPromptKind::EnterOnKeyboard => "Bluetooth キーボード PIN入力",
-        PairingPromptKind::Authorizing => "Bluetooth ペアリング承認",
-    };
+    let title = loc::pairing_dialog_title(prompt.kind);
     fonts.draw_text(
         canvas,
         title,
@@ -105,16 +102,7 @@ pub fn render_pairing_dialog(
         0x00,
     );
 
-    let device_line = if !prompt.device_name.trim().is_empty()
-        && !prompt.device_name.eq_ignore_ascii_case(&prompt.device_mac)
-    {
-        format!(
-            "対象デバイス: {} ({})",
-            prompt.device_name, prompt.device_mac
-        )
-    } else {
-        format!("対象デバイス: {}", prompt.device_mac)
-    };
+    let device_line = loc::format_pairing_device_line(&prompt.device_name, &prompt.device_mac);
     fonts.draw_text(
         canvas,
         &device_line,
@@ -149,33 +137,14 @@ pub fn render_pairing_dialog(
     } else {
         fonts.draw_text_centered(
             canvas,
-            "承認処理中...",
+            loc::PAIRING_AUTHORIZING_CODE_PLACEHOLDER,
             layout.code_box,
             TextStyle::new(WriterFontFamily::Gothic, 32.0, 1, 0x00),
         );
     }
 
-    let (line1, line2): (String, &str) = match prompt.kind {
-        PairingPromptKind::ConfirmPasskey if prompt.confirmed_by_user => (
-            "Kobo 側で確認しました。".to_string(),
-            "相手側でも「ペア設定」をタップして完了をお待ちください。",
-        ),
-        PairingPromptKind::ConfirmPasskey => (
-            "相手側の画面に表示された番号と一致していますか？".to_string(),
-            "一致していれば「ペア設定（確認）」をタップしてください。",
-        ),
-        PairingPromptKind::EnterOnKeyboard => {
-            let l1 = match prompt.entered {
-                Some(n) => format!("キーボードで上の番号を入力して Enter（{}桁入力済）", n),
-                None => "キーボードで上の番号を入力して Enter を押してください。".to_string(),
-            };
-            (l1, "入力後、接続完了まで数秒かかる場合があります。")
-        }
-        PairingPromptKind::Authorizing => (
-            "Bluetooth 機器からのペアリング承認を処理しています。".to_string(),
-            "完了するまでこのままお待ちください。",
-        ),
-    };
+    let (line1, line2) =
+        loc::pairing_dialog_instructions(prompt.kind, prompt.confirmed_by_user, prompt.entered);
 
     fonts.draw_text(
         canvas,
@@ -198,13 +167,13 @@ pub fn render_pairing_dialog(
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(confirm_btn, "ペア設定（確認）", true, 23.0),
+            ButtonSpec::new(confirm_btn, loc::PAIRING_CONFIRM_BTN, true, 23.0),
         );
     }
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(layout.cancel_btn, "キャンセル", false, 22.0),
+        ButtonSpec::new(layout.cancel_btn, loc::PAIRING_CANCEL_BTN, false, 22.0),
     );
 }
 

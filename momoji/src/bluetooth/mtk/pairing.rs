@@ -1,15 +1,13 @@
-use super::connect::ConnectError;
+use super::connect::{AuthFailContext, ConnectError};
 use super::dbus_cli::{
     dbus_call, dbus_call_cancellable, dbus_call_cancellable_until, dbus_call_timeout, DbusError,
 };
 use super::diag::{log_adapter_connect_diagnostics, log_device_props};
-use super::parser::{
-    find_newly_paired_candidate, parse_managed_objects, short_err, DeviceConnectInfo,
-};
+use super::parser::{find_newly_paired_candidate, parse_managed_objects, DeviceConnectInfo};
 use super::{
     MtkBluedroidBackend, ABORT_DISCONNECT_TIMEOUT_MS, CANCEL_PAIR_TIMEOUT_MS, PAIR_TIMEOUT_MS,
 };
-use crate::kernel::BtDeviceRow;
+use crate::kernel::{BtDeviceRow, BtErrorKind, BtStatusKind};
 use std::collections::HashSet;
 use std::path::Path;
 use std::thread;
@@ -58,11 +56,7 @@ impl MtkBluedroidBackend {
             Some(CANCEL_PAIR_TIMEOUT_MS),
         ) {
             Ok(_) => eprintln!("[bt-mtk] CancelPairing({}) -> OK", dev_path),
-            Err(e) => eprintln!(
-                "[bt-mtk] CancelPairing({}) -> {}",
-                dev_path,
-                short_err(&e.to_string())
-            ),
+            Err(e) => eprintln!("[bt-mtk] CancelPairing({}) -> {}", dev_path, e),
         }
     }
 
@@ -80,11 +74,7 @@ impl MtkBluedroidBackend {
             Some(ABORT_DISCONNECT_TIMEOUT_MS),
         ) {
             Ok(_) => eprintln!("[bt-mtk] Abort-Connect Disconnect({}) -> OK", dev_path),
-            Err(e) => eprintln!(
-                "[bt-mtk] Abort-Connect Disconnect({}) -> {}",
-                dev_path,
-                short_err(&e.to_string())
-            ),
+            Err(e) => eprintln!("[bt-mtk] Abort-Connect Disconnect({}) -> {}", dev_path, e),
         }
     }
 
@@ -268,14 +258,18 @@ impl MtkBluedroidBackend {
                 "[bt-mtk] BLE HID detected ({}, hogp={}, rand_prop={}); trying direct Connect before Pair",
                 mac, info.has_ble_hogp, info.address_type_random
             );
-            self.status_text = format!("BLE直接接続中 ({})...", mac);
+            self.status = BtStatusKind::DirectBleConnecting {
+                mac: mac.to_string(),
+            };
             "Direct BLE Connect"
         } else {
             eprintln!(
                 "[bt-mtk] Classic HID detected ({}, uuid={}, kbd_class={}, icon={}); trying direct Connect before Pair",
                 mac, info.has_classic_hid, info.has_classic_keyboard_class, info.has_keyboard_icon
             );
-            self.status_text = format!("直接接続中 ({})...", mac);
+            self.status = BtStatusKind::DirectConnecting {
+                mac: mac.to_string(),
+            };
             "Direct Classic Connect"
         };
         let t0 = Instant::now();
@@ -290,7 +284,7 @@ impl MtkBluedroidBackend {
         if self.is_cancelled() {
             self.abort_pending_connect(dev_path);
             self.clear_pairing_prompt();
-            self.status_text = "接続を中止しました".to_string();
+            self.status = BtStatusKind::ConnectCancelled;
             return Err(ConnectError::Cancelled);
         }
         let (direct_timed_out, hard_non_timeout_err) = match &direct_res {
@@ -308,10 +302,7 @@ impl MtkBluedroidBackend {
             Err(e) => {
                 eprintln!(
                     "[bt-mtk] {}({}) returned ({:.2}s): {}",
-                    label,
-                    mac,
-                    elapsed,
-                    short_err(&e.to_string())
+                    label, mac, elapsed, e
                 );
                 let timed_out = matches!(e, DbusError::Timeout(_));
                 (timed_out, !timed_out)
@@ -336,7 +327,7 @@ impl MtkBluedroidBackend {
                     self.cancel_pairing(dev_path);
                     self.abort_pending_connect(dev_path);
                     self.clear_pairing_prompt();
-                    self.status_text = "接続を中止しました".to_string();
+                    self.status = BtStatusKind::ConnectCancelled;
                     return Err(ConnectError::Cancelled);
                 }
                 if !self.get_device_bool(dev_path, "Connected") {
@@ -369,7 +360,9 @@ impl MtkBluedroidBackend {
         pre_pair_paired: &HashSet<String>,
     ) -> Result<PairOutcome, ConnectError> {
         if !self.get_device_bool(dev_path, "Paired") {
-            self.status_text = format!("ペアリング中 ({})...", mac);
+            self.status = BtStatusKind::Pairing {
+                mac: mac.to_string(),
+            };
             let pair_t0 = Instant::now();
             eprintln!(
                 "[bt-mtk] Pair({}) start (agent_registered={})",
@@ -426,7 +419,7 @@ impl MtkBluedroidBackend {
             if self.is_cancelled() {
                 self.cancel_pairing(dev_path);
                 self.clear_pairing_prompt();
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
             let completion = if early_completion != PairCompletion::Pending {
@@ -442,16 +435,17 @@ impl MtkBluedroidBackend {
                 self.cancel_pairing(dev_path);
                 let err = match pair_err {
                     Some(DbusError::AuthFailed(raw_reason)) => ConnectError::AuthFailed {
-                        context: "ペアリング失敗",
+                        context: AuthFailContext::Pair,
                         raw_reason,
                     },
-                    Some(other) => ConnectError::Other(format!(
-                        "ペアリング失敗: {}",
-                        short_err(&other.to_user_message())
-                    )),
-                    None => ConnectError::Other("ペアリング失敗: Paired=false".to_string()),
+                    Some(other) => ConnectError::Other(BtErrorKind::PairingFailed {
+                        cause: Box::new(other.to_bt_error()),
+                    }),
+                    None => ConnectError::Other(BtErrorKind::PairingFailedPairedFalse),
                 };
-                self.status_text = format!("ペアリング失敗 ({})", mac);
+                self.status = BtStatusKind::PairingFailed {
+                    mac: mac.to_string(),
+                };
                 return Err(err);
             }
             let resolved_mac = match completion {
@@ -462,7 +456,7 @@ impl MtkBluedroidBackend {
             self.clear_pairing_prompt();
             let _ = log_device_props("post-pair", dev_path);
             if self.is_cancelled() {
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
             return Ok(PairOutcome {
@@ -491,7 +485,9 @@ impl MtkBluedroidBackend {
         );
 
         // 2) Connect device (never use unsupported ConnectProfile).
-        self.status_text = format!("接続中 ({})...", mac);
+        self.status = BtStatusKind::Connecting {
+            mac: mac.to_string(),
+        };
         let connect_t0 = Instant::now();
         let mut connect_err: Option<DbusError> = None;
         match dbus_call_cancellable(
@@ -526,7 +522,7 @@ impl MtkBluedroidBackend {
         self.clear_pairing_prompt();
         if self.is_cancelled() {
             self.abort_pending_connect(dev_path);
-            self.status_text = "接続を中止しました".to_string();
+            self.status = BtStatusKind::ConnectCancelled;
             return Err(ConnectError::Cancelled);
         }
 
@@ -544,16 +540,17 @@ impl MtkBluedroidBackend {
             eprintln!("[bt-mtk] Connect({}) not established: {}", mac, reason);
             let err = match connect_err {
                 Some(DbusError::AuthFailed(raw_reason)) => ConnectError::AuthFailed {
-                    context: "接続できません",
+                    context: AuthFailContext::Connect,
                     raw_reason,
                 },
-                Some(other) => ConnectError::Other(format!(
-                    "接続できません: {}",
-                    short_err(&other.to_user_message())
-                )),
-                None => ConnectError::Other("接続できません: Connected=false".to_string()),
+                Some(other) => ConnectError::Other(BtErrorKind::ConnectFailed {
+                    cause: Box::new(other.to_bt_error()),
+                }),
+                None => ConnectError::Other(BtErrorKind::ConnectFailedConnectedFalse),
             };
-            self.status_text = format!("接続できません ({})", mac);
+            self.status = BtStatusKind::ConnectFailed {
+                mac: mac.to_string(),
+            };
             return Err(err);
         }
         Ok(())

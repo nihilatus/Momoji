@@ -9,11 +9,12 @@ mod tab_text;
 pub use layout::{compute_menu_layout, MenuLayout};
 
 use crate::kernel::{
-    BtDeviceRow, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
+    BtDeviceRow, BtStatusKind, ImePrefs, PhysicalKeyboardLayout, ScreenOrientation, SpaceWidthMode,
     VerticalImeArrowMode, WriterFontFamily, WritingDirection, AUTO_RUBY_MODE_DEFAULT,
     DRAFT_FOCUS_MODE_DEFAULT, FONT_FAMILY_DEFAULT, FONT_SIZE_DEFAULT_PX, FONT_WEIGHT_DEFAULT,
     SCREEN_ORIENTATION_DEFAULT, WRITING_DIRECTION_DEFAULT,
 };
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
 use crate::writer::DraftSummary;
@@ -38,11 +39,11 @@ impl MenuTab {
 
     pub fn jp_label(self) -> &'static str {
         match self {
-            Self::Basic => "基本",
-            Self::Text => "文字",
-            Self::Input => "入力",
-            Self::Draft => "原稿",
-            Self::Bluetooth => "接続",
+            Self::Basic => loc::MENU_TAB_BASIC,
+            Self::Text => loc::MENU_TAB_TEXT,
+            Self::Input => loc::MENU_TAB_INPUT,
+            Self::Draft => loc::MENU_TAB_DRAFT,
+            Self::Bluetooth => loc::MENU_TAB_BLUETOOTH,
         }
     }
 }
@@ -78,7 +79,7 @@ pub struct OverlayMenuState {
     // Bluetooth tab state
     pub bt_powered: bool,
     pub bt_scanning: bool,
-    pub bt_status_text: String,
+    pub bt_status: BtStatusKind,
     pub bt_connecting_mac: Option<String>,
     pub bt_active_keyboard_name: Option<String>,
     pub bt_devices: Vec<BtDeviceRow>,
@@ -117,7 +118,7 @@ impl Default for OverlayMenuState {
             open_draft_in_secondary: false,
             bt_powered: false,
             bt_scanning: false,
-            bt_status_text: String::new(),
+            bt_status: BtStatusKind::Idle,
             bt_connecting_mac: None,
             bt_active_keyboard_name: None,
             bt_devices: Vec::new(),
@@ -181,18 +182,14 @@ pub fn render_overlay_menu(
 
     fonts.draw_text(
         canvas,
-        "設定メニュー",
+        loc::MENU_TITLE,
         c.left + 24.0,
         c.top + 48.0,
         TextStyle::new(WriterFontFamily::Gothic, 28.0, 2, 0x00),
         None,
     );
     if state.battery_pct <= 100 {
-        let bat = if state.is_charging {
-            format!("充電中 {}%", state.battery_pct)
-        } else {
-            format!("電池 {}%", state.battery_pct)
-        };
+        let bat = loc::format_menu_battery(state.battery_pct, state.is_charging);
         let bw = fonts.measure_text(&bat, WriterFontFamily::Gothic, 22.0, 0);
         fonts.draw_text(
             canvas,
@@ -247,12 +244,12 @@ pub fn render_overlay_menu(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(layout.refresh_btn, "画面リフレッシュ", false, 23.0),
+        ButtonSpec::new(layout.refresh_btn, loc::MENU_REFRESH_BTN, false, 23.0),
     );
     let exit_label = if state.exit_confirm_armed {
-        "もう一度タップで終了"
+        loc::MENU_EXIT_ARMED
     } else {
-        "Koboに戻る"
+        loc::MENU_EXIT_DEFAULT
     };
     draw_button(
         canvas,

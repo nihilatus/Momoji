@@ -1,8 +1,8 @@
 //! Momoji — 專為 Kobo Clara BW 打造的純 Rust 日文電子紙寫作機核心函式庫。
 //!
-//! 頂層 15 模組採單向 7 層 DAG 架構（邊界由 `momoji/tests/arch_deps.rs::dep_rule` 強制）：
+//! 頂層 16 模組採單向 7 層 DAG 架構（邊界由 `momoji/tests/arch_deps.rs::dep_rule` 強制）：
 //! - **Layer 0** (`kernel`): 純領域值型別、設定列舉與跨層抽象 Trait（零內部依賴）。
-//! - **Layer 1** (`sys_util`, `assets`): 原子寫入／環境變數／mmap 工具與宣告式資產 Manifest。
+//! - **Layer 1** (`sys_util`, `assets`, `locale`): 原子寫入／環境變數／mmap 工具、宣告式資產 Manifest 與編譯期靜態 UI 文案表。
 //! - **Layer 2** (`display`, `hardware`, `input`, `bluetooth`): 硬體與系統驅動／背景服務（fbdev/hwtcon、前光／電源、evdev、MTK Bluedroid）。
 //! - **Layer 3** (`config`, `render`, `writer`, `ime`, `lexicon`): 設定、畫布／字型、文件模型與排版／持久化、IME 與離線辭典引擎。
 //! - **Layer 4** (`ui`): 純唯讀檢視與繪製層（零可變全域狀態、不持業務 `&mut`）。
@@ -17,8 +17,9 @@ compile_error!("Momoji only supports Linux hosts and targets.");
 // Layer 0: 純領域值型別與核心 Trait
 pub mod kernel;
 
-// Layer 1: 系統工具與宣告式資產 Manifest
+// Layer 1: 系統工具、宣告式資產 Manifest 與靜態 UI 文案表
 pub mod assets;
+pub mod locale;
 pub mod sys_util;
 
 // Layer 2: 硬體與系統驅動／背景服務
