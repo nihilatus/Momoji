@@ -20,12 +20,14 @@ pub use buffer::{
 pub use cjk_rules::detect_heading_level;
 #[allow(unused_imports)] // public re-export surface for drafting callers and tests
 pub use cjk_rules::{
-    char_roles, char_roles_for_cluster, compute_genko_grid, compute_page_numbers, map_for_vertical,
-    measure_projected_paragraph, measure_text, page_step_next, page_step_prev,
-    vertical_glyph_offset, vertical_glyph_offset_for_profile, CharRoles, TextMetrics,
-    TypesetMetrics, TypesetPolicy, TypesetProfile, VerticalGlyph, DEFAULT_TYPESET_METRICS,
-    DEFAULT_TYPESET_POLICY, GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET,
-    HANGING_ALLOWED, HORIZONTAL_FIRST_LINE_BASELINE_RATIO, HORIZONTAL_RUBY_DESCENDER_RATIO,
+    char_roles, char_roles_for_cluster, compute_genko_grid, compute_genko_grid_with_mode,
+    compute_page_numbers, map_for_vertical, measure_projected_paragraph,
+    measure_projected_paragraph_with_cols, measure_single_paragraph_with_config, measure_text,
+    measure_text_with_config, page_step_next, page_step_prev, vertical_glyph_offset,
+    vertical_glyph_offset_for_profile, CharRoles, TextMetrics, TextMetricsConfig, TypesetMetrics,
+    TypesetPolicy, TypesetProfile, VerticalGlyph, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
+    GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET, HANGING_ALLOWED,
+    HORIZONTAL_FIRST_LINE_BASELINE_RATIO, HORIZONTAL_RUBY_DESCENDER_RATIO,
     HORIZONTAL_RUBY_GAP_RATIO, INSEPARABLE, NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL,
     RUBY_VERTICAL_CELL_STEP_RATIO, SMALL_KANA, TYPESET_PROFILE_JA, TYPESET_PROFILE_ZH_TW,
     UPPER_RIGHT_PUNCT, VERTICAL_FIRST_COL_RIGHT_INSET_RATIO, VERTICAL_RUBY_GAP_RATIO,
@@ -37,8 +39,9 @@ pub use paragraph_tree::{
 pub use diff::{
     diff_hunk_index_at, diff_kind_at, diff_paragraph_inline, diff_paragraph_inline_with_stats,
     diff_paragraph_trees, diff_paragraph_trees_timed, diff_projected_paragraph_inline,
-    map_para_across_diff, next_diff_hunk, prev_diff_hunk, DiffHunk, DiffKind, DiffTreePerfStats,
-    InlineDiffCache, InlineDiffKey, InlineDiffPerfStats, MAX_INLINE_DIFF_CLUSTERS,
+    diff_projected_paragraph_inline_with_stats, map_para_across_diff, next_diff_hunk,
+    prev_diff_hunk, DiffHunk, DiffKind, DiffTreePerfStats, InlineDiffCache, InlineDiffKey,
+    InlineDiffPerfStats, MAX_INLINE_DIFF_CLUSTERS,
 };
 pub(crate) use drafts::AppendSnapshotToWalArgs;
 pub use drafts::{

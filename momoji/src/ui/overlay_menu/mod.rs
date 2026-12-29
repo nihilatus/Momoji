@@ -77,6 +77,7 @@ pub struct OverlayMenuState {
     pub font_family: WriterFontFamily,
     pub ime: ImePrefs,
     pub draft_focus_mode: bool,
+    pub ruby_features_enabled: bool,
     pub auto_ruby_mode: bool,
     pub drafts: Vec<DraftSummary>,
     pub current_draft_id: String,
@@ -122,6 +123,7 @@ impl Default for OverlayMenuState {
             font_family: FONT_FAMILY_DEFAULT,
             ime: ImePrefs::default(),
             draft_focus_mode: DRAFT_FOCUS_MODE_DEFAULT,
+            ruby_features_enabled: TYPESET_PROFILE_JA.ruby_features_enabled,
             auto_ruby_mode: AUTO_RUBY_MODE_DEFAULT,
             drafts: Vec::new(),
             current_draft_id: String::new(),
@@ -154,7 +156,7 @@ pub enum MenuTouchAction {
     SetFontSize(u16),
     SetFontWeight(i8),
     SetFontFamily(WriterFontFamily),
-    SetJapaneseMode(bool),
+    SetNativeImeMode(bool),
     SetKeyboardLayout(PhysicalKeyboardLayout),
     SetSpaceWidthMode(SpaceWidthMode),
     SetVerticalArrowMode(VerticalImeArrowMode),
@@ -313,7 +315,7 @@ pub fn hit_test_overlay_menu(
     match active_tab {
         MenuTab::Basic => tab_basic::hit_test(&layout, state, x, y),
         MenuTab::Text => tab_text::hit_test(&layout, state, x, y),
-        MenuTab::Input => tab_input::hit_test(&layout, x, y),
+        MenuTab::Input => tab_input::hit_test(&layout, state, x, y),
         MenuTab::Draft => tab_draft::hit_test(&layout, state, x, y),
         MenuTab::Bluetooth => tab_bluetooth::hit_test(&layout, state, x, y),
     }

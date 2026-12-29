@@ -22,7 +22,7 @@ fn is_exit_confirm_action(action: &MenuTouchAction) -> bool {
         | MenuTouchAction::SetFontSize(_)
         | MenuTouchAction::SetFontWeight(_)
         | MenuTouchAction::SetFontFamily(_)
-        | MenuTouchAction::SetJapaneseMode(_)
+        | MenuTouchAction::SetNativeImeMode(_)
         | MenuTouchAction::SetKeyboardLayout(_)
         | MenuTouchAction::SetSpaceWidthMode(_)
         | MenuTouchAction::SetVerticalArrowMode(_)
@@ -130,7 +130,7 @@ impl WriterApp {
                 self.update_config(|config| config.font_family = fam);
                 RefreshMode::QualityGc16
             }
-            MenuTouchAction::SetJapaneseMode(en) => {
+            MenuTouchAction::SetNativeImeMode(en) => {
                 if !en {
                     self.commit_ime_into_active_document_with(CommitImeOptions {
                         show_read_only_notice: false,
@@ -402,6 +402,7 @@ impl WriterApp {
             font_family: self.config().font_family,
             ime: self.config().ime,
             draft_focus_mode: self.config().draft_focus_mode,
+            ruby_features_enabled: self.typeset_profile.ruby_features_enabled,
             auto_ruby_mode: self.config().auto_ruby_mode
                 && self.typeset_profile.ruby_features_enabled,
             drafts: self.drafts.summaries().to_vec(),

@@ -1,5 +1,7 @@
-use super::hash::{make_meta, ParaMeta, TreeSummary};
+use super::hash::{make_meta, remeasure_meta, ParaMeta, TreeSummary};
 use super::outline_title;
+use crate::writer::cjk_rules::TextMetricsConfig;
+use crate::writer::inline_text::InlineProjectionMode;
 use std::io;
 use std::sync::Arc;
 
@@ -50,6 +52,7 @@ pub(super) fn collect_headings(
     node: &TreeNode,
     base_para: usize,
     base_byte: usize,
+    projection_mode: InlineProjectionMode,
     out: &mut Vec<(usize, usize, u8, String)>,
 ) {
     if node.summary().heading_count == 0 {
@@ -67,7 +70,7 @@ pub(super) fn collect_headings(
                         base_para + i,
                         byte,
                         meta.heading_level,
-                        outline_title(body, meta.heading_level),
+                        outline_title(body, meta.heading_level, projection_mode),
                     ));
                 }
                 byte += meta.byte_len as usize;
@@ -77,7 +80,7 @@ pub(super) fn collect_headings(
             let mut bp = base_para;
             let mut bb = base_byte;
             for child in &internal.children {
-                collect_headings(child, bp, bb, out);
+                collect_headings(child, bp, bb, projection_mode, out);
                 bp += child.summary().para_count;
                 bb += child.summary().bytes;
             }
@@ -89,7 +92,11 @@ pub(super) fn collect_headings(
 /// `inline_text`). When `document_end` is true a trailing empty final
 /// paragraph is synthesized if the text ends with `\n` (or the span is
 /// empty), mirroring whole-document paragraph counting.
-pub(super) fn split_span(text: &str, document_end: bool) -> Vec<(&str, ParaMeta)> {
+pub(super) fn split_span(
+    text: &str,
+    document_end: bool,
+    config: TextMetricsConfig,
+) -> Vec<(&str, ParaMeta)> {
     let bytes = text.as_bytes();
     let mut paras = Vec::new();
     let mut start = 0usize;
@@ -103,7 +110,7 @@ pub(super) fn split_span(text: &str, document_end: bool) -> Vec<(&str, ParaMeta)
             };
             let end = idx + 1;
             let raw = &text[start..end];
-            paras.push((raw, make_meta(raw, nl_len)));
+            paras.push((raw, make_meta(raw, nl_len, config)));
             idx = end;
             start = end;
         } else {
@@ -115,9 +122,40 @@ pub(super) fn split_span(text: &str, document_end: bool) -> Vec<(&str, ParaMeta)
         || (document_end && matches!(bytes.last(), Some(b'\n')))
     {
         let raw = &text[start..];
-        paras.push((raw, make_meta(raw, 0)));
+        paras.push((raw, make_meta(raw, 0, config)));
     }
     paras
+}
+
+/// Rebuilds leaf metadata and subtree summaries for a new [`TextMetricsConfig`]
+/// without reallocating a whole-document string.
+pub(super) fn rebuild_node_metrics(node: &TreeNode, config: TextMetricsConfig) -> Arc<TreeNode> {
+    match node {
+        TreeNode::Leaf(leaf) => {
+            let mut offset = 0usize;
+            let mut metas = Vec::with_capacity(leaf.metas.len());
+            for &meta in &leaf.metas {
+                let end = offset + meta.byte_len as usize;
+                let raw = &leaf.text[offset..end];
+                metas.push(remeasure_meta(meta, raw, config));
+                offset = end;
+            }
+            let summary = TreeSummary::from_metas(&metas);
+            Arc::new(TreeNode::Leaf(LeafNode {
+                text: leaf.text.clone(),
+                metas,
+                summary,
+            }))
+        }
+        TreeNode::Internal(internal) => {
+            let children: Vec<Arc<TreeNode>> = internal
+                .children
+                .iter()
+                .map(|child| rebuild_node_metrics(child, config))
+                .collect();
+            TreeNode::internal(children)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -224,7 +262,7 @@ fn wrap_children(nodes: Vec<Arc<TreeNode>>) -> Vec<Arc<TreeNode>> {
 
 pub(super) fn build_root(mut nodes: Vec<Arc<TreeNode>>) -> Arc<TreeNode> {
     if nodes.is_empty() {
-        return TreeNode::leaf(&[("", make_meta("", 0))]);
+        return TreeNode::leaf(&[("", make_meta("", 0, TextMetricsConfig::DEFAULT))]);
     }
     while nodes.len() > 1 {
         nodes = wrap_children(nodes);

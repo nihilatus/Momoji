@@ -323,10 +323,12 @@ impl WriterApp {
 
     pub fn set_typeset_profile(&mut self, profile: TypesetProfile) {
         if self.typeset_profile != profile {
+            self.drain_in_flight_save();
             self.typeset_profile = profile;
             self.fonts
                 .set_vertical_gsub_lang_tag(profile.vertical_gsub_lang_tag);
             self.workspace.set_typeset_profile(profile);
+            self.drafts.set_metrics_config(profile.metrics_config());
             self.display.bump_config_epoch();
             self.invalidate_display_state();
         }

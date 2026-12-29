@@ -55,7 +55,8 @@ pub(super) fn render(
         ),
     ];
 
-    for (i, &(title, left_lbl, right_lbl, left_sel)) in rows.iter().enumerate() {
+    let row_count = if state.ruby_features_enabled { 6 } else { 5 };
+    for (i, &(title, left_lbl, right_lbl, left_sel)) in rows.iter().take(row_count).enumerate() {
         let ry = top + (i as f32) * ROW_STRIDE;
         fonts.draw_text(
             canvas,
@@ -79,15 +80,21 @@ pub(super) fn render(
     }
 }
 
-pub(super) fn hit_test(layout: &MenuLayout, x: f32, y: f32) -> MenuTouchAction {
+pub(super) fn hit_test(
+    layout: &MenuLayout,
+    state: &OverlayMenuState,
+    x: f32,
+    y: f32,
+) -> MenuTouchAction {
     let (left, right, top) = layout.body_bounds();
+    let row_count = if state.ruby_features_enabled { 6 } else { 5 };
 
-    for i in 0..6 {
+    for i in 0..row_count {
         let ry = top + (i as f32) * ROW_STRIDE;
         let (lbtn, rbtn) = pair_row_rects(left, right, ry + 32.0, 54.0);
         if lbtn.contains(x, y) {
             return match i {
-                0 => MenuTouchAction::SetJapaneseMode(true),
+                0 => MenuTouchAction::SetNativeImeMode(true),
                 1 => MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Us),
                 2 => MenuTouchAction::SetSpaceWidthMode(SpaceWidthMode::GenkoFullWidth),
                 3 => MenuTouchAction::SetVerticalArrowMode(VerticalImeArrowMode::StandardIme),
@@ -97,7 +104,7 @@ pub(super) fn hit_test(layout: &MenuLayout, x: f32, y: f32) -> MenuTouchAction {
         }
         if rbtn.contains(x, y) {
             return match i {
-                0 => MenuTouchAction::SetJapaneseMode(false),
+                0 => MenuTouchAction::SetNativeImeMode(false),
                 1 => MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Jis),
                 2 => MenuTouchAction::SetSpaceWidthMode(SpaceWidthMode::MarkdownHalfWidth),
                 3 => MenuTouchAction::SetVerticalArrowMode(VerticalImeArrowMode::VisualDirection),

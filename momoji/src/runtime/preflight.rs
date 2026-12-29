@@ -29,17 +29,18 @@ fn normalize_probe_path(path: &Path) -> PathBuf {
     normalized
 }
 
-pub(crate) fn resolve_base_dir_from_value(
+pub(crate) fn resolve_base_dir_from_value_with_default(
     value: Option<&str>,
     requirement: BaseDirRequirement,
+    default_base_dir: &str,
 ) -> Result<PathBuf, String> {
     let Some(value) = value else {
         return match requirement {
-            BaseDirRequirement::DefaultAllowed => Ok(PathBuf::from(DEFAULT_BASE_DIR)),
+            BaseDirRequirement::DefaultAllowed => Ok(PathBuf::from(default_base_dir)),
             BaseDirRequirement::IsolatedWalProbe => Err(format!(
                 "--probe-wal requires {} to name an isolated absolute directory; refusing the production default {}",
                 sys_util::ENV_HOME,
-                DEFAULT_BASE_DIR
+                default_base_dir
             )),
         };
     };
@@ -47,7 +48,7 @@ pub(crate) fn resolve_base_dir_from_value(
         return Err(format!(
             "{} is set but empty; refusing to fall back to {}",
             sys_util::ENV_HOME,
-            DEFAULT_BASE_DIR
+            default_base_dir
         ));
     }
 
@@ -68,7 +69,7 @@ pub(crate) fn resolve_base_dir_from_value(
             sys_util::ENV_HOME
         ));
     }
-    if normalized.starts_with(DEFAULT_BASE_DIR) {
+    if normalized.starts_with(default_base_dir) {
         return Err(format!(
             "--probe-wal refuses the production {} or one of its descendants: {}",
             sys_util::ENV_HOME,
@@ -78,10 +79,25 @@ pub(crate) fn resolve_base_dir_from_value(
     Ok(normalized)
 }
 
-fn resolve_base_dir(requirement: BaseDirRequirement) -> Result<PathBuf, String> {
+#[cfg(test)]
+pub(crate) fn resolve_base_dir_from_value(
+    value: Option<&str>,
+    requirement: BaseDirRequirement,
+) -> Result<PathBuf, String> {
+    resolve_base_dir_from_value_with_default(value, requirement, DEFAULT_BASE_DIR)
+}
+
+fn resolve_base_dir_with_default(
+    requirement: BaseDirRequirement,
+    default_base_dir: &str,
+) -> Result<PathBuf, String> {
     match env::var(sys_util::ENV_HOME) {
-        Ok(value) => resolve_base_dir_from_value(Some(&value), requirement),
-        Err(env::VarError::NotPresent) => resolve_base_dir_from_value(None, requirement),
+        Ok(value) => {
+            resolve_base_dir_from_value_with_default(Some(&value), requirement, default_base_dir)
+        }
+        Err(env::VarError::NotPresent) => {
+            resolve_base_dir_from_value_with_default(None, requirement, default_base_dir)
+        }
         Err(env::VarError::NotUnicode(_)) => Err(format!(
             "{} must be valid UTF-8 when set",
             sys_util::ENV_HOME
@@ -89,11 +105,18 @@ fn resolve_base_dir(requirement: BaseDirRequirement) -> Result<PathBuf, String> 
     }
 }
 
-pub fn base_dir_or_exit(requirement: BaseDirRequirement) -> PathBuf {
-    resolve_base_dir(requirement).unwrap_or_else(|error| {
+pub fn base_dir_or_exit_with_default(
+    requirement: BaseDirRequirement,
+    default_base_dir: &str,
+) -> PathBuf {
+    resolve_base_dir_with_default(requirement, default_base_dir).unwrap_or_else(|error| {
         eprintln!("[env] {error}");
         std::process::exit(1);
     })
+}
+
+pub fn base_dir_or_exit(requirement: BaseDirRequirement) -> PathBuf {
+    base_dir_or_exit_with_default(requirement, DEFAULT_BASE_DIR)
 }
 
 pub fn load_dictionary(base_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {

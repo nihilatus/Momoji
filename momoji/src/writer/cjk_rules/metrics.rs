@@ -1,11 +1,50 @@
 use super::grapheme::is_newline_cluster;
-use crate::writer::inline_text::{project_paragraph, ProjectedParagraph};
+use super::profile::TypesetProfile;
+use crate::writer::inline_text::{
+    project_paragraph_with_mode, InlineProjectionMode, ProjectedParagraph,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Standard 400-character Japanese manuscript paper (400字詰原稿用紙: 20 chars × 20 lines).
 pub const GENKO_COLS: usize = 20;
 pub const GENKO_LINES_PER_SHEET: usize = 20;
 pub const GENKO_CELLS_PER_SHEET: usize = GENKO_COLS * GENKO_LINES_PER_SHEET;
+
+/// Projection and genkō-grid parameters controlling character and cell counts
+/// in `ParagraphTree`, `DraftRepository`, and `cjk_rules::metrics`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextMetricsConfig {
+    pub projection_mode: InlineProjectionMode,
+    pub genko_cols: usize,
+}
+
+impl TextMetricsConfig {
+    pub const DEFAULT: Self = Self {
+        projection_mode: InlineProjectionMode::ExplicitRuby,
+        genko_cols: GENKO_COLS,
+    };
+
+    pub const fn from_profile(profile: &TypesetProfile) -> Self {
+        Self {
+            projection_mode: profile.default_projection_mode,
+            genko_cols: profile.genko_cols,
+        }
+    }
+
+    pub const fn normalized_genko_cols(self) -> usize {
+        if self.genko_cols == 0 {
+            1
+        } else {
+            self.genko_cols
+        }
+    }
+}
+
+impl Default for TextMetricsConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// Separated text measurements distinguishing internal UTF-8 bytes,
 /// user-perceived grapheme clusters, and 400-char genkō-yōshi grid cells.
@@ -58,13 +97,19 @@ fn line_genko_cells(line: &str, pair_halfwidth: bool) -> usize {
     cells
 }
 
-/// Computes `(genko_cells, genko_lines)` for a genkō-yōshi grid of `cols` columns per line.
+/// Computes `(genko_cells, genko_lines)` for a genkō-yōshi grid of `cols` columns per line
+/// using the specified inline projection `mode`.
 ///
 /// - Each line terminated by a newline consumes full rows (`ceil(line_cells / cols)`, min 1 row).
 /// - The final line without a trailing newline adds its occupied cells without padding empty trailing cells.
 /// - When `pair_halfwidth` is true, consecutive single-codepoint half-width graphemes pack 2 per cell.
-/// - Line bodies pass through [`project_paragraph`] (zero-copy `Cow::Borrowed` in Plain mode).
-pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usize, usize) {
+/// - Line bodies pass through [`project_paragraph_with_mode`] (zero-copy `Cow::Borrowed` in Plain mode).
+pub fn compute_genko_grid_with_mode(
+    text: &str,
+    cols: usize,
+    pair_halfwidth: bool,
+    mode: InlineProjectionMode,
+) -> (usize, usize) {
     if text.is_empty() {
         return (0, 0);
     }
@@ -75,7 +120,7 @@ pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usi
     let mut iter = text.split('\n').peekable();
     while let Some(raw_line) = iter.next() {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        let projected = project_paragraph(line);
+        let projected = project_paragraph_with_mode(line, mode);
         let line_cells = line_genko_cells(&projected.visible_base_text(), pair_halfwidth);
         let has_next_line = iter.peek().is_some();
 
@@ -93,6 +138,17 @@ pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usi
     (total_cells, total_lines)
 }
 
+/// Computes `(genko_cells, genko_lines)` for a genkō-yōshi grid of `cols` columns per line.
+/// Delegates to [`compute_genko_grid_with_mode`] with [`InlineProjectionMode::ExplicitRuby`].
+pub fn compute_genko_grid(text: &str, cols: usize, pair_halfwidth: bool) -> (usize, usize) {
+    compute_genko_grid_with_mode(
+        text,
+        cols,
+        pair_halfwidth,
+        InlineProjectionMode::ExplicitRuby,
+    )
+}
+
 /// Per-paragraph measurements produced by a single grapheme traversal.
 /// Mirrors exactly what [`measure_text`] / [`compute_genko_grid`] would
 /// attribute to one `\n`-terminated (or final) paragraph.
@@ -107,16 +163,19 @@ pub struct SingleParagraphMetrics {
     pub genko_lines: usize,
 }
 
-/// Measures a projected paragraph body plus its raw line terminator in one pass.
+/// Measures a projected paragraph body plus its raw line terminator in one pass
+/// using the specified `genko_cols`.
 ///
 /// In `Plain` mode [`ProjectedParagraph::visible_base_text`] borrows the raw
 /// body with zero allocation. In `ExplicitRuby` mode, markup and readings are
 /// excluded from visible grapheme and genkō-yōshi counts.
-pub fn measure_projected_paragraph(
+pub fn measure_projected_paragraph_with_cols(
     projected: &ProjectedParagraph<'_>,
     terminator: &str,
     nl_len: u8,
+    genko_cols: usize,
 ) -> SingleParagraphMetrics {
+    let cols = genko_cols.max(1);
     let visible_body = projected.visible_base_text();
     let mut grapheme_count = 0usize;
     let mut visible_grapheme_count = 0usize;
@@ -161,10 +220,10 @@ pub fn measure_projected_paragraph(
     }
 
     let (genko_cells, genko_lines) = if nl_len >= 1 {
-        let lines = line_cells.div_ceil(GENKO_COLS).max(1);
-        (lines * GENKO_COLS, lines)
+        let lines = line_cells.div_ceil(cols).max(1);
+        (lines * cols, lines)
     } else if line_cells > 0 {
-        (line_cells, line_cells.div_ceil(GENKO_COLS))
+        (line_cells, line_cells.div_ceil(cols))
     } else {
         (0, 0)
     };
@@ -177,23 +236,46 @@ pub fn measure_projected_paragraph(
     }
 }
 
-/// Measures one paragraph in a single grapheme pass through [`project_paragraph`].
+/// Measures a projected paragraph body plus its raw line terminator in one pass
+/// using [`GENKO_COLS`].
+pub fn measure_projected_paragraph(
+    projected: &ProjectedParagraph<'_>,
+    terminator: &str,
+    nl_len: u8,
+) -> SingleParagraphMetrics {
+    measure_projected_paragraph_with_cols(projected, terminator, nl_len, GENKO_COLS)
+}
+
+/// Measures one paragraph in a single grapheme pass using `config`.
 ///
 /// `raw_para_with_nl` is the paragraph including its terminator;
 /// `nl_len` is 0 (final paragraph without `\n`), 1 (`\n`) or 2 (`\r\n`).
-/// For `nl_len >= 1` this is equivalent to `has_next_line == true` in
-/// [`compute_genko_grid`]; for `nl_len == 0` it matches the final-line rules.
-pub fn measure_single_paragraph(raw_para_with_nl: &str, nl_len: u8) -> SingleParagraphMetrics {
+pub fn measure_single_paragraph_with_config(
+    raw_para_with_nl: &str,
+    nl_len: u8,
+    config: TextMetricsConfig,
+) -> SingleParagraphMetrics {
     let safe_nl = (nl_len as usize).min(raw_para_with_nl.len());
     let body_len = raw_para_with_nl.len() - safe_nl;
-    let projected = project_paragraph(&raw_para_with_nl[..body_len]);
-    measure_projected_paragraph(&projected, &raw_para_with_nl[body_len..], nl_len)
+    let projected =
+        project_paragraph_with_mode(&raw_para_with_nl[..body_len], config.projection_mode);
+    measure_projected_paragraph_with_cols(
+        &projected,
+        &raw_para_with_nl[body_len..],
+        nl_len,
+        config.genko_cols,
+    )
+}
+
+/// Measures one paragraph in a single grapheme pass using [`TextMetricsConfig::DEFAULT`].
+pub fn measure_single_paragraph(raw_para_with_nl: &str, nl_len: u8) -> SingleParagraphMetrics {
+    measure_single_paragraph_with_config(raw_para_with_nl, nl_len, TextMetricsConfig::DEFAULT)
 }
 
 /// Computes UTF-8 byte length (raw bytes), grapheme counts, and genkō-yōshi
-/// metrics in one call. Paragraph bodies pass through [`project_paragraph`];
-/// `utf8_bytes` always reflects raw `text.len()`.
-pub fn measure_text(text: &str) -> TextMetrics {
+/// metrics in one call using `config`. Paragraph bodies pass through
+/// [`project_paragraph_with_mode`]; `utf8_bytes` always reflects raw `text.len()`.
+pub fn measure_text_with_config(text: &str, config: TextMetricsConfig) -> TextMetrics {
     let bytes = text.as_bytes();
     let mut start = 0usize;
     let mut idx = 0usize;
@@ -210,7 +292,7 @@ pub fn measure_text(text: &str) -> TextMetrics {
                 1
             };
             let end = idx + 1;
-            let m = measure_single_paragraph(&text[start..end], nl_len);
+            let m = measure_single_paragraph_with_config(&text[start..end], nl_len, config);
             grapheme_count += m.grapheme_count;
             visible_grapheme_count += m.visible_grapheme_count;
             genko_cells += m.genko_cells;
@@ -222,7 +304,7 @@ pub fn measure_text(text: &str) -> TextMetrics {
         }
     }
     if start < bytes.len() {
-        let m = measure_single_paragraph(&text[start..], 0);
+        let m = measure_single_paragraph_with_config(&text[start..], 0, config);
         grapheme_count += m.grapheme_count;
         visible_grapheme_count += m.visible_grapheme_count;
         genko_cells += m.genko_cells;
@@ -236,6 +318,12 @@ pub fn measure_text(text: &str) -> TextMetrics {
         genko_cells,
         genko_lines,
     }
+}
+
+/// Computes UTF-8 byte length (raw bytes), grapheme counts, and genkō-yōshi
+/// metrics using [`TextMetricsConfig::DEFAULT`].
+pub fn measure_text(text: &str) -> TextMetrics {
+    measure_text_with_config(text, TextMetricsConfig::DEFAULT)
 }
 
 pub fn page_step_prev(current_start: usize, units_per_page: usize) -> usize {

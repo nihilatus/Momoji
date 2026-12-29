@@ -1419,8 +1419,16 @@ fn ruby_features_disabled_profile_blocks_overlay_and_auto_ruby() {
         InlineProjectionMode::Plain
     );
 
-    // Status bar and menu view models mask auto_ruby_mode even if config still has true.
-    assert!(!app.build_menu_state().auto_ruby_mode);
+    // Status bar and menu view models mask auto_ruby_mode even if config still has true,
+    // and expose ruby_features_enabled = false so the menu hides the Auto Ruby row.
+    let menu_state = app.build_menu_state();
+    assert!(!menu_state.ruby_features_enabled);
+    assert!(!menu_state.auto_ruby_mode);
+    // ParagraphTree metrics also switch to Plain mode (counting literal ｜ and 《》).
+    assert_eq!(
+        app.doc_buffer().text_metrics().visible_grapheme_count,
+        unicode_segmentation::UnicodeSegmentation::graphemes(sample, true).count()
+    );
     let snapshot = app.pane_render_snapshot(app.active_document_id());
     assert!(
         !app.build_writer_render_model(&snapshot, &[], 0, false)

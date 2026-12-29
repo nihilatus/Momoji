@@ -306,8 +306,8 @@ fn build_menu_action(
     arg_bool: Option<bool>,
 ) -> MenuTouchAction {
     match action {
-        "SetJapaneseMode" => {
-            MenuTouchAction::SetJapaneseMode(arg_bool.expect("SetJapaneseMode requires arg_bool"))
+        "SetNativeImeMode" | "SetJapaneseMode" => {
+            MenuTouchAction::SetNativeImeMode(arg_bool.expect("SetNativeImeMode requires arg_bool"))
         }
         "SetFontSize" => MenuTouchAction::SetFontSize(
             u16::try_from(arg_int.expect("SetFontSize requires arg_int")).unwrap(),

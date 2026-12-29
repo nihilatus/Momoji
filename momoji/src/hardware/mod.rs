@@ -343,6 +343,8 @@ pub trait HardwareBackend {
     fn suspend_to_ram(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+
+    fn print_probe_report(&self) {}
 }
 
 impl HardwareBackend for KoboHardware {
@@ -372,6 +374,10 @@ impl HardwareBackend for KoboHardware {
 
     fn suspend_to_ram(&mut self) -> std::io::Result<()> {
         power::suspend_to_ram()
+    }
+
+    fn print_probe_report(&self) {
+        KoboHardware::print_probe_report(self);
     }
 }
 

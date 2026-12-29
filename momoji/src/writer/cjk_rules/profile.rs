@@ -1,4 +1,4 @@
-use super::metrics::{GENKO_COLS, GENKO_LINES_PER_SHEET};
+use super::metrics::{TextMetricsConfig, GENKO_COLS, GENKO_LINES_PER_SHEET};
 use super::roles::{
     TypesetMetrics, TypesetPolicy, VerticalGlyph, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
 };
@@ -22,6 +22,10 @@ pub struct TypesetProfile {
 impl TypesetProfile {
     pub const fn genko_cells_per_sheet(self) -> usize {
         self.genko_cols.saturating_mul(self.genko_lines_per_sheet)
+    }
+
+    pub const fn metrics_config(self) -> TextMetricsConfig {
+        TextMetricsConfig::from_profile(&self)
     }
 }
 

@@ -12,9 +12,11 @@ pub use grapheme::{
     snap_to_cluster_boundary, truncate_graphemes_with_ellipsis,
 };
 pub use metrics::{
-    compute_genko_grid, compute_page_numbers, measure_projected_paragraph,
-    measure_single_paragraph, measure_text, page_step_next, page_step_prev, SingleParagraphMetrics,
-    TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET,
+    compute_genko_grid, compute_genko_grid_with_mode, compute_page_numbers,
+    measure_projected_paragraph, measure_projected_paragraph_with_cols, measure_single_paragraph,
+    measure_single_paragraph_with_config, measure_text, measure_text_with_config, page_step_next,
+    page_step_prev, SingleParagraphMetrics, TextMetrics, TextMetricsConfig, GENKO_CELLS_PER_SHEET,
+    GENKO_COLS, GENKO_LINES_PER_SHEET,
 };
 pub use profile::{
     vertical_glyph_offset_for_profile, TypesetProfile, TYPESET_PROFILE_JA, TYPESET_PROFILE_ZH_TW,

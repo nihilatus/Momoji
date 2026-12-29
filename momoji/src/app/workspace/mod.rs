@@ -574,6 +574,7 @@ impl Workspace {
     /// projection mode changes.
     pub(in crate::app) fn set_typeset_profile(&mut self, profile: TypesetProfile) {
         self.typeset_profile = profile;
+        self.outline_cache.cache_key = None;
         let mut projection_changed = false;
         for doc in &mut self.documents {
             if doc.buffer.set_typeset_profile(profile) {
@@ -632,7 +633,11 @@ impl Workspace {
     /// [`Self::add_clean_document_from_tree`] for a brand-new empty
     /// draft.
     pub(in crate::app) fn add_clean_empty_document(&mut self, draft_id: String) -> DocumentId {
-        self.add_clean_document_from_tree(draft_id, ParagraphTree::from_str(""), false)
+        self.add_clean_document_from_tree(
+            draft_id,
+            ParagraphTree::from_str_with_metrics("", self.typeset_profile.metrics_config()),
+            false,
+        )
     }
 
     pub(in crate::app) fn assign_document_to_pane(

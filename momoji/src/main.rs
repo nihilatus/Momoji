@@ -10,8 +10,8 @@ use momoji::runtime::board::kobo_clara_bw as board;
 use momoji::runtime::event_loop::{run_event_loop_with, EventLoopConfig};
 use momoji::runtime::perf::{log_frame_perf, LoopPerfInput};
 use momoji::runtime::preflight::{
-    base_dir_or_exit, exit_missing_required_asset, load_dictionary, validate_required_assets,
-    BaseDirRequirement,
+    base_dir_or_exit_with_default, exit_missing_required_asset, load_dictionary,
+    validate_required_assets, BaseDirRequirement,
 };
 use momoji::runtime::probe::run_probe_hw;
 use momoji::runtime::shutdown::run_shutdown_with;
@@ -26,9 +26,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn main() {
+    let mut platform = board::KoboRuntimePlatform;
+    let caps = platform.capabilities();
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--check-assets") {
-        let base_dir = base_dir_or_exit(BaseDirRequirement::DefaultAllowed);
+        let base_dir = base_dir_or_exit_with_default(
+            BaseDirRequirement::DefaultAllowed,
+            caps.default_base_dir,
+        );
         if let Err(error) = validate_required_assets(&base_dir) {
             eprintln!(
                 "[assets] Required asset validation failed for {}: {error}",
@@ -43,7 +48,10 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--probe-wal") {
-        let base_dir = base_dir_or_exit(BaseDirRequirement::IsolatedWalProbe);
+        let base_dir = base_dir_or_exit_with_default(
+            BaseDirRequirement::IsolatedWalProbe,
+            caps.default_base_dir,
+        );
         if let Err(error) = momoji::writer::wal::run_wal_io_probe(&base_dir.join("drafts")) {
             eprintln!("[wal-probe] probe failed: {error}");
             std::process::exit(1);
@@ -70,7 +78,8 @@ fn main() {
         eprintln!("[perf] {} enabled", sys_util::ENV_PERF_DEBUG);
     }
 
-    let base_dir = base_dir_or_exit(BaseDirRequirement::DefaultAllowed);
+    let base_dir =
+        base_dir_or_exit_with_default(BaseDirRequirement::DefaultAllowed, caps.default_base_dir);
     eprintln!(
         "[momoji] Starting standalone Writer Deck (base={}, screen={}x{})",
         base_dir.display(),
@@ -89,9 +98,6 @@ fn main() {
         hw.set_frontlight(config.brightness, config.warmth);
     }
     let device_state = hw.read_state();
-
-    let mut platform = board::KoboRuntimePlatform;
-    let caps = platform.capabilities();
 
     let t_fonts = perf_enabled.then(Instant::now);
     let fonts_dir = base_dir.join(ASSETS_SUBDIR).join(FONTS_SUBDIR);

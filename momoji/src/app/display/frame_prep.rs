@@ -2,11 +2,11 @@ use crate::app::{PaneId, Workspace, WriterApp};
 use crate::kernel::{ImeRenderState, RectF, TextMeasurer};
 use crate::ui::{ParaDiffMark, PreparedDiffMarks, STATUS_BAR_HEIGHT};
 use crate::writer::{
-    diff_hunk_index_at, diff_paragraph_inline_with_stats, map_para_across_diff,
-    prepare_visible_window, virtual_para_start_unit, BodyInsets, DiffHunk, DiffKind,
-    InlineDiffCache, InlineDiffKey, InlineOverlayInput, PaneLayoutCache, ParaMeta, ParagraphTree,
-    PhantomDeletionGap, PreparedWindow, WindowPrepInput, WriterDocumentBuffer, WriterTypography,
-    WriterViewport, DEFAULT_RUBY_SCALE_PERMILLE,
+    diff_hunk_index_at, diff_projected_paragraph_inline_with_stats, map_para_across_diff,
+    prepare_visible_window, project_paragraph_with_mode, virtual_para_start_unit, BodyInsets,
+    DiffHunk, DiffKind, InlineDiffCache, InlineDiffKey, InlineOverlayInput, PaneLayoutCache,
+    ParaMeta, ParagraphTree, PhantomDeletionGap, PreparedWindow, WindowPrepInput,
+    WriterDocumentBuffer, WriterTypography, WriterViewport, DEFAULT_RUBY_SCALE_PERMILLE,
 };
 use std::ops::Range;
 
@@ -23,7 +23,7 @@ struct DiffPrepContext<'a> {
     from_left: bool,
     other_tree: &'a ParagraphTree,
     /// Tier-2 inline-diff memo shared by both panes; `None` recomputes
-    /// `diff_paragraph_inline_with_stats` directly.
+    /// `diff_projected_paragraph_inline_with_stats` directly.
     inline_cache: Option<&'a mut InlineDiffCache>,
 }
 
@@ -98,11 +98,12 @@ fn compute_para_diff_mark(
                 };
             // The compute closure fetches paragraph bodies lazily, so a
             // cache hit skips both B-tree body lookups as well as the LCS.
+            let mode = buf.projection_mode();
             let compute = || {
-                diff_paragraph_inline_with_stats(
-                    left_tree.paragraph_body(left_para),
-                    right_tree.paragraph_body(right_para),
-                )
+                let left = project_paragraph_with_mode(left_tree.paragraph_body(left_para), mode);
+                let right =
+                    project_paragraph_with_mode(right_tree.paragraph_body(right_para), mode);
+                diff_projected_paragraph_inline_with_stats(&left, &right)
             };
             let (left_ranges, right_ranges) = match diff.inline_cache.as_deref_mut() {
                 Some(cache) => {
@@ -401,5 +402,49 @@ mod tests {
         // Layout para 5: `末尾` (Equal) -> None.
         assert_eq!(marks.mark_for_para(LayoutParaIdx(5)), None);
         assert_eq!(inline_cache.len(), 1);
+    }
+
+    #[test]
+    fn compute_para_diff_mark_respects_buffer_projection_mode() {
+        let left_text = "甲｜乙《丙》";
+        let right_text = "甲｜乙《丁》";
+        let left_tree = ParagraphTree::from_str(left_text);
+        let right_tree = ParagraphTree::from_str(right_text);
+        let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+
+        // In Plain mode (TYPESET_PROFILE_ZH_TW), only the differing reading glyph inside 《...》 is marked.
+        let right_buf_plain = WriterDocumentBuffer::new_with_profile(
+            right_text,
+            crate::writer::TYPESET_PROFILE_ZH_TW,
+        );
+        let mut cache_plain = InlineDiffCache::new();
+        let mut ctx_plain = DiffPrepContext {
+            hunks: &hunks,
+            from_left: false,
+            other_tree: &left_tree,
+            inline_cache: Some(&mut cache_plain),
+        };
+        let mark_plain =
+            compute_para_diff_mark(&right_buf_plain, &mut ctx_plain, 0, right_text.len(), true)
+                .expect("modified paragraph must carry a diff mark");
+        assert_eq!(
+            mark_plain.inline_ranges,
+            vec!["甲｜乙《".len().."甲｜乙《丁".len()]
+        );
+
+        // In ExplicitRuby mode (TYPESET_PROFILE_JA), the differing Ruby reading highlights its base range `乙`.
+        let right_buf_ruby =
+            WriterDocumentBuffer::new_with_profile(right_text, crate::writer::TYPESET_PROFILE_JA);
+        let mut cache_ruby = InlineDiffCache::new();
+        let mut ctx_ruby = DiffPrepContext {
+            hunks: &hunks,
+            from_left: false,
+            other_tree: &left_tree,
+            inline_cache: Some(&mut cache_ruby),
+        };
+        let mark_ruby =
+            compute_para_diff_mark(&right_buf_ruby, &mut ctx_ruby, 0, right_text.len(), true)
+                .expect("modified paragraph must carry a diff mark");
+        assert_eq!(mark_ruby.inline_ranges, vec!["甲｜".len().."甲｜乙".len()]);
     }
 }

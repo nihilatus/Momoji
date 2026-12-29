@@ -95,9 +95,13 @@ impl DraftRepository {
         Ok(self.commit_streaming_write_result(id, metrics, title_preview, &outcome))
     }
 
-    fn load_and_apply_wal(path: &Path, frames: &[wal::WalFrame]) -> io::Result<ParagraphTree> {
+    fn load_and_apply_wal(
+        path: &Path,
+        frames: &[wal::WalFrame],
+        metrics_config: TextMetricsConfig,
+    ) -> io::Result<ParagraphTree> {
         let file = File::open(path)?;
-        let mut tree = ParagraphTree::from_reader_normalized(file)?;
+        let mut tree = ParagraphTree::from_reader_normalized_with_metrics(file, metrics_config)?;
         wal::apply_wal_frames(&mut tree, frames)?;
         Ok(tree)
     }
@@ -177,7 +181,7 @@ impl DraftRepository {
                         .push(WalReconcileEvent::CleanedStale { draft_id });
                 } else if main_len == header.base_byte_len && main_hash == header.base_doc_hash {
                     // Scenario B: power loss with uncompacted WAL.
-                    match Self::load_and_apply_wal(&main_path, &frames) {
+                    match Self::load_and_apply_wal(&main_path, &frames, self.metrics_config) {
                         Ok(tree) => match self.wal_compact_tree(&draft_id, &tree) {
                             Ok(_) => {
                                 let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
@@ -221,7 +225,7 @@ impl DraftRepository {
                 let bak_path = self.backup_path(&draft_id);
                 let bak_fingerprint = Self::wal_file_fingerprint(&bak_path);
                 if bak_fingerprint == Some((header.base_byte_len, header.base_doc_hash)) {
-                    match Self::load_and_apply_wal(&bak_path, &frames) {
+                    match Self::load_and_apply_wal(&bak_path, &frames, self.metrics_config) {
                         Ok(tree) => match self.wal_compact_tree(&draft_id, &tree) {
                             Ok(_) => {
                                 let _ = wal::remove_wal_file(&self.drafts_dir, &draft_id);
@@ -383,13 +387,15 @@ impl DraftRepository {
         // 1. 残留した .tmp 暫定ファイルを検査 (streaming, O(1) RAM)
         for id in tmp_ids {
             let tmp_path = self.drafts_dir.join(format!("{}.tmp", id));
-            let Ok((tmp_metrics, tmp_title)) = measure_file_summary(&tmp_path, &id) else {
+            let Ok((tmp_metrics, tmp_title)) =
+                measure_file_summary_with_config(&tmp_path, &id, self.metrics_config)
+            else {
                 continue;
             };
             let main_path = self.drafts_dir.join(&id);
             // A main file that is missing or not valid UTF-8 has no summary.
             let main_summary = if main_path.is_file() {
-                measure_file_summary(&main_path, &id)
+                measure_file_summary_with_config(&main_path, &id, self.metrics_config)
                     .ok()
                     .map(|(metrics, title_preview)| DraftSummary {
                         id: id.clone(),
@@ -446,7 +452,9 @@ impl DraftRepository {
                 continue;
             }
             let bak_path = self.drafts_dir.join(format!("{}.bak", id));
-            let Ok((bak_metrics, bak_title)) = measure_file_summary(&bak_path, &id) else {
+            let Ok((bak_metrics, bak_title)) =
+                measure_file_summary_with_config(&bak_path, &id, self.metrics_config)
+            else {
                 continue;
             };
 
@@ -496,7 +504,10 @@ impl DraftRepository {
         candidate: &RecoveryCandidate,
     ) -> io::Result<DraftTreeRecord> {
         fs::create_dir_all(&self.drafts_dir)?;
-        let tree = ParagraphTree::from_reader_normalized(File::open(&candidate.recovery_path)?)?;
+        let tree = ParagraphTree::from_reader_normalized_with_metrics(
+            File::open(&candidate.recovery_path)?,
+            self.metrics_config,
+        )?;
         let target = self.drafts_dir.join(&candidate.draft_id);
 
         match candidate.kind {

@@ -8,19 +8,33 @@ use std::sync::Arc;
 impl ParagraphTree {
     #[allow(clippy::should_implement_trait)] // inherent constructor matches established ParagraphTree::from_str call sites
     pub fn from_str(s: &str) -> Self {
-        let paras = split_span(s, true);
+        Self::from_str_with_metrics(s, TextMetricsConfig::DEFAULT)
+    }
+
+    pub fn from_str_with_metrics(s: &str, metrics_config: TextMetricsConfig) -> Self {
+        let paras = split_span(s, true, metrics_config);
         let leaves = pack_paras(&paras);
         Self {
             root: build_root(leaves),
+            metrics_config,
         }
     }
 
-    /// Streaming counterpart of `from_str` over already-read bytes:
+    /// Streaming counterpart of `from_str` over already-read bytes using
+    /// [`TextMetricsConfig::DEFAULT`].
+    pub fn from_reader_normalized<R: io::Read>(reader: R) -> io::Result<Self> {
+        Self::from_reader_normalized_with_metrics(reader, TextMetricsConfig::DEFAULT)
+    }
+
+    /// Streaming counterpart of `from_str_with_metrics` over already-read bytes:
     /// validates UTF-8, normalizes `\r\n`/`\r` to `\n`, and packs leaves
     /// with the same `LEAF_MAX_PARAS` / `LEAF_MAX_BYTES` conditions as
     /// [`pack_paras`] without ever holding the whole document (or a
     /// second normalized copy) in memory.
-    pub fn from_reader_normalized<R: io::Read>(reader: R) -> io::Result<Self> {
+    pub fn from_reader_normalized_with_metrics<R: io::Read>(
+        reader: R,
+        metrics_config: TextMetricsConfig,
+    ) -> io::Result<Self> {
         fn flush_leaf(
             leaves: &mut Vec<Arc<TreeNode>>,
             text: &mut String,
@@ -58,7 +72,7 @@ impl ParagraphTree {
                 flush_leaf(&mut leaves, &mut cur_text, &mut cur_metas);
                 cur_bytes = 0;
             }
-            let meta = make_meta(raw, nl_len);
+            let meta = make_meta(raw, nl_len, metrics_config);
             cur_text.push_str(raw);
             cur_metas.push(meta);
             cur_bytes += raw.len();
@@ -69,7 +83,24 @@ impl ParagraphTree {
         }
         Ok(Self {
             root: build_root(leaves),
+            metrics_config,
         })
+    }
+
+    pub fn metrics_config(&self) -> TextMetricsConfig {
+        self.metrics_config
+    }
+
+    /// Updates the metrics configuration and recomputes leaf/subtree counts
+    /// without reallocating a whole-document string. Returns `true` if the
+    /// configuration changed.
+    pub fn set_metrics_config(&mut self, metrics_config: TextMetricsConfig) -> bool {
+        if self.metrics_config == metrics_config {
+            return false;
+        }
+        self.metrics_config = metrics_config;
+        self.root = rebuild_node_metrics(&self.root, metrics_config);
+        true
     }
 
     pub fn summary(&self) -> TreeSummary {
@@ -113,7 +144,13 @@ impl ParagraphTree {
     pub fn collect_outline(&self) -> Vec<OutlineEntry> {
         let mut headings: Vec<(usize, usize, u8, String)> = Vec::new();
         if self.root.summary().heading_count > 0 {
-            collect_headings(&self.root, 0, 0, &mut headings);
+            collect_headings(
+                &self.root,
+                0,
+                0,
+                self.metrics_config.projection_mode,
+                &mut headings,
+            );
         }
         let total_paras = self.para_count();
         // `section_ends[i]` = para index of the next heading whose
@@ -348,7 +385,7 @@ impl ParagraphTree {
         new_span.push_str(replacement);
         new_span.push_str(&self.slice_cow(end..old_span_end));
 
-        let new_paras = split_span(&new_span, document_end);
+        let new_paras = split_span(&new_span, document_end, self.metrics_config);
         let nodes = replace_in_node(&self.root, 0, first_para.get(), last_para.get(), &new_paras);
         self.root = build_root(nodes);
     }
@@ -356,6 +393,7 @@ impl ParagraphTree {
     pub fn snapshot(&self) -> DocumentSnapshot {
         DocumentSnapshot {
             root: Arc::clone(&self.root),
+            metrics_config: self.metrics_config,
         }
     }
 }

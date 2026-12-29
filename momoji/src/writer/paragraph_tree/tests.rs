@@ -334,6 +334,45 @@ fn first_title_preview_skips_blank_leading_paragraphs() {
 }
 
 #[test]
+fn paragraph_tree_metrics_config_plain_mode_and_custom_cols_preserve_doc_hash() {
+    use crate::writer::cjk_rules::{TextMetricsConfig, TYPESET_PROFILE_ZH_TW};
+    use crate::writer::inline_text::InlineProjectionMode;
+
+    let sample = format!("# ｜甲《乙》\n{}\n", "あ".repeat(22));
+    let mut tree = ParagraphTree::from_str(&sample);
+    let ja_hash = tree.doc_hash();
+    let ja_metrics = tree.text_metrics();
+    assert_eq!(ja_metrics.genko_lines, 3);
+    assert_eq!(ja_metrics.genko_cells, 60);
+    assert_eq!(tree.snapshot().first_title_preview("doc.md"), "甲");
+    assert_eq!(tree.collect_outline()[0].title, "甲");
+
+    // Plain mode keeps Ruby-like punctuation literally without changing DocHash.
+    assert!(tree.set_metrics_config(TYPESET_PROFILE_ZH_TW.metrics_config()));
+    assert_eq!(tree.doc_hash(), ja_hash);
+    assert_eq!(tree.snapshot().first_title_preview("doc.md"), "｜甲《乙》");
+    assert_eq!(tree.collect_outline()[0].title, "｜甲《乙》");
+    assert_eq!(
+        tree.text_metrics().visible_grapheme_count,
+        "# ｜甲《乙》".chars().count() + 22
+    );
+
+    // Custom genko_cols = 25 fits the 22-char line on 1 row / 25 cells.
+    let custom = TextMetricsConfig {
+        projection_mode: InlineProjectionMode::Plain,
+        genko_cols: 25,
+    };
+    let direct = ParagraphTree::from_str_with_metrics(&sample, custom);
+    assert!(tree.set_metrics_config(custom));
+    assert!(!tree.set_metrics_config(custom));
+    assert_eq!(tree.doc_hash(), ja_hash);
+    assert_eq!(tree.text_metrics(), direct.text_metrics());
+    assert_eq!(tree.text_metrics().genko_lines, 2);
+    assert_eq!(tree.text_metrics().genko_cells, 50);
+    assert_eq!(tree.collect_outline()[0].section_genko_cells, 50);
+}
+
+#[test]
 fn snapshot_is_send_and_sync_for_background_worker() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<DocumentSnapshot>();

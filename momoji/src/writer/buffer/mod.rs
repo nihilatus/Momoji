@@ -4,7 +4,8 @@ mod section;
 
 use self::history::EditRecord;
 use crate::writer::cjk_rules::{
-    prev_cluster_start, snap_to_cluster_boundary, TextMetrics, TypesetProfile, TYPESET_PROFILE_JA,
+    prev_cluster_start, snap_to_cluster_boundary, TextMetrics, TextMetricsConfig, TypesetProfile,
+    TYPESET_PROFILE_JA,
 };
 use crate::writer::inline_text::{
     plan_backspace, plan_forward_delete, project_paragraph_with_mode, InlineProjectionMode,
@@ -125,7 +126,10 @@ impl WriterDocumentBuffer {
 
     pub fn new_with_profile(initial: impl Into<String>, profile: TypesetProfile) -> Self {
         let text = initial.into();
-        Self::from_tree_with_profile(ParagraphTree::from_str(&text), profile)
+        Self::from_tree_with_profile(
+            ParagraphTree::from_str_with_metrics(&text, profile.metrics_config()),
+            profile,
+        )
     }
 
     /// Builds a buffer directly from a streamed [`ParagraphTree`] (no
@@ -135,7 +139,8 @@ impl WriterDocumentBuffer {
         Self::from_tree_with_profile(tree, TYPESET_PROFILE_JA)
     }
 
-    pub fn from_tree_with_profile(tree: ParagraphTree, profile: TypesetProfile) -> Self {
+    pub fn from_tree_with_profile(mut tree: ParagraphTree, profile: TypesetProfile) -> Self {
+        tree.set_metrics_config(profile.metrics_config());
         let cursor = tree.byte_len();
         Self {
             tree,
@@ -160,7 +165,8 @@ impl WriterDocumentBuffer {
     /// `set_text(..., clear_history: true)`: the cursor is snapped to a
     /// grapheme boundary, selection/history/recent edits are cleared,
     /// `doc_generation` advances and a fresh save-point state is minted.
-    pub fn set_tree(&mut self, tree: ParagraphTree, new_cursor: Option<usize>) {
+    pub fn set_tree(&mut self, mut tree: ParagraphTree, new_cursor: Option<usize>) {
+        tree.set_metrics_config(self.effective_metrics_config());
         let target_cursor = new_cursor.unwrap_or_else(|| tree.byte_len());
         self.tree = tree;
         self.cursor = self.snap_to_editable_position_at(target_cursor);
@@ -368,6 +374,13 @@ impl WriterDocumentBuffer {
         self.selection_anchor
     }
 
+    fn effective_metrics_config(&self) -> TextMetricsConfig {
+        TextMetricsConfig {
+            projection_mode: self.projection_mode,
+            genko_cols: self.typeset_profile.genko_cols,
+        }
+    }
+
     /// Active typesetting profile captured at buffer construction or last switch.
     pub fn typeset_profile(&self) -> TypesetProfile {
         self.typeset_profile
@@ -375,11 +388,14 @@ impl WriterDocumentBuffer {
 
     /// Updates the active typesetting profile and aligns `projection_mode` to
     /// `profile.default_projection_mode` (re-snapping cursor/selection if the
-    /// projection changed). Returns `true` when `projection_mode` changed.
+    /// projection changed) and tree metrics (even when only `genko_cols` changed).
+    /// Returns `true` when `projection_mode` changed.
     pub fn set_typeset_profile(&mut self, profile: TypesetProfile) -> bool {
         let prev_mode = self.projection_mode;
         self.typeset_profile = profile;
         self.set_projection_mode(profile.default_projection_mode);
+        self.tree
+            .set_metrics_config(self.effective_metrics_config());
         self.projection_mode != prev_mode
     }
 
@@ -395,6 +411,8 @@ impl WriterDocumentBuffer {
             return;
         }
         self.projection_mode = mode;
+        self.tree
+            .set_metrics_config(self.effective_metrics_config());
         let snapped_cursor = self.snap_to_editable_position_at(self.cursor);
         let snapped_anchor = self
             .selection_anchor

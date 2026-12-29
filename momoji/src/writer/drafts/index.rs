@@ -54,10 +54,27 @@ pub(super) fn file_mtime_secs(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn load_index_entries(path: &Path) -> io::Result<HashMap<String, IndexEntry>> {
+pub(super) fn index_header_for_config(config: TextMetricsConfig) -> Cow<'static, str> {
+    let cols = config.normalized_genko_cols();
+    if config.projection_mode == InlineProjectionMode::ExplicitRuby
+        && cols == crate::writer::cjk_rules::GENKO_COLS
+    {
+        return Cow::Borrowed(INDEX_HEADER);
+    }
+    let mode_tag = match config.projection_mode {
+        InlineProjectionMode::ExplicitRuby => "ruby",
+        InlineProjectionMode::Plain => "plain",
+    };
+    Cow::Owned(format!("{INDEX_HEADER} mode={mode_tag} cols={cols}"))
+}
+
+pub(super) fn load_index_entries(
+    path: &Path,
+    expected_header: &str,
+) -> io::Result<HashMap<String, IndexEntry>> {
     let raw = fs::read_to_string(path)?;
     let mut lines = raw.lines();
-    if lines.next() != Some(INDEX_HEADER) {
+    if lines.next() != Some(expected_header) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid draft index header",
@@ -117,7 +134,8 @@ pub(super) fn load_index_entries(path: &Path) -> io::Result<HashMap<String, Inde
 impl DraftRepository {
     pub fn refresh_index(&mut self) {
         let index_path = self.drafts_dir.join(INDEX_FILE_NAME);
-        let loaded_index = load_index_entries(&index_path);
+        let expected_header = index_header_for_config(self.metrics_config);
+        let loaded_index = load_index_entries(&index_path, &expected_header);
         let mut index_changed = loaded_index.is_err() && index_path.exists();
         let mut previous_entries = loaded_index.unwrap_or_default();
         if self.index_dirty {
@@ -154,7 +172,9 @@ impl DraftRepository {
                     continue;
                 }
 
-                let Ok((metrics, title_preview)) = measure_file_summary(&path, name) else {
+                let Ok((metrics, title_preview)) =
+                    measure_file_summary_with_config(&path, name, self.metrics_config)
+                else {
                     index_changed = true;
                     continue;
                 };
@@ -197,7 +217,8 @@ impl DraftRepository {
         }
 
         let mut contents = String::new();
-        let _ = writeln!(contents, "{}", INDEX_HEADER);
+        let header = index_header_for_config(self.metrics_config);
+        let _ = writeln!(contents, "{}", header);
         let mut file_names: Vec<&String> = self.index_entries.keys().collect();
         file_names.sort_unstable();
         for file_name in file_names {
@@ -241,7 +262,8 @@ impl DraftRepository {
         target: &Path,
         metrics: TextMetrics,
     ) -> DraftSummary {
-        let title_preview = extract_title_preview(id, content);
+        let title_preview =
+            extract_title_preview_with_mode(id, content, self.metrics_config.projection_mode);
         self.update_cached_summary_with_title(id, title_preview, target, metrics)
     }
 

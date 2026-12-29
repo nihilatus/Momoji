@@ -23,6 +23,7 @@ fn test_state(drafts: Vec<DraftSummary>, open_in_secondary: bool) -> OverlayMenu
         font_family: WriterFontFamily::Mincho,
         ime: ImePrefs::default(),
         draft_focus_mode: false,
+        ruby_features_enabled: true,
         auto_ruby_mode: false,
         drafts,
         current_draft_id: "draft_1.txt".to_string(),

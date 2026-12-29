@@ -24,14 +24,16 @@ use hash::{fnv1a64, fnv1a64_hi, make_meta, para_hash_monoid, HashMonoid};
 pub use hash::{DocHash, ParaMeta, TreeSummary};
 use node::{
     build_root, collect_headings, find_para_idx_at, find_para_meta, leaf_containing, pack_paras,
-    replace_in_node, split_span, summary_range_collect, tree_is_char_boundary, LeafNode, TreeNode,
+    rebuild_node_metrics, replace_in_node, split_span, summary_range_collect,
+    tree_is_char_boundary, LeafNode, TreeNode,
 };
 pub(crate) use snapshot_diff::{ByteReplaceOp, SnapshotDiff};
 pub(crate) use stream::{hash_normalized_reader, stream_normalized_paragraphs};
 
 #[cfg(test)]
 use crate::writer::cjk_rules::detect_heading_level;
-use crate::writer::cjk_rules::truncate_graphemes_with_ellipsis;
+use crate::writer::cjk_rules::{truncate_graphemes_with_ellipsis, TextMetricsConfig};
+use crate::writer::inline_text::InlineProjectionMode;
 use std::io;
 use std::sync::Arc;
 
@@ -138,13 +140,10 @@ pub struct OutlineEntry {
     pub section_genko_cells: usize,
 }
 
-pub(super) fn outline_title(body: &str, level: u8) -> String {
+pub(super) fn outline_title(body: &str, level: u8, mode: InlineProjectionMode) -> String {
     // The leading '#' run is `level` ASCII bytes.
     let rest = &body[level as usize..];
-    let stripped = crate::writer::inline_text::strip_ruby_markup(
-        rest,
-        crate::writer::inline_text::InlineProjectionMode::ExplicitRuby,
-    );
+    let stripped = crate::writer::inline_text::strip_ruby_markup(rest, mode);
     let title = stripped
         .trim_start_matches([' ', '\t', '\u{3000}'])
         .trim_end();
@@ -158,12 +157,14 @@ pub(super) fn outline_title(body: &str, level: u8) -> String {
 #[derive(Debug, Clone)]
 pub struct ParagraphTree {
     root: Arc<TreeNode>,
+    metrics_config: TextMetricsConfig,
 }
 
 /// O(1) copy-on-write snapshot sharing the tree's nodes.
 #[derive(Debug, Clone)]
 pub struct DocumentSnapshot {
     root: Arc<TreeNode>,
+    metrics_config: TextMetricsConfig,
 }
 
 fn truncate_title(s: &str) -> String {

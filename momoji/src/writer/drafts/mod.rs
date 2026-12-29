@@ -8,7 +8,8 @@ mod tests;
 
 use crate::sys_util::{sync_dir, write_atomic_with};
 use crate::writer::cjk_rules::{
-    measure_single_paragraph, truncate_graphemes_with_ellipsis, TextMetrics,
+    measure_single_paragraph_with_config, measure_text_with_config,
+    truncate_graphemes_with_ellipsis, TextMetrics, TextMetricsConfig,
 };
 use crate::writer::inline_text::{strip_ruby_markup, InlineProjectionMode};
 use crate::writer::paragraph_tree::stream::NormalizedUtf8Stream;
@@ -126,14 +127,18 @@ pub fn is_draft_file_name(name: &str) -> bool {
         && (lower.ends_with(".txt") || lower.ends_with(".md"))
 }
 
-pub fn extract_title_preview(file_name: &str, content: &str) -> String {
+pub fn extract_title_preview_with_mode(
+    file_name: &str,
+    content: &str,
+    mode: InlineProjectionMode,
+) -> String {
     let first_line = content
         .lines()
         .map(|l| l.trim_start_matches(['#', ' ', '\t', '\u{3000}']).trim())
         .find(|l| !l.is_empty());
 
     let stripped = first_line
-        .map(|l| strip_ruby_markup(l, InlineProjectionMode::ExplicitRuby))
+        .map(|l| strip_ruby_markup(l, mode))
         .filter(|s| !s.trim().is_empty());
     let base = match stripped.as_deref() {
         Some(l) => l.trim(),
@@ -146,17 +151,20 @@ pub fn extract_title_preview(file_name: &str, content: &str) -> String {
     truncate_graphemes_with_ellipsis(base, MAX_TITLE_CHARS)
 }
 
+pub fn extract_title_preview(file_name: &str, content: &str) -> String {
+    extract_title_preview_with_mode(file_name, content, InlineProjectionMode::ExplicitRuby)
+}
+
 fn truncate_title_preview_text(s: &str) -> String {
     truncate_graphemes_with_ellipsis(s, MAX_TITLE_CHARS)
 }
 
 /// Streaming `(metrics, title_preview)` for one draft file in O(1)
-/// memory beyond a single paragraph. The results match
-/// `measure_text(&normalize_line_endings(content))` and
-/// `extract_title_preview(file_name, &normalized)` exactly.
-pub(crate) fn measure_file_summary(
+/// memory beyond a single paragraph using `config`.
+pub(crate) fn measure_file_summary_with_config(
     path: &Path,
     file_name: &str,
+    config: TextMetricsConfig,
 ) -> io::Result<(TextMetrics, String)> {
     let file = File::open(path)?;
     let mut metrics = TextMetrics::default();
@@ -172,7 +180,7 @@ pub(crate) fn measure_file_summary(
                     "draft byte length exceeds platform limits",
                 )
             })?;
-        let single = measure_single_paragraph(raw, nl_len);
+        let single = measure_single_paragraph_with_config(raw, nl_len, config);
         metrics.grapheme_count = metrics.grapheme_count.saturating_add(single.grapheme_count);
         metrics.visible_grapheme_count = metrics
             .visible_grapheme_count
@@ -185,7 +193,7 @@ pub(crate) fn measure_file_summary(
                 .trim_start_matches(['#', ' ', '\t', '\u{3000}'])
                 .trim();
             if !candidate.is_empty() {
-                let stripped = strip_ruby_markup(candidate, InlineProjectionMode::ExplicitRuby);
+                let stripped = strip_ruby_markup(candidate, config.projection_mode);
                 let cleaned = stripped.trim();
                 if !cleaned.is_empty() {
                     title_preview = Some(truncate_title_preview_text(cleaned));
@@ -194,7 +202,8 @@ pub(crate) fn measure_file_summary(
         }
         Ok(())
     })?;
-    let title_preview = title_preview.unwrap_or_else(|| extract_title_preview(file_name, ""));
+    let title_preview = title_preview
+        .unwrap_or_else(|| extract_title_preview_with_mode(file_name, "", config.projection_mode));
     Ok((metrics, title_preview))
 }
 
@@ -324,6 +333,7 @@ pub(crate) fn write_snapshot_to_disk(
 /// Uses atomic replacement and periodically refreshes backups while the device is awake.
 pub struct DraftRepository {
     drafts_dir: PathBuf,
+    metrics_config: TextMetricsConfig,
     wal_reconcile_events: Vec<WalReconcileEvent>,
     cached_summaries: Vec<DraftSummary>,
     index_entries: HashMap<String, IndexEntry>,
@@ -334,10 +344,18 @@ pub struct DraftRepository {
 
 impl DraftRepository {
     pub fn open(drafts_dir: impl AsRef<Path>) -> Self {
+        Self::open_with_metrics(drafts_dir, TextMetricsConfig::DEFAULT)
+    }
+
+    pub fn open_with_metrics(
+        drafts_dir: impl AsRef<Path>,
+        metrics_config: TextMetricsConfig,
+    ) -> Self {
         let dir = drafts_dir.as_ref().to_path_buf();
         let _ = fs::create_dir_all(&dir);
         let mut repo = Self {
             drafts_dir: dir,
+            metrics_config,
             wal_reconcile_events: Vec::new(),
             cached_summaries: Vec::new(),
             index_entries: HashMap::new(),
@@ -350,6 +368,20 @@ impl DraftRepository {
         repo.reconcile_wal_files();
         repo.refresh_index();
         repo
+    }
+
+    pub fn metrics_config(&self) -> TextMetricsConfig {
+        self.metrics_config
+    }
+
+    pub fn set_metrics_config(&mut self, config: TextMetricsConfig) {
+        if self.metrics_config == config {
+            return;
+        }
+        self.metrics_config = config;
+        self.index_entries.clear();
+        self.index_dirty = false;
+        self.refresh_index();
     }
 
     /// Drains the startup WAL reconciliation events recorded by
@@ -416,7 +448,8 @@ impl DraftRepository {
             return None;
         }
         let file = File::open(path).ok()?;
-        let tree = ParagraphTree::from_reader_normalized(file).ok()?;
+        let tree =
+            ParagraphTree::from_reader_normalized_with_metrics(file, self.metrics_config).ok()?;
         let metrics = tree.text_metrics();
         let title_preview = tree.snapshot().first_title_preview(summary_id);
         Some(DraftTreeRecord {
@@ -464,7 +497,10 @@ impl DraftRepository {
         let rec = self.create_new_draft()?;
         Ok(DraftTreeRecord {
             summary: rec.summary,
-            tree: ParagraphTree::from_reader_normalized(io::Cursor::new(rec.content.as_bytes()))?,
+            tree: ParagraphTree::from_reader_normalized_with_metrics(
+                io::Cursor::new(rec.content.as_bytes()),
+                self.metrics_config,
+            )?,
         })
     }
 
@@ -498,7 +534,7 @@ impl DraftRepository {
     /// 4. `rename` で正式ファイルを置き換える
     /// 5. 親ディレクトリを同期し、すべて成功してからキャッシュを更新して `Ok` を返す
     pub fn save_draft(&mut self, id: &str, content: &str) -> io::Result<DraftSummary> {
-        let metrics = crate::writer::cjk_rules::measure_text(content);
+        let metrics = measure_text_with_config(content, self.metrics_config);
         self.save_draft_with_metrics(id, content, metrics)
     }
 
@@ -516,7 +552,7 @@ impl DraftRepository {
             let _ = wal::remove_wal_file(&self.drafts_dir, id);
             return Ok(self.update_cached_summary(id, content, &target, metrics));
         }
-        let tree = ParagraphTree::from_str(content);
+        let tree = ParagraphTree::from_str_with_metrics(content, self.metrics_config);
         self.save_snapshot(id, &tree.snapshot(), metrics)
     }
 

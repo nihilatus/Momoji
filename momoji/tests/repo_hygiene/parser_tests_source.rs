@@ -326,6 +326,30 @@ fn b<'a>(cache: &'a mut crate::writer::InlineDiffCache) {}
 }
 
 #[test]
+fn ui_forbidden_mut_ref_scan_flags_ime_engine_trait_objects() {
+    let bad = "\
+fn a(ime: &mut ImeEngine) {}
+fn b(ime: &mut dyn ImeEngine) {}
+fn c<'a>(ime: &'a mut dyn crate::kernel::ImeEngine) {}
+fn d(ime: &mut (dyn ImeEngine + Send)) {}
+fn e(ime: &mut impl ImeEngine) {}
+";
+    assert_eq!(
+        ui_forbidden_mut_ref_violations(bad),
+        vec![
+            (1, "&mut ImeEngine".to_string()),
+            (2, "&mut ImeEngine".to_string()),
+            (3, "&mut ImeEngine".to_string()),
+            (4, "&mut ImeEngine".to_string()),
+            (5, "&mut ImeEngine".to_string()),
+        ]
+    );
+
+    let clean = "fn ok(ime: &dyn ImeEngine) {}\n";
+    assert!(ui_forbidden_mut_ref_violations(clean).is_empty());
+}
+
+#[test]
 fn product_line_ratchet_flags_over_cap_and_stale_entries() {
     let base = std::env::temp_dir().join(format!(
         "momoji_ratchet_test_{}_{}",

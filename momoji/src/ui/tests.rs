@@ -97,6 +97,7 @@ fn five_tab_menu_hit_tests_bluetooth_tab_and_buttons() {
         font_family: WriterFontFamily::Mincho,
         ime: ImePrefs::default(),
         draft_focus_mode: false,
+        ruby_features_enabled: true,
         auto_ruby_mode: false,
         drafts: Vec::new(),
         current_draft_id: String::new(),
@@ -517,6 +518,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         font_family: WriterFontFamily::Mincho,
         ime: ImePrefs::default(),
         draft_focus_mode: false,
+        ruby_features_enabled: true,
         auto_ruby_mode: false,
         drafts,
         current_draft_id: "draft_1.txt".into(),
@@ -1109,6 +1111,42 @@ fn overlay_menu_hides_bluetooth_tab_when_disabled() {
     }
 
     let mut canvas = GrayCanvas::new(1448, 1072);
+    let mut fonts = SwashFontEngine::empty();
+    render_overlay_menu(&mut canvas, &mut fonts, &state);
+}
+
+#[test]
+fn input_tab_hides_auto_ruby_row_when_ruby_features_disabled() {
+    let state = OverlayMenuState {
+        active_tab: MenuTab::Input,
+        ruby_features_enabled: false,
+        ..OverlayMenuState::default()
+    };
+    let (w, h) = (1448usize, 1072usize);
+    let layout = overlay_menu::compute_menu_layout(w, h);
+    let left_x = layout.card.left + 80.0;
+    let right_x = layout.card.right - 80.0;
+    let row0_y = layout.body_top + 32.0 + 27.0;
+    let row5_y = layout.body_top + 5.0 * 102.0 + 32.0 + 27.0;
+
+    assert_eq!(
+        hit_test_overlay_menu(w, h, &state, left_x, row0_y),
+        MenuTouchAction::SetNativeImeMode(true)
+    );
+    assert_eq!(
+        hit_test_overlay_menu(w, h, &state, right_x, row0_y),
+        MenuTouchAction::SetNativeImeMode(false)
+    );
+    assert_eq!(
+        hit_test_overlay_menu(w, h, &state, left_x, row5_y),
+        MenuTouchAction::None
+    );
+    assert_eq!(
+        hit_test_overlay_menu(w, h, &state, right_x, row5_y),
+        MenuTouchAction::None
+    );
+
+    let mut canvas = GrayCanvas::new(w, h);
     let mut fonts = SwashFontEngine::empty();
     render_overlay_menu(&mut canvas, &mut fonts, &state);
 }

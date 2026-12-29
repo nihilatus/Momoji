@@ -166,7 +166,7 @@ NickelMenu: Momoji / Momoji Debug
 
 | 擴充維度 | 需實作或替換的檔案／接縫 | 不需改動的核心 |
 | :--- | :--- | :--- |
-| 新增硬體機型（Board） | 新增 `momoji/src/runtime/board/` 機型模組（實作 `RuntimePlatform`、`DeviceCapabilities`、`RuntimeTimings` 與資料夾／日誌策略）；依硬體實作 `DisplayBackend`（`momoji/src/display/`）、`HardwareBackend`（`momoji/src/hardware/`）、`HidProbe`／輸入監聽（`momoji/src/input/`）、`BluetoothBackend`（`momoji/src/bluetooth/`，無藍牙或內建鍵盤用 `NullBluetoothBackend`）；於 `momoji/src/main.rs` 接線新機型 | `kernel`、`locale`、`writer`、`ime`、`lexicon`、`ui`、`app`、`runtime/{event_loop,sleep,shutdown,preflight}.rs` |
+| 新增硬體機型（Board） | 新增 `momoji/src/runtime/board/` 機型模組（實作 `RuntimePlatform`、`DeviceCapabilities`、`RuntimeTimings` 與資料夾／日誌策略）；依硬體實作 `DisplayBackend`（`momoji/src/display/`）、`HardwareBackend`（`momoji/src/hardware/`）、`HidProbe`／輸入監聽（`momoji/src/input/`）、`BluetoothBackend`（`momoji/src/bluetooth/`，無藍牙或內建鍵盤用 `NullBluetoothBackend`）；於 `momoji/src/main.rs` 接線新機型 | `kernel`、`locale`、`writer`、`ime`、`lexicon`、`ui`、`app`、`runtime/{event_loop,sleep,shutdown,preflight,probe}.rs` |
 | 新增語言（Locale / IME） | 新增 `momoji/src/locale/` 語系模組（與 `momoji/src/locale/ja/` 同介面）並切換 `momoji/src/locale/mod.rs` 的 `pub use ... as active;`；依需要提供 `kernel::ImeEngine` 實作（`momoji/src/ime/`）與對應 `TypesetProfile`（`momoji/src/writer/cjk_rules/profile.rs`）；若字型／辭典檔不同，同步更新 `momoji/src/assets/mod.rs` 與 `momoji/src/render/font/` `LangSysTag` | `sys_util`、`display`、`hardware`、`input`、`bluetooth`、`runtime/board/`、`ui` 版面與 `app` 協調流程 |
 
 ## 5. 建置與驗證指令

@@ -213,18 +213,20 @@ fn pure_and_view_layers_ban_mutable_global_state() {
 // 16. Pure view layer (`ui/`) forbids `&mut` business/cache/viewport refs
 // ---------------------------------------------------------------------------
 
-const FORBIDDEN_UI_MUT_TYPES: [&str; 6] = [
+const FORBIDDEN_UI_MUT_TYPES: [&str; 7] = [
     "WriterViewport",
     "PaneLayoutCache",
     "WriterDocumentBuffer",
     "JapaneseImeController",
+    "ImeEngine",
     "DraftRepository",
     "InlineDiffCache",
 ];
 
 /// Scans non-test code under `momoji/src/ui/` for `&mut` (or `&'a mut`)
 /// references targeting any type in `FORBIDDEN_UI_MUT_TYPES` (including
-/// module-qualified paths such as `crate::writer::PaneLayoutCache`).
+/// module-qualified paths such as `crate::writer::PaneLayoutCache` and
+/// `dyn`/`impl` trait objects such as `&mut (dyn ImeEngine + Send)`).
 pub(crate) fn ui_forbidden_mut_ref_violations(source: &str) -> Vec<(usize, String)> {
     let (_, stripped, _) = mask_test_code(source);
     let chars: Vec<char> = stripped.chars().collect();
@@ -251,6 +253,14 @@ pub(crate) fn ui_forbidden_mut_ref_violations(source: &str) -> Vec<(usize, Strin
             continue;
         }
         let mut p = skip_whitespace(&chars, after_mut);
+        // Skip optional grouping `(` and `dyn` / `impl` qualifier.
+        while chars.get(p) == Some(&'(') {
+            p = skip_whitespace(&chars, p + 1);
+        }
+        let (qual_word, after_qual) = read_word(&chars, p);
+        if qual_word == "dyn" || qual_word == "impl" {
+            p = skip_whitespace(&chars, after_qual);
+        }
         let mut last_seg = String::new();
         loop {
             let (seg, after_seg) = read_word(&chars, p);

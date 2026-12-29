@@ -132,6 +132,8 @@ pub trait DisplayBackend {
     fn last_draw_stats(&self) -> Option<DrawGrayStats> {
         None
     }
+
+    fn print_probe_info(&self) {}
 }
 
 pub struct EinkDisplay {
@@ -188,6 +190,10 @@ impl DisplayBackend for EinkDisplay {
 
     fn last_draw_stats(&self) -> Option<DrawGrayStats> {
         EinkDisplay::last_draw_stats(self)
+    }
+
+    fn print_probe_info(&self) {
+        EinkDisplay::print_probe_info(self);
     }
 }
 

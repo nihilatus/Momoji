@@ -806,7 +806,7 @@ fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
     assert_eq!(app.doc_buffer().text(), "");
     assert!(!app.doc_dirty());
 
-    let refresh = app.apply_menu_action(MenuTouchAction::SetJapaneseMode(false), &mut hw);
+    let refresh = app.apply_menu_action(MenuTouchAction::SetNativeImeMode(false), &mut hw);
     assert_eq!(refresh, RefreshMode::QualityGc16);
     assert_eq!(app.ime.phase(), ImePhase::Idle);
     assert_eq!(app.doc_buffer().text(), "か");
@@ -829,7 +829,7 @@ fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::LeftBracket));
     assert_eq!(app.doc_buffer().text(), "か@");
 
-    app.apply_menu_action(MenuTouchAction::SetJapaneseMode(true), &mut hw);
+    app.apply_menu_action(MenuTouchAction::SetNativeImeMode(true), &mut hw);
     app.apply_menu_action(
         MenuTouchAction::SetSpaceWidthMode(SpaceWidthMode::MarkdownHalfWidth),
         &mut hw,

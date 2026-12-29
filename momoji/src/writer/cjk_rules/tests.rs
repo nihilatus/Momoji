@@ -387,3 +387,42 @@ fn typeset_profile_zh_tw_centers_punctuation_disables_hanging_and_skips_ruby_par
     assert_eq!(ja_buf.projection_mode(), InlineProjectionMode::ExplicitRuby);
     assert_eq!(ja_buf.typeset_profile(), TYPESET_PROFILE_JA);
 }
+
+#[test]
+fn measure_text_with_config_respects_plain_mode_and_custom_genko_cols() {
+    use crate::writer::inline_text::InlineProjectionMode;
+
+    let ruby_text = "｜甲《乙》";
+    let ja = measure_text_with_config(ruby_text, TYPESET_PROFILE_JA.metrics_config());
+    assert_eq!(ja.visible_grapheme_count, 1);
+    assert_eq!(ja.genko_cells, 1);
+
+    let zh = measure_text_with_config(ruby_text, TYPESET_PROFILE_ZH_TW.metrics_config());
+    assert_eq!(zh.visible_grapheme_count, 5);
+    assert_eq!(zh.genko_cells, 5);
+    assert_eq!(zh.utf8_bytes, ja.utf8_bytes);
+
+    let line = format!("{}\n", "あ".repeat(22));
+    let default_grid = measure_text_with_config(&line, TextMetricsConfig::DEFAULT);
+    assert_eq!(default_grid.genko_lines, 2);
+    assert_eq!(default_grid.genko_cells, 40);
+
+    let wide = measure_text_with_config(
+        &line,
+        TextMetricsConfig {
+            projection_mode: InlineProjectionMode::Plain,
+            genko_cols: 25,
+        },
+    );
+    assert_eq!(wide.genko_lines, 1);
+    assert_eq!(wide.genko_cells, 25);
+
+    assert_eq!(
+        compute_genko_grid_with_mode(ruby_text, 20, true, InlineProjectionMode::Plain),
+        (5, 1)
+    );
+    assert_eq!(
+        compute_genko_grid_with_mode(ruby_text, 20, true, InlineProjectionMode::ExplicitRuby),
+        (1, 1)
+    );
+}

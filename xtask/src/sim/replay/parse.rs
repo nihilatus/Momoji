@@ -175,9 +175,9 @@ pub(super) fn build_menu_action(
             )?))
         }
         "CloseMenu" => Ok(MenuTouchAction::CloseMenu),
-        "SetJapaneseMode" => {
-            let enabled = arg_bool.ok_or("SetJapaneseMode requires arg_bool")?;
-            Ok(MenuTouchAction::SetJapaneseMode(enabled))
+        "SetNativeImeMode" | "SetJapaneseMode" => {
+            let enabled = arg_bool.ok_or("SetNativeImeMode requires arg_bool")?;
+            Ok(MenuTouchAction::SetNativeImeMode(enabled))
         }
         "SetFontFamily" => {
             let fam = arg_str.ok_or("SetFontFamily requires arg_str")?;

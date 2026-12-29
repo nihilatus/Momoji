@@ -40,7 +40,8 @@
 //!     `.sync_all()`/`.sync_data()`) only in the allowlisted
 //!     designated paths: the `sys_util` atomic-write helpers, the WAL
 //!     append/slab contract, the sole draft write path and recovery
-//!     adoption in `writer/drafts/`, `/tmp` log trimming in `runtime/sleep.rs`, and
+//!     adoption in `writer/drafts/`, `/tmp` log trimming in
+//!     `runtime/board/kobo_clara_bw.rs`, and
 //!     device-node writers (sysfs, `/proc`, `/dev/fb0`, `/dev/wmtWifi`).
 //!     Persistent data otherwise goes through `sys_util` atomic helpers
 //!     (FAT32 has no directory `fsync`; see SSOT §1/§6).
@@ -50,15 +51,16 @@
 //!     (`LEGACY_MAX_LINES_XTASK`).
 //! 14. `clippy::too_many_arguments` allow/expect ratchet in non-test
 //!     `momoji/src/` (locked at 0; stale entries fail).
-//! 15. Pure, asset, config, render, writer, IME, lexicon, and view layers
-//!     (`kernel/`, `sys_util/`, `assets/`, `config`, `render/`, `writer/`,
-//!     `ime/`, `lexicon/`, `ui/`) ban `thread_local!`, `static mut`, and
-//!     `static` items containing interior mutability (read-only
+//! 15. Pure, asset, locale, config, render, writer, IME, lexicon, and view layers
+//!     (`kernel/`, `sys_util/`, `assets/`, `locale/`, `config`, `render/`,
+//!     `writer/`, `ime/`, `lexicon/`, `ui/`) ban `thread_local!`, `static mut`,
+//!     and `static` items containing interior mutability (read-only
 //!     `OnceLock<T>` is allowed).
 //! 16. Pure view layer (`ui/`) forbids `&mut` references (including
-//!     lifetime-qualified `&'a mut`) to business/cache/viewport types
-//!     (`WriterViewport`, `PaneLayoutCache`, `WriterDocumentBuffer`,
-//!     `JapaneseImeController`, `DraftRepository`).
+//!     lifetime-qualified `&'a mut` and `dyn`/`impl` trait objects) to
+//!     business/cache/viewport types (`WriterViewport`, `PaneLayoutCache`,
+//!     `WriterDocumentBuffer`, `JapaneseImeController`, `ImeEngine`,
+//!     `DraftRepository`, `InlineDiffCache`).
 //!
 //! `unsafe` safety documentation and `println!` usage are enforced separately
 //! by Clippy through `momoji/Cargo.toml` and `clippy.toml`.

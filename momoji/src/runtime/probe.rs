@@ -1,5 +1,5 @@
-use crate::display::EinkDisplay;
-use crate::hardware::KoboHardware;
+use crate::display::DisplayBackend;
+use crate::hardware::HardwareBackend;
 use crate::input::print_input_probe_report;
 use crate::sys_util;
 
@@ -7,11 +7,13 @@ use crate::sys_util;
     clippy::print_stdout,
     reason = "--probe-hw output intentionally uses stdout"
 )]
-pub fn run_probe_hw(fb: &EinkDisplay, hw: &KoboHardware) {
-    println!("[probe] Display screen: {}x{}", fb.width, fb.height);
+pub fn run_probe_hw<D: DisplayBackend + ?Sized, H: HardwareBackend + ?Sized>(fb: &D, hw: &H) {
+    let width = fb.width();
+    let height = fb.height();
+    println!("[probe] Display screen: {}x{}", width, height);
     fb.print_probe_info();
     hw.print_probe_report();
-    print_input_probe_report(fb.width, fb.height);
+    print_input_probe_report(width, height);
     let time_layout = sys_util::time_layout_snapshot();
     let fmt_opt = |v: Option<i64>| v.map_or_else(|| "unavailable".to_string(), |x| x.to_string());
     let libc_wall = time_layout.libc_wall.map_or_else(

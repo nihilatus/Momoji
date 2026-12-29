@@ -1,5 +1,7 @@
 use super::node::TreeNode;
-use crate::writer::cjk_rules::{detect_heading_level, measure_single_paragraph};
+use crate::writer::cjk_rules::{
+    detect_heading_level, measure_single_paragraph_with_config, TextMetricsConfig,
+};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,10 +194,10 @@ pub(super) fn fnv1a64_hi(bytes: &[u8]) -> u64 {
 
 /// Builds paragraph metadata. `byte_len`, `content_hash`, and `doc_hash_hi`
 /// strictly operate on normalized raw bytes (never via `inline_text`).
-pub(super) fn make_meta(raw_para: &str, nl_len: u8) -> ParaMeta {
+pub(super) fn make_meta(raw_para: &str, nl_len: u8, config: TextMetricsConfig) -> ParaMeta {
     let body_len = raw_para.len() - nl_len as usize;
     let body = &raw_para[..body_len];
-    let m = measure_single_paragraph(raw_para, nl_len);
+    let m = measure_single_paragraph_with_config(raw_para, nl_len, config);
     ParaMeta {
         byte_len: u32::try_from(raw_para.len()).expect("paragraph exceeds 32-bit length"),
         nl_len,
@@ -206,5 +208,23 @@ pub(super) fn make_meta(raw_para: &str, nl_len: u8) -> ParaMeta {
         genko_lines: u32::try_from(m.genko_lines).unwrap_or(u32::MAX),
         content_hash: fnv1a64(body.as_bytes()),
         doc_hash_hi: fnv1a64_hi(body.as_bytes()),
+    }
+}
+
+/// Recomputes projection/grid-dependent counters on an existing [`ParaMeta`]
+/// while preserving raw-byte `byte_len`, `nl_len`, `heading_level`,
+/// `content_hash`, and `doc_hash_hi`.
+pub(super) fn remeasure_meta(
+    meta: ParaMeta,
+    raw_para: &str,
+    config: TextMetricsConfig,
+) -> ParaMeta {
+    let m = measure_single_paragraph_with_config(raw_para, meta.nl_len, config);
+    ParaMeta {
+        grapheme_count: u32::try_from(m.grapheme_count).unwrap_or(u32::MAX),
+        visible_grapheme_count: u32::try_from(m.visible_grapheme_count).unwrap_or(u32::MAX),
+        genko_cells: u32::try_from(m.genko_cells).unwrap_or(u32::MAX),
+        genko_lines: u32::try_from(m.genko_lines).unwrap_or(u32::MAX),
+        ..meta
     }
 }

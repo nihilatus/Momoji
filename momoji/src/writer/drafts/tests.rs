@@ -57,9 +57,11 @@ fn index_sidecar_hits_cache_without_rereading_and_invalidates_on_change() {
         expected.visible_grapheme_count
     );
     assert_eq!(reopened.summaries()[0].genko_cells, expected.genko_cells);
-    assert!(load_index_entries(&index_path).unwrap()["note.txt"]
-        .title_preview
-        .contains("更新後"));
+    assert!(
+        load_index_entries(&index_path, INDEX_HEADER).unwrap()["note.txt"]
+            .title_preview
+            .contains("更新後")
+    );
 }
 
 #[test]
@@ -84,7 +86,7 @@ fn corrupt_index_sidecar_falls_back_gracefully_and_rebuilds() {
     );
     let rebuilt = fs::read_to_string(dir.join(INDEX_FILE_NAME)).unwrap();
     assert!(rebuilt.starts_with(&format!("{}\n", INDEX_HEADER)));
-    assert!(load_index_entries(&dir.join(INDEX_FILE_NAME))
+    assert!(load_index_entries(&dir.join(INDEX_FILE_NAME), INDEX_HEADER)
         .unwrap()
         .contains_key("note.txt"));
 }
@@ -126,7 +128,7 @@ fn refresh_index_prefers_unflushed_memory_entries_over_stale_sidecar() {
     repo.flush_index_best_effort();
     assert!(!repo.index_dirty);
     assert_eq!(
-        load_index_entries(&index_path).unwrap()["note.txt"].title_preview,
+        load_index_entries(&index_path, INDEX_HEADER).unwrap()["note.txt"].title_preview,
         "更新標題"
     );
 }
@@ -778,4 +780,45 @@ fn ruby_titles_strip_markup_and_v1_index_upgrades_to_v2() {
 
     let rebuilt = fs::read_to_string(&index_path).unwrap();
     assert!(rebuilt.starts_with("# momoji-draft-index-v2\n"));
+}
+
+#[test]
+fn draft_repository_respects_plain_mode_and_custom_genko_cols() {
+    use crate::writer::cjk_rules::{measure_text_with_config, TextMetricsConfig};
+    use crate::writer::inline_text::InlineProjectionMode;
+
+    let sandbox = TestSandbox::new("draft_metrics_config");
+    let dir = sandbox.root();
+    let content = format!("# ｜甲《乙》\n{}\n", "あ".repeat(22));
+    fs::write(dir.join("sample.md"), &content).unwrap();
+
+    // Default JA profile keeps exact v2 header.
+    let mut repo = DraftRepository::open(dir);
+    let ja_summary = repo.summaries()[0].clone();
+    assert_eq!(ja_summary.title_preview, "甲");
+    let index_path = dir.join(INDEX_FILE_NAME);
+    assert!(fs::read_to_string(&index_path)
+        .unwrap()
+        .starts_with("# momoji-draft-index-v2\n"));
+
+    // Switching to Plain + 25 cols invalidates the index and recomputes counts.
+    let custom = TextMetricsConfig {
+        projection_mode: InlineProjectionMode::Plain,
+        genko_cols: 25,
+    };
+    repo.set_metrics_config(custom);
+    let custom_summary = repo.summaries()[0].clone();
+    let expected = measure_text_with_config(&content, custom);
+    assert_eq!(custom_summary.title_preview, "｜甲《乙》");
+    assert_eq!(custom_summary.char_count, expected.visible_grapheme_count);
+    assert_eq!(custom_summary.genko_cells, expected.genko_cells);
+    assert_ne!(custom_summary.char_count, ja_summary.char_count);
+    assert_ne!(custom_summary.genko_cells, ja_summary.genko_cells);
+    assert!(fs::read_to_string(&index_path)
+        .unwrap()
+        .starts_with("# momoji-draft-index-v2 mode=plain cols=25\n"));
+
+    // Reopening with the same config matches exactly.
+    let reopened = DraftRepository::open_with_metrics(dir, custom);
+    assert_eq!(reopened.summaries()[0], custom_summary);
 }

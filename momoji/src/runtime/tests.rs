@@ -113,6 +113,36 @@ fn wal_probe_base_dir_rejects_production_and_descendants_after_normalization() {
 }
 
 #[test]
+fn base_dir_resolution_uses_supplied_board_default() {
+    use super::preflight::resolve_base_dir_from_value_with_default;
+
+    let custom_default = "/var/momoji-board";
+    assert_eq!(
+        resolve_base_dir_from_value_with_default(
+            None,
+            BaseDirRequirement::DefaultAllowed,
+            custom_default,
+        ),
+        Ok(PathBuf::from(custom_default))
+    );
+    let err = resolve_base_dir_from_value_with_default(
+        Some("/var/momoji-board/sub"),
+        BaseDirRequirement::IsolatedWalProbe,
+        custom_default,
+    )
+    .expect_err("WAL probe must reject descendants of the board default base dir");
+    assert!(err.contains("production"), "{err}");
+    assert_eq!(
+        resolve_base_dir_from_value_with_default(
+            Some("/tmp/wal-probe"),
+            BaseDirRequirement::IsolatedWalProbe,
+            custom_default,
+        ),
+        Ok(PathBuf::from("/tmp/wal-probe"))
+    );
+}
+
+#[test]
 fn asset_preflight_rejects_missing_assets_without_touching_user_data() {
     let root = temp_test_path("momoji-asset-preflight");
     let drafts = root.join("drafts");

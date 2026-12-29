@@ -60,7 +60,7 @@ impl DocumentSnapshot {
                 if !candidate.is_empty() {
                     let stripped = crate::writer::inline_text::strip_ruby_markup(
                         candidate,
-                        crate::writer::inline_text::InlineProjectionMode::ExplicitRuby,
+                        self.metrics_config.projection_mode,
                     );
                     let cleaned = stripped.trim();
                     if !cleaned.is_empty() {
