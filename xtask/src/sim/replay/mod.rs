@@ -156,7 +156,7 @@ pub fn run_replay_scenario(
                     let cap = (*max_steps).min(32);
                     let mut matched = false;
                     for _ in 0..cap {
-                        let st = s.app.ime.render_state();
+                        let st = s.app.ime().render_state();
                         if st
                             .active_candidates
                             .get(st.selected_candidate_index)
@@ -168,7 +168,7 @@ pub fn run_replay_scenario(
                         s.press_key(KeyCode::Space);
                     }
                     if !matched {
-                        let st = s.app.ime.render_state();
+                        let st = s.app.ime().render_state();
                         let candidates: Vec<&str> = st
                             .active_candidates
                             .iter()
@@ -225,13 +225,16 @@ pub fn run_replay_scenario(
                     let actions: Arc<Mutex<Vec<PairingUiAction>>> =
                         Arc::new(Mutex::new(Vec::new()));
                     let actions_cb = Arc::clone(&actions);
-                    s.app.bt.pairing_sink().set_responder(Arc::new(move |act| {
-                        actions_cb.lock().unwrap().push(act);
-                    }));
+                    s.app
+                        .bt()
+                        .pairing_sink()
+                        .set_responder(Arc::new(move |act| {
+                            actions_cb.lock().unwrap().push(act);
+                        }));
                     pairing_actions = Some(actions);
                 }
                 ReplayOp::ShowPairingPrompt { fixture, kind } => {
-                    let sink = s.app.bt.pairing_sink();
+                    let sink = s.app.bt().pairing_sink();
                     let prompt_id = sink.next_prompt_id();
                     let fx = momoji_test_support::pairing_prompt(fixture);
                     sink.show(PairingPrompt {
@@ -250,7 +253,7 @@ pub fn run_replay_scenario(
                     let (lw, lh) = s.logical_size();
                     let active = s
                         .app
-                        .bt
+                        .bt()
                         .active_pairing_prompt()
                         .cloned()
                         .ok_or("active pairing prompt missing")?;
@@ -271,7 +274,7 @@ pub fn run_replay_scenario(
                 } => {
                     check(
                         s.drain_bt_until(
-                            |app| app.bt.latest().devices.len() == *expected_len,
+                            |app| app.bt().latest().devices.len() == *expected_len,
                             Duration::from_millis(*timeout_ms),
                         ),
                         format!("timed out waiting for {} mock BT devices", expected_len),

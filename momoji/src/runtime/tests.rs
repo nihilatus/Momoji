@@ -598,7 +598,7 @@ fn make_test_app(tag: &str, battery_pct: u8) -> (PathBuf, WriterApp) {
     let app = WriterApp::new(WriterAppDeps {
         config,
         config_path,
-        ime,
+        ime: Box::new(ime),
         lexicon,
         drafts,
         fonts,
@@ -646,7 +646,7 @@ fn sleep_cycle_aborts_suspend_when_manuscript_flush_fails() {
         "notice frame must be flushed"
     );
 
-    app.bt.shutdown(Duration::from_millis(200));
+    app.bt_mut().shutdown(Duration::from_millis(200));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -681,7 +681,7 @@ fn sleep_cycle_suspends_and_resumes_cleanly_on_normal_wake() {
         && c.waveform == Waveform::Gc16
         && c.is_flashing));
 
-    app.bt.shutdown(Duration::from_millis(200));
+    app.bt_mut().shutdown(Duration::from_millis(200));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -741,7 +741,7 @@ fn soft_sleep_holds_until_power_key_or_low_battery() {
     assert_eq!(hw.suspend_ram_calls, 1);
     assert_eq!(hw.resume_fl_calls, 1);
     assert!(!app.exit_requested());
-    app.bt.shutdown(Duration::from_millis(200));
+    app.bt_mut().shutdown(Duration::from_millis(200));
     let _ = std::fs::remove_dir_all(root);
 
     let (root2, mut app2) = make_test_app("momoji-rt-soft-sleep-lowbat", 80);
@@ -762,7 +762,7 @@ fn soft_sleep_holds_until_power_key_or_low_battery() {
         TEST_TIMINGS,
     );
     assert_eq!(app2.exit_reason(), Some(ExitReason::LowBattery));
-    app2.bt.shutdown(Duration::from_millis(200));
+    app2.bt_mut().shutdown(Duration::from_millis(200));
     let _ = std::fs::remove_dir_all(root2);
 }
 
@@ -843,8 +843,8 @@ fn sleep_and_shutdown_teardown_furigana_edit_and_menu_without_leaking_ruby_ime()
     app.open_furigana_edit(0..6, "本文", "").unwrap();
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::K));
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
-    assert_eq!(app.ime.phase(), ImePhase::PreEdit);
-    assert!(!app.ime.learning_enabled());
+    assert_eq!(app.ime().phase(), ImePhase::PreEdit);
+    assert!(!app.ime().learning_enabled());
 
     let fb = MockDisplay::new(240, 320);
     let mut hw = MockHardware::new(80, false);
@@ -864,8 +864,8 @@ fn sleep_and_shutdown_teardown_furigana_edit_and_menu_without_leaking_ruby_ime()
 
     assert!(app.editor_overlay().is_none());
     assert!(!app.menu_open());
-    assert_eq!(app.ime.phase(), ImePhase::Idle);
-    assert!(app.ime.learning_enabled());
+    assert_eq!(app.ime().phase(), ImePhase::Idle);
+    assert!(app.ime().learning_enabled());
     assert_eq!(app.config().ime, saved_prefs);
     assert_eq!(app.doc_buffer().text(), "本文");
     assert!(!app.doc_dirty());
@@ -884,7 +884,7 @@ fn sleep_and_shutdown_teardown_furigana_edit_and_menu_without_leaking_ruby_ime()
     );
     assert!(!app.menu_open());
 
-    app.bt.shutdown(Duration::from_millis(200));
+    app.bt_mut().shutdown(Duration::from_millis(200));
     let _ = std::fs::remove_dir_all(root);
 
     // 2. Shutdown during FuriganaEdit + active ruby IME PreEdit.
@@ -895,7 +895,7 @@ fn sleep_and_shutdown_teardown_furigana_edit_and_menu_without_leaking_ruby_ime()
     app2.open_furigana_edit(0..6, "原稿", "").unwrap();
     app2.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::N));
     app2.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::I));
-    assert_eq!(app2.ime.phase(), ImePhase::PreEdit);
+    assert_eq!(app2.ime().phase(), ImePhase::PreEdit);
 
     let fb2 = MockDisplay::new(240, 320);
     let mut hw2 = MockHardware::new(80, false);

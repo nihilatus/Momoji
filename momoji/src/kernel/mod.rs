@@ -14,8 +14,8 @@ pub use bluetooth::{BtDeviceRow, PairingPrompt, PairingPromptKind, BT_STATUS_IDL
 pub use geometry::{RectF, ScreenOrientation, SCREEN_ORIENTATION_DEFAULT};
 pub use hid::{HidProbe, NoopHidProbe, SysfsKeyboardNode};
 pub use ime::{
-    CommittedClause, CommittedConversion, CommittedMorpheme, ImeCandidate, ImeKeyOutcome, ImePhase,
-    ImePrefs, ImeRenderState, InlineClauseSpan, LearningSaveSnapshot,
+    CommittedClause, CommittedConversion, CommittedMorpheme, ImeCandidate, ImeEngine,
+    ImeKeyOutcome, ImePhase, ImePrefs, ImeRenderState, InlineClauseSpan, LearningSaveSnapshot,
 };
 pub use input::{
     HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,

@@ -20,7 +20,7 @@ fn defer_current_recovery_protects_deferred_tmp_when_editing_and_saving_same_dra
             ..AppConfig::default()
         },
         config_path: root.root().join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon: std::sync::Arc::new(crate::lexicon::CompositeLexicon::static_only()),
         drafts: DraftRepository::open(&drafts_dir),
         fonts: SwashFontEngine::empty(),

@@ -43,7 +43,7 @@ pub use timers::TickPerfBreakdown;
 use crate::bluetooth::BluetoothService;
 use crate::config::AppConfig;
 use crate::hardware::DeviceState;
-use crate::ime::JapaneseImeController;
+use crate::kernel::ImeEngine;
 use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
 use crate::ui::{CandidateBarLayout, FuriganaOverlayLayout, LexiconOverlayLayout};
@@ -92,12 +92,12 @@ pub enum ExitReason {
 
 pub struct WriterApp {
     config: AppConfig,
-    pub ime: JapaneseImeController,
+    ime: Box<dyn ImeEngine>,
     lexicon: Arc<CompositeLexicon>,
-    pub drafts: DraftRepository,
-    pub fonts: SwashFontEngine,
-    pub bt: BluetoothService,
-    pub clipboard: String,
+    drafts: DraftRepository,
+    fonts: SwashFontEngine,
+    bt: BluetoothService,
+    clipboard: String,
     active_keyboard_name: Option<String>,
     device_state: DeviceState,
     exit_requested: bool,
@@ -125,7 +125,7 @@ pub struct WriterApp {
 pub struct WriterAppDeps {
     pub config: AppConfig,
     pub config_path: PathBuf,
-    pub ime: JapaneseImeController,
+    pub ime: Box<dyn ImeEngine>,
     pub lexicon: Arc<CompositeLexicon>,
     pub drafts: DraftRepository,
     pub fonts: SwashFontEngine,
@@ -263,6 +263,30 @@ impl WriterApp {
 
     pub fn lexicon_arc(&self) -> Arc<CompositeLexicon> {
         Arc::clone(&self.lexicon)
+    }
+
+    pub fn ime(&self) -> &dyn ImeEngine {
+        self.ime.as_ref()
+    }
+
+    pub fn ime_mut(&mut self) -> &mut dyn ImeEngine {
+        self.ime.as_mut()
+    }
+
+    pub fn drafts(&self) -> &DraftRepository {
+        &self.drafts
+    }
+
+    pub fn drafts_mut(&mut self) -> &mut DraftRepository {
+        &mut self.drafts
+    }
+
+    pub fn bt(&self) -> &BluetoothService {
+        &self.bt
+    }
+
+    pub fn bt_mut(&mut self) -> &mut BluetoothService {
+        &mut self.bt
     }
 
     pub fn device_state(&self) -> DeviceState {

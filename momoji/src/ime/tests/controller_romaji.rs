@@ -1626,3 +1626,61 @@ fn committed_conversion_tracking_covers_commit_truncate_and_discard() {
     assert!(ime.discard_composition());
     assert!(ime.take_last_committed_conversion().is_none());
 }
+
+#[test]
+fn ime_engine_key_classification_matches_japanese_shortcuts() {
+    use crate::kernel::ImeEngine;
+
+    let ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
+    let prefs = ImePrefs::default();
+    let ctrl = |key| HardwareKeyStroke::with_mods(key, false, true, false);
+    let alt = |key| HardwareKeyStroke::with_mods(key, false, false, true);
+    let shift = |key| HardwareKeyStroke::with_mods(key, true, false, false);
+
+    // Unconditional mode toggles / direct switches.
+    for stroke in [
+        ctrl(KeyCode::Space),
+        ctrl(KeyCode::Semicolon),
+        alt(KeyCode::Grave),
+        HardwareKeyStroke::simple(KeyCode::ZenkakuHankaku),
+        HardwareKeyStroke::simple(KeyCode::Eisu),
+        HardwareKeyStroke::simple(KeyCode::Kana),
+    ] {
+        assert!(ime.is_mode_toggle_key(stroke), "{stroke:?}");
+        assert!(ime.is_ime_control_key(stroke, prefs), "{stroke:?}");
+    }
+
+    // Conversion transliteration and dual-use Henkan/Muhenkan keys.
+    for stroke in [
+        HardwareKeyStroke::simple(KeyCode::Muhenkan),
+        shift(KeyCode::Muhenkan),
+        HardwareKeyStroke::simple(KeyCode::Henkan),
+        shift(KeyCode::Henkan),
+        HardwareKeyStroke::simple(KeyCode::F6),
+        HardwareKeyStroke::simple(KeyCode::F7),
+        HardwareKeyStroke::simple(KeyCode::F8),
+        HardwareKeyStroke::simple(KeyCode::F9),
+        HardwareKeyStroke::simple(KeyCode::F10),
+        ctrl(KeyCode::U),
+        ctrl(KeyCode::I),
+        ctrl(KeyCode::K),
+        ctrl(KeyCode::P),
+    ] {
+        assert!(!ime.is_mode_toggle_key(stroke), "{stroke:?}");
+        assert!(ime.is_ime_control_key(stroke, prefs), "{stroke:?}");
+    }
+
+    // Modified Henkan/Muhenkan and unrelated keys stay outside IME control.
+    for stroke in [
+        ctrl(KeyCode::Muhenkan),
+        alt(KeyCode::Muhenkan),
+        ctrl(KeyCode::Henkan),
+        alt(KeyCode::Henkan),
+        ctrl(KeyCode::A),
+        HardwareKeyStroke::simple(KeyCode::A),
+        HardwareKeyStroke::simple(KeyCode::KatakanaHiragana),
+    ] {
+        assert!(!ime.is_mode_toggle_key(stroke), "{stroke:?}");
+        assert!(!ime.is_ime_control_key(stroke, prefs), "{stroke:?}");
+    }
+}

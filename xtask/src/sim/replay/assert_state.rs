@@ -71,11 +71,11 @@ pub(super) fn run_assert_state(
         "ime_phase" => {
             let expected = parse_ime_phase(expected_str.ok_or("ime_phase requires expected_str")?)?;
             check(
-                s.app.ime.phase() == expected,
+                s.app.ime().phase() == expected,
                 format!(
                     "expected IME phase {:?}, got {:?}",
                     expected,
-                    s.app.ime.phase()
+                    s.app.ime().phase()
                 ),
             )
         }
@@ -117,7 +117,7 @@ pub(super) fn run_assert_state(
         "learning_dirty" => {
             let expected = parse_bool_arg("learning_dirty", expected_str)?;
             check(
-                s.app.ime.kkc_engine.user_store.is_learning_dirty() == expected,
+                s.app.ime().is_learning_dirty() == expected,
                 format!("expected learning_dirty={}", expected),
             )
         }
@@ -235,7 +235,7 @@ pub(super) fn run_assert_state(
             )
         }
         "pairing_prompt_none" => check(
-            s.app.bt.active_pairing_prompt().is_none(),
+            s.app.bt().active_pairing_prompt().is_none(),
             "expected active_pairing_prompt().is_none()",
         ),
         "exit_requested" => {

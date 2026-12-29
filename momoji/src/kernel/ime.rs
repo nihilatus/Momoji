@@ -1,4 +1,9 @@
-use crate::kernel::{PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode};
+use crate::kernel::{
+    HardwareKeyStroke, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
+    WritingDirection,
+};
+use std::io;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 /// Language-neutral input-method preferences owned solely by `AppConfig.ime`.
@@ -147,4 +152,50 @@ pub enum LearningSaveSnapshot {
         unigram: Option<(PathBuf, Vec<u8>)>,
         bigram: Option<(PathBuf, Vec<u8>)>,
     },
+}
+
+/// Language-neutral input-method engine contract owned by `WriterApp`.
+pub trait ImeEngine {
+    fn phase(&self) -> ImePhase;
+    fn render_state(&self) -> ImeRenderState;
+    fn learning_enabled(&self) -> bool;
+    fn user_word_count(&self) -> usize;
+    fn learned_count(&self) -> usize;
+    fn is_learning_dirty(&self) -> bool;
+    fn learning_revision(&self) -> u64;
+
+    /// Whether `stroke` unconditionally toggles/switches the IME input mode
+    /// regardless of composition phase. Must share classification logic with
+    /// [`Self::handle_key`].
+    fn is_mode_toggle_key(&self, stroke: HardwareKeyStroke) -> bool;
+
+    /// Whether `stroke` belongs to the IME control surface (mode toggle,
+    /// transliteration, or dual-use conversion key). Must share classification
+    /// logic with [`Self::handle_key`].
+    fn is_ime_control_key(&self, stroke: HardwareKeyStroke, prefs: ImePrefs) -> bool;
+
+    fn handle_key(
+        &mut self,
+        stroke: HardwareKeyStroke,
+        prefs: &mut ImePrefs,
+        writing_direction: WritingDirection,
+        preceding_doc_text: &str,
+        visible_page_range: Option<RangeInclusive<usize>>,
+    ) -> ImeKeyOutcome;
+    fn flush_and_commit_all(&mut self) -> String;
+    fn discard_composition(&mut self) -> bool;
+    fn pick_candidate_by_index(&mut self, idx: usize) -> Option<String>;
+    fn focus_candidate_by_index(&mut self, idx: usize) -> bool;
+    fn set_learning_enabled(&mut self, enabled: bool);
+    fn take_last_committed_conversion(&mut self) -> Option<CommittedConversion> {
+        None
+    }
+
+    fn record_selection(&mut self, _reading: &str, _surface: &str) {}
+    fn record_bigram_selection(&mut self, _prev_context: &str, _reading: &str, _surface: &str) {}
+    fn reload_user_dict(&mut self) -> usize;
+    fn flush_learning_now(&mut self) -> io::Result<()>;
+    fn snapshot_learning_for_save(&self) -> LearningSaveSnapshot;
+    fn complete_learning_save(&mut self, saved_revision: u64);
+    fn clear_learning_dirty_without_file(&mut self);
 }

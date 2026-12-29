@@ -158,7 +158,7 @@ fn test_app_with_furigana_dict(tag: &str) -> (WriterApp, TestSandbox) {
     let app = WriterApp::new(WriterAppDeps {
         config: AppConfig::default(),
         config_path: root.join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon,
         drafts: DraftRepository::open(root.join("drafts")),
         fonts: SwashFontEngine::empty(),
@@ -578,7 +578,7 @@ fn candidate_bar_docking_and_gikun_isolation_without_side_effects() {
     }
     assert_eq!(app.doc_buffer().text(), "測る");
     assert!(!app.doc_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(!app.config_dirty());
 
     // Enter PreEdit again, then double-Esc cancels cleanly with zero state mutation.
@@ -596,7 +596,7 @@ fn candidate_bar_docking_and_gikun_isolation_without_side_effects() {
     assert!(app.editor_overlay().is_none());
     assert_eq!(app.doc_buffer().text(), "測る");
     assert!(!app.doc_dirty());
-    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert!(!app.ime.is_learning_dirty());
     assert!(!app.config_dirty());
     assert!(!app.config().ime.native_mode);
 
@@ -1177,7 +1177,7 @@ fn auto_ruby_mode_a_toggle_commits_skip_focus_mode_and_ruby_field_isolation() {
     // 10. user_store learning table stays free of Ruby delimiters.
     if let crate::ime::LearningSaveSnapshot::Ready {
         unigram, bigram, ..
-    } = app.ime.kkc_engine.user_store.snapshot_learning_for_save()
+    } = app.ime.snapshot_learning_for_save()
     {
         for (_, bytes) in [unigram, bigram].into_iter().flatten() {
             let tsv = String::from_utf8(bytes).expect("utf8 learning tsv");
@@ -1220,7 +1220,7 @@ fn real_mozc_auto_ruby_publication_regression() {
             ..AppConfig::default()
         },
         config_path: root.join("momoji.conf"),
-        ime,
+        ime: Box::new(ime),
         lexicon,
         drafts: DraftRepository::open(root.join("drafts")),
         fonts: SwashFontEngine::empty(),

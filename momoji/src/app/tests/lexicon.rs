@@ -64,25 +64,62 @@ fn build_ime_controller_injects_lexicon_notes_with_user_comment_priority() {
 
     let mut user_store = UserDictionaryStore::in_memory();
     user_store.import_user_tsv("あおい\t葵\t人名\t主人公・姉\n", true);
-    let ime = build_ime_controller(Box::new(HakaruDict), user_store);
+    let mut ime = build_ime_controller(Box::new(HakaruDict), user_store);
+    let mut prefs = crate::kernel::ImePrefs::default();
+    let dir = crate::kernel::WritingDirection::Horizontal;
+    let mut type_and_open_candidates = |keys: &[crate::kernel::KeyCode]| {
+        ime.discard_composition();
+        for &key in keys {
+            ime.handle_key(
+                crate::kernel::HardwareKeyStroke::simple(key),
+                &mut prefs,
+                dir,
+                "",
+                None,
+            );
+        }
+        ime.handle_key(
+            crate::kernel::HardwareKeyStroke::simple(crate::kernel::KeyCode::Space),
+            &mut prefs,
+            dir,
+            "",
+            None,
+        );
+        ime.handle_key(
+            crate::kernel::HardwareKeyStroke::simple(crate::kernel::KeyCode::Space),
+            &mut prefs,
+            dir,
+            "",
+            None,
+        );
+        ime.render_state().active_candidates
+    };
 
-    let hakaru = ime.kkc_engine.convert_sentence("はかる");
-    let measure = hakaru[0]
-        .candidates
+    let hakaru_cands = type_and_open_candidates(&[
+        crate::kernel::KeyCode::H,
+        crate::kernel::KeyCode::A,
+        crate::kernel::KeyCode::K,
+        crate::kernel::KeyCode::A,
+        crate::kernel::KeyCode::R,
+        crate::kernel::KeyCode::U,
+    ]);
+    let measure = hakaru_cands
         .iter()
         .find(|c| c.surface == "測る")
         .expect("測る candidate");
-    let consult = hakaru[0]
-        .candidates
+    let consult = hakaru_cands
         .iter()
         .find(|c| c.surface == "諮る")
         .expect("諮る candidate");
     assert_eq!(measure.note.as_deref(), Some("長さ・高さ・深さ・面積"));
     assert_eq!(consult.note.as_deref(), Some("会議・専門家に意見を求める"));
 
-    let aoi = ime.kkc_engine.convert_sentence("あおい");
-    let aoi_cand = aoi[0]
-        .candidates
+    let aoi_cands = type_and_open_candidates(&[
+        crate::kernel::KeyCode::A,
+        crate::kernel::KeyCode::O,
+        crate::kernel::KeyCode::I,
+    ]);
+    let aoi_cand = aoi_cands
         .iter()
         .find(|c| c.surface == "葵")
         .expect("葵 candidate");

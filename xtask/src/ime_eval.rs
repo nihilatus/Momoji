@@ -9,8 +9,7 @@
 //! `id.def` lookups.
 
 use momoji::ime::mozc_dict::{DictToken, KkcDictionary, MozcMmapDictionary};
-use momoji::ime::user_dict::UserDictionaryStore;
-use momoji::ime::viterbi::ViterbiKkcEngine;
+use momoji::ime::{UserDictionaryStore, ViterbiKkcEngine};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -624,7 +623,7 @@ where
                             &cand_surfaces,
                             &clause_gold,
                             &row.flags,
-                            engine.dictionary.as_ref(),
+                            engine.dictionary(),
                             id_def,
                         );
                         stats.top1_error_clauses += 1;

@@ -130,7 +130,7 @@ fn main() {
     let mut app = WriterApp::new(WriterAppDeps {
         config,
         config_path,
-        ime,
+        ime: Box::new(ime),
         lexicon,
         drafts,
         fonts,

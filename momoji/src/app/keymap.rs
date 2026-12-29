@@ -4,16 +4,13 @@
 //! the resulting [`AppCommand`] / [`DirectEditOp`] stays in
 //! `keyboard/`, `surfaces/`, `outline.rs`, and `diff_mode.rs`.
 //!
-//! The IME boundary is preserved: Japanese mode toggles
-//! (`Ctrl+Space`, `Ctrl+;`, `Alt+Grave`, JIS keys), conversion-period
-//! transliteration (`Ctrl+U/I/K/P`, `F6..F10`, `Muhenkan`), and plain
-//! `Henkan`/`Muhenkan` dual-use conversion / idle mode-switch keys are only
-//! *classified* here ([`is_ime_control_key`]); `ime::JapaneseImeController`
-//! still executes them via `handle_key`.
+//! The IME boundary is preserved: mode toggles, conversion-period
+//! transliteration, and dual-use conversion keys are classified by the
+//! active [`crate::kernel::ImeEngine`] into [`EditorKeyCaps`] before
+//! calling [`resolve_key`], keeping routing 100% pure and language-neutral.
 
 use super::WriterApp;
-use crate::ime::ImePhase;
-use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection, FONT_SIZE_STEP_PX};
+use crate::kernel::{HardwareKeyStroke, ImePhase, KeyCode, WritingDirection, FONT_SIZE_STEP_PX};
 
 /// Single source of truth for keyboard/touch focus priority.
 ///
@@ -34,6 +31,10 @@ pub(crate) enum InputContext {
 pub(super) struct EditorKeyCaps {
     pub direction: WritingDirection,
     pub ime_idle: bool,
+    /// Pre-computed via `ImeEngine::is_mode_toggle_key(stroke)`.
+    pub ime_mode_toggle_key: bool,
+    /// Pre-computed via `ImeEngine::is_ime_control_key(stroke, prefs)`.
+    pub ime_control_key: bool,
     pub split: bool,
     pub split_diff: bool,
     pub outline_open: bool,
@@ -152,17 +153,6 @@ pub(super) fn alt_move_direction(direction: WritingDirection, key: KeyCode) -> O
     }
 }
 
-/// Whether the IME would treat this stroke as a Japanese-mode toggle
-/// (mirrors `ime/controller::is_mode_toggle_stroke` plus the
-/// `Kana`/`Eisu` arms of `handle_key`).
-pub(super) fn is_ime_mode_toggle_key(stroke: HardwareKeyStroke) -> bool {
-    stroke.key == KeyCode::ZenkakuHankaku
-        || stroke.key == KeyCode::Kana
-        || stroke.key == KeyCode::Eisu
-        || (stroke.ctrl && !stroke.alt && matches!(stroke.key, KeyCode::Space | KeyCode::Semicolon))
-        || (stroke.alt && !stroke.ctrl && stroke.key == KeyCode::Grave)
-}
-
 /// Global frontlight shortcuts (`F1`/`F2` brightness ±2%, `Shift+F1`/`F2` warmth ±5%).
 /// Active in every context, including keeping `OverlayMenu` open for live slider feedback.
 pub(in crate::app) fn resolve_frontlight_key(stroke: HardwareKeyStroke) -> Option<AppCommand> {
@@ -204,40 +194,9 @@ fn resolve_workspace_fn_key(stroke: HardwareKeyStroke) -> Option<AppCommand> {
     }
 }
 
-/// Whether the IME owns this stroke for transliteration while composing
-/// (`F6..F10` / `Muhenkan`, or `Ctrl+U/I/K/P`).
-pub(super) fn is_ime_translit_key(stroke: HardwareKeyStroke) -> bool {
-    if stroke.alt {
-        return false;
-    }
-    if !stroke.ctrl {
-        return matches!(
-            stroke.key,
-            KeyCode::F6
-                | KeyCode::F7
-                | KeyCode::F8
-                | KeyCode::F9
-                | KeyCode::F10
-                | KeyCode::Muhenkan
-        );
-    }
-    matches!(
-        stroke.key,
-        KeyCode::U | KeyCode::I | KeyCode::K | KeyCode::P
-    )
-}
-
-/// Classification helper for IME-owned strokes (unconditional mode toggles,
-/// conversion-period transliteration, and plain `Henkan`/`Muhenkan` dual-use
-/// conversion / idle mode-switch keys). Execution stays in the IME.
-pub(super) fn is_ime_control_key(stroke: HardwareKeyStroke) -> bool {
-    is_ime_mode_toggle_key(stroke)
-        || is_ime_translit_key(stroke)
-        || (!stroke.ctrl && !stroke.alt && stroke.key == KeyCode::Henkan)
-}
-
-/// System/control/IME function keys that are always worth a `[key]`
-/// diagnostic line in the editor (Batch 2).
+/// System/control function keys that are always worth a `[key]`
+/// diagnostic line in the editor (Batch 2). IME-specific keys are
+/// covered separately via `ime_control_key` from `ImeEngine`.
 pub(super) fn is_system_or_control_key(stroke: HardwareKeyStroke) -> bool {
     matches!(
         stroke.key,
@@ -247,22 +206,12 @@ pub(super) fn is_system_or_control_key(stroke: HardwareKeyStroke) -> bool {
             | KeyCode::F3
             | KeyCode::F4
             | KeyCode::F5
-            | KeyCode::F6
-            | KeyCode::F7
-            | KeyCode::F8
-            | KeyCode::F9
-            | KeyCode::F10
             | KeyCode::F11
             | KeyCode::F12
             | KeyCode::PageUp
             | KeyCode::PageDown
             | KeyCode::Home
             | KeyCode::End
-            | KeyCode::ZenkakuHankaku
-            | KeyCode::Eisu
-            | KeyCode::Kana
-            | KeyCode::Henkan
-            | KeyCode::Muhenkan
             | KeyCode::KatakanaHiragana
             | KeyCode::LeftMeta
     )
@@ -307,19 +256,20 @@ pub(super) fn direct_edit_op_for_stroke(stroke: HardwareKeyStroke) -> Option<Dir
 
 /// Whether a `[key]` diagnostic line should be emitted for this stroke
 /// (Batch 2): non-editor contexts, any Ctrl/Alt chord, system keys,
-/// IME mode changes, and blocked edits. Plain editor text input is
-/// deliberately excluded (privacy + 1000-line log budget).
+/// IME control keys / mode changes, and blocked edits. Plain editor text
+/// input is deliberately excluded (privacy + 1000-line log budget).
 pub(super) fn should_log_key(
     ctx: InputContext,
     stroke: HardwareKeyStroke,
     decision: KeyDecision,
     ime_jp_changed: bool,
+    ime_control_key: bool,
 ) -> bool {
     ctx != InputContext::Editor
         || stroke.ctrl
         || stroke.alt
         || is_system_or_control_key(stroke)
-        || is_ime_control_key(stroke)
+        || ime_control_key
         || ime_jp_changed
         || matches!(decision, KeyDecision::Blocked(_))
 }
@@ -405,7 +355,7 @@ fn resolve_outline(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecisio
 fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision {
     // IME mode toggles are checked first in `ime.handle_key` for every
     // phase, regardless of other modifiers.
-    if is_ime_mode_toggle_key(stroke) {
+    if caps.ime_mode_toggle_key {
         return KeyDecision::RouteToIme;
     }
     // Phase 4C: Alt+PageUp/Down diff navigation (before IME, as before).
@@ -421,8 +371,8 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
     }
 
     if stroke.ctrl && !stroke.alt {
-        // Conversion transliteration stays with the IME.
-        if is_ime_translit_key(stroke) {
+        // IME-owned control/transliteration chords stay with the IME.
+        if caps.ime_control_key {
             return if caps.ime_idle {
                 KeyDecision::Ignore
             } else {
@@ -629,14 +579,17 @@ impl WriterApp {
         }
     }
 
-    pub(super) fn editor_key_caps(&self) -> EditorKeyCaps {
+    pub(super) fn editor_key_caps(&self, stroke: HardwareKeyStroke) -> EditorKeyCaps {
         let primary_doc_id = self.pane(super::PaneId::Primary).document_id;
         let primary_read_only = self
             .document(primary_doc_id)
             .is_some_and(|doc| doc.is_read_only());
+        let ime_prefs = self.config().ime;
         EditorKeyCaps {
             direction: self.config().direction,
             ime_idle: self.ime.phase() == ImePhase::Idle,
+            ime_mode_toggle_key: self.ime.is_mode_toggle_key(stroke),
+            ime_control_key: self.ime.is_ime_control_key(stroke, ime_prefs),
             split: self.workspace.is_split(),
             split_diff: self.is_split_diff_active(),
             outline_open: self.outline_open(),

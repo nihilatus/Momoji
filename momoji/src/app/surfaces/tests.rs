@@ -345,7 +345,7 @@ fn overlay_menu_does_not_forward_past_lower_recovery_modal() {
     app.set_menu_open(true);
 
     // Keymap agrees with runtime surface handling.
-    let caps = app.editor_key_caps();
+    let caps = app.editor_key_caps(HardwareKeyStroke::simple(KeyCode::A));
     assert!(caps.modal_under_menu);
     assert_eq!(
         crate::app::keymap::resolve_key(

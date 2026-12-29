@@ -113,7 +113,7 @@ impl WriterApp {
         if self.persistence.config_dirty() {
             consider(self.persistence.config_dirty_since());
         }
-        if self.ime.kkc_engine.user_store.is_learning_dirty() {
+        if self.ime.is_learning_dirty() {
             consider(
                 self.persistence
                     .learning_dirty_since()
@@ -129,8 +129,8 @@ impl WriterApp {
     }
 
     pub(in crate::app) fn observe_learning_dirty_at(&mut self, now: Instant) {
-        let is_dirty = self.ime.kkc_engine.user_store.is_learning_dirty();
-        let revision = self.ime.kkc_engine.user_store.learning_revision();
+        let is_dirty = self.ime.is_learning_dirty();
+        let revision = self.ime.learning_revision();
         self.persistence
             .sync_learning_state(is_dirty, revision, now);
     }
@@ -138,7 +138,7 @@ impl WriterApp {
     pub(in crate::app) fn clear_dirty_since_if_clean(&mut self) {
         if !self.any_document_dirty()
             && !self.persistence.config_dirty()
-            && !self.ime.kkc_engine.user_store.is_learning_dirty()
+            && !self.ime.is_learning_dirty()
         {
             self.persistence.clear_clean_timers();
             self.workspace.clear_clean_document_timers();
@@ -235,13 +235,12 @@ impl WriterApp {
                 // state, and the tick returns immediately.
                 let background_doc = self.next_background_save_document();
                 let config_due = self.persistence.is_config_due(now, AUTOSAVE_INTERVAL);
-                let learning_interval =
-                    if self.ime.kkc_engine.user_store.learned_count() > LARGE_LEARNING_THRESHOLD {
-                        LARGE_LEARNING_AUTOSAVE_INTERVAL
-                    } else {
-                        AUTOSAVE_INTERVAL
-                    };
-                let learning_due = self.ime.kkc_engine.user_store.is_learning_dirty()
+                let learning_interval = if self.ime.learned_count() > LARGE_LEARNING_THRESHOLD {
+                    LARGE_LEARNING_AUTOSAVE_INTERVAL
+                } else {
+                    AUTOSAVE_INTERVAL
+                };
+                let learning_due = self.ime.is_learning_dirty()
                     && self
                         .persistence
                         .learning_dirty_since()
@@ -250,14 +249,13 @@ impl WriterApp {
                 // (any due background job also flushes learning); large
                 // stores only write learning when it is actually due.
                 let should_save_learning = learning_due
-                    || (self.ime.kkc_engine.user_store.is_learning_dirty()
-                        && self.ime.kkc_engine.user_store.learned_count()
-                            <= LARGE_LEARNING_THRESHOLD);
+                    || (self.ime.is_learning_dirty()
+                        && self.ime.learned_count() <= LARGE_LEARNING_THRESHOLD);
                 if background_doc.is_some() || config_due || learning_due {
                     let draft_part = background_doc
                         .map(|document_id| self.build_async_draft_save_part(document_id));
                     let learning_snapshot = if should_save_learning {
-                        self.ime.kkc_engine.user_store.snapshot_learning_for_save()
+                        self.ime.snapshot_learning_for_save()
                     } else {
                         LearningSaveSnapshot::Clean
                     };
@@ -272,10 +270,7 @@ impl WriterApp {
                             bigram,
                         }),
                         LearningSaveSnapshot::NoBackingFile => {
-                            self.ime
-                                .kkc_engine
-                                .user_store
-                                .clear_learning_dirty_without_file();
+                            self.ime.clear_learning_dirty_without_file();
                             self.observe_learning_dirty_at(now);
                             None
                         }

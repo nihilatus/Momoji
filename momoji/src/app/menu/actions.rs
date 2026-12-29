@@ -176,7 +176,7 @@ impl WriterApp {
                 RefreshMode::ForceFull
             }
             MenuTouchAction::ReloadUserDict => {
-                let count = self.ime.kkc_engine.user_store.reload_user_dict();
+                let count = self.ime.reload_user_dict();
                 self.set_notice(format!("ユーザー辞書再読込: {}語", count));
                 RefreshMode::QualityGc16
             }
@@ -384,7 +384,7 @@ impl WriterApp {
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.menu.draft_page(),
-            user_dict_word_count: self.ime.kkc_engine.user_store.user_word_count(),
+            user_dict_word_count: self.ime.user_word_count(),
             outline_open: self.workspace.is_outline_open(),
             split_enabled: self.workspace.is_split(),
             split_diff_enabled: self.is_split_diff_active(),
