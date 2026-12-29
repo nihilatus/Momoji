@@ -1,5 +1,5 @@
 use crate::assets::AssetId;
-use crate::ime::{KkcDictionary, MozcMmapDictionary};
+use crate::ime::KkcDictionary;
 use crate::render::SwashFontEngine;
 use crate::sys_util;
 use std::env;
@@ -97,23 +97,7 @@ pub fn base_dir_or_exit(requirement: BaseDirRequirement) -> PathBuf {
 }
 
 pub fn load_dictionary(base_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {
-    let dict_path = AssetId::MozcDict.path_under_base(base_dir);
-    let conn_path = AssetId::MozcConn.path_under_base(base_dir);
-    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!(
-                "required Mozc assets {} and {}: {e}",
-                dict_path.display(),
-                conn_path.display()
-            ),
-        )
-    })?;
-    eprintln!(
-        "[ime] mmap-loaded Mozc dictionary ({} POS entries)",
-        dict.pos_count()
-    );
-    Ok(Box::new(dict))
+    crate::ime::load_dictionary(base_dir)
 }
 
 pub fn exit_missing_required_asset(error: &io::Error) -> ! {
@@ -126,15 +110,15 @@ pub fn exit_missing_required_asset(error: &io::Error) -> ! {
 /// any persistent user-data files. NickelMenu runs this before terminating Nickel.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub fn validate_required_assets(base_dir: &Path) -> io::Result<()> {
-    let mut mozc_ok = false;
+    let mut ime_ok = false;
     for id in AssetId::ALL.into_iter().filter(|id| id.spec().required) {
         match id {
             AssetId::FontMincho | AssetId::FontGothic | AssetId::FontKyokasho => {
                 SwashFontEngine::validate_font_file(&id.path_under_base(base_dir))?;
             }
-            AssetId::MozcDict | AssetId::MozcConn if !mozc_ok => {
-                load_dictionary(base_dir)?;
-                mozc_ok = true;
+            AssetId::MozcDict | AssetId::MozcConn if !ime_ok => {
+                crate::ime::validate_required_assets(base_dir)?;
+                ime_ok = true;
             }
             AssetId::MozcDict | AssetId::MozcConn | AssetId::LexiconDict => {}
         }

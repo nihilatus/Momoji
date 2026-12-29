@@ -9,12 +9,14 @@ pub use super::lexicon_overlay::{
     LexiconCandidate, LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState,
 };
 use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keyboard::{
-    sanitize_ruby_text, truncate_to_grapheme_limit, CommitImeOptions, MAX_RUBY_READING_GRAPHEMES,
-};
 use crate::app::keymap::{AppCommand, KeyDecision};
 use crate::app::menu::TouchOutcome;
-use crate::app::{DocumentId, PaneId, RefreshMode, WriterApp};
+use crate::app::ruby_utils::{
+    sanitize_ruby_text, truncate_to_grapheme_limit, MAX_RUBY_READING_GRAPHEMES,
+};
+use crate::app::{
+    AutoRubyCommitPolicy, CommitImeOptions, DocumentId, PaneId, RefreshMode, WriterApp,
+};
 use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, ImePrefs};
 use crate::ui::{FuriganaOverlayLayout, LexiconOverlayLayout};
@@ -43,6 +45,7 @@ pub enum BindingInvalidReason {
     RangeOutOfBounds,
     ReadOnly,
     DraftFocusMode,
+    RubyDisabled,
 }
 
 /// Isolated scratch state for the Phase 4B furigana (ruby) editor overlay.
@@ -164,6 +167,9 @@ impl WriterApp {
         initial_reading: impl Into<String>,
         had_existing_ruby: bool,
     ) -> Result<RefreshMode, BindingInvalidReason> {
+        if !self.typeset_profile.ruby_features_enabled {
+            return Err(BindingInvalidReason::RubyDisabled);
+        }
         if self.config().draft_focus_mode {
             return Err(BindingInvalidReason::DraftFocusMode);
         }
@@ -177,7 +183,7 @@ impl WriterApp {
             sync_inactive_pane: true,
             clear_phantom_gap: true,
             reset_viewport: false,
-            auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
+            auto_ruby: AutoRubyCommitPolicy::FollowConfig,
         });
         self.last_candidate_bar = None;
         self.last_editor_overlay_layout = None;
@@ -224,7 +230,7 @@ impl WriterApp {
                 sync_inactive_pane: true,
                 clear_phantom_gap: true,
                 reset_viewport: false,
-                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
+                auto_ruby: AutoRubyCommitPolicy::FollowConfig,
             });
         }
         self.last_candidate_bar = None;
@@ -345,7 +351,8 @@ impl WriterApp {
     }
 }
 
-pub(in crate::app) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
+#[cfg(test)]
+pub(super) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
     if let Some(cmd) = crate::app::keymap::resolve_frontlight_key(stroke) {
         return KeyDecision::Command(cmd);
     }

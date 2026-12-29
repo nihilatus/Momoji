@@ -24,7 +24,7 @@ pub use pane::{
 
 use crate::writer::{
     DiffHunk, InlineDiffCache, OutlineEntry, PaneLayoutCache, ParagraphTree, PhantomDeletionGap,
-    WriterDocumentBuffer, WriterViewport,
+    TypesetProfile, WriterDocumentBuffer, WriterViewport, TYPESET_PROFILE_JA,
 };
 use std::time::Instant;
 
@@ -39,6 +39,8 @@ pub struct Workspace {
     panes: [PaneState; 2],
     active_pane: PaneId,
     next_document_id: DocumentId,
+    /// Default typesetting profile applied to newly created/opened documents.
+    typeset_profile: TypesetProfile,
     /// Mutually-exclusive editor mode (single / outline / split±diff).
     mode: WorkspaceMode,
     /// Outline heading cache; survives mode transitions (see
@@ -65,6 +67,7 @@ impl Workspace {
             panes,
             active_pane: PaneId::Primary,
             next_document_id,
+            typeset_profile: TYPESET_PROFILE_JA,
             mode: WorkspaceMode::Single,
             outline_cache: OutlineCache::default(),
             diff_version: 0,
@@ -565,6 +568,45 @@ impl Workspace {
         }
     }
 
+    /// Updates the default typesetting profile for future documents and
+    /// propagates it to every open document, resetting pane layout caches,
+    /// viewports, draw stamps, and diff inline cache when the active
+    /// projection mode changes.
+    pub(in crate::app) fn set_typeset_profile(&mut self, profile: TypesetProfile) {
+        self.typeset_profile = profile;
+        let mut projection_changed = false;
+        for doc in &mut self.documents {
+            if doc.buffer.set_typeset_profile(profile) {
+                projection_changed = true;
+            }
+        }
+        if projection_changed {
+            let active_pane_idx = self.active_pane.index();
+            for (idx, pane) in self.panes.iter_mut().enumerate() {
+                if let Some(doc) = self.documents.iter().find(|d| d.id == pane.document_id) {
+                    if idx == active_pane_idx {
+                        pane.cursor = doc.buffer.cursor();
+                        pane.selection_anchor = doc.buffer.selection_anchor();
+                    } else {
+                        pane.cursor = doc.buffer.snap_to_editable_position_at(pane.cursor);
+                        pane.selection_anchor = pane
+                            .selection_anchor
+                            .map(|a| doc.buffer.snap_to_editable_position_at(a))
+                            .filter(|&a| a != pane.cursor);
+                    }
+                }
+                pane.layout_cache = PaneLayoutCache::new();
+                pane.viewport = WriterViewport::default();
+                pane.last_drawn_stamp = None;
+            }
+            if let WorkspaceMode::Split { diff: Some(state) } = &mut self.mode {
+                state.cache.inline_cache.clear();
+                state.cache.version = state.cache.version.wrapping_add(1);
+                self.diff_version = state.cache.version;
+            }
+        }
+    }
+
     /// Registers a fresh clean document built from an already-streamed
     /// tree: no full-text `String` is materialized on the way in, and
     /// the document starts exactly at its persisted save point.
@@ -579,7 +621,7 @@ impl Workspace {
             "anti-split-brain violation: draft `{draft_id}` is already open"
         );
         let id = self.allocate_document_id();
-        let mut buffer = WriterDocumentBuffer::from_tree(tree);
+        let mut buffer = WriterDocumentBuffer::from_tree_with_profile(tree, self.typeset_profile);
         buffer.mark_save_point();
         self.documents
             .push(DocumentState::open_clean(id, draft_id, buffer, read_only));

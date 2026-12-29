@@ -741,3 +741,183 @@ fn kleeone_falls_back_per_glyph_to_mincho_without_tofu() {
         );
     }
 }
+
+fn build_pan_cjk_gsub(
+    include_hani: bool,
+    include_dflt: bool,
+    use_required_feature: bool,
+) -> Vec<u8> {
+    // Lookups:
+    //   0: SingleSubst Format 1 delta +90  (10 -> 100, default LangSys)
+    //   1: SingleSubst Format 1 delta +100 (10 -> 110, JAN )
+    //   2: SingleSubst Format 1 delta +110 (10 -> 120, ZHT )
+    let mut gsub = Vec::new();
+    push_u16(&mut gsub, 1); // majorVersion
+    push_u16(&mut gsub, 0); // minorVersion
+    let script_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0); // scriptListOffset
+    let feature_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0); // featureListOffset
+    let lookup_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0); // lookupListOffset
+
+    // ScriptList
+    let script_list_off = gsub.len();
+    let script_count = u16::from(include_hani) + u16::from(include_dflt);
+    push_u16(&mut gsub, script_count);
+    let mut script_ptr_positions = Vec::new();
+    if include_dflt {
+        gsub.extend_from_slice(b"DFLT");
+        script_ptr_positions.push((b"DFLT", gsub.len()));
+        push_u16(&mut gsub, 0);
+    }
+    if include_hani {
+        gsub.extend_from_slice(b"hani");
+        script_ptr_positions.push((b"hani", gsub.len()));
+        push_u16(&mut gsub, 0);
+    }
+
+    let write_lang_sys = |buf: &mut Vec<u8>, feat_idx: u16, as_required: bool| -> usize {
+        let off = buf.len();
+        push_u16(buf, 0); // lookupOrder
+        if as_required {
+            push_u16(buf, feat_idx); // requiredFeatureIndex
+            push_u16(buf, 0); // featureIndexCount
+        } else {
+            push_u16(buf, 0xFFFF); // requiredFeatureIndex = none
+            push_u16(buf, 1); // featureIndexCount
+            push_u16(buf, feat_idx);
+        }
+        off
+    };
+
+    for (tag, ptr_pos) in script_ptr_positions {
+        let script_off = gsub.len();
+        let rel = (script_off - script_list_off) as u16;
+        gsub[ptr_pos..ptr_pos + 2].copy_from_slice(&rel.to_be_bytes());
+        if tag == b"DFLT" {
+            let def_pos = gsub.len();
+            push_u16(&mut gsub, 0); // defaultLangSysOffset
+            push_u16(&mut gsub, 0); // langSysCount
+            let def_off = write_lang_sys(&mut gsub, 0, false);
+            let def_rel = (def_off - script_off) as u16;
+            gsub[def_pos..def_pos + 2].copy_from_slice(&def_rel.to_be_bytes());
+        } else {
+            let def_pos = gsub.len();
+            push_u16(&mut gsub, 0); // defaultLangSysOffset
+            push_u16(&mut gsub, 2); // langSysCount (JAN , ZHT )
+            gsub.extend_from_slice(b"JAN ");
+            let jan_ptr = gsub.len();
+            push_u16(&mut gsub, 0);
+            gsub.extend_from_slice(b"ZHT ");
+            let zht_ptr = gsub.len();
+            push_u16(&mut gsub, 0);
+
+            let def_off = write_lang_sys(&mut gsub, 0, false);
+            let jan_off = write_lang_sys(&mut gsub, 1, use_required_feature);
+            let zht_off = write_lang_sys(&mut gsub, 2, false);
+
+            let write_rel = |buf: &mut Vec<u8>, pos: usize, target: usize| {
+                let rel = (target - script_off) as u16;
+                buf[pos..pos + 2].copy_from_slice(&rel.to_be_bytes());
+            };
+            write_rel(&mut gsub, def_pos, def_off);
+            write_rel(&mut gsub, jan_ptr, jan_off);
+            write_rel(&mut gsub, zht_ptr, zht_off);
+        }
+    }
+
+    // FeatureList: 3 `vert` features mapping to lookups 0, 1, 2.
+    let feature_list_off = gsub.len();
+    push_u16(&mut gsub, 3);
+    let mut feat_ptrs = [0usize; 3];
+    for ptr in &mut feat_ptrs {
+        gsub.extend_from_slice(b"vert");
+        *ptr = gsub.len();
+        push_u16(&mut gsub, 0);
+    }
+    for (idx, ptr) in feat_ptrs.into_iter().enumerate() {
+        let feat_off = gsub.len();
+        let rel = (feat_off - feature_list_off) as u16;
+        gsub[ptr..ptr + 2].copy_from_slice(&rel.to_be_bytes());
+        push_u16(&mut gsub, 0); // featureParams
+        push_u16(&mut gsub, 1); // lookupIndexCount
+        push_u16(&mut gsub, idx as u16);
+    }
+
+    // LookupList: 3 SingleSubst Format 1 lookups targeting gid 10.
+    let lookup_list_off = gsub.len();
+    push_u16(&mut gsub, 3);
+    let mut lookup_ptrs = [0usize; 3];
+    for ptr in &mut lookup_ptrs {
+        *ptr = gsub.len();
+        push_u16(&mut gsub, 0);
+    }
+    for (delta, ptr) in [90u16, 100u16, 110u16].into_iter().zip(lookup_ptrs) {
+        let l_off = gsub.len();
+        let rel = (l_off - lookup_list_off) as u16;
+        gsub[ptr..ptr + 2].copy_from_slice(&rel.to_be_bytes());
+        push_u16(&mut gsub, 1); // SingleSubst
+        push_u16(&mut gsub, 0); // lookupFlag
+        push_u16(&mut gsub, 1); // subTableCount
+        push_u16(&mut gsub, 8); // subtableOffset relative to lookup
+        push_u16(&mut gsub, 1); // substFormat = 1
+        push_u16(&mut gsub, 6); // coverageOffset relative to subtable
+        push_u16(&mut gsub, delta);
+        push_u16(&mut gsub, 1); // coverage format 1
+        push_u16(&mut gsub, 1); // glyphCount
+        push_u16(&mut gsub, 10); // base gid 10
+    }
+
+    let write_hdr = |buf: &mut Vec<u8>, pos: usize, val: usize| {
+        buf[pos..pos + 2].copy_from_slice(&(val as u16).to_be_bytes());
+    };
+    write_hdr(&mut gsub, script_list_off_pos, script_list_off);
+    write_hdr(&mut gsub, feature_list_off_pos, feature_list_off);
+    write_hdr(&mut gsub, lookup_list_off_pos, lookup_list_off);
+    gsub
+}
+
+#[test]
+fn gsub_vert_selects_lang_sys_with_default_dflt_and_feature_list_fallbacks() {
+    let pan_cjk = build_pan_cjk_gsub(true, true, false);
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"JAN ")).lookup(10),
+        Some(110)
+    );
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"ZHT ")).lookup(10),
+        Some(120)
+    );
+    // Unlisted language falls back to `hani` defaultLangSys (lookup 0 -> 100).
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"KOR ")).lookup(10),
+        Some(100)
+    );
+    // `requiredFeatureIndex` is honored when featureIndexCount == 0.
+    let pan_req = build_pan_cjk_gsub(true, false, true);
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&pan_req, Some(*b"JAN ")).lookup(10),
+        Some(110)
+    );
+    // Missing `hani` script falls back to `DFLT`.
+    let dflt_only = build_pan_cjk_gsub(false, true, false);
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&dflt_only, Some(*b"ZHT ")).lookup(10),
+        Some(100)
+    );
+    // Missing ScriptList entries fall back to the full FeatureList scan (first lookup 0 -> 100).
+    let no_scripts = build_pan_cjk_gsub(false, false, false);
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&no_scripts, Some(*b"ZHT ")).lookup(10),
+        Some(100)
+    );
+    assert_eq!(
+        VertSubstTable::parse_bytes_with_lang(&pan_cjk, None).lookup(10),
+        VertSubstTable::parse_bytes(&pan_cjk).lookup(10)
+    );
+    // Truncated input never panics.
+    for cut in 0..pan_cjk.len() {
+        let _ = VertSubstTable::parse_bytes_with_lang(&pan_cjk[..cut], Some(*b"ZHT "));
+    }
+}

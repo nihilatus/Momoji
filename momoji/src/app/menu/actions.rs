@@ -1,7 +1,9 @@
 //! Menu action application and read-only `OverlayMenuState` projection.
 
-use crate::app::keyboard::{AutoRubyCommitPolicy, CommitImeOptions};
-use crate::app::{ExitReason, PaneId, RefreshMode, TeardownReason, WriterApp};
+use crate::app::{
+    AutoRubyCommitPolicy, CommitImeOptions, ExitReason, PaneId, RefreshMode, TeardownReason,
+    WriterApp,
+};
 use crate::bluetooth::BtCommand;
 use crate::hardware::HardwareBackend;
 use crate::ui::{MenuTab, MenuTouchAction, OverlayMenuState};
@@ -155,6 +157,9 @@ impl WriterApp {
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetAutoRubyMode(en) => {
+                if en && !self.typeset_profile.ruby_features_enabled {
+                    return RefreshMode::None;
+                }
                 self.update_config(|config| config.auto_ruby_mode = en);
                 RefreshMode::QualityGc16
             }
@@ -380,7 +385,8 @@ impl WriterApp {
             font_family: self.config().font_family,
             ime: self.config().ime,
             draft_focus_mode: self.config().draft_focus_mode,
-            auto_ruby_mode: self.config().auto_ruby_mode,
+            auto_ruby_mode: self.config().auto_ruby_mode
+                && self.typeset_profile.ruby_features_enabled,
             drafts: self.drafts.summaries().to_vec(),
             current_draft_id: self.current_draft_id().to_string(),
             draft_page: self.menu.draft_page(),

@@ -6,11 +6,6 @@ mod commands;
 mod direct_edit;
 mod ime_bridge;
 
-pub(in crate::app) use ime_bridge::{
-    sanitize_ruby_text, truncate_to_grapheme_limit, AutoRubyCommitPolicy, CommitImeOptions,
-    MAX_RUBY_READING_GRAPHEMES,
-};
-
 use crate::app::keymap::{
     format_key_stroke, resolve_frontlight_key, resolve_key, should_log_key, AppCommand,
     BlockReason, InputContext, KeyDecision,
@@ -304,11 +299,7 @@ fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
         | AppCommand::JumpDiffHunk { .. }
         | AppCommand::OutlineMoveSelection(_)
         | AppCommand::OutlineJumpSelected
-        | AppCommand::OutlineReturnToEditor
-        | AppCommand::PairingCancel
-        | AppCommand::RecoveryAccept
-        | AppCommand::RecoveryDiscard
-        | AppCommand::RecoveryDefer => false,
+        | AppCommand::OutlineReturnToEditor => false,
     }
 }
 

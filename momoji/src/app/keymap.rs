@@ -9,8 +9,7 @@
 //! active [`crate::kernel::ImeEngine`] into [`EditorKeyCaps`] before
 //! calling [`resolve_key`], keeping routing 100% pure and language-neutral.
 
-use super::WriterApp;
-use crate::kernel::{HardwareKeyStroke, ImePhase, KeyCode, WritingDirection, FONT_SIZE_STEP_PX};
+use crate::kernel::{HardwareKeyStroke, KeyCode, WritingDirection, FONT_SIZE_STEP_PX};
 
 /// Single source of truth for keyboard/touch focus priority.
 ///
@@ -47,6 +46,8 @@ pub(super) struct EditorKeyCaps {
     pub modal_under_menu: bool,
     pub draft_focus_mode: bool,
     pub read_only: bool,
+    /// Controlled by the active `TypesetProfile::ruby_features_enabled`.
+    pub ruby_features_enabled: bool,
 }
 
 /// Why a stroke was blocked before reaching the document.
@@ -107,10 +108,6 @@ pub(super) enum AppCommand {
     OutlineMoveSelection(OutlineSelectionMove),
     OutlineJumpSelected,
     OutlineReturnToEditor,
-    PairingCancel,
-    RecoveryAccept,
-    RecoveryDiscard,
-    RecoveryDefer,
 }
 
 /// A direct (non-IME) document edit/navigation operation.
@@ -174,6 +171,12 @@ pub(in crate::app) fn is_global_refresh_key(stroke: HardwareKeyStroke) -> bool {
         && !stroke.shift
         && ((stroke.ctrl && stroke.key == KeyCode::R)
             || (!stroke.ctrl && stroke.key == KeyCode::F5))
+}
+
+/// Keys that close the overlay menu without forwarding to the underlying
+/// `OutlineList` / `Editor` context (`Escape`, or any `Ctrl`/`Alt` chord).
+pub(in crate::app) fn is_overlay_menu_dismiss_only_key(stroke: HardwareKeyStroke) -> bool {
+    stroke.key == KeyCode::Escape || stroke.ctrl || stroke.alt
 }
 
 fn resolve_workspace_fn_key(stroke: HardwareKeyStroke) -> Option<AppCommand> {
@@ -406,6 +409,9 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
             KeyCode::G => return KeyDecision::Command(AppCommand::ToggleOutline),
             KeyCode::T => return KeyDecision::Command(AppCommand::OpenLexicon),
             KeyCode::J => {
+                if !caps.ruby_features_enabled {
+                    return KeyDecision::Ignore;
+                }
                 return KeyDecision::Command(if stroke.shift {
                     AppCommand::ToggleAutoRubyMode
                 } else {
@@ -490,10 +496,18 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
     match (stroke.shift, stroke.key) {
         (false, KeyCode::F3) => return KeyDecision::Command(AppCommand::OpenLexicon),
         (false, KeyCode::KatakanaHiragana) => {
-            return KeyDecision::Command(AppCommand::OpenFuriganaEdit);
+            return if caps.ruby_features_enabled {
+                KeyDecision::Command(AppCommand::OpenFuriganaEdit)
+            } else {
+                KeyDecision::Ignore
+            };
         }
         (true, KeyCode::KatakanaHiragana) => {
-            return KeyDecision::Command(AppCommand::ToggleAutoRubyMode);
+            return if caps.ruby_features_enabled {
+                KeyDecision::Command(AppCommand::ToggleAutoRubyMode)
+            } else {
+                KeyDecision::Ignore
+            };
         }
         (true, KeyCode::F3 | KeyCode::LeftMeta) => {
             return KeyDecision::Ignore;
@@ -538,7 +552,8 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
 /// Pure `state + stroke -> decision` table. `OverlayMenu` Escape,
 /// Ctrl/Alt chords, and any stroke when a lower modal is open dismiss
 /// only; other strokes re-resolve against the context underneath the
-/// menu (outline-focused or editor).
+/// menu (outline-focused or editor). Modal-specific actions (pairing
+/// cancel, recovery accept/discard/defer) are resolved inside `surfaces/`.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn resolve_key(
     ctx: InputContext,
@@ -549,11 +564,24 @@ pub(super) fn resolve_key(
         return KeyDecision::Command(cmd);
     }
     match ctx {
-        InputContext::PairingModal => super::surfaces::pairing::resolve_key(stroke),
-        InputContext::RecoveryModal => super::surfaces::recovery::resolve_key(stroke),
-        InputContext::EditorOverlay => super::surfaces::editor_overlay::resolve_key(stroke),
+        InputContext::PairingModal | InputContext::RecoveryModal => {
+            if is_global_refresh_key(stroke) {
+                KeyDecision::Command(AppCommand::ForceFullRefresh)
+            } else {
+                KeyDecision::Ignore
+            }
+        }
+        InputContext::EditorOverlay => {
+            if is_global_refresh_key(stroke) {
+                KeyDecision::Command(AppCommand::ForceFullRefresh)
+            } else if !stroke.ctrl && !stroke.alt {
+                KeyDecision::RouteToIme
+            } else {
+                KeyDecision::Ignore
+            }
+        }
         InputContext::OverlayMenu => {
-            if super::surfaces::overlay_menu::is_dismiss_only_key(stroke) || caps.modal_under_menu {
+            if is_overlay_menu_dismiss_only_key(stroke) || caps.modal_under_menu {
                 KeyDecision::DismissMenuOnly
             } else if caps.outline_focused {
                 resolve_outline(caps, stroke)
@@ -563,47 +591,6 @@ pub(super) fn resolve_key(
         }
         InputContext::OutlineList => resolve_outline(caps, stroke),
         InputContext::Editor => resolve_editor(caps, stroke),
-    }
-}
-
-impl WriterApp {
-    /// Single derivation of the focus state shared by keyboard and
-    /// touch routing (see [`InputContext`] priority order).
-    pub(crate) fn input_context(&self) -> InputContext {
-        if let Some(modal) = self.active_modal() {
-            modal.to_input_context()
-        } else if self.outline_open() && self.outline_focused() {
-            InputContext::OutlineList
-        } else {
-            InputContext::Editor
-        }
-    }
-
-    pub(super) fn editor_key_caps(&self, stroke: HardwareKeyStroke) -> EditorKeyCaps {
-        let primary_doc_id = self.pane(super::PaneId::Primary).document_id;
-        let primary_read_only = self
-            .document(primary_doc_id)
-            .is_some_and(|doc| doc.is_read_only());
-        let ime_prefs = self.config().ime;
-        EditorKeyCaps {
-            direction: self.config().direction,
-            ime_idle: self.ime.phase() == ImePhase::Idle,
-            ime_mode_toggle_key: self.ime.is_mode_toggle_key(stroke),
-            ime_control_key: self.ime.is_ime_control_key(stroke, ime_prefs),
-            split: self.workspace.is_split(),
-            split_diff: self.is_split_diff_active(),
-            outline_open: self.outline_open(),
-            outline_focused: self.outline_focused(),
-            modal_under_menu: self.has_modal_below(super::surfaces::ActiveModal::OverlayMenu),
-            draft_focus_mode: self.config().draft_focus_mode,
-            // Outline section moves act on the primary document; the
-            // editor acts on the active pane's document.
-            read_only: if self.outline_focused() {
-                primary_read_only
-            } else {
-                self.active_document().is_read_only()
-            },
-        }
     }
 }
 

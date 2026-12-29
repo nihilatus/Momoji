@@ -11,6 +11,6 @@ pub use homophone::{
     lookup_homophone_note, lookup_homophone_note_with_comment, static_homophone_entries,
 };
 pub use model::{
-    CompositeLexicon, LexiconEntry, LexiconQuery, StaticHomophoneLexicon, SynonymGroup,
+    CompositeLexicon, LexiconEntry, LexiconQuery, NoopLexicon, StaticHomophoneLexicon, SynonymGroup,
 };
 pub use store::LexiconStore;

@@ -1371,3 +1371,105 @@ fn real_mozc_auto_ruby_publication_regression() {
 
     stop_test_app(app, sandbox);
 }
+
+#[test]
+fn ruby_features_disabled_profile_blocks_overlay_and_auto_ruby() {
+    use crate::writer::inline_text::{
+        project_paragraph_with_mode, InlineProjectionMode, InlineRun,
+    };
+
+    let (mut app, sandbox) = test_app("app_furi_ruby_disabled_profile");
+    app.update_config(|cfg| cfg.auto_ruby_mode = true);
+    let sample = "甲｜乙讀了《紅樓夢》";
+    app.doc_buffer_mut().set_text(sample, Some(0), true);
+    assert_eq!(
+        app.doc_buffer().projection_mode(),
+        InlineProjectionMode::ExplicitRuby
+    );
+    assert!(app.build_menu_state().auto_ruby_mode);
+
+    app.set_typeset_profile(crate::writer::TYPESET_PROFILE_ZH_TW);
+    // Already-open document switches to Plain and preserves 《書名號》 literally.
+    assert_eq!(
+        app.doc_buffer().typeset_profile(),
+        crate::writer::TYPESET_PROFILE_ZH_TW
+    );
+    assert_eq!(
+        app.doc_buffer().projection_mode(),
+        InlineProjectionMode::Plain
+    );
+    let projected = project_paragraph_with_mode(sample, app.doc_buffer().projection_mode());
+    assert!(projected.is_plain_identity());
+    assert_eq!(projected.visible_base_text(), sample);
+    assert!(projected
+        .runs()
+        .iter()
+        .all(|run| matches!(run, InlineRun::Plain { .. })));
+
+    // Newly created documents also inherit the active profile and Plain mode.
+    let new_doc_id = app
+        .workspace
+        .add_clean_empty_document("draft_zh_tw_new.txt".to_string());
+    let new_doc = app.document(new_doc_id).expect("new doc exists");
+    assert_eq!(
+        new_doc.buffer.typeset_profile(),
+        crate::writer::TYPESET_PROFILE_ZH_TW
+    );
+    assert_eq!(
+        new_doc.buffer.projection_mode(),
+        InlineProjectionMode::Plain
+    );
+
+    // Status bar and menu view models mask auto_ruby_mode even if config still has true.
+    assert!(!app.build_menu_state().auto_ruby_mode);
+    let snapshot = app.pane_render_snapshot(app.active_document_id());
+    assert!(
+        !app.build_writer_render_model(&snapshot, &[], 0, false)
+            .auto_ruby_mode
+    );
+
+    // Ctrl+J, Ctrl+Shift+J, KatakanaHiragana, and Shift+KatakanaHiragana are ignored.
+    for stroke in [
+        ctrl_stroke(KeyCode::J),
+        HardwareKeyStroke::with_mods(KeyCode::J, true, true, false),
+        HardwareKeyStroke::simple(KeyCode::KatakanaHiragana),
+        HardwareKeyStroke::with_mods(KeyCode::KatakanaHiragana, true, false, false),
+    ] {
+        assert_eq!(
+            app.handle_key_stroke(stroke),
+            RefreshMode::None,
+            "stroke={stroke:?} must be a no-op when ruby_features_enabled is false"
+        );
+        assert!(app.editor_overlay().is_none());
+        assert!(app.config().auto_ruby_mode);
+    }
+
+    // Direct, programmatic, and menu-enable calls are also safely gated.
+    assert_eq!(app.open_furigana_edit_from_cursor(), RefreshMode::None);
+    assert_eq!(
+        app.open_furigana_edit(0..3, "甲", ""),
+        Err(BindingInvalidReason::RubyDisabled)
+    );
+    assert!(app.editor_overlay().is_none());
+    let mut hw = KoboHardware::detect();
+    assert_eq!(
+        app.apply_menu_action(crate::ui::MenuTouchAction::SetAutoRubyMode(true), &mut hw),
+        RefreshMode::None
+    );
+
+    // Auto-ruby commit formatter returns plain surface even when explicitly requested.
+    let conv = crate::ime::CommittedConversion {
+        surface: "漢字".to_string(),
+        clauses: vec![crate::ime::CommittedClause {
+            surface: "漢字".to_string(),
+            yomi: "かんじ".to_string(),
+            morphemes: vec![crate::ime::CommittedMorpheme {
+                surface: "漢字".to_string(),
+                yomi: "かんじ".to_string(),
+            }],
+        }],
+    };
+    assert_eq!(app.format_body_ime_commit("漢字", Some(conv), true), "漢字");
+
+    stop_test_app(app, sandbox);
+}

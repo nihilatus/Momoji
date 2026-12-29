@@ -20,7 +20,7 @@ use std::time::Instant;
 /// Owned snapshot of the fields a [`WriterRenderModel`] needs from one
 /// pane/document, so the model can borrow this snapshot without holding
 /// a borrow on `WriterApp` while the canvas/fonts are mutated.
-pub(super) struct PaneRenderSnapshot {
+pub(in crate::app) struct PaneRenderSnapshot {
     file_name: String,
     notice_owned: Option<String>,
     doc_dirty: bool,
@@ -85,11 +85,11 @@ impl WriterApp {
 
     /// Snapshot for the single-pane / global status-bar model of
     /// `doc_id`, carrying the current status notice.
-    pub(super) fn pane_render_snapshot(&self, doc_id: DocumentId) -> PaneRenderSnapshot {
+    pub(in crate::app) fn pane_render_snapshot(&self, doc_id: DocumentId) -> PaneRenderSnapshot {
         self.snapshot_for_document(doc_id, self.owned_status_notice())
     }
 
-    pub(super) fn build_writer_render_model<'a>(
+    pub(in crate::app) fn build_writer_render_model<'a>(
         &self,
         snapshot: &'a PaneRenderSnapshot,
         candidates: &'a [ImeCandidate],
@@ -103,7 +103,8 @@ impl WriterApp {
             committed_genko_cells: snapshot.committed_genko_cells,
             ime_mode_badge: self.config().ime.mode_badge(),
             draft_focus_mode: self.config().draft_focus_mode,
-            auto_ruby_mode: self.config().auto_ruby_mode,
+            auto_ruby_mode: self.config().auto_ruby_mode
+                && self.typeset_profile.ruby_features_enabled,
             battery_pct: self.device_state().battery_pct,
             is_charging: self.device_state().is_charging,
             bt_keyboard_connected: self.active_keyboard_name().is_some(),

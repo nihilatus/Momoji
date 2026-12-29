@@ -319,3 +319,76 @@ fn measure_projected_paragraph_matches_plain_and_excludes_ruby_markup() {
     // Raw byte length is never affected by inline_text projection.
     assert_eq!(measure_text(raw).utf8_bytes, raw.len());
 }
+
+#[test]
+fn typeset_profile_zh_tw_centers_punctuation_disables_hanging_and_skips_ruby_parsing() {
+    use crate::writer::inline_text::{
+        project_paragraph_with_mode, InlineProjectionMode, InlineRun,
+    };
+    use crate::writer::WriterDocumentBuffer;
+
+    let comma = map_for_vertical("、");
+    let small_tsu = map_for_vertical("っ");
+    assert_ne!(
+        vertical_glyph_offset_for_profile(&comma, 40.0, &TYPESET_PROFILE_JA),
+        (0.0, 0.0)
+    );
+    assert_ne!(
+        vertical_glyph_offset_for_profile(&small_tsu, 40.0, &TYPESET_PROFILE_JA),
+        (0.0, 0.0)
+    );
+
+    assert_eq!(
+        vertical_glyph_offset_for_profile(&comma, 40.0, &TYPESET_PROFILE_ZH_TW),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        vertical_glyph_offset_for_profile(&small_tsu, 40.0, &TYPESET_PROFILE_ZH_TW),
+        (0.0, 0.0)
+    );
+    // Even if non-zero shift ratios are configured, the booleans suppress shifting.
+    let mut custom_no_shift = TYPESET_PROFILE_JA;
+    custom_no_shift.apply_upper_right_punct_shift = false;
+    custom_no_shift.apply_small_kana_shift = false;
+    assert_eq!(
+        vertical_glyph_offset_for_profile(&comma, 40.0, &custom_no_shift),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        vertical_glyph_offset_for_profile(&small_tsu, 40.0, &custom_no_shift),
+        (0.0, 0.0)
+    );
+
+    assert_eq!(TYPESET_PROFILE_ZH_TW.policy.max_hanging_chars, 0);
+    const {
+        assert!(!TYPESET_PROFILE_ZH_TW.ruby_features_enabled);
+        assert!(TYPESET_PROFILE_JA.ruby_features_enabled);
+    }
+    assert_eq!(
+        TYPESET_PROFILE_ZH_TW.default_projection_mode,
+        InlineProjectionMode::Plain
+    );
+    assert_eq!(TYPESET_PROFILE_ZH_TW.vertical_gsub_lang_tag, Some(*b"ZHT "));
+    assert_eq!(TYPESET_PROFILE_JA.policy.max_hanging_chars, 1);
+    assert_eq!(
+        TYPESET_PROFILE_JA.default_projection_mode,
+        InlineProjectionMode::ExplicitRuby
+    );
+
+    // Traditional Chinese text containing both `｜` and `《書名號》` stays literal in Plain mode.
+    let sample = "甲｜乙讀了《紅樓夢》";
+    let zh_buf = WriterDocumentBuffer::new_with_profile(sample, TYPESET_PROFILE_ZH_TW);
+    assert_eq!(zh_buf.projection_mode(), InlineProjectionMode::Plain);
+    assert_eq!(zh_buf.typeset_profile(), TYPESET_PROFILE_ZH_TW);
+    let projected = project_paragraph_with_mode(sample, zh_buf.projection_mode());
+    assert!(projected.is_plain_identity());
+    assert_eq!(projected.visible_base_text(), sample);
+    assert!(projected
+        .runs()
+        .iter()
+        .all(|run| matches!(run, InlineRun::Plain { .. })));
+
+    let ja_buf = WriterDocumentBuffer::new(sample);
+    assert_eq!(ja_buf.projection_mode(), InlineProjectionMode::ExplicitRuby);
+    assert_eq!(ja_buf.typeset_profile(), TYPESET_PROFILE_JA);
+}

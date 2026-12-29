@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::keymap::{AppCommand, InputContext, KeyDecision};
+use crate::app::keymap::{InputContext, KeyDecision};
 use crate::app::tests::{logical_to_native_tap, stop_test_app, test_app};
 use crate::hardware::KoboHardware;
 use crate::kernel::{HardwareKeyStroke, KeyCode, PairingPrompt, PairingPromptKind};
@@ -301,7 +301,7 @@ fn pairing_and_recovery_key_and_touch_results_distinguish_variants() {
         ActiveModal::Pairing.handle_key(&mut app, HardwareKeyStroke::simple(KeyCode::Escape)),
         ModalKeyResult::CloseOnly {
             refresh: RefreshMode::ForceFull,
-            decision: KeyDecision::Command(AppCommand::PairingCancel),
+            decision: KeyDecision::Ignore,
         }
     );
     assert!(!app.has_active_pairing_prompt());
@@ -327,7 +327,7 @@ fn pairing_and_recovery_key_and_touch_results_distinguish_variants() {
         ActiveModal::Recovery.handle_key(&mut app, HardwareKeyStroke::simple(KeyCode::Escape)),
         ModalKeyResult::CloseOnly {
             refresh: RefreshMode::ForceFull,
-            decision: KeyDecision::Command(AppCommand::RecoveryDefer),
+            decision: KeyDecision::Ignore,
         }
     );
     assert!(!app.has_pending_recovery());
@@ -389,4 +389,48 @@ fn overlay_menu_does_not_forward_past_lower_recovery_modal() {
     assert_eq!(app.doc_buffer().text(), "既存");
 
     stop_test_app(app, root);
+}
+
+#[test]
+fn modal_surfaces_resolve_local_actions_and_global_refresh() {
+    use crate::app::keymap::AppCommand;
+
+    assert_eq!(
+        pairing::resolve_key(HardwareKeyStroke::simple(KeyCode::Escape)),
+        pairing::PairingKeyAction::Cancel
+    );
+    assert_eq!(
+        pairing::resolve_key(HardwareKeyStroke::simple(KeyCode::Y)),
+        pairing::PairingKeyAction::Ignore
+    );
+    assert_eq!(
+        pairing::resolve_key(HardwareKeyStroke::simple(KeyCode::F5)),
+        pairing::PairingKeyAction::Command(AppCommand::ForceFullRefresh)
+    );
+
+    assert_eq!(
+        recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::Y)),
+        recovery::RecoveryKeyAction::Accept
+    );
+    assert_eq!(
+        recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::N)),
+        recovery::RecoveryKeyAction::Discard
+    );
+    assert_eq!(
+        recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::Escape)),
+        recovery::RecoveryKeyAction::Defer
+    );
+    assert_eq!(
+        recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::A)),
+        recovery::RecoveryKeyAction::Ignore
+    );
+    assert_eq!(
+        recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::F5)),
+        recovery::RecoveryKeyAction::Command(AppCommand::ForceFullRefresh)
+    );
+
+    assert_eq!(
+        editor_overlay::resolve_key(HardwareKeyStroke::simple(KeyCode::F5)),
+        KeyDecision::Command(AppCommand::ForceFullRefresh)
+    );
 }

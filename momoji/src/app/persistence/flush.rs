@@ -91,12 +91,12 @@ impl WriterApp {
         }
 
         if options.commit_ime {
-            self.commit_ime_into_active_document_with(crate::app::keyboard::CommitImeOptions {
+            self.commit_ime_into_active_document_with(crate::app::CommitImeOptions {
                 show_read_only_notice: false,
                 sync_inactive_pane: true,
                 clear_phantom_gap: false,
                 reset_viewport: false,
-                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
+                auto_ruby: crate::app::AutoRubyCommitPolicy::FollowConfig,
             });
         }
         self.observe_learning_dirty();

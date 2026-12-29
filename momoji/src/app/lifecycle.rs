@@ -2,8 +2,7 @@
 //! composition across sleep, shutdown, system modals, menus, workspace
 //! transitions, and keyboard disconnects.
 
-use crate::app::keyboard::CommitImeOptions;
-use crate::app::WriterApp;
+use crate::app::{AutoRubyCommitPolicy, CommitImeOptions, WriterApp};
 
 /// Trigger passed to [`WriterApp::teardown_transient_modes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +72,7 @@ impl WriterApp {
                 sync_inactive_pane: true,
                 clear_phantom_gap: true,
                 reset_viewport,
-                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
+                auto_ruby: AutoRubyCommitPolicy::FollowConfig,
             });
         }
     }

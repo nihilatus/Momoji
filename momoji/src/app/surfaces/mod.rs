@@ -18,11 +18,11 @@ pub(in crate::app) mod overlay_menu;
 pub(in crate::app) mod pairing;
 pub(in crate::app) mod recovery;
 
-use crate::app::keymap::{InputContext, KeyDecision};
+use crate::app::keymap::{EditorKeyCaps, InputContext, KeyDecision};
 use crate::app::menu::TouchOutcome;
-use crate::app::{RefreshMode, WriterApp};
+use crate::app::{PaneId, RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
-use crate::kernel::HardwareKeyStroke;
+use crate::kernel::{HardwareKeyStroke, ImePhase};
 
 const fn reverse_modals<const N: usize>(mut order: [ActiveModal; N]) -> [ActiveModal; N] {
     let mut i = 0;
@@ -227,6 +227,46 @@ impl WriterApp {
             }
         }
         pairing::newly_rendered_prompt_id(self)
+    }
+
+    /// Single derivation of the focus state shared by keyboard and
+    /// touch routing (see [`InputContext`] priority order).
+    pub(crate) fn input_context(&self) -> InputContext {
+        if let Some(modal) = self.active_modal() {
+            modal.to_input_context()
+        } else if self.outline_open() && self.outline_focused() {
+            InputContext::OutlineList
+        } else {
+            InputContext::Editor
+        }
+    }
+
+    pub(in crate::app) fn editor_key_caps(&self, stroke: HardwareKeyStroke) -> EditorKeyCaps {
+        let primary_doc_id = self.pane(PaneId::Primary).document_id;
+        let primary_read_only = self
+            .document(primary_doc_id)
+            .is_some_and(|doc| doc.is_read_only());
+        let ime_prefs = self.config().ime;
+        EditorKeyCaps {
+            direction: self.config().direction,
+            ime_idle: self.ime.phase() == ImePhase::Idle,
+            ime_mode_toggle_key: self.ime.is_mode_toggle_key(stroke),
+            ime_control_key: self.ime.is_ime_control_key(stroke, ime_prefs),
+            split: self.workspace.is_split(),
+            split_diff: self.is_split_diff_active(),
+            outline_open: self.outline_open(),
+            outline_focused: self.outline_focused(),
+            modal_under_menu: self.has_modal_below(ActiveModal::OverlayMenu),
+            draft_focus_mode: self.config().draft_focus_mode,
+            // Outline section moves act on the primary document; the
+            // editor acts on the active pane's document.
+            read_only: if self.outline_focused() {
+                primary_read_only
+            } else {
+                self.active_document().is_read_only()
+            },
+            ruby_features_enabled: self.typeset_profile.ruby_features_enabled,
+        }
     }
 }
 

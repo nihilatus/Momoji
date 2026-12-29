@@ -3,7 +3,9 @@ mod history;
 mod section;
 
 use self::history::EditRecord;
-use crate::writer::cjk_rules::{prev_cluster_start, snap_to_cluster_boundary, TextMetrics};
+use crate::writer::cjk_rules::{
+    prev_cluster_start, snap_to_cluster_boundary, TextMetrics, TypesetProfile, TYPESET_PROFILE_JA,
+};
 use crate::writer::inline_text::{
     plan_backspace, plan_forward_delete, project_paragraph_with_mode, InlineProjectionMode,
     PlannedParagraphEdit,
@@ -102,6 +104,7 @@ pub struct WriterDocumentBuffer {
     tree: ParagraphTree,
     cursor: usize,
     selection_anchor: Option<usize>,
+    typeset_profile: TypesetProfile,
     projection_mode: InlineProjectionMode,
     undo_stack: VecDeque<EditRecord>,
     redo_stack: VecDeque<EditRecord>,
@@ -117,36 +120,29 @@ pub struct WriterDocumentBuffer {
 
 impl WriterDocumentBuffer {
     pub fn new(initial: impl Into<String>) -> Self {
+        Self::new_with_profile(initial, TYPESET_PROFILE_JA)
+    }
+
+    pub fn new_with_profile(initial: impl Into<String>, profile: TypesetProfile) -> Self {
         let text = initial.into();
-        let cursor = text.len();
-        Self {
-            tree: ParagraphTree::from_str(&text),
-            cursor,
-            selection_anchor: None,
-            projection_mode: InlineProjectionMode::ExplicitRuby,
-            undo_stack: VecDeque::with_capacity(64),
-            redo_stack: VecDeque::with_capacity(32),
-            undo_bytes: 0,
-            doc_generation: 1,
-            edit_version: 0,
-            recent_edits: VecDeque::with_capacity(MAX_RECENT_EDITS),
-            content_state_id: 1,
-            next_state_id: 2,
-            coalesce_barrier_state: None,
-            pending_swaps: Vec::new(),
-        }
+        Self::from_tree_with_profile(ParagraphTree::from_str(&text), profile)
     }
 
     /// Builds a buffer directly from a streamed [`ParagraphTree`] (no
     /// intermediate full-text `String`); the cursor starts at the end,
     /// exactly like [`Self::new`], and every other field matches `new`.
     pub fn from_tree(tree: ParagraphTree) -> Self {
+        Self::from_tree_with_profile(tree, TYPESET_PROFILE_JA)
+    }
+
+    pub fn from_tree_with_profile(tree: ParagraphTree, profile: TypesetProfile) -> Self {
         let cursor = tree.byte_len();
         Self {
             tree,
             cursor,
             selection_anchor: None,
-            projection_mode: InlineProjectionMode::ExplicitRuby,
+            typeset_profile: profile,
+            projection_mode: profile.default_projection_mode,
             undo_stack: VecDeque::with_capacity(64),
             redo_stack: VecDeque::with_capacity(32),
             undo_bytes: 0,
@@ -370,6 +366,21 @@ impl WriterDocumentBuffer {
     /// Current selection anchor, if any (Phase 4A per-pane cursor state).
     pub fn selection_anchor(&self) -> Option<usize> {
         self.selection_anchor
+    }
+
+    /// Active typesetting profile captured at buffer construction or last switch.
+    pub fn typeset_profile(&self) -> TypesetProfile {
+        self.typeset_profile
+    }
+
+    /// Updates the active typesetting profile and aligns `projection_mode` to
+    /// `profile.default_projection_mode` (re-snapping cursor/selection if the
+    /// projection changed). Returns `true` when `projection_mode` changed.
+    pub fn set_typeset_profile(&mut self, profile: TypesetProfile) -> bool {
+        let prev_mode = self.projection_mode;
+        self.typeset_profile = profile;
+        self.set_projection_mode(profile.default_projection_mode);
+        self.projection_mode != prev_mode
     }
 
     /// Current inline projection mode for this buffer.

@@ -133,3 +133,62 @@ fn literary_entries_and_static_query_trait_work() {
     assert!(query.lookup_synonyms("創造").is_empty());
     assert!(static_homophone_entries().count() >= 600);
 }
+
+#[test]
+fn noop_and_custom_fallback_lexicon_work() {
+    use crate::lexicon::model::{CompositeLexicon, LexiconEntry, NoopLexicon, SynonymGroup};
+
+    let empty = CompositeLexicon::with_fallback(None, Box::new(NoopLexicon));
+    assert_eq!(empty.lookup_brief_note("はかる", "測る"), None);
+    assert!(empty.lookup_entries("創造").is_empty());
+    assert!(empty.lookup_by_reading("はかる").is_empty());
+    assert!(empty.lookup_synonyms("創造").is_empty());
+
+    struct StubLexicon;
+    impl LexiconQuery for StubLexicon {
+        fn lookup_brief_note(&self, _reading: &str, surface: &str) -> Option<String> {
+            (surface == "甲").then(|| "note-甲".to_string())
+        }
+        fn lookup_entries(&self, headword: &str) -> Vec<LexiconEntry> {
+            if headword == "甲" {
+                vec![LexiconEntry {
+                    headword: "甲".to_string(),
+                    reading: "jia".to_string(),
+                    brief_note: "note-甲".to_string(),
+                    definition: "def-甲".to_string(),
+                    synonym_group_id: Some(7),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        fn lookup_by_reading(&self, reading: &str) -> Vec<LexiconEntry> {
+            if reading == "jia" {
+                self.lookup_entries("甲")
+            } else {
+                Vec::new()
+            }
+        }
+        fn lookup_synonyms(&self, headword: &str) -> Vec<SynonymGroup> {
+            if headword == "甲" {
+                vec![SynonymGroup {
+                    group_id: 7,
+                    label: "grp".to_string(),
+                    members: vec!["甲".to_string(), "乙".to_string()],
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    let custom = CompositeLexicon::with_fallback(None, Box::new(StubLexicon));
+    assert_eq!(
+        custom.lookup_brief_note("jia", "甲").as_deref(),
+        Some("note-甲")
+    );
+    assert_eq!(custom.lookup_entries("甲").len(), 1);
+    assert_eq!(custom.lookup_by_reading("jia").len(), 1);
+    assert_eq!(custom.lookup_synonyms("甲").len(), 1);
+    assert_eq!(custom.lookup_brief_note("はかる", "測る"), None);
+}

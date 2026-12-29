@@ -8,10 +8,11 @@
 
 use super::editor_overlay::{EditorOverlay, EditorOverlayLayout, OverlayBindingToken};
 use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keyboard::CommitImeOptions;
 use crate::app::keymap::KeyDecision;
 use crate::app::menu::TouchOutcome;
-use crate::app::{RefreshMode, WriterApp, READ_ONLY_NOTICE};
+use crate::app::{
+    AutoRubyCommitPolicy, CommitImeOptions, RefreshMode, WriterApp, READ_ONLY_NOTICE,
+};
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::lexicon::{CompositeLexicon, LexiconQuery};
 use crate::ui::{
@@ -366,7 +367,7 @@ impl WriterApp {
                 sync_inactive_pane: true,
                 clear_phantom_gap: true,
                 reset_viewport: false,
-                auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
+                auto_ruby: AutoRubyCommitPolicy::FollowConfig,
             });
         }
         self.last_candidate_bar = None;

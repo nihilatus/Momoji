@@ -4,8 +4,8 @@ mod window;
 
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
 use crate::writer::cjk_rules::{
-    page_step_next, page_step_prev, DEFAULT_TYPESET_METRICS, HORIZONTAL_FIRST_LINE_BASELINE_RATIO,
-    VERTICAL_FIRST_COL_RIGHT_INSET_RATIO,
+    page_step_next, page_step_prev, TypesetProfile, DEFAULT_TYPESET_METRICS,
+    HORIZONTAL_FIRST_LINE_BASELINE_RATIO, TYPESET_PROFILE_JA, VERTICAL_FIRST_COL_RIGHT_INSET_RATIO,
 };
 use crate::writer::layout::{
     LayoutKey, PaneLayoutCache, ViewportAnchor, DEFAULT_RUBY_SCALE_PERMILLE,
@@ -91,6 +91,7 @@ pub struct WriterTypography {
     pub font_size_px: f32,
     pub weight_level: i8,
     pub ruby_scale_permille: u16,
+    pub profile: TypesetProfile,
 }
 
 impl WriterTypography {
@@ -106,7 +107,13 @@ impl WriterTypography {
             font_size_px,
             weight_level,
             ruby_scale_permille: DEFAULT_RUBY_SCALE_PERMILLE,
+            profile: TYPESET_PROFILE_JA,
         }
+    }
+
+    pub const fn with_profile(mut self, profile: TypesetProfile) -> Self {
+        self.profile = profile;
+        self
     }
 }
 

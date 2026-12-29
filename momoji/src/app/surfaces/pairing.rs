@@ -8,20 +8,27 @@ use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{hit_test_pairing_dialog, render_pairing_dialog, PairingDialogAction};
 
-pub(in crate::app) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
-    if let Some(cmd) = crate::app::keymap::resolve_frontlight_key(stroke) {
-        return KeyDecision::Command(cmd);
-    }
-    if crate::app::keymap::is_global_refresh_key(stroke) {
-        return KeyDecision::Command(AppCommand::ForceFullRefresh);
-    }
-    if !stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::Escape {
-        return KeyDecision::Command(AppCommand::PairingCancel);
-    }
-    KeyDecision::Ignore
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PairingKeyAction {
+    Command(AppCommand),
+    Cancel,
+    Ignore,
 }
 
-pub(in crate::app) fn cancel_active_pairing(app: &mut WriterApp) -> RefreshMode {
+pub(super) fn resolve_key(stroke: HardwareKeyStroke) -> PairingKeyAction {
+    if let Some(cmd) = crate::app::keymap::resolve_frontlight_key(stroke) {
+        return PairingKeyAction::Command(cmd);
+    }
+    if crate::app::keymap::is_global_refresh_key(stroke) {
+        return PairingKeyAction::Command(AppCommand::ForceFullRefresh);
+    }
+    if !stroke.ctrl && !stroke.alt && !stroke.shift && stroke.key == KeyCode::Escape {
+        return PairingKeyAction::Cancel;
+    }
+    PairingKeyAction::Ignore
+}
+
+fn cancel_active_pairing(app: &mut WriterApp) -> RefreshMode {
     let Some(prompt) = app.bt.active_pairing_prompt().cloned() else {
         return RefreshMode::None;
     };
@@ -52,26 +59,33 @@ pub(super) fn needs_fast_timer_tick(app: &WriterApp) -> bool {
     app.has_active_pairing_prompt()
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> ModalKeyResult {
-    let decision = resolve_key(stroke);
-    if decision == KeyDecision::Command(AppCommand::ForceFullRefresh) {
-        app.clear_phantom_gap();
-        ModalKeyResult::Consumed {
-            refresh: RefreshMode::ForceFull,
-            decision,
+    match resolve_key(stroke) {
+        PairingKeyAction::Command(AppCommand::ForceFullRefresh) => {
+            app.clear_phantom_gap();
+            ModalKeyResult::Consumed {
+                refresh: RefreshMode::ForceFull,
+                decision: KeyDecision::Command(AppCommand::ForceFullRefresh),
+            }
         }
-    } else if decision == KeyDecision::Command(AppCommand::PairingCancel) {
-        let refresh = cancel_active_pairing(app);
-        if refresh == RefreshMode::ForceFull {
-            ModalKeyResult::CloseOnly { refresh, decision }
-        } else {
-            ModalKeyResult::Consumed { refresh, decision }
-        }
-    } else {
-        ModalKeyResult::Consumed {
+        PairingKeyAction::Command(cmd) => ModalKeyResult::Consumed {
             refresh: RefreshMode::None,
-            decision,
+            decision: KeyDecision::Command(cmd),
+        },
+        PairingKeyAction::Cancel => {
+            let refresh = cancel_active_pairing(app);
+            let decision = KeyDecision::Ignore;
+            if refresh == RefreshMode::ForceFull {
+                ModalKeyResult::CloseOnly { refresh, decision }
+            } else {
+                ModalKeyResult::Consumed { refresh, decision }
+            }
         }
+        PairingKeyAction::Ignore => ModalKeyResult::Consumed {
+            refresh: RefreshMode::None,
+            decision: KeyDecision::Ignore,
+        },
     }
 }
 

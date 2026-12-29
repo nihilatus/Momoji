@@ -4,7 +4,7 @@
 
 ## 1. Asset Preflight Before Takeover
 
-- `runtime/preflight.rs::validate_required_assets` must exhaustively match every `AssetId` variant (`#[deny(clippy::wildcard_enum_match_arm)]`) and never open fbdev, input devices, D-Bus, or persistent user-data files.
+- `runtime/preflight.rs::validate_required_assets` must exhaustively match every `AssetId` variant (`#[deny(clippy::wildcard_enum_match_arm)]`), delegate font checks to `SwashFontEngine::validate_font_file` and IME checks to `crate::ime::validate_required_assets` (never import `MozcMmapDictionary` directly here), and never open fbdev, input devices, D-Bus, or persistent user-data files.
 - `--probe-wal` requires an explicit isolated absolute `MOMOJI_HOME` outside the production directory (`BaseDirRequirement::IsolatedWalProbe`).
 
 ## 2. Sleep, Power & Exit-Code Contracts
