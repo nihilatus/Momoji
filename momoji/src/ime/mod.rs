@@ -19,7 +19,10 @@ pub use crate::kernel::{
     ImeKeyOutcome, ImePhase, ImeRenderState, LearningSaveSnapshot,
 };
 pub use controller::JapaneseImeController;
-pub use mozc_dict::{EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary};
+pub use mozc_dict::{
+    load_dictionary, validate_required_assets, EmptyKkcDictionary, KkcDictionary,
+    MozcMmapDictionary,
+};
 pub use notes::{CandidateNoteProvider, NoopNoteProvider};
 pub use user_dict::UserDictionaryStore;
 pub use viterbi::{KkcCandidate, ViterbiKkcEngine};

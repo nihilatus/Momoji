@@ -5,8 +5,7 @@
 //! leaving okurigana, katakana, alphanumerics, punctuation, and ambiguous
 //! internal-kana single morphemes untouched.
 
-use crate::app::keyboard::MAX_RUBY_READING_GRAPHEMES;
-use crate::app::surfaces::furigana_edit::MAX_RUBY_BASE_GRAPHEMES;
+use crate::app::ruby_utils::{MAX_RUBY_BASE_GRAPHEMES, MAX_RUBY_READING_GRAPHEMES};
 use crate::ime::{CommittedClause, CommittedConversion};
 use crate::writer::cjk_rules::grapheme_count;
 use crate::writer::inline_text::{contains_ruby_forbidden_char, format_ruby_span};

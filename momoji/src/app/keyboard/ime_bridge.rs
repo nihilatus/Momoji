@@ -1,63 +1,15 @@
 //! IME routing bridge and unified composition-commit helper.
 
-use crate::app::{EditorOverlay, ImeTarget, RefreshMode, WriterApp, READ_ONLY_NOTICE};
+use crate::app::ruby_utils::{
+    sanitize_ruby_text, truncate_to_grapheme_limit, MAX_RUBY_READING_GRAPHEMES,
+};
+use crate::app::{
+    AutoRubyCommitPolicy, CommitImeOptions, EditorOverlay, ImeTarget, RefreshMode, WriterApp,
+    READ_ONLY_NOTICE,
+};
 use crate::ime::{CommittedConversion, ImeKeyOutcome, ImePhase};
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::writer::cjk_rules::{grapheme_count, prev_cluster_start, snap_to_cluster_boundary};
-use unicode_segmentation::UnicodeSegmentation;
-
-/// Maximum Extended Grapheme Clusters allowed inside `FuriganaEditState.reading_input`.
-pub(in crate::app) const MAX_RUBY_READING_GRAPHEMES: usize = 64;
-
-/// Controls whether a flushed IME conversion applies automatic Kanji furigana.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::app) enum AutoRubyCommitPolicy {
-    #[default]
-    FollowConfig,
-    ForceEnable,
-    ForceDisable,
-}
-
-/// Side-effect switches for
-/// [`WriterApp::commit_ime_into_active_document_with`]. Defaults match
-/// the plain commit path: read-only notice shown, no phantom clear,
-/// no inactive-pane sync, viewport reset to the cursor.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::app) struct CommitImeOptions {
-    pub show_read_only_notice: bool,
-    pub sync_inactive_pane: bool,
-    pub clear_phantom_gap: bool,
-    pub reset_viewport: bool,
-    pub auto_ruby: AutoRubyCommitPolicy,
-}
-
-impl Default for CommitImeOptions {
-    fn default() -> Self {
-        Self {
-            show_read_only_notice: true,
-            sync_inactive_pane: false,
-            clear_phantom_gap: false,
-            reset_viewport: true,
-            auto_ruby: AutoRubyCommitPolicy::FollowConfig,
-        }
-    }
-}
-
-/// Strips line breaks and inline ruby delimiters so secondary furigana text
-/// can never corrupt `｜base《reading》` syntax.
-pub(in crate::app) fn sanitize_ruby_text(text: &str) -> String {
-    text.chars()
-        .filter(|&c| !matches!(c, '\n' | '\r' | '｜' | '《' | '》'))
-        .collect()
-}
-
-/// Truncates `text` to at most `max_graphemes` Extended Grapheme Clusters.
-pub(in crate::app) fn truncate_to_grapheme_limit(text: &str, max_graphemes: usize) -> String {
-    match text.grapheme_indices(true).nth(max_graphemes) {
-        Some((byte_idx, _)) => text[..byte_idx].to_string(),
-        None => text.to_string(),
-    }
-}
 
 impl WriterApp {
     /// Applies committed text (and any punctuation-shortcut deletions)
@@ -109,7 +61,7 @@ impl WriterApp {
         conversion: Option<CommittedConversion>,
         apply_auto_ruby: bool,
     ) -> String {
-        if !apply_auto_ruby {
+        if !apply_auto_ruby || !self.typeset_profile.ruby_features_enabled {
             return commit_text.to_string();
         }
         let Some(conv) = conversion else {

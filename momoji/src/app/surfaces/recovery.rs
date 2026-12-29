@@ -8,22 +8,31 @@ use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{hit_test_recovery_dialog, render_recovery_dialog, RecoveryDialogAction};
 
-pub(in crate::app) fn resolve_key(stroke: HardwareKeyStroke) -> KeyDecision {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecoveryKeyAction {
+    Command(AppCommand),
+    Accept,
+    Discard,
+    Defer,
+    Ignore,
+}
+
+pub(super) fn resolve_key(stroke: HardwareKeyStroke) -> RecoveryKeyAction {
     if let Some(cmd) = crate::app::keymap::resolve_frontlight_key(stroke) {
-        return KeyDecision::Command(cmd);
+        return RecoveryKeyAction::Command(cmd);
     }
     if crate::app::keymap::is_global_refresh_key(stroke) {
-        return KeyDecision::Command(AppCommand::ForceFullRefresh);
+        return RecoveryKeyAction::Command(AppCommand::ForceFullRefresh);
     }
     if !stroke.ctrl && !stroke.alt && !stroke.shift {
         return match stroke.key {
-            KeyCode::Y => KeyDecision::Command(AppCommand::RecoveryAccept),
-            KeyCode::N => KeyDecision::Command(AppCommand::RecoveryDiscard),
-            KeyCode::Escape => KeyDecision::Command(AppCommand::RecoveryDefer),
-            _ => KeyDecision::Ignore,
+            KeyCode::Y => RecoveryKeyAction::Accept,
+            KeyCode::N => RecoveryKeyAction::Discard,
+            KeyCode::Escape => RecoveryKeyAction::Defer,
+            _ => RecoveryKeyAction::Ignore,
         };
     }
-    KeyDecision::Ignore
+    RecoveryKeyAction::Ignore
 }
 
 pub(super) fn is_open(app: &WriterApp) -> bool {
@@ -40,28 +49,36 @@ pub(super) fn needs_fast_timer_tick(_app: &WriterApp) -> bool {
     false
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> ModalKeyResult {
-    let decision = resolve_key(stroke);
-    if decision == KeyDecision::Command(AppCommand::ForceFullRefresh) {
-        app.clear_phantom_gap();
-        ModalKeyResult::Consumed {
-            refresh: RefreshMode::ForceFull,
-            decision,
+    match resolve_key(stroke) {
+        RecoveryKeyAction::Command(AppCommand::ForceFullRefresh) => {
+            app.clear_phantom_gap();
+            ModalKeyResult::Consumed {
+                refresh: RefreshMode::ForceFull,
+                decision: KeyDecision::Command(AppCommand::ForceFullRefresh),
+            }
         }
-    } else if decision == KeyDecision::Command(AppCommand::RecoveryAccept) {
-        app.accept_current_recovery();
-        recovery_modal_key_result(app, decision)
-    } else if decision == KeyDecision::Command(AppCommand::RecoveryDiscard) {
-        app.discard_current_recovery();
-        recovery_modal_key_result(app, decision)
-    } else if decision == KeyDecision::Command(AppCommand::RecoveryDefer) {
-        app.defer_current_recovery();
-        recovery_modal_key_result(app, decision)
-    } else {
-        ModalKeyResult::Consumed {
+        RecoveryKeyAction::Command(cmd) => ModalKeyResult::Consumed {
             refresh: RefreshMode::None,
-            decision,
+            decision: KeyDecision::Command(cmd),
+        },
+        RecoveryKeyAction::Accept => {
+            app.accept_current_recovery();
+            recovery_modal_key_result(app, KeyDecision::Ignore)
         }
+        RecoveryKeyAction::Discard => {
+            app.discard_current_recovery();
+            recovery_modal_key_result(app, KeyDecision::Ignore)
+        }
+        RecoveryKeyAction::Defer => {
+            app.defer_current_recovery();
+            recovery_modal_key_result(app, KeyDecision::Ignore)
+        }
+        RecoveryKeyAction::Ignore => ModalKeyResult::Consumed {
+            refresh: RefreshMode::None,
+            decision: KeyDecision::Ignore,
+        },
     }
 }
 

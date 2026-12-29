@@ -22,13 +22,14 @@ pub use cjk_rules::detect_heading_level;
 pub use cjk_rules::{
     char_roles, char_roles_for_cluster, compute_genko_grid, compute_page_numbers,
     format_genko_sheets, map_for_vertical, measure_projected_paragraph, measure_text,
-    page_step_next, page_step_prev, vertical_glyph_offset, CharRoles, TextMetrics, TypesetMetrics,
-    TypesetPolicy, VerticalGlyph, DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY,
-    GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET, HANGING_ALLOWED,
-    HORIZONTAL_FIRST_LINE_BASELINE_RATIO, HORIZONTAL_RUBY_DESCENDER_RATIO,
-    HORIZONTAL_RUBY_GAP_RATIO, INSEPARABLE, NO_LINE_END, NO_LINE_START, ROTATE_VERTICAL,
-    RUBY_VERTICAL_CELL_STEP_RATIO, SMALL_KANA, UPPER_RIGHT_PUNCT,
-    VERTICAL_FIRST_COL_RIGHT_INSET_RATIO, VERTICAL_RUBY_GAP_RATIO,
+    page_step_next, page_step_prev, vertical_glyph_offset, vertical_glyph_offset_for_profile,
+    CharRoles, TextMetrics, TypesetMetrics, TypesetPolicy, TypesetProfile, VerticalGlyph,
+    DEFAULT_TYPESET_METRICS, DEFAULT_TYPESET_POLICY, GENKO_CELLS_PER_SHEET, GENKO_COLS,
+    GENKO_LINES_PER_SHEET, HANGING_ALLOWED, HORIZONTAL_FIRST_LINE_BASELINE_RATIO,
+    HORIZONTAL_RUBY_DESCENDER_RATIO, HORIZONTAL_RUBY_GAP_RATIO, INSEPARABLE, NO_LINE_END,
+    NO_LINE_START, ROTATE_VERTICAL, RUBY_VERTICAL_CELL_STEP_RATIO, SMALL_KANA, TYPESET_PROFILE_JA,
+    TYPESET_PROFILE_ZH_TW, UPPER_RIGHT_PUNCT, VERTICAL_FIRST_COL_RIGHT_INSET_RATIO,
+    VERTICAL_RUBY_GAP_RATIO,
 };
 pub use paragraph_tree::{
     DocHash, DocumentSnapshot, OutlineEntry, ParaMeta, ParagraphTree, TreeSummary,

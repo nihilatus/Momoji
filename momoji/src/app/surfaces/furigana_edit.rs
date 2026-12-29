@@ -9,10 +9,10 @@
 
 use super::editor_overlay::{EditorOverlay, EditorOverlayLayout};
 use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keyboard::{AutoRubyCommitPolicy, CommitImeOptions};
 use crate::app::keymap::KeyDecision;
 use crate::app::menu::TouchOutcome;
-use crate::app::{ImeTarget, RefreshMode, WriterApp};
+use crate::app::ruby_utils::MAX_RUBY_BASE_GRAPHEMES;
+use crate::app::{AutoRubyCommitPolicy, CommitImeOptions, ImeTarget, RefreshMode, WriterApp};
 use crate::ime::ImePhase;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
 use crate::ui::{render_furigana_overlay, FuriganaOverlayView, FuriganaTouchAction};
@@ -25,8 +25,6 @@ use crate::writer::inline_text::{
 };
 use crate::writer::WriterDocumentBuffer;
 use std::ops::Range;
-
-pub(in crate::app) const MAX_RUBY_BASE_GRAPHEMES: usize = 32;
 
 const NOTICE_DRAFT_FOCUS: &str = "集中打稿モード中はルビ編集できません";
 const NOTICE_READ_ONLY: &str = "読取専用のためルビ編集できません";
@@ -253,6 +251,9 @@ impl WriterApp {
     /// Opens the isolated furigana (Ruby) editor for the current selection,
     /// existing Ruby span, or plain word/Kanji run (bound to `Ctrl+J`).
     pub fn open_furigana_edit_from_cursor(&mut self) -> RefreshMode {
+        if !self.typeset_profile.ruby_features_enabled {
+            return RefreshMode::None;
+        }
         if self.ime_target() == ImeTarget::BodyEditor
             && matches!(
                 self.ime.phase(),

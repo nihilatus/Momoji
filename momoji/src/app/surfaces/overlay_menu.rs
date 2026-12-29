@@ -1,17 +1,17 @@
 //! Overlay-menu modal surface (dismisses on key and forwards plain input).
 
 use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keymap::KeyDecision;
+use crate::app::keymap::{is_overlay_menu_dismiss_only_key, KeyDecision};
 use crate::app::menu::TouchOutcome;
 use crate::app::{RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
-use crate::kernel::{HardwareKeyStroke, KeyCode};
+use crate::kernel::HardwareKeyStroke;
 use crate::ui::{hit_test_overlay_menu, render_overlay_menu, MenuTouchAction};
 
 /// Keys that close the overlay menu without forwarding to the underlying
 /// `OutlineList` / `Editor` context (`Escape`, or any `Ctrl`/`Alt` chord).
-pub(in crate::app) fn is_dismiss_only_key(stroke: HardwareKeyStroke) -> bool {
-    stroke.key == KeyCode::Escape || stroke.ctrl || stroke.alt
+pub(super) fn is_dismiss_only_key(stroke: HardwareKeyStroke) -> bool {
+    is_overlay_menu_dismiss_only_key(stroke)
 }
 
 pub(super) fn is_open(app: &WriterApp) -> bool {

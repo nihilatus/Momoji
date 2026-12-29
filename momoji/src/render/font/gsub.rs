@@ -50,20 +50,39 @@ pub(super) struct VertSubstTable {
 
 impl VertSubstTable {
     pub(super) fn parse(font_ref: &FontRef<'_>) -> Self {
+        Self::parse_with_lang(font_ref, None)
+    }
+
+    pub(super) fn parse_with_lang(font_ref: &FontRef<'_>, lang_tag: Option<[u8; 4]>) -> Self {
         let Some(gsub) = font_ref.table_by_tag(tag_from_bytes(b"GSUB")) else {
             return Self::default();
         };
-        Self::parse_bytes(gsub)
+        Self::parse_bytes_with_lang(gsub, lang_tag)
     }
 
+    #[cfg(test)]
     pub(super) fn parse_bytes(gsub: &[u8]) -> Self {
+        Self::parse_bytes_with_lang(gsub, None)
+    }
+
+    pub(super) fn parse_bytes_with_lang(gsub: &[u8], lang_tag: Option<[u8; 4]>) -> Self {
         let Some(feature_list_off) = read_be_u16(gsub, 6).map(usize::from) else {
             return Self::default();
         };
         let Some(lookup_list_off) = read_be_u16(gsub, 8).map(usize::from) else {
             return Self::default();
         };
-        let lookup_indices = collect_vert_lookup_indices(gsub, feature_list_off);
+        let lookup_indices = match lang_tag {
+            Some(tag) => {
+                let by_lang = collect_vert_lookup_indices_for_lang(gsub, feature_list_off, tag);
+                if by_lang.is_empty() {
+                    collect_vert_lookup_indices(gsub, feature_list_off)
+                } else {
+                    by_lang
+                }
+            }
+            None => collect_vert_lookup_indices(gsub, feature_list_off),
+        };
         if lookup_indices.is_empty() {
             return Self::default();
         }
@@ -111,16 +130,172 @@ impl VertSubstTable {
     }
 }
 
+fn find_script_table(gsub: &[u8], script_list_off: usize, target_tag: &[u8; 4]) -> Option<usize> {
+    let script_count = read_be_u16(gsub, script_list_off).map(usize::from)?;
+    let records_off = script_list_off.checked_add(2)?;
+    for i in 0..script_count {
+        let rec_off = i.checked_mul(6).and_then(|d| records_off.checked_add(d))?;
+        let tag_end = rec_off.checked_add(4)?;
+        let tag = gsub.get(rec_off..tag_end)?;
+        if tag == target_tag {
+            let rel_off = read_be_u16(gsub, tag_end).map(usize::from)?;
+            return script_list_off.checked_add(rel_off);
+        }
+    }
+    None
+}
+
+fn find_lang_sys_table(gsub: &[u8], script_off: usize, lang_tag: [u8; 4]) -> Option<usize> {
+    let default_rel = read_be_u16(gsub, script_off).map(usize::from)?;
+    let lang_count = script_off
+        .checked_add(2)
+        .and_then(|o| read_be_u16(gsub, o))
+        .map(usize::from)?;
+    let records_off = script_off.checked_add(4)?;
+    for i in 0..lang_count {
+        let rec_off = i.checked_mul(6).and_then(|d| records_off.checked_add(d))?;
+        let tag_end = rec_off.checked_add(4)?;
+        let tag = gsub.get(rec_off..tag_end)?;
+        if tag == lang_tag {
+            let rel_off = read_be_u16(gsub, tag_end).map(usize::from)?;
+            return script_off.checked_add(rel_off);
+        }
+    }
+    if default_rel != 0 {
+        script_off.checked_add(default_rel)
+    } else {
+        None
+    }
+}
+
+fn collect_lang_sys_feature_indices(gsub: &[u8], lang_sys_off: usize) -> Vec<u16> {
+    let mut feat_indices = Vec::new();
+    if let Some(req_idx) = lang_sys_off
+        .checked_add(2)
+        .and_then(|o| read_be_u16(gsub, o))
+    {
+        if req_idx != 0xFFFF {
+            feat_indices.push(req_idx);
+        }
+    }
+    let Some(feat_count) = lang_sys_off
+        .checked_add(4)
+        .and_then(|o| read_be_u16(gsub, o))
+        .map(usize::from)
+    else {
+        return feat_indices;
+    };
+    let Some(arr_off) = lang_sys_off.checked_add(6) else {
+        return feat_indices;
+    };
+    for i in 0..feat_count {
+        let Some(item_off) = i.checked_mul(2).and_then(|d| arr_off.checked_add(d)) else {
+            break;
+        };
+        let Some(feat_idx) = read_be_u16(gsub, item_off) else {
+            break;
+        };
+        feat_indices.push(feat_idx);
+    }
+    feat_indices
+}
+
+fn push_feature_lookups(
+    gsub: &[u8],
+    feature_list_off: usize,
+    tag_end: usize,
+    indices: &mut Vec<u16>,
+) {
+    let Some(rel_feat_off) = read_be_u16(gsub, tag_end).map(usize::from) else {
+        return;
+    };
+    let Some(feat_off) = feature_list_off.checked_add(rel_feat_off) else {
+        return;
+    };
+    let Some(lookup_idx_count) = feat_off
+        .checked_add(2)
+        .and_then(|o| read_be_u16(gsub, o))
+        .map(usize::from)
+    else {
+        return;
+    };
+    let Some(arr_off) = feat_off.checked_add(4) else {
+        return;
+    };
+    for j in 0..lookup_idx_count {
+        let Some(item_off) = j.checked_mul(2).and_then(|d| arr_off.checked_add(d)) else {
+            break;
+        };
+        let Some(lookup_idx) = read_be_u16(gsub, item_off) else {
+            break;
+        };
+        indices.push(lookup_idx);
+    }
+}
+
+fn collect_vert_lookup_indices_for_lang(
+    gsub: &[u8],
+    feature_list_off: usize,
+    lang_tag: [u8; 4],
+) -> Vec<u16> {
+    let Some(script_list_off) = read_be_u16(gsub, 4).map(usize::from) else {
+        return Vec::new();
+    };
+    if script_list_off == 0 {
+        return Vec::new();
+    }
+    let Some(feature_count) = read_be_u16(gsub, feature_list_off).map(usize::from) else {
+        return Vec::new();
+    };
+    let Some(records_off) = feature_list_off.checked_add(2) else {
+        return Vec::new();
+    };
+    for script_tag in [b"hani", b"DFLT"] {
+        let Some(script_off) = find_script_table(gsub, script_list_off, script_tag) else {
+            continue;
+        };
+        let Some(lang_sys_off) = find_lang_sys_table(gsub, script_off, lang_tag) else {
+            continue;
+        };
+        let feat_indices = collect_lang_sys_feature_indices(gsub, lang_sys_off);
+        let mut indices = Vec::new();
+        for feat_idx in feat_indices {
+            let idx = usize::from(feat_idx);
+            if idx >= feature_count {
+                continue;
+            }
+            let Some(rec_off) = idx.checked_mul(6).and_then(|d| records_off.checked_add(d)) else {
+                continue;
+            };
+            let Some(tag_end) = rec_off.checked_add(4) else {
+                continue;
+            };
+            let Some(tag) = gsub.get(rec_off..tag_end) else {
+                continue;
+            };
+            if tag == b"vert" {
+                push_feature_lookups(gsub, feature_list_off, tag_end, &mut indices);
+            }
+        }
+        if !indices.is_empty() {
+            indices.sort_unstable();
+            indices.dedup();
+            return indices;
+        }
+    }
+    Vec::new()
+}
+
 fn collect_vert_lookup_indices(gsub: &[u8], feature_list_off: usize) -> Vec<u16> {
     let Some(feature_count) = read_be_u16(gsub, feature_list_off).map(usize::from) else {
         return Vec::new();
     };
+    let Some(records_off) = feature_list_off.checked_add(2) else {
+        return Vec::new();
+    };
     let mut indices = Vec::new();
     for i in 0..feature_count {
-        let Some(rec_off) = i
-            .checked_mul(6)
-            .and_then(|d| feature_list_off.checked_add(2)?.checked_add(d))
-        else {
+        let Some(rec_off) = i.checked_mul(6).and_then(|d| records_off.checked_add(d)) else {
             break;
         };
         let Some(tag_end) = rec_off.checked_add(4) else {
@@ -132,31 +307,7 @@ fn collect_vert_lookup_indices(gsub: &[u8], feature_list_off: usize) -> Vec<u16>
         if tag != b"vert" {
             continue;
         }
-        let Some(rel_feat_off) = read_be_u16(gsub, tag_end).map(usize::from) else {
-            continue;
-        };
-        let Some(feat_off) = feature_list_off.checked_add(rel_feat_off) else {
-            continue;
-        };
-        let Some(lookup_idx_count) = feat_off
-            .checked_add(2)
-            .and_then(|o| read_be_u16(gsub, o))
-            .map(usize::from)
-        else {
-            continue;
-        };
-        let Some(arr_off) = feat_off.checked_add(4) else {
-            continue;
-        };
-        for j in 0..lookup_idx_count {
-            let Some(item_off) = j.checked_mul(2).and_then(|d| arr_off.checked_add(d)) else {
-                break;
-            };
-            let Some(lookup_idx) = read_be_u16(gsub, item_off) else {
-                break;
-            };
-            indices.push(lookup_idx);
-        }
+        push_feature_lookups(gsub, feature_list_off, tag_end, &mut indices);
     }
     indices.sort_unstable();
     indices.dedup();

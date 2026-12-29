@@ -75,8 +75,16 @@ impl WriterApp {
             AppCommand::ToggleSplitDiff => self.toggle_split_diff(),
             AppCommand::ToggleOutline => self.toggle_outline(),
             AppCommand::OpenLexicon => self.open_lexicon_from_cursor(),
-            AppCommand::OpenFuriganaEdit => self.open_furigana_edit_from_cursor(),
+            AppCommand::OpenFuriganaEdit => {
+                if !self.typeset_profile.ruby_features_enabled {
+                    return RefreshMode::None;
+                }
+                self.open_furigana_edit_from_cursor()
+            }
             AppCommand::ToggleAutoRubyMode => {
+                if !self.typeset_profile.ruby_features_enabled {
+                    return RefreshMode::None;
+                }
                 let next = !self.config().auto_ruby_mode;
                 self.update_config(|config| config.auto_ruby_mode = next);
                 self.set_notice(if next {
@@ -183,19 +191,6 @@ impl WriterApp {
                 self.jump_to_outline_entry(selected)
             }
             AppCommand::OutlineReturnToEditor => self.focus_primary_editor(),
-            AppCommand::PairingCancel => crate::app::surfaces::pairing::cancel_active_pairing(self),
-            AppCommand::RecoveryAccept => {
-                self.accept_current_recovery();
-                RefreshMode::ForceFull
-            }
-            AppCommand::RecoveryDiscard => {
-                self.discard_current_recovery();
-                RefreshMode::ForceFull
-            }
-            AppCommand::RecoveryDefer => {
-                self.defer_current_recovery();
-                RefreshMode::ForceFull
-            }
         }
     }
 

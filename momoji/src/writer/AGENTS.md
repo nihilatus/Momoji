@@ -17,8 +17,8 @@
 
 ## 3. Grapheme & Typesetting SSOT (`cjk_rules/`)
 
-- Apply the root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) grapheme contract through `cjk_rules/` (`mod`, `roles`, `grapheme`, `word`, `metrics`); do not add local cursor or grid-boundary logic that bypasses it.
-- The single `char_roles` classification (`cjk_rules/roles.rs`) drives kinsoku, hanging punctuation, inseparable pairs, small-kana and upper-right shifts, and vertical rotation. Extend roles there — never duplicate character lists that can drift apart. The variation-selector predicate has its sole definition in `sys_util` and is re-exported here.
+- Apply the root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) grapheme contract through `cjk_rules/` (`mod`, `roles`, `profile`, `grapheme`, `word`, `metrics`); do not add local cursor or grid-boundary logic that bypasses it.
+- The single `char_roles` classification (`cjk_rules/roles.rs`) drives kinsoku, hanging punctuation, inseparable pairs, small-kana and upper-right shifts, and vertical rotation. Extend roles there — never duplicate character lists that can drift apart. Language-level shift/hanging/Ruby/projection/`GSUB` defaults live in `cjk_rules/profile.rs` (`TypesetProfile`, `TYPESET_PROFILE_JA`, `TYPESET_PROFILE_ZH_TW`, `vertical_glyph_offset_for_profile`), threaded through `WriterTypography` and `WriterDocumentBuffer`. The variation-selector predicate has its sole definition in `sys_util` and is re-exported here.
 - `cjk_rules/metrics.rs` (`measure_projected_paragraph`, `measure_single_paragraph`, `compute_genko_grid`, `measure_text`) routes paragraph bodies through `inline_text::project_paragraph` (zero-copy `Cow::Borrowed` in Plain mode) while keeping `utf8_bytes` strictly on raw bytes.
 
 ## 4. Layout Parity, Inline Projection & Measurer Decoupling

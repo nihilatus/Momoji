@@ -4,8 +4,9 @@ use super::{
 use crate::kernel::RectF;
 use crate::render::{GrayCanvas, SwashFontEngine, VerticalGlyphSpec};
 use crate::writer::{
-    map_for_vertical, vertical_col_center_x, vertical_glyph_offset, DiffKind, ParagraphPlaced,
-    PreparedCursor, DEFAULT_TYPESET_METRICS, VERTICAL_RUBY_GAP_RATIO,
+    map_for_vertical, vertical_col_center_x, vertical_glyph_offset_for_profile, DiffKind,
+    ParagraphPlaced, PreparedCursor, TypesetProfile, DEFAULT_TYPESET_METRICS,
+    VERTICAL_RUBY_GAP_RATIO,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,6 +16,7 @@ struct VerticalCellDraw<'a> {
     center_y: f32,
     style: crate::render::TextStyle,
     offset_y_scale: f32,
+    profile: &'a TypesetProfile,
 }
 
 fn draw_vertical_cluster(
@@ -39,7 +41,7 @@ fn draw_vertical_cluster(
     let glyph = map_for_vertical(draw.cluster);
     if !glyph.text.is_empty() {
         let (offset_x, offset_y) =
-            vertical_glyph_offset(&glyph, draw.style.size_px, &DEFAULT_TYPESET_METRICS);
+            vertical_glyph_offset_for_profile(&glyph, draw.style.size_px, draw.profile);
         fonts.draw_vertical_glyph_centered(
             canvas,
             VerticalGlyphSpec {
@@ -240,6 +242,7 @@ pub(super) fn draw_vertical_paragraph_cached(
                 center_y,
                 style: crate::render::TextStyle::new(family, font_size_px, weight_level, fg_gray),
                 offset_y_scale: 1.0,
+                profile: &ctx.typography.profile,
             },
         );
         // Clause spans are patch-local (empty for committed slices), so
@@ -335,6 +338,7 @@ pub(super) fn draw_vertical_paragraph_cached(
                         center_y: start_y + (idx as f32 + 0.5) * step_y,
                         style: ruby_style,
                         offset_y_scale,
+                        profile: &ctx.typography.profile,
                     },
                 );
             }

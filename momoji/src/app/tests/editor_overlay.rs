@@ -1,6 +1,6 @@
 use super::*;
-use crate::app::keyboard::CommitImeOptions;
 use crate::app::surfaces::ActiveModal;
+use crate::app::CommitImeOptions;
 use crate::display::{DisplayBackend, DisplayError, DrawGrayRequest};
 use crate::hardware::KoboHardware;
 use crate::ime::mozc_dict::{DictToken, KkcDictionary, PosRole};

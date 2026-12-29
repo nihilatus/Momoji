@@ -13,6 +13,7 @@ fn caps() -> EditorKeyCaps {
         modal_under_menu: false,
         draft_focus_mode: false,
         read_only: false,
+        ruby_features_enabled: true,
     }
 }
 
@@ -104,45 +105,21 @@ fn overlay_menu_dismisses_only_for_escape_and_chords_then_passes_through() {
 }
 
 #[test]
-fn pairing_and_recovery_allowlist() {
-    assert_eq!(
-        resolve_key(
-            InputContext::PairingModal,
-            caps(),
-            HardwareKeyStroke::simple(KeyCode::Escape)
-        ),
-        KeyDecision::Command(AppCommand::PairingCancel)
-    );
-    assert_eq!(
-        resolve_key(
-            InputContext::PairingModal,
-            caps(),
-            HardwareKeyStroke::simple(KeyCode::Y)
-        ),
-        KeyDecision::Ignore
-    );
-    for (key, expected) in [
-        (KeyCode::Y, AppCommand::RecoveryAccept),
-        (KeyCode::N, AppCommand::RecoveryDiscard),
-        (KeyCode::Escape, AppCommand::RecoveryDefer),
+fn pairing_and_recovery_allowlist_in_pure_keymap() {
+    for (ctx, key) in [
+        (InputContext::PairingModal, KeyCode::Escape),
+        (InputContext::PairingModal, KeyCode::Y),
+        (InputContext::RecoveryModal, KeyCode::Y),
+        (InputContext::RecoveryModal, KeyCode::N),
+        (InputContext::RecoveryModal, KeyCode::Escape),
+        (InputContext::RecoveryModal, KeyCode::A),
     ] {
         assert_eq!(
-            resolve_key(
-                InputContext::RecoveryModal,
-                caps(),
-                HardwareKeyStroke::simple(key)
-            ),
-            KeyDecision::Command(expected)
+            resolve_key(ctx, caps(), HardwareKeyStroke::simple(key)),
+            KeyDecision::Ignore,
+            "ctx={ctx:?} key={key:?}"
         );
     }
-    assert_eq!(
-        resolve_key(
-            InputContext::RecoveryModal,
-            caps(),
-            HardwareKeyStroke::simple(KeyCode::A)
-        ),
-        KeyDecision::Ignore
-    );
 }
 
 #[test]
@@ -618,30 +595,6 @@ fn function_and_dedicated_key_routing_across_contexts_and_guards() {
             "ctx={ctx:?} F5"
         );
     }
-    assert_eq!(
-        resolve_key(
-            InputContext::PairingModal,
-            caps(),
-            HardwareKeyStroke::simple(KeyCode::F5)
-        ),
-        super::super::surfaces::pairing::resolve_key(HardwareKeyStroke::simple(KeyCode::F5))
-    );
-    assert_eq!(
-        resolve_key(
-            InputContext::RecoveryModal,
-            caps(),
-            HardwareKeyStroke::simple(KeyCode::F5)
-        ),
-        super::super::surfaces::recovery::resolve_key(HardwareKeyStroke::simple(KeyCode::F5))
-    );
-    assert_eq!(
-        resolve_key(
-            InputContext::EditorOverlay,
-            caps(),
-            HardwareKeyStroke::simple(KeyCode::F5)
-        ),
-        super::super::surfaces::editor_overlay::resolve_key(HardwareKeyStroke::simple(KeyCode::F5))
-    );
 
     // Workspace/typography keys work in Editor (idle/composing/readonly/draft_focus) and OutlineList.
     let mut composing = caps();
@@ -755,4 +708,28 @@ fn function_and_dedicated_key_routing_across_contexts_and_guards() {
             false,
         ));
     }
+}
+
+#[test]
+fn ruby_shortcuts_are_ignored_when_ruby_features_disabled() {
+    let mut no_ruby = caps();
+    no_ruby.ruby_features_enabled = false;
+    let shift = |key: KeyCode| HardwareKeyStroke::with_mods(key, true, false, false);
+    for stroke in [
+        ctrl(KeyCode::J),
+        ctrl_shift(KeyCode::J),
+        HardwareKeyStroke::simple(KeyCode::KatakanaHiragana),
+        shift(KeyCode::KatakanaHiragana),
+    ] {
+        assert_eq!(
+            resolve_key(InputContext::Editor, no_ruby, stroke),
+            KeyDecision::Ignore,
+            "stroke={stroke:?} must be ignored when ruby_features_enabled is false"
+        );
+    }
+    // Non-ruby shortcuts remain unaffected.
+    assert_eq!(
+        resolve_key(InputContext::Editor, no_ruby, ctrl(KeyCode::T)),
+        KeyDecision::Command(AppCommand::OpenLexicon)
+    );
 }

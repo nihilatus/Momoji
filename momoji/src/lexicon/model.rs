@@ -92,19 +92,50 @@ impl LexiconQuery for StaticHomophoneLexicon {
     }
 }
 
+/// Empty read-only lexicon that always returns no entries, glosses, or synonyms.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopLexicon;
+
+impl LexiconQuery for NoopLexicon {
+    fn lookup_brief_note(&self, _reading: &str, _surface: &str) -> Option<String> {
+        None
+    }
+
+    fn lookup_entries(&self, _headword: &str) -> Vec<LexiconEntry> {
+        Vec::new()
+    }
+
+    fn lookup_by_reading(&self, _reading: &str) -> Vec<LexiconEntry> {
+        Vec::new()
+    }
+
+    fn lookup_synonyms(&self, _headword: &str) -> Vec<SynonymGroup> {
+        Vec::new()
+    }
+}
+
 /// Queries an optional `mmap`-backed [`LexiconStore`] first and falls back to
-/// the built-in [`StaticHomophoneLexicon`] when the store is absent or misses.
+/// an injected [`LexiconQuery`] (defaulting to [`StaticHomophoneLexicon`]) when
+/// the store is absent or misses.
 pub struct CompositeLexicon {
     store: Option<LexiconStore>,
+    fallback: Box<dyn LexiconQuery + Send + Sync>,
 }
 
 impl CompositeLexicon {
     pub fn new(store: Option<LexiconStore>) -> Self {
-        Self { store }
+        Self::with_fallback(store, Box::new(StaticHomophoneLexicon))
     }
 
     pub fn static_only() -> Self {
-        Self { store: None }
+        Self::with_fallback(None, Box::new(StaticHomophoneLexicon))
+    }
+
+    pub fn with_fallback(
+        store: Option<LexiconStore>,
+        fallback: Box<dyn LexiconQuery + Send + Sync>,
+    ) -> Self {
+        Self { store, fallback }
     }
 
     pub fn store(&self) -> Option<&LexiconStore> {
@@ -119,7 +150,7 @@ impl LexiconQuery for CompositeLexicon {
                 return Some(note);
             }
         }
-        StaticHomophoneLexicon.lookup_brief_note(reading, surface)
+        self.fallback.lookup_brief_note(reading, surface)
     }
 
     fn lookup_entries(&self, headword: &str) -> Vec<LexiconEntry> {
@@ -129,7 +160,7 @@ impl LexiconQuery for CompositeLexicon {
                 return entries;
             }
         }
-        StaticHomophoneLexicon.lookup_entries(headword)
+        self.fallback.lookup_entries(headword)
     }
 
     fn lookup_by_reading(&self, reading: &str) -> Vec<LexiconEntry> {
@@ -139,13 +170,16 @@ impl LexiconQuery for CompositeLexicon {
                 return entries;
             }
         }
-        StaticHomophoneLexicon.lookup_by_reading(reading)
+        self.fallback.lookup_by_reading(reading)
     }
 
     fn lookup_synonyms(&self, headword: &str) -> Vec<SynonymGroup> {
         if let Some(store) = &self.store {
-            return store.lookup_synonyms(headword);
+            let groups = store.lookup_synonyms(headword);
+            if !groups.is_empty() {
+                return groups;
+            }
         }
-        Vec::new()
+        self.fallback.lookup_synonyms(headword)
     }
 }

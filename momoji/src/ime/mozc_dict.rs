@@ -465,5 +465,33 @@ fn checked_layout_mul(a: usize, b: usize) -> io::Result<usize> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "KDMD/KDCN layout overflow"))
 }
 
+/// Opens and validates the required Mozc binary dictionary assets
+/// (`AssetId::MozcDict` and `AssetId::MozcConn`) under `base_dir`.
+pub fn load_dictionary(base_dir: &Path) -> io::Result<Box<dyn KkcDictionary + Send + Sync>> {
+    let dict_path = crate::assets::AssetId::MozcDict.path_under_base(base_dir);
+    let conn_path = crate::assets::AssetId::MozcConn.path_under_base(base_dir);
+    let dict = MozcMmapDictionary::open(&dict_path, &conn_path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "required Mozc assets {} and {}: {e}",
+                dict_path.display(),
+                conn_path.display()
+            ),
+        )
+    })?;
+    eprintln!(
+        "[ime] mmap-loaded Mozc dictionary ({} POS entries)",
+        dict.pos_count()
+    );
+    Ok(Box::new(dict))
+}
+
+/// Validates the Japanese IME engine's required binary assets under `base_dir`
+/// without touching user dictionaries or persistent data.
+pub fn validate_required_assets(base_dir: &Path) -> io::Result<()> {
+    load_dictionary(base_dir).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests;

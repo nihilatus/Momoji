@@ -1,5 +1,6 @@
 mod grapheme;
 mod metrics;
+mod profile;
 mod roles;
 mod word;
 
@@ -14,6 +15,9 @@ pub use metrics::{
     compute_genko_grid, compute_page_numbers, format_genko_sheets, measure_projected_paragraph,
     measure_single_paragraph, measure_text, page_step_next, page_step_prev, SingleParagraphMetrics,
     TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET,
+};
+pub use profile::{
+    vertical_glyph_offset_for_profile, TypesetProfile, TYPESET_PROFILE_JA, TYPESET_PROFILE_ZH_TW,
 };
 pub use roles::{
     char_roles, char_roles_for_cluster, is_inseparable_pair, is_line_start_prohibited,

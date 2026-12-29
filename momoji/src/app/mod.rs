@@ -14,6 +14,7 @@ mod outline;
 pub mod perf;
 mod persistence;
 mod recovery;
+mod ruby_utils;
 mod surfaces;
 mod timers;
 mod workspace;
@@ -48,8 +49,8 @@ use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
 use crate::ui::{CandidateBarLayout, FuriganaOverlayLayout, LexiconOverlayLayout};
 use crate::writer::{
-    DraftRepository, ParagraphTree, RecoveryCandidate, RecoveryKind, WalReconcileEvent,
-    WriterDocumentBuffer,
+    DraftRepository, ParagraphTree, RecoveryCandidate, RecoveryKind, TypesetProfile,
+    WalReconcileEvent, WriterDocumentBuffer, TYPESET_PROFILE_JA,
 };
 
 pub use workspace::{
@@ -60,6 +61,39 @@ pub use workspace::{
 /// Short status-bar notice shown when an edit is blocked on a read-only
 /// document (Phase 4A).
 pub(super) const READ_ONLY_NOTICE: &str = "読み取り専用のため編集できません";
+
+/// Controls whether a flushed IME conversion applies automatic Kanji furigana.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::app) enum AutoRubyCommitPolicy {
+    #[default]
+    FollowConfig,
+    ForceEnable,
+    ForceDisable,
+}
+
+/// Side-effect switches for `WriterApp::commit_ime_into_active_document_with`.
+/// Defaults match the plain commit path: read-only notice shown, no phantom
+/// clear, no inactive-pane sync, viewport reset to the cursor.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct CommitImeOptions {
+    pub show_read_only_notice: bool,
+    pub sync_inactive_pane: bool,
+    pub clear_phantom_gap: bool,
+    pub reset_viewport: bool,
+    pub auto_ruby: AutoRubyCommitPolicy,
+}
+
+impl Default for CommitImeOptions {
+    fn default() -> Self {
+        Self {
+            show_read_only_notice: true,
+            sync_inactive_pane: false,
+            clear_phantom_gap: false,
+            reset_viewport: true,
+            auto_ruby: AutoRubyCommitPolicy::FollowConfig,
+        }
+    }
+}
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
 pub(super) const DISPLAY_RETRY_BACKOFFS_MS: &[u64] = &[100, 250, 500];
@@ -92,6 +126,7 @@ pub enum ExitReason {
 
 pub struct WriterApp {
     config: AppConfig,
+    typeset_profile: TypesetProfile,
     ime: Box<dyn ImeEngine>,
     lexicon: Arc<CompositeLexicon>,
     drafts: DraftRepository,
@@ -172,10 +207,12 @@ impl WriterApp {
             );
         }
 
+        let typeset_profile = TYPESET_PROFILE_JA;
         let t_load = perf.then(Instant::now);
         let document = match drafts.load_or_create_initial_tree(config.last_draft_id.as_deref()) {
             Ok(rec) => {
-                let mut doc_buffer = WriterDocumentBuffer::from_tree(rec.tree);
+                let mut doc_buffer =
+                    WriterDocumentBuffer::from_tree_with_profile(rec.tree, typeset_profile);
                 doc_buffer.mark_save_point();
                 DocumentState::open_clean(1, rec.summary.id, doc_buffer, false)
             }
@@ -185,7 +222,10 @@ impl WriterApp {
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let mut doc_buffer = WriterDocumentBuffer::from_tree(ParagraphTree::from_str(""));
+                let mut doc_buffer = WriterDocumentBuffer::from_tree_with_profile(
+                    ParagraphTree::from_str(""),
+                    typeset_profile,
+                );
                 doc_buffer.mark_save_point();
                 DocumentState::new_unsaved_fallback(
                     1,
@@ -214,6 +254,7 @@ impl WriterApp {
 
         let app = Self {
             config,
+            typeset_profile,
             ime,
             lexicon,
             drafts,
@@ -255,6 +296,19 @@ impl WriterApp {
 
     pub fn config(&self) -> &AppConfig {
         &self.config
+    }
+
+    pub fn typeset_profile(&self) -> TypesetProfile {
+        self.typeset_profile
+    }
+
+    pub fn set_typeset_profile(&mut self, profile: TypesetProfile) {
+        if self.typeset_profile != profile {
+            self.typeset_profile = profile;
+            self.workspace.set_typeset_profile(profile);
+            self.display.bump_config_epoch();
+            self.invalidate_display_state();
+        }
     }
 
     pub fn lexicon(&self) -> &CompositeLexicon {
