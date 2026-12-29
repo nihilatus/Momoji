@@ -1,6 +1,7 @@
 use super::layout::{pair_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
-use crate::kernel::{BtDeviceRow, RectF, WriterFontFamily, BT_STATUS_IDLE};
+use crate::kernel::{BtDeviceRow, BtStatusKind, RectF, WriterFontFamily};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
 use std::collections::HashMap;
@@ -44,23 +45,23 @@ fn device_row_label(
 ) -> String {
     let is_connecting = is_connecting_device(state, dev);
     let tag = if is_connecting {
-        "接続中... / タップで中止"
+        loc::MENU_BT_TAG_CONNECTING
     } else if dev.connected {
         if state.bt_active_keyboard_name.is_some() {
-            "接続中(入力可) / タップで切断"
+            loc::MENU_BT_TAG_CONNECTED_READY
         } else {
-            "BT接続済(HID未確立) / タップで切断"
+            loc::MENU_BT_TAG_CONNECTED_NO_HID
         }
     } else if dev.paired {
         if dev.is_hid_candidate {
-            "HID・ペア済 / タップで接続"
+            loc::MENU_BT_TAG_HID_PAIRED
         } else {
-            "ペア済 / タップで接続"
+            loc::MENU_BT_TAG_PAIRED
         }
     } else if dev.is_hid_candidate {
-        "HID・未ペア / タップで接続"
+        loc::MENU_BT_TAG_HID_UNPAIRED
     } else {
-        "未ペア / タップで接続"
+        loc::MENU_BT_TAG_UNPAIRED
     };
     format!("{}  [{}]", device_display_name(dev, name_counts), tag)
 }
@@ -115,9 +116,9 @@ pub(super) fn render(
         ButtonSpec::new(
             pwr_btn,
             if state.bt_powered {
-                "Bluetooth: ON"
+                loc::MENU_BT_POWER_ON
             } else {
-                "Bluetooth: OFF"
+                loc::MENU_BT_POWER_OFF
             },
             state.bt_powered,
             23.0,
@@ -129,19 +130,16 @@ pub(super) fn render(
         ButtonSpec::new(
             scan_btn,
             if state.bt_scanning {
-                "スキャン停止"
+                loc::MENU_BT_SCAN_STOP
             } else {
-                "周辺をスキャン"
+                loc::MENU_BT_SCAN_START
             },
             state.bt_scanning,
             23.0,
         ),
     );
 
-    let kb_info = match &state.bt_active_keyboard_name {
-        Some(name) => format!("入力中キーボード: {}（入力可能）", name),
-        None => "入力中キーボード: 未接続（ペアリング後に自動接続）".to_string(),
-    };
+    let kb_info = loc::format_menu_bt_active_keyboard(state.bt_active_keyboard_name.as_deref());
     fonts.draw_text(
         canvas,
         &kb_info,
@@ -152,15 +150,15 @@ pub(super) fn render(
     );
 
     let effective_status =
-        if state.bt_active_keyboard_name.is_some() && state.bt_status_text == BT_STATUS_IDLE {
-            "HIDキーボード稼働中（既存接続を利用中）"
+        if state.bt_active_keyboard_name.is_some() && state.bt_status == BtStatusKind::Idle {
+            loc::BT_STATUS_HID_ACTIVE.to_string()
         } else {
-            state.bt_status_text.as_str()
+            loc::bt_status_text(&state.bt_status)
         };
     let status_line = if state.bt_devices.is_empty() {
-        effective_status.to_string()
+        effective_status
     } else {
-        format!("{} ／ 一覧 {}件", effective_status, state.bt_devices.len())
+        loc::format_menu_bt_status_with_count(&effective_status, state.bt_devices.len())
     };
     fonts.draw_text(
         canvas,
@@ -181,7 +179,7 @@ pub(super) fn render(
         let empty_r = RectF::new(left, list_top + 20.0, right, list_top + 90.0);
         fonts.draw_text_centered(
             canvas,
-            "見つかりません。スマホ/キーボードを検出可能にしてから「周辺をスキャン」",
+            loc::MENU_BT_EMPTY_LIST,
             empty_r,
             TextStyle::new(WriterFontFamily::Gothic, 21.0, 0, 0x44),
         );
@@ -205,15 +203,19 @@ pub(super) fn render(
                 ButtonSpec::new(main_rect, &label, dev.connected || is_connecting, 20.0),
             );
             if let Some(rm) = remove_rect {
-                draw_button(canvas, fonts, ButtonSpec::new(rm, "解除", false, 20.0));
+                draw_button(
+                    canvas,
+                    fonts,
+                    ButtonSpec::new(rm, loc::MENU_BT_REMOVE, false, 20.0),
+                );
             }
         }
     }
 
     if total_pages > 1 {
         let (prev_b, next_b) = layout.pagination_rects();
-        let prev_label = format!("◀ 前のページ ({}/{})", page + 1, total_pages);
-        let next_label = format!("次のページ ({}/{}) ▶", page + 1, total_pages);
+        let prev_label = loc::format_menu_bt_prev_page(page + 1, total_pages);
+        let next_label = loc::format_menu_bt_next_page(page + 1, total_pages);
         draw_button(
             canvas,
             fonts,

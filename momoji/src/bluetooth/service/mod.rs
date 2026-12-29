@@ -272,7 +272,7 @@ impl BluetoothService {
             return false;
         }
         prompt.confirmed_by_user = true;
-        prompt.summary = "確認済：相手側でペアリング完了をお待ちください...".to_string();
+        prompt.summary = crate::kernel::PairingSummaryKind::ConfirmConfirmed;
         self.latest.pairing_prompt = Some(prompt.clone());
         self.pairing_sink
             .dispatch_ui_action(PairingUiAction::Confirm { prompt_id });

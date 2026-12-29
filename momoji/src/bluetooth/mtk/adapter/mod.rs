@@ -222,7 +222,7 @@ impl MtkBluedroidBackend {
         BtStatusSnapshot {
             powered: self.powered,
             scanning: self.scanning,
-            status_text: self.status_text.clone(),
+            status: self.status.clone(),
             pairing_prompt: None,
             connecting_mac: None,
             devices: self.devices.clone(),
@@ -233,7 +233,7 @@ impl MtkBluedroidBackend {
     pub(in crate::bluetooth::mtk) fn set_scanning_inner(
         &mut self,
         enabled: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::kernel::BtErrorKind> {
         if enabled {
             if !self.powered {
                 self.set_powered_inner(true)?;
@@ -242,13 +242,13 @@ impl MtkBluedroidBackend {
             self.set_adapter_bool("Pairable", true);
             self.set_adapter_bool("Discoverable", true);
             dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StartDiscovery", &[])
-                .map_err(|e| e.to_user_message())?;
+                .map_err(|e| e.to_bt_error())?;
             self.scanning = true;
-            self.status_text = "周辺キーボードを検索中（検出可能）...".to_string();
+            self.status = crate::kernel::BtStatusKind::Scanning;
         } else {
             let _ = dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.StopDiscovery", &[]);
             self.scanning = false;
-            self.status_text = "スキャン停止".to_string();
+            self.status = crate::kernel::BtStatusKind::ScanStopped;
         }
         Ok(())
     }

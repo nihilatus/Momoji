@@ -1,9 +1,10 @@
 use super::layout::MenuLayout;
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{RectF, WriterFontFamily};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
-use crate::writer::format_genko_sheets;
+use crate::writer::GENKO_CELLS_PER_SHEET;
 
 /// Phase 4C: four drafts per page (was five) so the workspace action row
 /// fits between the top action row and the list without overlapping the
@@ -61,14 +62,14 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(new_btn, "＋ 新規原稿", false, 22.0),
+        ButtonSpec::new(new_btn, loc::MENU_DRAFT_NEW, false, 22.0),
     );
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(save_btn, "今すぐ保存", false, 22.0),
+        ButtonSpec::new(save_btn, loc::MENU_DRAFT_SAVE, false, 22.0),
     );
-    let dict_lbl = format!("辞書再読込({})", state.user_dict_word_count);
+    let dict_lbl = loc::format_menu_reload_dict(state.user_dict_word_count);
     draw_button(
         canvas,
         fonts,
@@ -80,12 +81,17 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(outline_btn, "アウトライン", state.outline_open, 20.0),
+        ButtonSpec::new(
+            outline_btn,
+            loc::MENU_DRAFT_OUTLINE,
+            state.outline_open,
+            20.0,
+        ),
     );
     let split_label = if state.split_enabled {
-        "分割終了"
+        loc::MENU_DRAFT_SPLIT_END
     } else {
-        "分割表示"
+        loc::MENU_DRAFT_SPLIT_START
     };
     draw_button(
         canvas,
@@ -97,7 +103,7 @@ pub(super) fn render(
         fonts,
         ButtonSpec::new(
             secondary_btn,
-            "副画面で開く",
+            loc::MENU_DRAFT_OPEN_SECONDARY,
             state.open_draft_in_secondary,
             20.0,
         ),
@@ -105,16 +111,17 @@ pub(super) fn render(
     draw_button(
         canvas,
         fonts,
-        ButtonSpec::new(diff_btn, "差分比較", state.split_diff_enabled, 20.0),
+        ButtonSpec::new(
+            diff_btn,
+            loc::MENU_DRAFT_DIFF,
+            state.split_diff_enabled,
+            20.0,
+        ),
     );
 
     let total_pages = state.drafts.len().div_ceil(DRAFTS_PER_PAGE).max(1);
     let page = state.draft_page.min(total_pages - 1);
-    let header = format!(
-        "本機内の原稿一覧（.adds/momoji/drafts）  {}/{}",
-        page + 1,
-        total_pages
-    );
+    let header = loc::format_menu_draft_header(page + 1, total_pages);
     fonts.draw_text(
         canvas,
         &header,
@@ -134,12 +141,8 @@ pub(super) fn render(
     {
         let rect = draft_slot_rect(left, right, top, slot);
         let is_cur = draft.id == state.current_draft_id;
-        let label = format!(
-            "{}  ({}字 / {}枚)",
-            draft.title_preview,
-            draft.char_count,
-            format_genko_sheets(draft.genko_cells)
-        );
+        let sheets = loc::format_genko_sheets(draft.genko_cells, GENKO_CELLS_PER_SHEET);
+        let label = loc::format_menu_draft_row(&draft.title_preview, draft.char_count, &sheets);
         draw_button(canvas, fonts, ButtonSpec::new(rect, &label, is_cur, 22.0));
     }
 
@@ -148,12 +151,12 @@ pub(super) fn render(
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(prev_b, "◀ 前のページ", false, 21.0),
+            ButtonSpec::new(prev_b, loc::MENU_DRAFT_PREV_PAGE, false, 21.0),
         );
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(next_b, "次のページ ▶", false, 21.0),
+            ButtonSpec::new(next_b, loc::MENU_DRAFT_NEXT_PAGE, false, 21.0),
         );
     }
 }

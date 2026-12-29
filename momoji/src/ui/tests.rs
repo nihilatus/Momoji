@@ -73,7 +73,7 @@ fn overlay_menu_state_default_aligns_with_kernel_defaults() {
     assert_eq!(state.warmth, 0);
     assert!(!state.has_brightness && !state.has_warmth);
     assert!(state.drafts.is_empty() && state.current_draft_id.is_empty());
-    assert!(state.bt_devices.is_empty() && state.bt_status_text.is_empty());
+    assert!(state.bt_devices.is_empty() && state.bt_status == crate::kernel::BtStatusKind::Idle);
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn five_tab_menu_hit_tests_bluetooth_tab_and_buttons() {
         open_draft_in_secondary: false,
         bt_powered: false,
         bt_scanning: false,
-        bt_status_text: "待機中".into(),
+        bt_status: crate::kernel::BtStatusKind::Custom("待機中".into()),
         bt_connecting_mac: None,
         bt_active_keyboard_name: None,
         bt_devices: vec![BtDeviceRow {
@@ -522,7 +522,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
         open_draft_in_secondary: false,
         bt_powered: true,
         bt_scanning: false,
-        bt_status_text: "待機中".into(),
+        bt_status: crate::kernel::BtStatusKind::Custom("待機中".into()),
         bt_connecting_mac: None,
         bt_active_keyboard_name: Some("WriterDeck KB 1".into()),
         bt_devices,
@@ -647,7 +647,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             device_name: fixture.device_name,
             code: fixture.code,
             entered: fixture.entered,
-            summary: fixture.summary,
+            summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
             confirmed_by_user: false,
         };
         render_pairing_dialog(&mut canvas, &mut fonts, &prompt);

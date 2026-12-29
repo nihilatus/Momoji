@@ -80,12 +80,7 @@ fn text_metrics_separates_bytes_graphemes_and_genko_cells() {
     // Line 1: 4 chars + newline => 20 cells; Line 2: が(1) + 2026(2) + 年(1) = 4 cells
     assert_eq!(m.genko_cells, 24);
     assert_eq!(m.genko_lines, 2);
-
-    assert_eq!(format_genko_sheets(200), "0.5");
-    assert_eq!(
-        format_genko_sheets(measure_text(&"あ".repeat(400)).genko_cells),
-        "1.0"
-    );
+    assert_eq!(measure_text(&"あ".repeat(400)).genko_cells, 400);
 }
 
 #[test]

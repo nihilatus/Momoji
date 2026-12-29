@@ -33,7 +33,7 @@ fn show_test_pairing(app: &WriterApp) -> PairingPrompt {
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     };
     sink.show(prompt.clone());

@@ -182,7 +182,7 @@ impl WriterApp {
             }
             MenuTouchAction::ReloadUserDict => {
                 let count = self.ime.reload_user_dict();
-                self.set_notice(format!("ユーザー辞書再読込: {}語", count));
+                self.set_notice(crate::locale::active::format_user_dict_reloaded(count));
                 RefreshMode::QualityGc16
             }
             // Phase 4C `[ 原稿 ]` workspace row: mode switches close the
@@ -237,11 +237,15 @@ impl WriterApp {
                             self.viewport_mut().reset_to_cursor();
                             self.update_last_draft_config();
                             if let Some(aux_label) = flush.auxiliary_failure_label() {
-                                self.set_notice(format!("{}（原稿は保存済）", aux_label));
+                                self.set_notice(
+                                    crate::locale::active::format_aux_failure_draft_saved(
+                                        aux_label,
+                                    ),
+                                );
                             }
                         }
                         None => {
-                            self.set_notice(format!("原稿の読込失敗: {}", id));
+                            self.set_notice(crate::locale::active::format_draft_load_failed(&id));
                             self.menu.close();
                             return if closed_overlay {
                                 RefreshMode::ForceFull
@@ -311,7 +315,7 @@ impl WriterApp {
                 let flush = self.flush_and_save_draft_result(false);
                 if !flush.manuscript_saved() && !self.menu.exit_save_failure_confirmed() {
                     self.menu.mark_exit_save_failure_and_close();
-                    self.set_notice("保存失敗！再度終了すると未保存のまま終了します");
+                    self.set_notice(crate::locale::active::NOTICE_EXIT_SAVE_FAILED);
                     return RefreshMode::ForceFull;
                 }
                 if flush.manuscript_saved() {
@@ -338,7 +342,7 @@ impl WriterApp {
             };
         };
         let Some(document_id) = self.load_or_open_document(draft_id, false) else {
-            self.set_notice(format!("原稿の読込失敗: {}", draft_id));
+            self.set_notice(crate::locale::active::format_draft_load_failed(draft_id));
             self.menu.close();
             return if closed_overlay {
                 RefreshMode::ForceFull
@@ -358,7 +362,9 @@ impl WriterApp {
         self.workspace.close_unreferenced_documents();
         self.update_last_draft_config();
         if let Some(aux_label) = flush.auxiliary_failure_label() {
-            self.set_notice(format!("{}（原稿は保存済）", aux_label));
+            self.set_notice(crate::locale::active::format_aux_failure_draft_saved(
+                aux_label,
+            ));
         }
         // One-shot flag: a successful secondary open resets it, so
         // the next menu visit cannot misroute a primary switch.
@@ -397,7 +403,7 @@ impl WriterApp {
             open_draft_in_secondary: self.menu.open_draft_in_secondary(),
             bt_powered: bt_snap.powered,
             bt_scanning: bt_snap.scanning,
-            bt_status_text: bt_snap.status_text.clone(),
+            bt_status: bt_snap.status.clone(),
             bt_connecting_mac: bt_snap.connecting_mac.clone(),
             bt_active_keyboard_name: self.active_keyboard_name().map(str::to_string),
             bt_devices: bt_snap.devices.clone(),

@@ -1,6 +1,6 @@
 use super::*;
 use crate::bluetooth::{ConnectOutcome, WakeHealthReport};
-use crate::kernel::NoopHidProbe;
+use crate::kernel::{BtErrorKind, BtNoticeKind, NoopHidProbe, PairingSummaryKind};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 
@@ -19,7 +19,7 @@ struct FakeBackend {
     connect_calls: Arc<AtomicUsize>,
     next_outcome: Arc<Mutex<AutoReconnectOutcome>>,
     connect_mac: Option<String>,
-    connect_error: Option<String>,
+    connect_error: Option<BtErrorKind>,
     reconnect_mac: Arc<Mutex<Option<String>>>,
     devices: Vec<BtDeviceRow>,
     cancel_flag: Option<Arc<AtomicBool>>,
@@ -122,15 +122,15 @@ impl BluetoothBackend for FakeBackend {
             ..BtStatusSnapshot::default()
         }
     }
-    fn set_powered(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_powered(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         self.powered = enabled;
         Ok(())
     }
-    fn set_scanning(&mut self, enabled: bool) -> Result<(), String> {
+    fn set_scanning(&mut self, enabled: bool) -> Result<(), BtErrorKind> {
         self.scanning = enabled;
         Ok(())
     }
-    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, BtErrorKind> {
         self.connect_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(mut gate) = self.connect_gate.take() {
             if let Some(tx) = gate.entered_tx.take() {
@@ -171,7 +171,7 @@ impl BluetoothBackend for FakeBackend {
         self.ensure_discoverable_calls
             .fetch_add(1, Ordering::SeqCst);
     }
-    fn disconnect_device(&mut self, _mac: &str) -> Result<(), String> {
+    fn disconnect_device(&mut self, _mac: &str) -> Result<(), BtErrorKind> {
         Ok(())
     }
     fn prepare_suspend(&mut self) {
@@ -287,7 +287,9 @@ fn hid_not_established_follows_finite_wake_schedule() {
 
 #[test]
 fn on_wake_schedules_two_seconds_and_prepare_suspend_preserves_target() {
-    let (mut worker, _) = test_worker(AutoReconnectOutcome::NotReady("offline".into()));
+    let (mut worker, _) = test_worker(AutoReconnectOutcome::NotReady(BtErrorKind::Raw(
+        "offline".into(),
+    )));
     worker.reconnect.want_mac = Some("AA:BB:CC:DD:EE:FF".into());
 
     let (ack_tx, _ack_rx) = mpsc::channel();
@@ -375,7 +377,7 @@ fn pairing_prompt_enriches_device_name_confirms_cancels_and_clears_on_connect() 
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     });
 
@@ -415,7 +417,7 @@ fn pairing_prompt_enriches_device_name_confirms_cancels_and_clears_on_connect() 
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     });
     let _ = svc.poll_events();
@@ -514,9 +516,15 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
     assert_eq!(suspend_calls.load(Ordering::SeqCst), 1);
     let events = svc.poll_events();
     assert!(
-        !events
-            .iter()
-            .any(|ev| matches!(ev, BtEvent::Notice(msg) if msg.contains("接続"))),
+        !events.iter().any(|ev| matches!(
+            ev,
+            BtEvent::Notice(
+                BtNoticeKind::Connecting { .. }
+                    | BtNoticeKind::Connected { .. }
+                    | BtNoticeKind::ConnectFailed(_)
+                    | BtNoticeKind::ConnectCancelled
+            )
+        )),
         "unexpected queued connect notice: {:?}",
         events
     );
@@ -526,7 +534,7 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
     let (c_entered_tx, c_entered_rx) = mpsc::channel();
     let (c_release_tx, c_release_rx) = mpsc::channel();
     let (mut backend2, _, _, _) = FakeBackend::new(AutoReconnectOutcome::AlreadyActive);
-    backend2.connect_error = Some("simulated timeout".into());
+    backend2.connect_error = Some(BtErrorKind::Raw("simulated timeout".into()));
     backend2.connect_gate = Some(Gate {
         entered_tx: Some(c_entered_tx),
         release_rx: Some(c_release_rx),
@@ -556,7 +564,7 @@ fn prepare_suspend_cancels_queued_connect_and_skips_stale_error_notice() {
     assert!(
         !events2
             .iter()
-            .any(|ev| matches!(ev, BtEvent::Notice(msg) if msg.contains("接続失敗"))),
+            .any(|ev| matches!(ev, BtEvent::Notice(BtNoticeKind::ConnectFailed(_)))),
         "unexpected stale failure notice after prepare_suspend: {:?}",
         events2
     );
@@ -597,18 +605,20 @@ fn cancel_op_supersedes_queued_connect_even_while_worker_busy() {
     assert!(
         events
             .iter()
-            .any(|ev| matches!(ev, BtEvent::Notice(msg) if msg == "接続を中止しました")),
+            .any(|ev| matches!(ev, BtEvent::Notice(BtNoticeKind::ConnectCancelled))),
         "expected CancelOp notice: {:?}",
         events
     );
     assert!(
-        !events.iter().any(|ev| match ev {
-            BtEvent::DeviceConnected { .. } => true,
-            BtEvent::Notice(msg) => {
-                msg.contains("接続中") || msg.contains("接続失敗") || msg.contains("接続完了")
-            }
-            _ => false,
-        }),
+        !events.iter().any(|ev| matches!(
+            ev,
+            BtEvent::DeviceConnected { .. }
+                | BtEvent::Notice(
+                    BtNoticeKind::Connecting { .. }
+                        | BtNoticeKind::ConnectFailed(_)
+                        | BtNoticeKind::Connected { .. },
+                )
+        )),
         "queued connect after CancelOp must not run: {:?}",
         events
     );
@@ -694,7 +704,7 @@ fn prepare_suspend_is_idempotent_and_cancels_pairing_prompt_without_losing_targe
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     });
     let _ = svc.poll_events();
@@ -781,7 +791,7 @@ fn scan_poll_cancelled_by_cancel_op_does_not_publish_stale_snapshot() {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline && !saw_cancel_notice {
         for ev in svc.poll_events() {
-            if matches!(ev, BtEvent::Notice(ref msg) if msg == "接続を中止しました") {
+            if matches!(ev, BtEvent::Notice(BtNoticeKind::ConnectCancelled)) {
                 saw_cancel_notice = true;
             }
             events.push(ev);
@@ -891,7 +901,8 @@ fn shutdown_waits_for_worker_exit() {
 fn auto_reconnect_publishes_powered_and_connecting_status_before_blocking_connect() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let (mut backend, _, _, _) = FakeBackend::new(AutoReconnectOutcome::NotReady("timeout".into()));
+    let (mut backend, _, _, _) =
+        FakeBackend::new(AutoReconnectOutcome::NotReady(BtErrorKind::Timeout));
     backend.powered = false;
     backend.reconnect_gate = Some(Gate {
         entered_tx: Some(entered_tx),

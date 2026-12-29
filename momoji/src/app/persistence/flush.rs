@@ -84,8 +84,12 @@ impl WriterApp {
                 );
             }
             return FlushResult {
-                manuscript: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
-                configuration: PersistenceOutcome::Failed("保存再試行のバックオフ中".to_string()),
+                manuscript: PersistenceOutcome::Failed(
+                    crate::locale::active::ERR_SAVE_RETRY_BACKOFF.to_string(),
+                ),
+                configuration: PersistenceOutcome::Failed(
+                    crate::locale::active::ERR_SAVE_RETRY_BACKOFF.to_string(),
+                ),
                 ime_learning: PersistenceOutcome::Saved,
             };
         }
@@ -159,21 +163,22 @@ impl WriterApp {
         }
         if result.all_saved() {
             if options.show_notice {
-                self.set_notice(format!("保存しました: {}", self.current_draft_id()));
+                self.set_notice(crate::locale::active::format_draft_saved(
+                    self.current_draft_id(),
+                ));
             }
         } else {
             self.persistence
                 .set_flush_retry_after(self.now() + FLUSH_RETRY_BACKOFF);
             if options.show_notice && result.manuscript_saved() {
                 if let Some(aux_label) = result.auxiliary_failure_label() {
-                    self.set_notice(format!(
-                        "保存しました: {}（{}）",
+                    self.set_notice(crate::locale::active::format_draft_saved_with_aux(
                         self.current_draft_id(),
-                        aux_label
+                        aux_label,
                     ));
                 }
             } else if options.show_notice && self.save_error_notice().is_none() {
-                self.set_notice("保存に失敗しました。次回の再試行まで変更を保持します");
+                self.set_notice(crate::locale::active::NOTICE_SAVE_FAILED_RETRY);
             }
         }
         result
@@ -304,7 +309,7 @@ impl WriterApp {
             }
             Err(err) => {
                 eprintln!("[save] Failed to save {}: {}", draft_id, err);
-                let msg = format!("保存失敗(未保存): {}", err);
+                let msg = crate::locale::active::format_save_failed_unsaved(&err);
                 // Best-effort emergency WAL append so the latest
                 // edits survive even though compaction failed. The
                 // manuscript outcome below STILL reports failure,

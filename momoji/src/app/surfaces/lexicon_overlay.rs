@@ -30,10 +30,11 @@ const MAX_LONGEST_MATCH_CLUSTERS: usize = 8;
 const MAX_DEFINITIONS: usize = 3;
 const MAX_CANDIDATES: usize = 9;
 
-const NOTICE_MULTI_PARA: &str = "辞書引きは単一段落内で選択してください";
-const NOTICE_NO_TARGET: &str = "辞書を引く語が見つかりません";
-const NOTICE_DRAFT_FOCUS_REPLACE: &str = "集中打稿モード中は置換できません";
-const NOTICE_STALE_BINDING: &str = "本文が変更されたため置換を中止しました";
+use crate::locale::active::{
+    NOTICE_LEXICON_DRAFT_FOCUS_REPLACE as NOTICE_DRAFT_FOCUS_REPLACE,
+    NOTICE_LEXICON_MULTI_PARA as NOTICE_MULTI_PARA, NOTICE_LEXICON_NO_TARGET as NOTICE_NO_TARGET,
+    NOTICE_LEXICON_STALE_BINDING as NOTICE_STALE_BINDING,
+};
 
 /// Source classification of a replacement candidate inside [`LexiconOverlayState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

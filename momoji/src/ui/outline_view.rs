@@ -204,7 +204,7 @@ pub fn render_outline_panel(
     );
     fonts.draw_text(
         canvas,
-        "アウトライン",
+        crate::locale::active::OUTLINE_TITLE,
         title.left + 12.0,
         title.center_y() + OUTLINE_FONT_SIZE * 0.34,
         TextStyle::new(WriterFontFamily::Gothic, OUTLINE_FONT_SIZE, weight, fg),
@@ -223,7 +223,7 @@ pub fn render_outline_panel(
         let y = list.top + OUTLINE_FONT_SIZE + 10.0;
         fonts.draw_text(
             canvas,
-            "見出しなし（行頭に # を入力）",
+            crate::locale::active::OUTLINE_EMPTY,
             list.left + 12.0,
             y,
             TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x00),
@@ -243,7 +243,7 @@ pub fn render_outline_panel(
             }
             let fg = if is_selected { 0xFF } else { 0x00 };
             let row_weight = if is_selected { 2 } else { 0 };
-            let count_text = format!("{}字", entry.section_chars);
+            let count_text = crate::locale::active::format_outline_char_count(entry.section_chars);
             let count_w = fonts.measure_text(
                 &count_text,
                 WriterFontFamily::Gothic,
@@ -255,8 +255,13 @@ pub fn render_outline_panel(
             let title_x = panel.left + 12.0 + (level - 1) as f32 * OUTLINE_INDENT_PER_LEVEL;
             let baseline = row.center_y() + OUTLINE_FONT_SIZE * 0.34;
             let max_title_w = (count_x - 8.0 - title_x).max(0.0);
+            let raw_title = if entry.title.is_empty() {
+                crate::locale::active::UNTITLED_HEADING
+            } else {
+                entry.title.as_str()
+            };
             let display_title =
-                truncate_to_width(fonts, &entry.title, max_title_w, OUTLINE_FONT_SIZE, 0);
+                truncate_to_width(fonts, raw_title, max_title_w, OUTLINE_FONT_SIZE, 0);
             let title_clip = RectF::new(title_x, row.top, count_x - 8.0, row.bottom);
             fonts.draw_text(
                 canvas,
@@ -291,7 +296,10 @@ pub fn render_outline_panel(
         geometry.page_label_rect,
     ) {
         let _ = pag;
-        for (rect, text) in [(prev, "◀ 前へ"), (next, "次へ ▶")] {
+        for (rect, text) in [
+            (prev, crate::locale::active::OUTLINE_PREV_PAGE),
+            (next, crate::locale::active::OUTLINE_NEXT_PAGE),
+        ] {
             canvas.fill_rect(rect, 0xFF);
             canvas.stroke_rect(rect, 2.0, 0x00);
             fonts.draw_text_centered(

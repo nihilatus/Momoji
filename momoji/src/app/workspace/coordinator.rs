@@ -155,7 +155,7 @@ impl WriterApp {
             return false;
         }
         let Some(document_id) = self.load_or_open_document(draft_id, read_only) else {
-            self.set_notice(format!("原稿の読込失敗: {}", draft_id));
+            self.set_notice(crate::locale::active::format_draft_load_failed(draft_id));
             return false;
         };
         self.workspace.assign_document_to_pane(pane_id, document_id);
@@ -260,7 +260,7 @@ impl WriterApp {
             self.workspace
                 .assign_document_to_pane(PaneId::Secondary, primary_doc);
             self.workspace.close_unreferenced_documents();
-            self.set_notice("分割画面 ON");
+            self.set_notice(crate::locale::active::NOTICE_SPLIT_ON);
             RefreshMode::ForceFull
         } else {
             let closed_overlay =
@@ -268,7 +268,7 @@ impl WriterApp {
             if self.disable_split_screen() {
                 // `disable_split_screen` already restored the primary
                 // pane, rebound/closed documents and cleared split state.
-                self.set_notice("分割画面 OFF");
+                self.set_notice(crate::locale::active::NOTICE_SPLIT_OFF);
                 RefreshMode::ForceFull
             } else {
                 // Distinct dirty secondary failed to save: stay split.
@@ -327,15 +327,17 @@ impl WriterApp {
                 self.workspace.close_unreferenced_documents();
                 self.update_last_draft_config();
                 let notice = match flush.auxiliary_failure_label() {
-                    Some(aux_label) => format!("新規原稿: {}（{}）", new_id, aux_label),
-                    None => format!("新規原稿: {}", new_id),
+                    Some(aux_label) => {
+                        crate::locale::active::format_new_draft_with_aux(&new_id, aux_label)
+                    }
+                    None => crate::locale::active::format_new_draft(&new_id),
                 };
                 self.set_notice(notice);
                 true
             }
             Err(err) => {
                 eprintln!("[draft] Failed to create new draft: {}", err);
-                let msg = format!("新規原稿の作成失敗: {}", err);
+                let msg = crate::locale::active::format_new_draft_failed(&err);
                 self.active_document_mut()
                     .set_save_error_notice(msg.clone());
                 self.set_notice(msg);

@@ -26,13 +26,13 @@ use crate::writer::inline_text::{
 use crate::writer::WriterDocumentBuffer;
 use std::ops::Range;
 
-const NOTICE_DRAFT_FOCUS: &str = "集中打稿モード中はルビ編集できません";
-const NOTICE_READ_ONLY: &str = "読取専用のためルビ編集できません";
-const NOTICE_MULTI_PARA: &str = "ルビ編集は単一段落内で選択してください";
-const NOTICE_NO_TARGET: &str = "ルビを付ける対象が見つかりません";
-const NOTICE_TOO_LONG: &str = "ルビ対象は32文字以内にしてください";
-const NOTICE_FORBIDDEN_BASE: &str = "ルビ記号を含む範囲は対象にできません";
-const NOTICE_STALE_BINDING: &str = "本文が変更されたためルビ編集を中止しました";
+use crate::locale::active::{
+    NOTICE_RUBY_DRAFT_FOCUS as NOTICE_DRAFT_FOCUS,
+    NOTICE_RUBY_FORBIDDEN_BASE as NOTICE_FORBIDDEN_BASE,
+    NOTICE_RUBY_MULTI_PARA as NOTICE_MULTI_PARA, NOTICE_RUBY_NO_TARGET as NOTICE_NO_TARGET,
+    NOTICE_RUBY_READ_ONLY as NOTICE_READ_ONLY, NOTICE_RUBY_STALE_BINDING as NOTICE_STALE_BINDING,
+    NOTICE_RUBY_TOO_LONG as NOTICE_TOO_LONG,
+};
 
 struct ResolvedFuriganaTarget {
     base_text: String,
@@ -593,7 +593,7 @@ pub(super) fn render_furigana_overlay_surface(app: &mut WriterApp) {
     let base_text = state.base_text.clone();
     let reading_before = state.reading_input[..cursor].to_string();
     let reading_after = state.reading_input[cursor..].to_string();
-    let ime_mode_label = state.ruby_ime_prefs.mode_badge();
+    let ime_mode_label = crate::locale::active::ime_mode_badge(state.ruby_ime_prefs.native_mode);
     let had_existing_ruby = state.had_existing_ruby;
     let ime_state = app.ime.render_state();
 

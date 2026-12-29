@@ -7,13 +7,6 @@ pub enum WritingDirection {
 pub const WRITING_DIRECTION_DEFAULT: WritingDirection = WritingDirection::VerticalRl;
 
 impl WritingDirection {
-    pub fn jp_short(self) -> &'static str {
-        match self {
-            Self::Horizontal => "横",
-            Self::VerticalRl => "縦",
-        }
-    }
-
     pub fn as_conf_str(self) -> &'static str {
         match self {
             Self::Horizontal => "horizontal",
@@ -43,14 +36,6 @@ pub const FONT_FAMILY_DEFAULT: WriterFontFamily = WriterFontFamily::Mincho;
 
 impl WriterFontFamily {
     pub const ALL: [Self; 3] = [Self::Mincho, Self::Gothic, Self::Kyokasho];
-
-    pub fn jp_label(self) -> &'static str {
-        match self {
-            Self::Mincho => "明朝",
-            Self::Gothic => "ゴシック",
-            Self::Kyokasho => "教科書体",
-        }
-    }
 
     pub fn is_variable_weight(self) -> bool {
         matches!(self, Self::Mincho | Self::Gothic)
@@ -103,24 +88,6 @@ pub fn font_weight_variable_axis(level: i8) -> f32 {
         2 => 520.0,
         3 => 580.0,
         _ => 640.0,
-    }
-}
-
-pub fn font_weight_jp_label(level: i8) -> String {
-    let c = clamp_font_weight(level);
-    let short = match c {
-        -2 => "極細",
-        -1 => "細め",
-        0 => "標準",
-        1 => "やや太",
-        2 => "太め",
-        3 => "くっきり",
-        _ => "極濃",
-    };
-    if c > 0 {
-        format!("{} (+{})", short, c)
-    } else {
-        format!("{} ({})", short, c)
     }
 }
 

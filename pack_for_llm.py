@@ -43,6 +43,7 @@ MODULE_ORDER = [
     "kernel",
     "sys_util",
     "assets",
+    "locale",
     "display",
     "hardware",
     "input",
@@ -64,6 +65,7 @@ MODULE_DESCRIPTIONS = {
     "kernel": "Layer 0 純領域型別與核心 Trait (momoji/src/kernel)",
     "sys_util": "無狀態原子寫入、env registry、mmap 與 LRU 工具 (momoji/src/sys_util)",
     "assets": "Layer 1 純宣告式資產 Manifest 與魔數常數 (momoji/src/assets)",
+    "locale": "Layer 1 編譯期靜態 UI 文案表與純格式化函式 (momoji/src/locale)",
     "display": "Framebuffer 與 MTK hwtcon 電子紙刷新 (momoji/src/display)",
     "hardware": "Kobo 前光 LM3630A、電量遙測與休眠底層 (momoji/src/hardware)",
     "input": "evdev 觸控/鍵盤偵測與熱插拔監控 (momoji/src/input)",
@@ -1514,13 +1516,14 @@ class Preset:
 PRESETS = {
     "arch": Preset(
         description=(
-            "架構審核：16 個產品模組原始碼（去單元/整合測試）"
+            "架構審核：17 個產品模組原始碼（去單元/整合測試）"
             "+ SSOT 文件、守門測試與建置設定"
         ),
         modules=(
             "kernel",
             "sys_util",
             "assets",
+            "locale",
             "display",
             "hardware",
             "input",

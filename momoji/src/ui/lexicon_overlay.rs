@@ -5,6 +5,7 @@
 //! `crate::lexicon` or `crate::app` and holds no mutable state.
 
 use crate::kernel::{RectF, WriterFontFamily};
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::truncate_to_width;
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;
@@ -27,8 +28,8 @@ pub enum LexiconCandidateBadge {
 impl LexiconCandidateBadge {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Synonym => "[類]",
-            Self::Homophone => "[同]",
+            Self::Synonym => loc::LEXICON_BADGE_SYNONYM,
+            Self::Homophone => loc::LEXICON_BADGE_HOMOPHONE,
         }
     }
 }
@@ -169,7 +170,7 @@ pub fn render_lexicon_overlay(
 
     let mut title_right = esc_x - 12.0;
     if view.read_only {
-        let ro_label = "読取専用";
+        let ro_label = loc::LEXICON_READ_ONLY_BADGE;
         let ro_size = 19.0f32;
         let ro_text_w = fonts.measure_text(ro_label, WriterFontFamily::Gothic, ro_size, 2);
         let ro_pad_x = 10.0f32;
@@ -189,7 +190,7 @@ pub fn render_lexicon_overlay(
 
     let raw_title = match view.query_reading.map(str::trim).filter(|r| !r.is_empty()) {
         Some(reading) if reading != view.query_word => {
-            format!("{}（{}）", view.query_word, reading)
+            loc::format_lexicon_title_with_reading(view.query_word, reading)
         }
         _ => view.query_word.to_string(),
     };
@@ -223,7 +224,7 @@ pub fn render_lexicon_overlay(
     if !has_entries && !has_candidates {
         fonts.draw_text(
             canvas,
-            "辞書の項目が見つかりませんでした",
+            loc::LEXICON_NOT_FOUND,
             inner_left,
             y + 28.0,
             TextStyle::new(WriterFontFamily::Gothic, 22.0, 0, 0x33),
@@ -232,7 +233,7 @@ pub fn render_lexicon_overlay(
     } else if !has_entries {
         fonts.draw_text(
             canvas,
-            "見出し語の解説はありません",
+            loc::LEXICON_NO_DEFINITIONS,
             inner_left,
             y + 22.0,
             TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x44),
@@ -256,11 +257,7 @@ pub fn render_lexicon_overlay(
             } else {
                 entry.brief_note.trim()
             };
-            let line_raw = if !entry.reading.trim().is_empty() {
-                format!("・【{}】{}", entry.reading.trim(), body_text)
-            } else {
-                format!("・{}", body_text)
-            };
+            let line_raw = loc::format_lexicon_entry_line(entry.reading.trim(), body_text);
             let line = truncate_to_width(fonts, &line_raw, inner_w, 21.0, 0);
             fonts.draw_text(
                 canvas,
@@ -280,9 +277,9 @@ pub fn render_lexicon_overlay(
         canvas.draw_hline(inner_left, inner_right, y + 4.0, 1.0, 0x00);
         y += 14.0;
         let section_label = if view.read_only {
-            "類語・同音語（読取専用）"
+            loc::LEXICON_SECTION_READ_ONLY
         } else {
-            "置換候補（類語・同音語）"
+            loc::LEXICON_SECTION_REPLACE
         };
         fonts.draw_text(
             canvas,
@@ -352,7 +349,7 @@ pub fn render_lexicon_overlay(
     } else if has_entries {
         fonts.draw_text(
             canvas,
-            "置換候補はありません",
+            loc::LEXICON_NO_CANDIDATES,
             inner_left,
             y + 24.0,
             TextStyle::new(WriterFontFamily::Gothic, 20.0, 0, 0x44),
@@ -363,11 +360,11 @@ pub fn render_lexicon_overlay(
     // Footer hint bar.
     canvas.draw_hline(card.left + 12.0, card.right - 12.0, footer_top, 2.0, 0x00);
     let footer_hint = if view.read_only {
-        "↑↓ 閲覧 / Esc 閉じる (読取専用)"
+        loc::LEXICON_HINT_READ_ONLY
     } else if has_candidates {
-        "↑↓ 選択 / Enter 置換 / Esc 閉じる"
+        loc::LEXICON_HINT_REPLACE
     } else {
-        "Esc 閉じる"
+        loc::LEXICON_HINT_CLOSE
     };
     let footer_clip = RectF::new(inner_left, footer_top + 2.0, inner_right, card.bottom - 2.0);
     fonts.draw_text(

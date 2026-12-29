@@ -228,8 +228,8 @@ impl WriterApp {
         let connected = active_name.is_some();
         self.set_active_keyboard_name(active_name.clone());
         match active_name {
-            Some(name) => self.set_notice(format!("キーボード接続: {}", name)),
-            None => self.set_notice("キーボード切断"),
+            Some(name) => self.set_notice(crate::locale::active::format_keyboard_connected(&name)),
+            None => self.set_notice(crate::locale::active::NOTICE_KEYBOARD_DISCONNECTED),
         }
         // Inform BT worker so host-side backoff reconnect can kick in after unexpected disconnect
         // (and cancel pending retries as soon as the keyboard comes back on its own).

@@ -13,8 +13,9 @@ use momoji::config::AppConfig;
 use momoji::display::{DisplayBackend, DrawGrayRequest, Waveform};
 use momoji::ime::{ImePhase, KkcDictionary, UserDictionaryStore};
 use momoji::lexicon::CompositeLexicon;
+use momoji::locale::active as loc;
 use momoji::render::SwashFontEngine;
-use momoji::writer::{format_genko_sheets, DraftRepository};
+use momoji::writer::{DraftRepository, GENKO_CELLS_PER_SHEET};
 use momoji_test_support::TestSandbox;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -315,14 +316,18 @@ impl SimSession {
             dirty_rel_path,
             image_w: img_w,
             image_h: img_h,
-            orientation_label: self.app.config().orientation.jp_label().to_string(),
-            direction_label: self.app.config().direction.jp_short().to_string(),
-            font_label: self.app.config().font_family.jp_label().to_string(),
+            orientation_label: loc::screen_orientation_label(self.app.config().orientation)
+                .to_string(),
+            direction_label: loc::writing_direction_short(self.app.config().direction).to_string(),
+            font_label: loc::writer_font_family_label(self.app.config().font_family).to_string(),
             font_size_px: self.app.config().font_size_px,
             font_weight: self.app.config().font_weight,
             ime_phase_label,
             char_count: metrics.visible_grapheme_count,
-            genko_label: format!("{}枚", format_genko_sheets(metrics.genko_cells)),
+            genko_label: format!(
+                "{}枚",
+                loc::format_genko_sheets(metrics.genko_cells, GENKO_CELLS_PER_SHEET)
+            ),
             draft_id: self.app.current_draft_id().to_string(),
             doc_dirty: self.app.doc_dirty(),
             menu_open: self.app.menu_open(),

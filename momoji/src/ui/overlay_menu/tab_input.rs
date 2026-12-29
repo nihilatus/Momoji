@@ -3,6 +3,7 @@ use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{
     PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode, WriterFontFamily,
 };
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
 
@@ -17,39 +18,39 @@ pub(super) fn render(
     let (left, right, top) = layout.body_bounds();
     let rows = [
         (
-            "内蔵IME 入力モード",
-            "あ 日本語",
-            "A 直接英数",
+            loc::MENU_IME_MODE_TITLE,
+            loc::MENU_IME_MODE_NATIVE,
+            loc::MENU_IME_MODE_DIRECT,
             state.ime.native_mode,
         ),
         (
-            "物理キーボード配列",
-            PhysicalKeyboardLayout::Us.jp_label(),
-            PhysicalKeyboardLayout::Jis.jp_label(),
+            loc::MENU_KB_LAYOUT_TITLE,
+            loc::physical_keyboard_layout_label(PhysicalKeyboardLayout::Us),
+            loc::physical_keyboard_layout_label(PhysicalKeyboardLayout::Jis),
             state.ime.keyboard_layout == PhysicalKeyboardLayout::Us,
         ),
         (
-            "未変換時の空白キー",
-            SpaceWidthMode::GenkoFullWidth.jp_label(),
-            SpaceWidthMode::MarkdownHalfWidth.jp_label(),
+            loc::MENU_SPACE_WIDTH_TITLE,
+            loc::space_width_mode_label(SpaceWidthMode::GenkoFullWidth),
+            loc::space_width_mode_label(SpaceWidthMode::MarkdownHalfWidth),
             state.ime.space_width_mode == SpaceWidthMode::GenkoFullWidth,
         ),
         (
-            "縦書き変換中の矢印キー",
-            VerticalImeArrowMode::StandardIme.jp_label(),
-            VerticalImeArrowMode::VisualDirection.jp_label(),
+            loc::MENU_VERTICAL_ARROW_TITLE,
+            loc::vertical_ime_arrow_mode_label(VerticalImeArrowMode::StandardIme),
+            loc::vertical_ime_arrow_mode_label(VerticalImeArrowMode::VisualDirection),
             state.ime.vertical_arrow_mode == VerticalImeArrowMode::StandardIme,
         ),
         (
-            "執筆モード (Ctrl+D)",
-            "通常編集",
-            "集中打稿",
+            loc::MENU_DRAFT_MODE_TITLE,
+            loc::MENU_DRAFT_MODE_NORMAL,
+            loc::MENU_DRAFT_MODE_FOCUS,
             !state.draft_focus_mode,
         ),
         (
-            "自動ルビ (Ctrl+Shift+J)",
-            "OFF",
-            "ON",
+            loc::MENU_AUTO_RUBY_TITLE,
+            loc::MENU_TOGGLE_OFF,
+            loc::MENU_TOGGLE_ON,
             !state.auto_ruby_mode,
         ),
     ];

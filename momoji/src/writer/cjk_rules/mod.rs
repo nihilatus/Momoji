@@ -12,7 +12,7 @@ pub use grapheme::{
     snap_to_cluster_boundary, truncate_graphemes_with_ellipsis,
 };
 pub use metrics::{
-    compute_genko_grid, compute_page_numbers, format_genko_sheets, measure_projected_paragraph,
+    compute_genko_grid, compute_page_numbers, measure_projected_paragraph,
     measure_single_paragraph, measure_text, page_step_next, page_step_prev, SingleParagraphMetrics,
     TextMetrics, GENKO_CELLS_PER_SHEET, GENKO_COLS, GENKO_LINES_PER_SHEET,
 };

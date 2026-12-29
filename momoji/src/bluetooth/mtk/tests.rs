@@ -16,7 +16,7 @@ fn dbus_call_bounded_rejects_cancelled_and_expired_deadline_without_spawning() {
         )
         .unwrap_err();
     assert_eq!(err, DbusError::Cancelled);
-    assert_eq!(err.to_user_message(), "キャンセルされました");
+    assert_eq!(err.to_bt_error(), BtErrorKind::Cancelled);
 
     cancel.store(false, Ordering::SeqCst);
     let expired = Instant::now() - Duration::from_millis(1);
@@ -31,5 +31,5 @@ fn dbus_call_bounded_rejects_cancelled_and_expired_deadline_without_spawning() {
         .unwrap_err();
     assert_eq!(err, DbusError::Timeout(None));
     assert_eq!(err.to_string(), "timeout (local deadline)");
-    assert_eq!(err.to_user_message(), "タイムアウト");
+    assert_eq!(err.to_bt_error(), BtErrorKind::Timeout);
 }

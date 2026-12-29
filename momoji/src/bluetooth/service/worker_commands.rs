@@ -29,15 +29,15 @@ impl BtWorker {
                     return true;
                 }
                 let _ = self.evt_tx.send(BtEvent::Notice(if on {
-                    "Bluetooth を起動中...".to_string()
+                    crate::kernel::BtNoticeKind::PoweringOn
                 } else {
-                    "Bluetooth を停止中...".to_string()
+                    crate::kernel::BtNoticeKind::PoweringOff
                 }));
                 if let Err(e) = self.backend.set_powered(on) {
                     if !self.ctrl.is_superseded(cmd_epoch) {
                         let _ = self
                             .evt_tx
-                            .send(BtEvent::Notice(format!("BT エラー: {}", e)));
+                            .send(BtEvent::Notice(crate::kernel::BtNoticeKind::BtError(e)));
                     }
                 }
                 if !self.suspended && !self.ctrl.is_superseded(cmd_epoch) {
@@ -60,7 +60,7 @@ impl BtWorker {
                     if !self.ctrl.is_superseded(cmd_epoch) {
                         let _ = self
                             .evt_tx
-                            .send(BtEvent::Notice(format!("スキャン失敗: {}", e)));
+                            .send(BtEvent::Notice(crate::kernel::BtNoticeKind::ScanFailed(e)));
                     }
                 }
                 if !self.ctrl.is_superseded(cmd_epoch) {
@@ -73,15 +73,17 @@ impl BtWorker {
                     return true;
                 }
                 self.reconnect.clear_timer();
-                let _ = self
-                    .evt_tx
-                    .send(BtEvent::Notice(format!("接続中 ({})...", mac)));
+                let _ =
+                    self.evt_tx
+                        .send(BtEvent::Notice(crate::kernel::BtNoticeKind::Connecting {
+                            mac: mac.clone(),
+                        }));
                 // Show the connecting state in the menu immediately so tapping again can cancel.
                 let mut pre = self.backend.refresh_status();
                 if self.ctrl.is_superseded(cmd_epoch) {
                     return true;
                 }
-                pre.status_text = format!("ペアリング/接続中 ({})...", mac);
+                pre.status = crate::kernel::BtStatusKind::PairingAndConnecting { mac: mac.clone() };
                 pre.connecting_mac = Some(mac.clone());
                 let _ = self.evt_tx.send(BtEvent::StatusUpdated(pre));
                 match self.backend.connect_device(&mac) {
@@ -100,16 +102,16 @@ impl BtWorker {
                             paired: outcome.paired,
                         });
                         if !self.ctrl.is_superseded(cmd_epoch) {
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice(format!("接続完了: {}", name)));
+                            let _ = self.evt_tx.send(BtEvent::Notice(
+                                crate::kernel::BtNoticeKind::Connected { name },
+                            ));
                         }
                     }
                     Err(e) => {
                         if !self.ctrl.is_superseded(cmd_epoch) {
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice(format!("接続失敗: {}", e)));
+                            let _ = self.evt_tx.send(BtEvent::Notice(
+                                crate::kernel::BtNoticeKind::ConnectFailed(e),
+                            ));
                         }
                     }
                 }
@@ -124,9 +126,9 @@ impl BtWorker {
                 if self.suspended || !self.ctrl.begin_cancellable_op(cmd_epoch) {
                     return true;
                 }
-                let _ = self
-                    .evt_tx
-                    .send(BtEvent::Notice("接続を中止しました".to_string()));
+                let _ = self.evt_tx.send(BtEvent::Notice(
+                    crate::kernel::BtNoticeKind::ConnectCancelled,
+                ));
                 let mut snap = self.backend.refresh_status();
                 if !self.ctrl.is_superseded(cmd_epoch) {
                     snap.connecting_mac = None;
@@ -160,20 +162,22 @@ impl BtWorker {
                 }
                 let _ = self
                     .evt_tx
-                    .send(BtEvent::Notice(format!("ペア解除中 ({})...", mac)));
+                    .send(BtEvent::Notice(crate::kernel::BtNoticeKind::Removing {
+                        mac: mac.clone(),
+                    }));
                 match self.backend.remove_device(&mac) {
                     Ok(()) => {
                         if !self.ctrl.is_superseded(cmd_epoch) {
                             let _ = self
                                 .evt_tx
-                                .send(BtEvent::Notice("ペア解除しました".to_string()));
+                                .send(BtEvent::Notice(crate::kernel::BtNoticeKind::Removed));
                         }
                     }
                     Err(e) => {
                         if !self.ctrl.is_superseded(cmd_epoch) {
-                            let _ = self
-                                .evt_tx
-                                .send(BtEvent::Notice(format!("解除失敗: {}", e)));
+                            let _ = self.evt_tx.send(BtEvent::Notice(
+                                crate::kernel::BtNoticeKind::RemoveFailed(e),
+                            ));
                         }
                     }
                 }

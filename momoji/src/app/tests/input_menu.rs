@@ -246,7 +246,7 @@ fn pairing_modal_renders_when_menu_closed_and_sends_rendered_ack_once() {
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     });
 
@@ -307,7 +307,7 @@ fn pairing_modal_intercepts_touch_and_keys_above_open_menu() {
         device_name: fixture.device_name,
         code: fixture.code,
         entered: fixture.entered,
-        summary: fixture.summary,
+        summary: crate::kernel::PairingSummaryKind::Custom(fixture.summary),
         confirmed_by_user: false,
     };
     sink.show(prompt.clone());
@@ -433,7 +433,10 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
         false,
     ));
     assert!(!app.config().ime.native_mode);
-    assert_eq!(app.config().ime.mode_badge(), "A");
+    assert_eq!(
+        crate::locale::active::ime_mode_badge(app.config().ime.native_mode),
+        "A"
+    );
     assert!(app.config_dirty());
     assert!(app.has_dirty_since());
 
@@ -444,7 +447,10 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
         false,
     ));
     assert!(app.config().ime.native_mode);
-    assert_eq!(app.config().ime.mode_badge(), "あ");
+    assert_eq!(
+        crate::locale::active::ime_mode_badge(app.config().ime.native_mode),
+        "あ"
+    );
     assert!(!app.config_dirty());
     assert!(!app.has_dirty_since());
 
@@ -935,15 +941,18 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
             BtStatusSnapshot::default()
         }
 
-        fn set_powered(&mut self, _: bool) -> Result<(), String> {
+        fn set_powered(&mut self, _: bool) -> Result<(), crate::kernel::BtErrorKind> {
             Ok(())
         }
 
-        fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+        fn set_scanning(&mut self, _: bool) -> Result<(), crate::kernel::BtErrorKind> {
             Ok(())
         }
 
-        fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+        fn connect_device(
+            &mut self,
+            mac: &str,
+        ) -> Result<ConnectOutcome, crate::kernel::BtErrorKind> {
             Ok(ConnectOutcome {
                 mac: mac.to_string(),
                 name: None,
@@ -951,7 +960,7 @@ fn keyboard_lifecycle_change_refreshes_bluetooth_tab_when_open() {
             })
         }
 
-        fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+        fn disconnect_device(&mut self, _: &str) -> Result<(), crate::kernel::BtErrorKind> {
             Ok(())
         }
     }
@@ -1068,15 +1077,18 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
             }
         }
 
-        fn set_powered(&mut self, _: bool) -> Result<(), String> {
+        fn set_powered(&mut self, _: bool) -> Result<(), crate::kernel::BtErrorKind> {
             Ok(())
         }
 
-        fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+        fn set_scanning(&mut self, _: bool) -> Result<(), crate::kernel::BtErrorKind> {
             Ok(())
         }
 
-        fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+        fn connect_device(
+            &mut self,
+            mac: &str,
+        ) -> Result<ConnectOutcome, crate::kernel::BtErrorKind> {
             Ok(ConnectOutcome {
                 mac: mac.to_string(),
                 name: None,
@@ -1084,7 +1096,7 @@ fn reader_attached_prefers_live_name_and_completes_adoption_with_menu_closed() {
             })
         }
 
-        fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+        fn disconnect_device(&mut self, _: &str) -> Result<(), crate::kernel::BtErrorKind> {
             Ok(())
         }
     }

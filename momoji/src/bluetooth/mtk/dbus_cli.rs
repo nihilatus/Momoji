@@ -1,4 +1,5 @@
 use super::parser::is_auth_failure;
+use crate::kernel::BtErrorKind;
 use std::fmt;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -24,25 +25,33 @@ pub(super) enum DbusError {
     AlreadyConnected,
     AlreadyExists,
     /// Authentication / bond-mismatch failure. Holds the complete, untruncated
-    /// stderr so callers can classify it before any `short_err` truncation.
+    /// stderr so callers can classify and log it before `locale` formats UI copy.
     AuthFailed(String),
-    /// Spawn/wait failure or any other D-Bus stderr.
+    SpawnFailed(String),
+    WaitFailed(String),
+    /// Any other D-Bus stderr (complete and untruncated).
     Other(String),
 }
 
 impl DbusError {
-    /// User-facing wording for outward boundaries only. Diagnostic logging
-    /// uses `Display` instead so local timeouts and raw D-Bus failures stay
-    /// distinguishable on device.
-    pub(super) fn to_user_message(&self) -> String {
+    /// Typed outward-facing error for boundaries; `locale` formats UI wording.
+    /// Diagnostic logging uses `Display` instead so local timeouts and raw
+    /// D-Bus stderr stay distinguishable and untruncated on device.
+    pub(super) fn to_bt_error(&self) -> BtErrorKind {
         match self {
-            DbusError::Cancelled => "キャンセルされました".to_string(),
-            DbusError::Timeout(_) => "タイムアウト".to_string(),
+            DbusError::Cancelled => BtErrorKind::Cancelled,
+            DbusError::Timeout(_) => BtErrorKind::Timeout,
             DbusError::UnknownObject(raw) | DbusError::AuthFailed(raw) | DbusError::Other(raw) => {
-                raw.clone()
+                BtErrorKind::Raw(raw.clone())
             }
-            DbusError::AlreadyConnected => "AlreadyConnected".to_string(),
-            DbusError::AlreadyExists => "AlreadyExists".to_string(),
+            DbusError::SpawnFailed(detail) => BtErrorKind::DbusSpawnFailed {
+                detail: detail.clone(),
+            },
+            DbusError::WaitFailed(detail) => BtErrorKind::DbusWaitFailed {
+                detail: detail.clone(),
+            },
+            DbusError::AlreadyConnected => BtErrorKind::AlreadyConnected,
+            DbusError::AlreadyExists => BtErrorKind::AlreadyExists,
         }
     }
 }
@@ -56,6 +65,8 @@ impl fmt::Display for DbusError {
             DbusError::UnknownObject(raw) | DbusError::AuthFailed(raw) | DbusError::Other(raw) => {
                 f.write_str(raw)
             }
+            DbusError::SpawnFailed(detail) => write!(f, "dbus-send spawn failed: {detail}"),
+            DbusError::WaitFailed(detail) => write!(f, "dbus-send wait failed: {detail}"),
             DbusError::AlreadyConnected => f.write_str("AlreadyConnected"),
             DbusError::AlreadyExists => f.write_str("AlreadyExists"),
         }
@@ -165,7 +176,7 @@ pub(super) fn dbus_call_cancellable_until(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| DbusError::Other(format!("dbus-send 実行失敗: {}", e)))?;
+        .map_err(|e| DbusError::SpawnFailed(e.to_string()))?;
     let mut stdout_reader = child.stdout.take().map(|mut out| {
         thread::spawn(move || {
             let mut buf = Vec::new();
@@ -207,7 +218,7 @@ pub(super) fn dbus_call_cancellable_until(
             }
             Err(e) => {
                 kill_and_join(&mut child, &mut [&mut stdout_reader, &mut stderr_reader]);
-                return Err(DbusError::Other(format!("dbus-send 待機失敗: {}", e)));
+                return Err(DbusError::WaitFailed(e.to_string()));
             }
         }
     };

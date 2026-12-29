@@ -1,3 +1,4 @@
+use crate::kernel::{BtErrorKind, BtStatusKind};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -44,7 +45,9 @@ fn enable_wmt_wifi(path: &Path) -> std::io::Result<WifiOffGuard> {
 
 /// Cold-boot WMT chipset initialization matching Nickel's `MTK.cpp` sequence
 /// when neither Wi-Fi nor Bluetooth has been powered on since boot.
-pub(super) fn ensure_wmt_loaded(status_text: &mut String) -> Result<Option<WifiOffGuard>, String> {
+pub(super) fn ensure_wmt_loaded(
+    status: &mut BtStatusKind,
+) -> Result<Option<WifiOffGuard>, BtErrorKind> {
     if is_wmt_ready() {
         if let WmtLauncherState::Duplicate(pids) = wmt_launcher_state(Path::new("/proc")) {
             eprintln!(
@@ -60,10 +63,10 @@ pub(super) fn ensure_wmt_loaded(status_text: &mut String) -> Result<Option<WifiO
             pids
         );
         super::diag::log_wmt_kernel_tail();
-        return Err("WMT 無線ドライバ異常（再起動してください）".to_string());
+        return Err(BtErrorKind::WmtDuplicateProcesses);
     }
     eprintln!("[bt-mtk] /dev/stpbt missing; initializing MTK WMT radio stack...");
-    *status_text = "MTK 無線チップを初期化中...".to_string();
+    *status = BtStatusKind::InitializingRadio;
 
     // Find wmt_drv.ko under /drivers/*/mt66xx/wmt_drv.ko
     if let Ok(entries) = fs::read_dir("/drivers") {
@@ -105,7 +108,7 @@ pub(super) fn ensure_wmt_loaded(status_text: &mut String) -> Result<Option<WifiO
                 pids
             );
             super::diag::log_wmt_kernel_tail();
-            return Err("WMT 無線ドライバ異常（再起動してください）".to_string());
+            return Err(BtErrorKind::WmtDuplicateProcesses);
         }
     }
 
@@ -130,7 +133,7 @@ pub(super) fn ensure_wmt_loaded(status_text: &mut String) -> Result<Option<WifiO
                 e
             );
             super::diag::log_wmt_kernel_tail();
-            return Err("WMT ドライバ (/dev/wmtWifi) を起動できません".to_string());
+            return Err(BtErrorKind::WmtWifiStartFailed);
         }
     };
     thread::sleep(Duration::from_millis(400));
@@ -140,7 +143,7 @@ pub(super) fn ensure_wmt_loaded(status_text: &mut String) -> Result<Option<WifiO
     } else {
         super::diag::log_wmt_kernel_tail();
         drop(guard);
-        Err("WMT ドライバ (/dev/stpbt) を起動できません".to_string())
+        Err(BtErrorKind::WmtStpbtStartFailed)
     }
 }
 

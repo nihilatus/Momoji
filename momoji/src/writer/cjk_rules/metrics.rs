@@ -238,11 +238,6 @@ pub fn measure_text(text: &str) -> TextMetrics {
     }
 }
 
-/// Formats 400-character genkō-yōshi sheets from a **genkō-yōshi cell count** (not raw `chars().count()`).
-pub fn format_genko_sheets(genko_cells: usize) -> String {
-    format!("{:.1}", genko_cells as f64 / GENKO_CELLS_PER_SHEET as f64)
-}
-
 pub fn page_step_prev(current_start: usize, units_per_page: usize) -> usize {
     let step = units_per_page.saturating_sub(1).max(1);
     current_start.saturating_sub(step)

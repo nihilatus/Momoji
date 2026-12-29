@@ -28,15 +28,15 @@ impl BluetoothBackend for TestBluetoothBackend {
         BtStatusSnapshot::default()
     }
 
-    fn set_powered(&mut self, _: bool) -> Result<(), String> {
+    fn set_powered(&mut self, _: bool) -> Result<(), crate::kernel::BtErrorKind> {
         Ok(())
     }
 
-    fn set_scanning(&mut self, _: bool) -> Result<(), String> {
+    fn set_scanning(&mut self, _: bool) -> Result<(), crate::kernel::BtErrorKind> {
         Ok(())
     }
 
-    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, String> {
+    fn connect_device(&mut self, mac: &str) -> Result<ConnectOutcome, crate::kernel::BtErrorKind> {
         Ok(ConnectOutcome {
             mac: mac.to_string(),
             name: None,
@@ -44,7 +44,7 @@ impl BluetoothBackend for TestBluetoothBackend {
         })
     }
 
-    fn disconnect_device(&mut self, _: &str) -> Result<(), String> {
+    fn disconnect_device(&mut self, _: &str) -> Result<(), crate::kernel::BtErrorKind> {
         Ok(())
     }
 }

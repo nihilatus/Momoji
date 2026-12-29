@@ -3,9 +3,8 @@
 use crate::app::keymap::AppCommand;
 use crate::app::{RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
-use crate::kernel::{
-    clamp_font_size, clamp_font_weight, font_weight_jp_label, WriterFontFamily, WritingDirection,
-};
+use crate::kernel::{clamp_font_size, clamp_font_weight, WriterFontFamily, WritingDirection};
+use crate::locale::active as loc;
 
 impl WriterApp {
     /// Executes an [`AppCommand`] resolved by `keymap.rs`. All
@@ -31,10 +30,7 @@ impl WriterApp {
                 self.clear_phantom_gap();
                 let orientation = self.config().orientation.next();
                 self.update_config(|config| config.orientation = orientation);
-                self.set_notice(format!(
-                    "画面の向き: {}",
-                    self.config().orientation.jp_label()
-                ));
+                self.set_notice(loc::format_orientation_notice(self.config().orientation));
                 RefreshMode::ForceFull
             }
             AppCommand::ToggleDirection => {
@@ -65,9 +61,9 @@ impl WriterApp {
                 let focus_mode = !self.config().draft_focus_mode;
                 self.update_config(|config| config.draft_focus_mode = focus_mode);
                 self.set_notice(if self.config().draft_focus_mode {
-                    "集中打稿モード ON"
+                    loc::NOTICE_FOCUS_MODE_ON
                 } else {
-                    "通常編集モード"
+                    loc::NOTICE_FOCUS_MODE_OFF
                 });
                 RefreshMode::QualityGc16
             }
@@ -88,9 +84,9 @@ impl WriterApp {
                 let next = !self.config().auto_ruby_mode;
                 self.update_config(|config| config.auto_ruby_mode = next);
                 self.set_notice(if next {
-                    "自動ルビ ON"
+                    loc::NOTICE_AUTO_RUBY_ON
                 } else {
-                    "自動ルビ OFF"
+                    loc::NOTICE_AUTO_RUBY_OFF
                 });
                 RefreshMode::QualityGc16
             }
@@ -114,9 +110,9 @@ impl WriterApp {
                 if let Some(res) = self.doc_buffer().copy_selection_or_paragraph() {
                     self.clipboard = res.text;
                     self.set_notice(if res.is_whole_paragraph {
-                        "段落をコピーしました"
+                        loc::NOTICE_COPIED_PARAGRAPH
                     } else {
-                        "コピーしました"
+                        loc::NOTICE_COPIED
                     });
                     RefreshMode::QualityGc16
                 } else {
@@ -129,9 +125,9 @@ impl WriterApp {
                     self.clipboard = res.text;
                     self.mark_doc_dirty();
                     self.set_notice(if res.is_whole_paragraph {
-                        "段落を切り取りました"
+                        loc::NOTICE_CUT_PARAGRAPH
                     } else {
-                        "切り取りました"
+                        loc::NOTICE_CUT
                     });
                     RefreshMode::QualityGc16
                 } else {
@@ -201,11 +197,7 @@ impl WriterApp {
     ) -> RefreshMode {
         let cur = self.device_state().brightness;
         let next = (cur as i16 + delta as i16).clamp(0, 100) as u8;
-        let notice = if next == 0 {
-            "明るさ: 消灯 (0%)".to_string()
-        } else {
-            format!("明るさ: {}%", next)
-        };
+        let notice = loc::format_brightness_notice(next);
         if next != cur {
             self.update_config(|config| config.brightness = Some(next));
             if let Some(hw) = hw {
@@ -235,11 +227,7 @@ impl WriterApp {
     ) -> RefreshMode {
         let cur = self.device_state().warmth;
         let next = (cur as i16 + delta as i16).clamp(0, 100) as u8;
-        let notice = if self.device_state().brightness == 0 {
-            format!("色温度: {}% (消灯中)", next)
-        } else {
-            format!("色温度: {}%", next)
-        };
+        let notice = loc::format_warmth_notice(next, self.device_state().brightness == 0);
         if next != cur {
             self.update_config(|config| config.warmth = Some(next));
             if let Some(hw) = hw {
@@ -265,7 +253,7 @@ impl WriterApp {
     fn adjust_font_size(&mut self, delta: i16) -> RefreshMode {
         let cur = self.config().font_size_px;
         let next = clamp_font_size((cur as i32 + delta as i32).max(0) as u16);
-        let notice = format!("文字サイズ: {}px", next);
+        let notice = loc::format_font_size_notice(next);
         if next != cur {
             self.clear_phantom_gap();
             self.update_config(|config| config.font_size_px = next);
@@ -282,15 +270,7 @@ impl WriterApp {
     fn adjust_font_weight(&mut self, delta: i8) -> RefreshMode {
         let cur = self.config().font_weight;
         let next = clamp_font_weight(cur.saturating_add(delta));
-        let notice = if self.config().font_family.is_variable_weight() {
-            format!("文字の太さ: {}", font_weight_jp_label(next))
-        } else {
-            format!(
-                "文字の太さ: {}（{}は固定）",
-                font_weight_jp_label(next),
-                self.config().font_family.jp_label()
-            )
-        };
+        let notice = loc::format_font_weight_notice(next, self.config().font_family);
         if next != cur {
             self.clear_phantom_gap();
             self.update_config(|config| config.font_weight = next);
@@ -312,7 +292,7 @@ impl WriterApp {
         };
         self.clear_phantom_gap();
         self.update_config(|config| config.font_family = next);
-        self.set_notice(format!("書体: {}", next.jp_label()));
+        self.set_notice(loc::format_font_family_notice(next));
         RefreshMode::QualityGc16
     }
 }

@@ -15,8 +15,7 @@ use crate::writer::{
 };
 use std::time::Instant;
 
-/// Japanese notice shown when `Ctrl+B` finds no `.bak` backup.
-pub(super) const NO_BACKUP_NOTICE: &str = "バックアップ(.bak)がありません";
+pub(super) use crate::locale::active::NO_BACKUP_NOTICE;
 
 /// Which end of the non-Equal hunk list a diff jump ran into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,11 +190,11 @@ impl WriterApp {
             let _ = self.teardown_transient_modes(TeardownReason::WorkspaceOrDocChange);
             if self.workspace.split_diff_state().is_some() {
                 self.workspace.disable_split_diff();
-                self.set_notice("差分比較 OFF");
+                self.set_notice(crate::locale::active::NOTICE_DIFF_OFF);
             } else {
                 self.workspace.enable_split_diff();
                 self.ensure_diff_cache();
-                self.set_notice("差分比較 ON");
+                self.set_notice(crate::locale::active::NOTICE_DIFF_ON);
                 // Opening split-diff is a sync trigger: align the other
                 // pane's viewport with the active pane's paragraph once,
                 // here — diff jumps / pane switches afterwards must not
@@ -265,7 +264,7 @@ impl WriterApp {
 
         self.workspace.enable_split_diff();
         self.ensure_diff_cache();
-        self.set_notice("差分比較 ON");
+        self.set_notice(crate::locale::active::NOTICE_DIFF_ON);
         // Opening split-diff against the `.bak` aligns the Secondary
         // viewport with the Primary cursor paragraph (once; see
         // `toggle_split_diff`).
@@ -380,14 +379,14 @@ impl WriterApp {
         };
         match plan {
             JumpPlan::NoDiff => {
-                self.set_notice("差分なし");
+                self.set_notice(crate::locale::active::NOTICE_DIFF_NONE);
                 RefreshMode::QualityGc16
             }
             JumpPlan::Empty => {
                 if let Some(state) = self.workspace.split_diff_state_mut() {
                     state.current_hunk = None;
                 }
-                self.set_notice("差分なし");
+                self.set_notice(crate::locale::active::NOTICE_DIFF_NONE);
                 RefreshMode::QualityGc16
             }
             JumpPlan::Boundary(edge, total) => {
@@ -395,7 +394,9 @@ impl WriterApp {
                     BoundaryEdge::First => 1,
                     BoundaryEdge::Last => total,
                 };
-                self.set_notice(format!("差分 {ordinal}/{total}"));
+                self.set_notice(crate::locale::active::format_diff_hunk_notice(
+                    ordinal, total,
+                ));
                 RefreshMode::QualityGc16
             }
             JumpPlan::Jump {
@@ -408,7 +409,10 @@ impl WriterApp {
                 if let Some(state) = self.workspace.split_diff_state_mut() {
                     state.current_hunk = Some(target);
                 }
-                self.set_notice(format!("差分 {}/{total}", target_pos + 1));
+                self.set_notice(crate::locale::active::format_diff_hunk_notice(
+                    target_pos + 1,
+                    total,
+                ));
                 RefreshMode::QualityGc16
             }
         }

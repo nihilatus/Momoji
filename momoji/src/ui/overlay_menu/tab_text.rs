@@ -1,9 +1,10 @@
 use super::layout::{draw_bar, slider_row_rects, MenuLayout};
 use super::{MenuTouchAction, OverlayMenuState};
 use crate::kernel::{
-    font_weight_jp_label, RectF, WriterFontFamily, FONT_SIZE_DEFAULT_PX, FONT_SIZE_MAX_PX,
-    FONT_SIZE_MIN_PX, FONT_SIZE_STEP_PX, FONT_WEIGHT_DEFAULT, FONT_WEIGHT_MAX, FONT_WEIGHT_MIN,
+    RectF, WriterFontFamily, FONT_SIZE_DEFAULT_PX, FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX,
+    FONT_SIZE_STEP_PX, FONT_WEIGHT_DEFAULT, FONT_WEIGHT_MAX, FONT_WEIGHT_MIN,
 };
+use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
 
@@ -27,7 +28,7 @@ pub(super) fn render(
 
     fonts.draw_text(
         canvas,
-        "プレビュー",
+        loc::MENU_PREVIEW_TITLE,
         left,
         top + 24.0,
         TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
@@ -38,7 +39,7 @@ pub(super) fn render(
     canvas.stroke_rect(preview_box, 2.0, 0x00);
     fonts.draw_text_centered(
         canvas,
-        "面白き 事も無き世を 面白く",
+        loc::MENU_PREVIEW_SAMPLE,
         preview_box,
         TextStyle::new(
             state.font_family,
@@ -49,7 +50,7 @@ pub(super) fn render(
     );
 
     let y2 = top + SIZE_ROW_OFFSET;
-    let s_label = format!("文字サイズ　{}px", state.font_size_px);
+    let s_label = loc::format_menu_font_size(state.font_size_px);
     fonts.draw_text(
         canvas,
         &s_label,
@@ -64,19 +65,27 @@ pub(super) fn render(
         fonts,
         ButtonSpec::new(
             s_rst,
-            "標準",
+            loc::MENU_LABEL_STANDARD,
             state.font_size_px == FONT_SIZE_DEFAULT_PX,
             22.0,
         ),
     );
-    draw_button(canvas, fonts, ButtonSpec::new(s_m, "−", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(s_m, loc::MENU_SLIDER_MINUS, false, 26.0),
+    );
     let s_ratio = (state.font_size_px - FONT_SIZE_MIN_PX) as f32
         / (FONT_SIZE_MAX_PX - FONT_SIZE_MIN_PX) as f32;
     draw_bar(canvas, s_bar, s_ratio);
-    draw_button(canvas, fonts, ButtonSpec::new(s_p, "＋", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(s_p, loc::MENU_SLIDER_PLUS, false, 26.0),
+    );
 
     let y3 = top + WEIGHT_ROW_OFFSET;
-    let w_label = format!("文字の太さ　{}", font_weight_jp_label(state.font_weight));
+    let w_label = loc::format_menu_font_weight(&loc::font_weight_label(state.font_weight));
     fonts.draw_text(
         canvas,
         &w_label,
@@ -91,21 +100,29 @@ pub(super) fn render(
         fonts,
         ButtonSpec::new(
             w_rst,
-            "標準",
+            loc::MENU_LABEL_STANDARD,
             state.font_weight == FONT_WEIGHT_DEFAULT,
             22.0,
         ),
     );
-    draw_button(canvas, fonts, ButtonSpec::new(w_m, "−", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(w_m, loc::MENU_SLIDER_MINUS, false, 26.0),
+    );
     let w_ratio =
         (state.font_weight - FONT_WEIGHT_MIN) as f32 / (FONT_WEIGHT_MAX - FONT_WEIGHT_MIN) as f32;
     draw_bar(canvas, w_bar, w_ratio);
-    draw_button(canvas, fonts, ButtonSpec::new(w_p, "＋", false, 26.0));
+    draw_button(
+        canvas,
+        fonts,
+        ButtonSpec::new(w_p, loc::MENU_SLIDER_PLUS, false, 26.0),
+    );
 
     let y4 = top + FAMILY_ROW_OFFSET;
     fonts.draw_text(
         canvas,
-        "書体",
+        loc::MENU_FONT_FAMILY_TITLE,
         left,
         y4 + 24.0,
         TextStyle::new(WriterFontFamily::Gothic, 23.0, 1, 0x00),
@@ -122,7 +139,7 @@ pub(super) fn render(
         }
         fonts.draw_text_centered(
             canvas,
-            fam.jp_label(),
+            loc::writer_font_family_label(*fam),
             r,
             TextStyle::new(
                 *fam,

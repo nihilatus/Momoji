@@ -8,7 +8,7 @@ use super::diag::{
 #[cfg(test)]
 use super::pairing::{DirectConnectOutcome, PairCompletion, PairOutcome};
 use super::parser::{
-    find_reconnect_candidate, parse_connect_info, short_err, DeviceConnectInfo, UUID_BLE_HOGP,
+    find_reconnect_candidate, parse_connect_info, DeviceConnectInfo, UUID_BLE_HOGP,
     UUID_CLASSIC_HID,
 };
 use super::radio::is_wmt_ready;
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::bluetooth::keyboard_match::has_keyboard_for_device;
 use crate::bluetooth::{AutoReconnectOutcome, ConnectOutcome};
-use crate::kernel::BtDeviceRow;
+use crate::kernel::{BtDeviceRow, BtErrorKind, BtStatusKind};
 use flows::{
     run_post_pair_acl_retry_once, run_unpaired_connect_step, MtkPostPairAclRetry,
     MtkUnpairedConnectFlow, UnpairedConnectStep,
@@ -30,44 +30,51 @@ use std::collections::HashSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::bluetooth::mtk) enum AuthFailContext {
+    Pair,
+    Connect,
+}
+
 /// Typed error for the Pair/Connect flow inside `mtk/`, replacing control flow
-/// driven by matching Japanese UI text or re-scanning already-formatted,
-/// already-truncated error strings. Converted to `String` only at the
-/// `BluetoothBackend` boundary via [`ConnectError::to_user_message`], which
-/// preserves the user-facing Japanese wording.
+/// driven by matching UI text or re-scanning already-formatted, truncated error
+/// strings. Converted to [`BtErrorKind`] only at the `BluetoothBackend` boundary
+/// via [`ConnectError::to_bt_error`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::bluetooth::mtk) enum ConnectError {
     Cancelled,
     HidNotEstablished,
-    /// `context` is the manual-connect prefix (`"ペアリング失敗"` or
-    /// `"接続できません"`); `raw_reason` is the complete, untruncated
-    /// `DbusError::AuthFailed` payload. Auto-reconnect uses `raw_reason`
-    /// directly (one `short_err`).
+    /// `context` identifies pair vs connect; `raw_reason` is the complete,
+    /// untruncated `DbusError::AuthFailed` payload. UI truncation happens only in `locale`.
     AuthFailed {
-        context: &'static str,
+        context: AuthFailContext,
         raw_reason: String,
     },
-    Other(String),
+    Other(BtErrorKind),
 }
 
 impl ConnectError {
-    pub(in crate::bluetooth::mtk) fn to_user_message(&self) -> String {
+    pub(in crate::bluetooth::mtk) fn to_bt_error(&self) -> BtErrorKind {
         match self {
-            ConnectError::Cancelled => "キャンセルされました".to_string(),
-            ConnectError::HidNotEstablished => {
-                "HID未確立（対象デバイスのキーボード入力を確認できません）".to_string()
-            }
+            ConnectError::Cancelled => BtErrorKind::Cancelled,
+            ConnectError::HidNotEstablished => BtErrorKind::HidNotEstablished,
             ConnectError::AuthFailed {
                 context,
                 raw_reason,
-            } => format!("{}: {}", context, short_err(raw_reason)),
-            ConnectError::Other(msg) => msg.clone(),
+            } => {
+                let reason = raw_reason.clone();
+                match context {
+                    AuthFailContext::Pair => BtErrorKind::PairingAuthFailed { reason },
+                    AuthFailContext::Connect => BtErrorKind::ConnectAuthFailed { reason },
+                }
+            }
+            ConnectError::Other(err) => err.clone(),
         }
     }
 }
 
 /// Maps a typed connect failure to an auto-reconnect outcome. Pure: the caller
-/// owns the `self.status_text` side effect for the `BondInvalid` case.
+/// owns the `self.status` side effect for the `BondInvalid` case.
 fn map_connect_error_to_auto_reconnect(
     target_mac: &str,
     cancelled: bool,
@@ -83,9 +90,9 @@ fn map_connect_error_to_auto_reconnect(
         },
         ConnectError::AuthFailed { raw_reason, .. } => AutoReconnectOutcome::BondInvalid {
             mac: target_mac.to_string(),
-            reason: short_err(&raw_reason),
+            reason: raw_reason,
         },
-        ConnectError::Other(msg) => AutoReconnectOutcome::NotReady(msg),
+        ConnectError::Other(err) => AutoReconnectOutcome::NotReady(err),
     }
 }
 
@@ -132,10 +139,10 @@ impl MtkBluedroidBackend {
             Ok(props) => parse_connect_info(&props),
             Err(e) => {
                 if matches!(e, DbusError::UnknownObject(_)) {
-                    self.status_text = format!("未検出 ({})：スキャンしてください", mac);
-                    return Err(ConnectError::Other(
-                        "デバイス未検出（先に「周辺をスキャン」を実行）".to_string(),
-                    ));
+                    self.status = BtStatusKind::DeviceNotFound {
+                        mac: mac.to_string(),
+                    };
+                    return Err(ConnectError::Other(BtErrorKind::DeviceNotFound));
                 }
                 DeviceConnectInfo::default()
             }
@@ -177,7 +184,7 @@ impl MtkBluedroidBackend {
             Ok(step) => step,
             Err(ConnectError::Cancelled) => {
                 self.clear_pairing_prompt();
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
             Err(err) => return Err(err),
@@ -235,7 +242,7 @@ impl MtkBluedroidBackend {
                 self.cancel_pairing(&target_path);
                 self.abort_pending_connect(&target_path);
                 self.clear_pairing_prompt();
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
         }
@@ -267,7 +274,7 @@ impl MtkBluedroidBackend {
             Err(ConnectError::HidNotEstablished) => {}
             Err(ConnectError::Cancelled) => {
                 self.clear_pairing_prompt();
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
             Err(err) => {
@@ -287,7 +294,7 @@ impl MtkBluedroidBackend {
 
         if kbd_ready {
             self.clear_pairing_prompt();
-            self.status_text = format!("接続済（入力可能）: {}", display);
+            self.status = BtStatusKind::ConnectedReady { display };
             Ok(outcome)
         } else {
             eprintln!(
@@ -296,7 +303,7 @@ impl MtkBluedroidBackend {
             );
             self.clear_pairing_prompt();
             if self.is_cancelled() {
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
             if !self.hid_probe.has_external_keyboard() {
@@ -322,13 +329,10 @@ impl MtkBluedroidBackend {
                 );
             }
             if self.is_cancelled() {
-                self.status_text = "接続を中止しました".to_string();
+                self.status = BtStatusKind::ConnectCancelled;
                 return Err(ConnectError::Cancelled);
             }
-            self.status_text = format!(
-                "BT接続済・対象HID未確認: {}（接続先を確認してください）",
-                display
-            );
+            self.status = BtStatusKind::ConnectedHidUnverified { display };
             Err(ConnectError::HidNotEstablished)
         }
     }
@@ -432,7 +436,7 @@ impl MtkBluedroidBackend {
                 mac,
                 poll_start.elapsed().as_secs_f32()
             );
-            return AutoReconnectOutcome::NotReady("ペア済みデバイス未検出".to_string());
+            return AutoReconnectOutcome::NotReady(BtErrorKind::PairedDeviceNotFound);
         };
 
         match self.connect_device_inner(
@@ -448,8 +452,7 @@ impl MtkBluedroidBackend {
                 let outcome =
                     map_connect_error_to_auto_reconnect(&target_mac, self.is_cancelled(), err);
                 if matches!(outcome, AutoReconnectOutcome::BondInvalid { .. }) {
-                    self.status_text =
-                        format!("ペア情報無効 ({})：解除して再ペアしてください", target_mac);
+                    self.status = BtStatusKind::BondInvalid { mac: target_mac };
                 }
                 outcome
             }
@@ -459,19 +462,20 @@ impl MtkBluedroidBackend {
     pub(in crate::bluetooth::mtk) fn disconnect_device_inner(
         &mut self,
         mac: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), BtErrorKind> {
         let dev_path = device_path(mac);
         self.ensure_device_introspected(&dev_path);
-        dbus_call(&dev_path, "org.bluez.Device1.Disconnect", &[])
-            .map_err(|e| e.to_user_message())?;
-        self.status_text = format!("切断済 ({})", mac);
+        dbus_call(&dev_path, "org.bluez.Device1.Disconnect", &[]).map_err(|e| e.to_bt_error())?;
+        self.status = BtStatusKind::Disconnected {
+            mac: mac.to_string(),
+        };
         Ok(())
     }
 
     pub(in crate::bluetooth::mtk) fn remove_device_inner(
         &mut self,
         mac: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), BtErrorKind> {
         if !self.powered {
             self.set_powered_inner(true)?;
         }
@@ -480,10 +484,12 @@ impl MtkBluedroidBackend {
         let _ = dbus_call(&dev_path, "org.bluez.Device1.Disconnect", &[]);
         let obj_arg = format!("objpath:{}", dev_path);
         dbus_call(ADAPTER_PATH, "org.bluez.Adapter1.RemoveDevice", &[&obj_arg])
-            .map_err(|e| e.to_user_message())?;
+            .map_err(|e| e.to_bt_error())?;
         self.known_names.remove(&mac.to_ascii_uppercase());
         eprintln!("[bt-mtk] RemoveDevice({}) OK", mac);
-        self.status_text = format!("ペア解除済 ({})", mac);
+        self.status = BtStatusKind::Removed {
+            mac: mac.to_string(),
+        };
         Ok(())
     }
 }

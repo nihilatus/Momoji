@@ -375,7 +375,7 @@ fn bt_pairing_preemption_tears_down_furigana_edit() {
         device_name: "KB".into(),
         code: Some("123456".into()),
         entered: Some(0),
-        summary: "Confirm".into(),
+        summary: crate::kernel::PairingSummaryKind::Custom("Confirm".into()),
         confirmed_by_user: false,
     });
     let _ = app.tick_timers();
@@ -637,7 +637,7 @@ fn teardown_transient_modes_reports_overlay_closure_and_escalates_refresh() {
         device_name: "KB".into(),
         code: Some("123456".into()),
         entered: Some(0),
-        summary: "Confirm".into(),
+        summary: crate::kernel::PairingSummaryKind::Custom("Confirm".into()),
         confirmed_by_user: false,
     });
     assert_eq!(app.tick_timers(), RefreshMode::QualityGc16);
@@ -652,7 +652,7 @@ fn teardown_transient_modes_reports_overlay_closure_and_escalates_refresh() {
         device_name: "KB".into(),
         code: Some("654321".into()),
         entered: Some(0),
-        summary: "Confirm".into(),
+        summary: crate::kernel::PairingSummaryKind::Custom("Confirm".into()),
         confirmed_by_user: false,
     });
     assert_eq!(app.tick_timers(), RefreshMode::ForceFull);
