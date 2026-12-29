@@ -1,5 +1,5 @@
 //! Checks 4, 8, 9, 10, 11 + launcher chains: Markdown links/paths, CI triggers,
-//! Kobo launch preflight chains, Linux-only guard, and root AGENTS.md budget.
+//! Kobo launch preflight chains, Linux-only guard, and doc size budgets.
 
 use crate::common::{assert_no_violations, read_text_file, workspace_root};
 use crate::file_hygiene::collect_workspace_files;
@@ -417,7 +417,7 @@ fn lib_rs_keeps_linux_only_compile_guard() {
 }
 
 // ---------------------------------------------------------------------------
-// 11. Root AGENTS.md size budget
+// 11. Root AGENTS.md & developer-map.md size budgets
 // ---------------------------------------------------------------------------
 
 /// Root `AGENTS.md` is loaded into every AI session, so it is capped to keep
@@ -435,6 +435,26 @@ fn root_agents_md_within_size_budget() {
          Do not raise the budget to make this pass: move module-specific or \
          test-enforced detail to its single home (module AGENTS.md, a doc comment \
          at the point of use, or a test assertion message) per root AGENTS.md §6.",
+        path.display()
+    );
+}
+
+/// `docs/developer-map.md` is a high-level navigation map packed into LLM
+/// context, so it is capped to keep it from turning into a symbol catalog
+/// or refactoring changelog. Raising this value is a maintainer decision.
+const DEVELOPER_MAP_MAX_BYTES: usize = 24 * 1024;
+
+#[test]
+fn developer_map_within_size_budget() {
+    let path = workspace_root().join("docs/developer-map.md");
+    let len = read_text_file(&path).len();
+    assert!(
+        len <= DEVELOPER_MAP_MAX_BYTES,
+        "{} is {len} bytes, over the {DEVELOPER_MAP_MAX_BYTES}-byte budget. \
+         Do not raise the budget to make this pass: keep only module \
+         responsibilities, call paths, and entry points here, and move \
+         symbol catalogs or implementation details to module `//!` headers, \
+         submodule AGENTS.md, or SSOT.",
         path.display()
     );
 }

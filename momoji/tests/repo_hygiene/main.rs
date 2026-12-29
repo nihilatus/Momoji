@@ -33,7 +33,7 @@
 //! 9. `lib.rs` keeps the Linux-only `compile_error!` guard.
 //! 10. CI push / pull-request path filters cover root guidance, README, docs,
 //!     and the LLM context packer.
-//! 11. Root `AGENTS.md` stays within its byte budget (`ROOT_AGENTS_MD_MAX_BYTES`).
+//! 11. Root `AGENTS.md` (`ROOT_AGENTS_MD_MAX_BYTES`) and `docs/developer-map.md` (`DEVELOPER_MAP_MAX_BYTES`) stay within their byte budgets.
 //! 12. Non-test runtime code in `momoji/src/` performs direct file writes
 //!     (`fs::write`, `fs::copy`, `File::create`/`File::create_new`/
 //!     `File::options`, `OpenOptions::new`, `fs::rename`,

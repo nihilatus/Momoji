@@ -25,7 +25,7 @@
 | environment variables | [docs/environment.md](docs/environment.md) |
 | verification tiers | [`xtask/src/verify.rs`](xtask/src/verify.rs) header (SSOT) |
 
-L1+ changes update `docs/developer-map.md` in the same change.
+Structural changes (modules, call paths, task entry points, SSOT paths) update `docs/developer-map.md` in the same change (24 KiB budget; no per-symbol catalogs or refactor history).
 
 ## 2. Verify & Report
 
