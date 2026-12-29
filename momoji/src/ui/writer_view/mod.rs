@@ -11,7 +11,6 @@ use crate::writer::{
     virtual_para_start_unit, AbsoluteClauseSpan, BodyInsets, PaneLayoutCache, ParagraphLayout,
     ParagraphPatch, PreparedWindow, WriterDocumentBuffer, WriterTypography, WriterViewport,
 };
-use diff_marks::ParaDiffMark;
 use std::ops::{Range, RangeInclusive};
 
 pub const STATUS_BAR_HEIGHT: f32 = 76.0;
@@ -24,7 +23,7 @@ pub(crate) use candidate_bar::render_candidate_bar;
 pub use candidate_bar::{
     compute_candidate_bar_layout, CandidateBarLayout, CandidateSlotLayout, CandidateTapAction,
 };
-pub use diff_marks::DiffRenderContext;
+pub use diff_marks::{ParaDiffMark, PreparedDiffMarks};
 pub(crate) use status_bar::render_status_bar;
 pub use status_bar::{bt_badge_rect, menu_trigger_rect};
 
@@ -52,14 +51,15 @@ pub struct BodyRenderOutput {
     pub candidate_bar: Option<CandidateBarLayout>,
 }
 
-/// Read-only snapshot passed to `render_writer_body`: all layout convergence
-/// and overlay assembly happen beforehand in `writer/viewport` + `app/frame_prep`.
+/// Read-only snapshot passed to `render_writer_body`: all layout convergence,
+/// overlay assembly, and diff mark precomputation happen beforehand in
+/// `writer/viewport` + `app/frame_prep`.
 #[derive(Clone, Copy)]
 pub struct PreparedPaneFrame<'a> {
     pub window: &'a PreparedWindow,
     pub buf: &'a WriterDocumentBuffer,
     pub cache: &'a PaneLayoutCache,
-    pub diff: Option<DiffRenderContext<'a>>,
+    pub diff: Option<&'a PreparedDiffMarks>,
 }
 
 /// Read-only snapshot passed to `render_writer_screen`.
@@ -131,15 +131,9 @@ pub(super) fn for_each_visible_para(
             break;
         }
         let info = frame.cache.paragraph_info(para_idx).unwrap();
+        let mark = frame.diff.and_then(|diff| diff.mark_for_para(para_idx));
         if let Some(patch) = overlay.and_then(|o| o.patch_for_para(para_idx)) {
-            let mark = diff_marks::para_diff_mark(
-                frame.buf,
-                frame.diff,
-                info.para_start_byte,
-                info.para_body_end_byte - info.para_start_byte,
-                false,
-            );
-            if let Some(mark) = &mark {
+            if let Some(mark) = mark {
                 on_event(VisibleParaEvent::PatchSideBar {
                     para_start_unit,
                     visual_units: patch.total_visual_units,
@@ -164,13 +158,6 @@ pub(super) fn for_each_visible_para(
             let body_cow = frame
                 .buf
                 .slice_cow(info.para_start_byte..info.para_body_end_byte);
-            let mark = diff_marks::para_diff_mark(
-                frame.buf,
-                frame.diff,
-                info.para_start_byte,
-                body_cow.len(),
-                true,
-            );
             let slice = ParagraphSlice {
                 content: &body_cow,
                 layout,
@@ -179,7 +166,7 @@ pub(super) fn for_each_visible_para(
                 patch_local_base: 0,
                 clause_spans: &[],
                 overlay: None,
-                diff_mark: mark.as_ref(),
+                diff_mark: mark,
             };
             on_event(VisibleParaEvent::Slice(&slice));
         }

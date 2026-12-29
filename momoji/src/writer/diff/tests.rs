@@ -214,7 +214,7 @@ fn inline_diff_handles_cjk_graphemes_and_caps_mega_paragraph() {
 fn inline_diff_cache_hits_evicts_lru_and_diffs_beyond_old_cluster_cap() {
     use std::cell::Cell;
 
-    let cache = InlineDiffCache::new();
+    let mut cache = InlineDiffCache::new();
     let key = |n: u64| (n, n + 100, 3, n + 200, n + 300, 3);
     let compute_calls = Cell::new(0usize);
 
@@ -352,7 +352,7 @@ fn inline_diff_returns_explicit_stats_and_respects_projected_ruby_runs() {
     assert_eq!(stats.right_rem, 1);
     assert!(!stats.degraded);
 
-    let cache = InlineDiffCache::new();
+    let mut cache = InlineDiffCache::new();
     let cached = cache.get_or_compute_with_stats((1, 2, 3, 4, 5, 6), || {
         let (ranges, s) = diff_paragraph_inline_with_stats("あいう", "あいXう");
         (ranges, Some(s))

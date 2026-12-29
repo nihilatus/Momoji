@@ -8,8 +8,8 @@ use crate::writer::viewport::{
 use crate::writer::{
     horizontal_line_baseline_y, place_horizontal, place_vertical, prepare_visible_window,
     vertical_col_center_x, BodyInsets, InlineClauseSpan, InlineOverlayInput, LayoutKey,
-    ParagraphTree, PhantomDeletionGap, PhantomLayoutView, WindowPrepInput,
-    DEFAULT_RUBY_SCALE_PERMILLE, DEFAULT_TYPESET_METRICS,
+    PhantomDeletionGap, PhantomLayoutView, WindowPrepInput, DEFAULT_RUBY_SCALE_PERMILLE,
+    DEFAULT_TYPESET_METRICS,
 };
 use std::borrow::Cow;
 
@@ -39,7 +39,7 @@ struct TestFrameInput<'a> {
     buf: &'a WriterDocumentBuffer,
     ime: &'a ImeRenderState,
     phantom_gap: Option<&'a PhantomDeletionGap>,
-    diff: Option<DiffRenderContext<'a>>,
+    diff: Option<&'a PreparedDiffMarks>,
 }
 
 fn prep_and_render_screen(
@@ -776,7 +776,7 @@ fn render_diff_pane(
     direction: WritingDirection,
     w: usize,
     h: usize,
-    diff: Option<DiffRenderContext<'_>>,
+    diff: Option<&PreparedDiffMarks>,
 ) -> GrayCanvas {
     let mut canvas = GrayCanvas::new(w, h);
     let mut fonts = SwashFontEngine::empty();
@@ -825,26 +825,44 @@ fn render_diff_pane(
 
 #[test]
 fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
-    use crate::writer::{diff_paragraph_trees, DiffKind};
+    use crate::writer::DiffKind;
     // Each change is isolated by equal anchor paragraphs so the
     // Deleted / Modified / Inserted kinds stay distinct.
     let left_text = "共通行\n旧行\n間隔一\n変更前の文です\n間隔二\n末尾行";
     let right_text = "共通行\n間隔一\n変更後の文です\n間隔二\n新行\n末尾行";
-    let left_tree = ParagraphTree::from_str(left_text);
-    let right_tree = ParagraphTree::from_str(right_text);
-    let hunks = diff_paragraph_trees(&left_tree, &right_tree);
-    let kinds: Vec<DiffKind> = hunks.iter().map(|h| h.kind).collect();
-    assert_eq!(
-        kinds,
+    let left_marks = PreparedDiffMarks::new(
+        0,
         vec![
-            DiffKind::Equal,
-            DiffKind::Deleted,
-            DiffKind::Equal,
-            DiffKind::Modified,
-            DiffKind::Equal,
-            DiffKind::Inserted,
-            DiffKind::Equal,
-        ]
+            None,
+            Some(ParaDiffMark {
+                kind: DiffKind::Deleted,
+                inline_ranges: Vec::new(),
+            }),
+            None,
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: std::iter::once("変更".len().."変更前".len()).collect(),
+            }),
+            None,
+            None,
+        ],
+    );
+    let right_marks = PreparedDiffMarks::new(
+        0,
+        vec![
+            None,
+            None,
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: std::iter::once("変更".len().."変更後".len()).collect(),
+            }),
+            None,
+            Some(ParaDiffMark {
+                kind: DiffKind::Inserted,
+                inline_ranges: Vec::new(),
+            }),
+            None,
+        ],
     );
 
     let mut left_buf = WriterDocumentBuffer::new(left_text);
@@ -856,18 +874,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
         for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
             // Right (current manuscript) pane: Deleted side has no
             // paragraph here; Modified + Inserted marks must paint.
-            let with_diff = render_diff_pane(
-                &right_buf,
-                direction,
-                w,
-                h,
-                Some(DiffRenderContext {
-                    hunks: &hunks,
-                    from_left: false,
-                    other_tree: &left_tree,
-                    inline_cache: None,
-                }),
-            );
+            let with_diff = render_diff_pane(&right_buf, direction, w, h, Some(&right_marks));
             let without = render_diff_pane(&right_buf, direction, w, h, None);
             assert_ne!(
                 with_diff.pixels, without.pixels,
@@ -875,18 +882,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
             );
 
             // Left (baseline) pane: Deleted + Modified marks must paint.
-            let with_diff = render_diff_pane(
-                &left_buf,
-                direction,
-                w,
-                h,
-                Some(DiffRenderContext {
-                    hunks: &hunks,
-                    from_left: true,
-                    other_tree: &right_tree,
-                    inline_cache: None,
-                }),
-            );
+            let with_diff = render_diff_pane(&left_buf, direction, w, h, Some(&left_marks));
             let without = render_diff_pane(&left_buf, direction, w, h, None);
             assert_ne!(
                 with_diff.pixels, without.pixels,
@@ -895,7 +891,7 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
         }
     }
 
-    // Single-pane rendering (no diff context) paints the cursor/body.
+    // Single-pane rendering (no diff marks) paints the cursor/body.
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
         let cached = render_diff_pane(&right_buf, direction, 800, 600, None);
         let body_len = (600 - STATUS_BAR_HEIGHT as usize) * 800;
@@ -906,105 +902,29 @@ fn split_diff_rendering_paints_marks_both_directions_and_screen_shapes() {
     }
 
     // A Modified paragraph containing a lone '\r' splits into several
-    // layout paragraphs; inline ranges must clip safely (no panic).
-    let left_cr = "共通\r変更前の文です\n末尾";
+    // layout paragraphs with pre-clipped inline ranges.
     let right_cr = "共通\r変更後の文です\n末尾";
-    let left_cr_tree = ParagraphTree::from_str(left_cr);
-    let right_cr_tree = ParagraphTree::from_str(right_cr);
-    let cr_hunks = diff_paragraph_trees(&left_cr_tree, &right_cr_tree);
+    let cr_marks = PreparedDiffMarks::new(
+        0,
+        vec![
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: Vec::new(),
+            }),
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: std::iter::once("変更".len().."変更後".len()).collect(),
+            }),
+            None,
+        ],
+    );
     let mut cr_buf = WriterDocumentBuffer::new(right_cr);
     cr_buf.move_cursor(0, false);
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
-        let with_diff = render_diff_pane(
-            &cr_buf,
-            direction,
-            800,
-            600,
-            Some(DiffRenderContext {
-                hunks: &cr_hunks,
-                from_left: false,
-                other_tree: &left_cr_tree,
-                inline_cache: None,
-            }),
-        );
+        let with_diff = render_diff_pane(&cr_buf, direction, 800, 600, Some(&cr_marks));
         let without = render_diff_pane(&cr_buf, direction, 800, 600, None);
         assert_ne!(with_diff.pixels, without.pixels, "lone-CR marks missing");
     }
-}
-
-#[test]
-fn long_paragraph_diff_marks_track_edits_and_survive_cache_clear() {
-    use crate::writer::{diff_paragraph_trees, DiffKind, InlineDiffCache};
-
-    // Two long paragraphs differing only in the first and last
-    // characters, separated by 700 identical Japanese clusters.
-    let middle = "あ".repeat(700);
-    let left_text = format!("x{middle}x");
-    let right_text = format!("y{middle}y");
-    let tail = 1 + middle.len();
-    let left_tree = ParagraphTree::from_str(&left_text);
-    let right_tree = ParagraphTree::from_str(&right_text);
-    let hunks = diff_paragraph_trees(&left_tree, &right_tree);
-    let right_buf = WriterDocumentBuffer::new(&right_text);
-    let cache = InlineDiffCache::new();
-    let ctx = DiffRenderContext {
-        hunks: &hunks,
-        from_left: false,
-        other_tree: &left_tree,
-        inline_cache: Some(&cache),
-    };
-
-    let mark = super::diff_marks::para_diff_mark(&right_buf, Some(ctx), 0, right_text.len(), true)
-        .expect("modified paragraph must carry a diff mark");
-    assert_eq!(mark.kind, DiffKind::Modified);
-    assert_eq!(mark.inline_ranges, vec![0..1, tail..tail + 1]);
-    assert_eq!(cache.len(), 1);
-
-    // A second frame hits the cache and returns identical marks.
-    let mark_hit =
-        super::diff_marks::para_diff_mark(&right_buf, Some(ctx), 0, right_text.len(), true)
-            .expect("modified paragraph must carry a diff mark");
-    assert_eq!(mark_hit.inline_ranges, mark.inline_ranges);
-    assert_eq!(cache.len(), 1);
-
-    // Editing the first character to match the baseline must drop the
-    // head range on the next frame (hash-keyed invalidation), leaving
-    // only the tail difference.
-    let right_text2 = format!("x{middle}y");
-    let right_tree2 = ParagraphTree::from_str(&right_text2);
-    let hunks2 = diff_paragraph_trees(&left_tree, &right_tree2);
-    let right_buf2 = WriterDocumentBuffer::new(&right_text2);
-    let ctx2 = DiffRenderContext {
-        hunks: &hunks2,
-        from_left: false,
-        other_tree: &left_tree,
-        inline_cache: Some(&cache),
-    };
-    let mark2 =
-        super::diff_marks::para_diff_mark(&right_buf2, Some(ctx2), 0, right_text2.len(), true)
-            .expect("modified paragraph must carry a diff mark");
-    assert_eq!(mark2.inline_ranges, vec![tail..tail + 1]);
-
-    // Toggling diff comparison off/on is modelled by clearing the
-    // cache; recomputation reproduces the identical marks, as does
-    // rendering without a cache at all.
-    cache.clear();
-    assert!(cache.is_empty());
-    let mark3 =
-        super::diff_marks::para_diff_mark(&right_buf2, Some(ctx2), 0, right_text2.len(), true)
-            .expect("modified paragraph must carry a diff mark");
-    assert_eq!(mark3.inline_ranges, mark2.inline_ranges);
-
-    let ctx_none = DiffRenderContext {
-        hunks: &hunks2,
-        from_left: false,
-        other_tree: &left_tree,
-        inline_cache: None,
-    };
-    let mark4 =
-        super::diff_marks::para_diff_mark(&right_buf2, Some(ctx_none), 0, right_text2.len(), true)
-            .expect("modified paragraph must carry a diff mark");
-    assert_eq!(mark4.inline_ranges, mark2.inline_ranges);
 }
 
 #[test]
@@ -1249,12 +1169,23 @@ fn transient_combined_ime_and_phantom_match_composed_layout() {
 
 #[test]
 fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
-    use crate::writer::diff_paragraph_trees;
-    let left_text = "共通行\n旧行です\n変更前の文です\n末尾行";
+    use crate::writer::DiffKind;
     let right_text = "共通行\n変更後の文です\n新行です\n末尾行";
-    let left_tree = ParagraphTree::from_str(left_text);
-    let right_tree = ParagraphTree::from_str(right_text);
-    let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+    let diff_marks = PreparedDiffMarks::new(
+        0,
+        vec![
+            None,
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: Vec::new(),
+            }),
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: Vec::new(),
+            }),
+            None,
+        ],
+    );
 
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
         let render = |with_diff: bool| -> (GrayCanvas, WriterViewport) {
@@ -1305,12 +1236,7 @@ fn transient_overlay_preserves_diff_side_bar_and_manual_anchor() {
                     buf: &buf,
                     ime: &ime,
                     phantom_gap: Some(&gap),
-                    diff: with_diff.then_some(DiffRenderContext {
-                        hunks: &hunks,
-                        from_left: false,
-                        other_tree: &left_tree,
-                        inline_cache: None,
-                    }),
+                    diff: with_diff.then_some(&diff_marks),
                 },
             );
             (canvas, viewport)
@@ -1595,12 +1521,19 @@ fn ime_clause_spans_paint_lines_that_absent_spans_do_not() {
 
 #[test]
 fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
-    use crate::writer::diff_paragraph_trees;
-    let left_text = "共通\n変更前の文です\n末尾";
+    use crate::writer::DiffKind;
     let right_text = "共通\n変更後の文です\n末尾";
-    let left_tree = ParagraphTree::from_str(left_text);
-    let right_tree = ParagraphTree::from_str(right_text);
-    let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+    let diff_marks = PreparedDiffMarks::new(
+        0,
+        vec![
+            None,
+            Some(ParaDiffMark {
+                kind: DiffKind::Modified,
+                inline_ranges: Vec::new(),
+            }),
+            None,
+        ],
+    );
 
     let render = |with_diff: bool| -> GrayCanvas {
         let mut buf = WriterDocumentBuffer::new(right_text);
@@ -1644,12 +1577,7 @@ fn multi_sub_patch_vertical_diff_side_bar_paints_once_at_first_column() {
                 buf: &buf,
                 ime: &ime,
                 phantom_gap: None,
-                diff: with_diff.then_some(DiffRenderContext {
-                    hunks: &hunks,
-                    from_left: false,
-                    other_tree: &left_tree,
-                    inline_cache: None,
-                }),
+                diff: with_diff.then_some(&diff_marks),
             },
         );
         canvas

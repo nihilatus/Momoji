@@ -698,13 +698,40 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     {
         use crate::ime::{ImePhase, ImeRenderState};
         use crate::kernel::RectF;
-        use crate::writer::{diff_paragraph_trees, ParagraphTree, WriterDocumentBuffer};
+        use crate::writer::{DiffKind, WriterDocumentBuffer};
 
         let left_text = "共通行\n旧行\n変更前の文です\n末尾行";
         let right_text = "共通行\n変更後の文です\n新行\n末尾行";
-        let left_tree = ParagraphTree::from_str(left_text);
-        let right_tree = ParagraphTree::from_str(right_text);
-        let hunks = diff_paragraph_trees(&left_tree, &right_tree);
+        let left_marks = PreparedDiffMarks::new(
+            0,
+            vec![
+                None,
+                Some(ParaDiffMark {
+                    kind: DiffKind::Deleted,
+                    inline_ranges: Vec::new(),
+                }),
+                Some(ParaDiffMark {
+                    kind: DiffKind::Modified,
+                    inline_ranges: std::iter::once("変更".len().."変更前".len()).collect(),
+                }),
+                None,
+            ],
+        );
+        let right_marks = PreparedDiffMarks::new(
+            0,
+            vec![
+                None,
+                Some(ParaDiffMark {
+                    kind: DiffKind::Modified,
+                    inline_ranges: std::iter::once("変更".len().."変更後".len()).collect(),
+                }),
+                Some(ParaDiffMark {
+                    kind: DiffKind::Inserted,
+                    inline_ranges: Vec::new(),
+                }),
+                None,
+            ],
+        );
         let idle = ImeRenderState {
             phase: ImePhase::Idle,
             inline_text: String::new(),
@@ -714,10 +741,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             selected_candidate_index: 0,
         };
         for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
-            for (text, from_left, other_tree) in [
-                (left_text, true, &right_tree),
-                (right_text, false, &left_tree),
-            ] {
+            for (text, diff_marks) in [(left_text, &left_marks), (right_text, &right_marks)] {
                 let mut buf = WriterDocumentBuffer::new(text);
                 buf.move_cursor(0, false);
                 let metrics = buf.text_metrics();
@@ -773,12 +797,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
                             window: &window,
                             buf: &buf,
                             cache: &pane_cache,
-                            diff: Some(DiffRenderContext {
-                                hunks: &hunks,
-                                from_left,
-                                other_tree,
-                                inline_cache: None,
-                            }),
+                            diff: Some(diff_marks),
                         },
                         viewport: &pane_viewport,
                         model: &model,

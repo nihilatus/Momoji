@@ -3,7 +3,7 @@
 use super::DocumentId;
 use crate::kernel::RectF;
 use crate::writer::{
-    DiffHunk, InlineDiffCache, OutlineEntry, PaneLayoutCache, PhantomDeletionGap,
+    DiffHunk, InlineDiffCache, OutlineEntry, PaneLayoutCache, ParagraphTree, PhantomDeletionGap,
     WriterDocumentBuffer, WriterViewport,
 };
 use std::time::Instant;
@@ -204,4 +204,16 @@ impl DiffCache {
         self.inline_cache.clear();
         self.version = self.version.wrapping_add(1);
     }
+}
+
+/// Disjoint borrow of split-diff inputs for one pane so `app/display/frame_prep.rs`
+/// can compute Tier-2 inline marks through `&mut InlineDiffCache` without cloning
+/// hunks or paragraph trees.
+pub(in crate::app) struct SplitDiffPrepParts<'a> {
+    pub hunks: &'a [DiffHunk],
+    pub from_left: bool,
+    pub this_buf: &'a WriterDocumentBuffer,
+    pub other_tree: &'a ParagraphTree,
+    pub cache: &'a PaneLayoutCache,
+    pub inline_cache: &'a mut InlineDiffCache,
 }

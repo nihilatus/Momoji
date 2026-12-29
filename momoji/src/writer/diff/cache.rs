@@ -1,6 +1,5 @@
 use super::{InlineDiffKey, InlineDiffPerfStats, InlineDiffRanges};
 use crate::sys_util::{duration_us, perf_debug_enabled, perf_us_display, LruCache};
-use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 /// Maximum entries retained by [`InlineDiffCache`].
@@ -8,13 +7,12 @@ pub(super) const MAX_INLINE_DIFF_CACHE_ENTRIES: usize = 64;
 
 /// Small LRU cache of Tier-2 inline diffs so every frame does not
 /// recompute `diff_paragraph_inline` for each visible `Modified`
-/// paragraph. Interior mutability (`RefCell`) keeps the render
-/// contexts `Copy`; rendering is main-thread only and the compute
-/// closure never re-enters the cache.
+/// paragraph. Callers borrow it mutably during pre-render frame prep
+/// before invoking the read-only `ui/` layer.
 #[derive(Debug, Default)]
 pub struct InlineDiffCache {
-    inner: RefCell<LruCache<InlineDiffKey, InlineDiffRanges>>,
-    perf_hits_since_miss: Cell<u64>,
+    inner: LruCache<InlineDiffKey, InlineDiffRanges>,
+    perf_hits_since_miss: u64,
 }
 
 impl InlineDiffCache {
@@ -23,22 +21,21 @@ impl InlineDiffCache {
     }
 
     pub fn len(&self) -> usize {
-        self.inner.borrow().len()
+        self.inner.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.inner.borrow().is_empty()
+        self.inner.is_empty()
     }
 
-    pub fn clear(&self) {
-        self.inner.borrow_mut().clear();
+    pub fn clear(&mut self) {
+        self.inner.clear();
     }
 
     /// Returns the cached ranges for `key`, or computes, stores and
-    /// returns them. `compute` runs only on a miss and never while the
-    /// cache is borrowed.
+    /// returns them. `compute` runs only on a miss.
     pub fn get_or_compute(
-        &self,
+        &mut self,
         key: InlineDiffKey,
         compute: impl FnOnce() -> InlineDiffRanges,
     ) -> InlineDiffRanges {
@@ -49,33 +46,29 @@ impl InlineDiffCache {
     /// [`InlineDiffPerfStats`] from the compute closure for `[perf][diff]`
     /// diagnostics (no `thread_local!` side channel).
     pub fn get_or_compute_with_stats(
-        &self,
+        &mut self,
         key: InlineDiffKey,
         compute: impl FnOnce() -> (InlineDiffRanges, Option<InlineDiffPerfStats>),
     ) -> InlineDiffRanges {
         let perf = perf_debug_enabled();
-        if let Some(hit) = self.inner.borrow_mut().get(&key) {
+        if let Some(hit) = self.inner.get(&key) {
             if perf {
-                self.perf_hits_since_miss
-                    .set(self.perf_hits_since_miss.get().saturating_add(1));
+                self.perf_hits_since_miss = self.perf_hits_since_miss.saturating_add(1);
             }
             return hit.clone();
         }
         let t0 = perf.then(Instant::now);
         let (computed, inline_stats) = compute();
         let dur_us = t0.map(|s| duration_us(s.elapsed())).unwrap_or(0);
-        let cache_len = {
-            let mut cache = self.inner.borrow_mut();
-            while cache.len() >= MAX_INLINE_DIFF_CACHE_ENTRIES {
-                if cache.remove_lru().is_none() {
-                    break;
-                }
+        while self.inner.len() >= MAX_INLINE_DIFF_CACHE_ENTRIES {
+            if self.inner.remove_lru().is_none() {
+                break;
             }
-            cache.insert(key, computed.clone());
-            cache.len()
-        };
+        }
+        self.inner.insert(key, computed.clone());
+        let cache_len = self.inner.len();
         if perf {
-            let prev_hits = self.perf_hits_since_miss.replace(0);
+            let prev_hits = std::mem::take(&mut self.perf_hits_since_miss);
             let (lb, rb, lc, rc, lr, rr, degraded) = match inline_stats {
                 Some(s) => (
                     s.left_bytes,

@@ -45,8 +45,8 @@ pub use split_view::{
 };
 pub use writer_view::{
     bt_badge_rect, menu_trigger_rect, render_writer_body, render_writer_screen, BodyRenderMetrics,
-    BodyRenderOutput, CandidateBarLayout, CandidateTapAction, DiffRenderContext, PreparedPaneFrame,
-    PreparedScreenFrame, WriterRenderModel, STATUS_BAR_HEIGHT,
+    BodyRenderOutput, CandidateBarLayout, CandidateTapAction, ParaDiffMark, PreparedDiffMarks,
+    PreparedPaneFrame, PreparedScreenFrame, WriterRenderModel, STATUS_BAR_HEIGHT,
 };
 
 #[cfg(test)]
