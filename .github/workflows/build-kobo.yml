@@ -110,10 +110,11 @@ jobs:
             ~/.cargo/git
             ${{ runner.temp }}/cargo-home/registry
             ${{ runner.temp }}/cargo-home/git
+            ${{ runner.temp }}/rustup
             target/*
             !target/momoji-assets
             !target/asset-cache
-          key: cargo-armv7-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-armv7-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-armv7-${{ runner.os }}-
 
@@ -144,13 +145,15 @@ jobs:
 
       - name: Cross-compile momoji (static musl)
         run: |
-          mkdir -p "${{ runner.temp }}/cargo-home/registry" "${{ runner.temp }}/cargo-home/git"
+          mkdir -p "${{ runner.temp }}/cargo-home/registry" "${{ runner.temp }}/cargo-home/git" "${{ runner.temp }}/rustup"
           docker run --rm \
+            -e RUSTUP_HOME=/root/.rustup \
             -v "${{ github.workspace }}:/work" \
             -v "${{ runner.temp }}/cargo-home/registry:/root/.cargo/registry" \
             -v "${{ runner.temp }}/cargo-home/git:/root/.cargo/git" \
+            -v "${{ runner.temp }}/rustup:/root/.rustup" \
             -w /work \
-            ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main \
+            ghcr.io/cross-rs/armv7-unknown-linux-musleabihf:main@sha256:56895ccdbc473efcc78a2ac984bcd57c9c4cd298a3d2f34b391b89b791daeb6e \
             bash -euo pipefail -c '
               export PATH="/root/.cargo/bin:$PATH"
               if ! command -v cargo >/dev/null 2>&1; then
