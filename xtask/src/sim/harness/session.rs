@@ -79,7 +79,10 @@ impl SimSession {
                 SimAssets::Real {
                     fonts_dir, dict, ..
                 } => (
-                    SwashFontEngine::load_from_dir(fonts_dir),
+                    SwashFontEngine::load_from_dir_with_lang(
+                        fonts_dir,
+                        momoji::writer::TYPESET_PROFILE_JA.vertical_gsub_lang_tag,
+                    ),
                     Box::new(SharedKkcDictionary(Arc::clone(dict))),
                 ),
                 SimAssets::Empty => (

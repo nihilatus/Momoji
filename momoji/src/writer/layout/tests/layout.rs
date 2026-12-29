@@ -848,8 +848,8 @@ fn projected_entry_points_and_ruby_scale_seams_stay_plain() {
         crate::writer::inline_text::InlineProjectionMode::Plain
     );
     let ruby_key = plain_key.with_ruby_scale(Some(DEFAULT_RUBY_FONT_SCALE));
-    assert_eq!(ruby_key.ruby_scale_permille, 450);
-    assert_eq!(ruby_key.ruby_font_scale(), Some(0.45));
+    assert_eq!(ruby_key.ruby_scale_permille, 500);
+    assert_eq!(ruby_key.ruby_font_scale(), Some(0.50));
     assert_eq!(ruby_key.with_ruby_scale(None), plain_key);
     assert_eq!(ruby_key.with_ruby_scale(Some(0.0)), plain_key);
 }
@@ -1296,4 +1296,288 @@ fn same_unit_ruby_collision_preserves_document_order_when_second_overhangs_first
     assert!(h_rubies[0].axis_end <= h_rubies[1].axis_start + 1e-4);
     assert!(h_rubies[1].axis_start <= h_rubies[1].axis_end);
     assert!(h_rubies[1].axis_end <= 200.0 + 1e-4);
+}
+
+#[test]
+fn cl08_wraps_without_pushout_and_oidashi_protects_inseparable_pairs() {
+    for (pair, wrap_text, oidashi_text) in [
+        ("…", "あいうえ……お", "あ……」"),
+        ("―", "あいうえ――お", "あ――」"),
+        ("─", "あいうえ──お", "あ──」"),
+    ] {
+        // cl-08 marks wrap cleanly to col/line 1 without pushing out `え`.
+        let v = place_vertical(wrap_text, 4);
+        let v_cells: Vec<(usize, usize, &str)> = v
+            .placed
+            .iter()
+            .map(|c| (c.col, c.row, c.as_str(wrap_text)))
+            .collect();
+        assert_eq!(
+            v_cells,
+            vec![
+                (0, 0, "あ"),
+                (0, 1, "い"),
+                (0, 2, "う"),
+                (0, 3, "え"),
+                (1, 0, pair),
+                (1, 1, pair),
+                (1, 2, "お"),
+            ],
+            "vertical wrap without pushout for {wrap_text}"
+        );
+        assert_eq!(
+            measure_vertical_paragraph_units(wrap_text, 4) as usize,
+            v.total_cols
+        );
+
+        let h = place_horizontal(wrap_text, 80.0, 20.0, |_| 20.0);
+        let h_cells: Vec<(usize, i32, &str)> = h
+            .placed
+            .iter()
+            .map(|c| (c.line, c.x as i32, c.as_str(wrap_text)))
+            .collect();
+        assert_eq!(
+            h_cells,
+            vec![
+                (0, 0, "あ"),
+                (0, 20, "い"),
+                (0, 40, "う"),
+                (0, 60, "え"),
+                (1, 0, pair),
+                (1, 20, pair),
+                (1, 40, "お"),
+            ],
+            "horizontal wrap without pushout for {wrap_text}"
+        );
+        assert_eq!(
+            measure_horizontal_paragraph_units(wrap_text, 80.0, 20.0, |_| 20.0) as usize,
+            h.total_lines
+        );
+
+        // Oidashi triggered by `」` pushes the entire inseparable pair intact.
+        let v = place_vertical(oidashi_text, 3);
+        let v_cells: Vec<(usize, usize, &str)> = v
+            .placed
+            .iter()
+            .map(|c| (c.col, c.row, c.as_str(oidashi_text)))
+            .collect();
+        assert_eq!(
+            v_cells,
+            vec![(0, 0, "あ"), (1, 0, pair), (1, 1, pair), (1, 2, "」")],
+            "vertical oidashi pair protection for {oidashi_text}"
+        );
+        assert_eq!(
+            measure_vertical_paragraph_units(oidashi_text, 3) as usize,
+            v.total_cols
+        );
+
+        let h = place_horizontal(oidashi_text, 60.0, 20.0, |_| 20.0);
+        let h_cells: Vec<(usize, i32, &str)> = h
+            .placed
+            .iter()
+            .map(|c| (c.line, c.x as i32, c.as_str(oidashi_text)))
+            .collect();
+        assert_eq!(
+            h_cells,
+            vec![(0, 0, "あ"), (1, 0, pair), (1, 20, pair), (1, 40, "」")],
+            "horizontal oidashi pair protection for {oidashi_text}"
+        );
+        assert_eq!(
+            measure_horizontal_paragraph_units(oidashi_text, 60.0, 20.0, |_| 20.0) as usize,
+            h.total_lines
+        );
+    }
+}
+
+#[test]
+fn opening_bracket_lookahead_keeps_group_together_in_both_directions() {
+    for content in [
+        "あいう「……え",
+        "あいう「――え",
+        "あいう「hello",
+        "あいう「（え",
+    ] {
+        let v = place_vertical(content, 4);
+        let br = v.placed.iter().find(|c| c.as_str(content) == "「").unwrap();
+        assert_eq!((br.col, br.row), (1, 0), "vertical {content}");
+        assert_eq!(
+            measure_vertical_paragraph_units(content, 4) as usize,
+            v.total_cols,
+            "vertical measure/place mismatch for {content}"
+        );
+
+        let h = place_horizontal(content, 80.0, 20.0, |_| 20.0);
+        let br = h.placed.iter().find(|c| c.as_str(content) == "「").unwrap();
+        assert_eq!((br.line, br.x as i32), (1, 0), "horizontal {content}");
+        assert_eq!(
+            measure_horizontal_paragraph_units(content, 80.0, 20.0, |_| 20.0) as usize,
+            h.total_lines,
+            "horizontal measure/place mismatch for {content}"
+        );
+    }
+
+    // Group longer than remaining space (but <= unit capacity) wraps cleanly before `「`.
+    let content = "あい「……え";
+    let v = place_vertical(content, 4);
+    let br = v.placed.iter().find(|c| c.as_str(content) == "「").unwrap();
+    assert_eq!((br.col, br.row), (1, 0));
+    assert_eq!(
+        measure_vertical_paragraph_units(content, 4) as usize,
+        v.total_cols
+    );
+
+    let narrow_ascii = |s: &str| if s.is_ascii() { 10.0 } else { 20.0 };
+    let h_word = "あい「hello";
+    let h = place_horizontal(h_word, 80.0, 20.0, narrow_ascii);
+    let br = h.placed.iter().find(|c| c.as_str(h_word) == "「").unwrap();
+    assert_eq!((br.line, br.x as i32), (1, 0));
+    assert_eq!(
+        measure_horizontal_paragraph_units(h_word, 80.0, 20.0, narrow_ascii) as usize,
+        h.total_lines
+    );
+}
+
+#[test]
+fn cross_line_ruby_split_kinsoku_and_one_two_one_span_sizing() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::inline_text::project_paragraph;
+
+    let split_texts = |raw: &str, rows: usize, policy: &TypesetPolicy| -> Vec<String> {
+        let projected = project_paragraph(raw);
+        let v = place_vertical_projected_with_policy(&projected, rows, policy);
+        let track = v.annotations().expect("ruby track");
+        track
+            .rubies
+            .iter()
+            .map(|r| raw[r.ruby_start_byte as usize..r.ruby_end_byte as usize].to_string())
+            .collect()
+    };
+
+    assert_eq!(
+        split_texts("｜地球《ちきゅう》", 1, &DEFAULT_TYPESET_POLICY),
+        vec!["ち", "きゅう"]
+    );
+    assert_eq!(
+        split_texts("｜東京《とうきょう》", 1, &DEFAULT_TYPESET_POLICY),
+        vec!["とう", "きょう"]
+    );
+    assert_eq!(
+        split_texts("｜発表《はっぴょう》", 1, &DEFAULT_TYPESET_POLICY),
+        vec!["はっ", "ぴょう"]
+    );
+
+    // Split weights [1, 2] hit `っ` at ideal_end=1 and prefer moving forward to keep `まっ` together.
+    let no_line_start = TypesetPolicy {
+        line_start_kinsoku: false,
+        ..DEFAULT_TYPESET_POLICY
+    };
+    assert_eq!(
+        split_texts("あ｜真っ赤《まっか》", 2, &no_line_start),
+        vec!["まっ", "か"]
+    );
+
+    // Horizontal parity check for split kinsoku.
+    let spec_1 = HorizontalLayoutSpec {
+        max_width: 20.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let mut measurer = |_: &str, _: WriterFontFamily, size: f32, _: i8| size;
+    let earth_raw = "｜地球《ちきゅう》";
+    let earth_h = place_horizontal_projected_with_measurer(
+        &project_paragraph(earth_raw),
+        spec_1,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let earth_parts: Vec<&str> = earth_h
+        .annotations()
+        .expect("earth h track")
+        .rubies
+        .iter()
+        .map(|r| &earth_raw[r.ruby_start_byte as usize..r.ruby_end_byte as usize])
+        .collect();
+    assert_eq!(earth_parts, vec!["ち", "きゅう"]);
+
+    // Short ruby matches [base_axis_start, base_axis_end] (1-2-1 均等割り付け).
+    let short_raw = "｜漢字《かん》";
+    let short_proj = project_paragraph(short_raw);
+    let sv = place_vertical_projected_with_policy(&short_proj, 10, &DEFAULT_TYPESET_POLICY);
+    let sv_ann = &sv.annotations().expect("short v track").rubies[0];
+    assert_eq!((sv_ann.axis_start, sv_ann.axis_end), (0.0, 2.0));
+
+    let wide_spec = HorizontalLayoutSpec {
+        max_width: 200.0,
+        font_family: WriterFontFamily::Mincho,
+        font_size_px: 20.0,
+        font_weight: 0,
+    };
+    let sh = place_horizontal_projected_with_measurer(
+        &short_proj,
+        wide_spec,
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let sh_ann = &sh.annotations().expect("short h track").rubies[0];
+    assert_eq!((sh_ann.axis_start, sh_ann.axis_end), (0.0, 40.0));
+
+    // Long ruby still centers and clamps strictly inside track bounds.
+    let long_raw = "あ｜漢《ちょうながいるび》";
+    let long_proj = project_paragraph(long_raw);
+    let lv = place_vertical_projected_with_policy(&long_proj, 4, &DEFAULT_TYPESET_POLICY);
+    let lv_ann = &lv.annotations().expect("long v track").rubies[0];
+    assert!(lv_ann.axis_start >= 0.0 && lv_ann.axis_end <= 4.0 + 1e-4);
+}
+
+#[test]
+fn short_ruby_padding_yields_to_adjacent_long_ruby_without_false_compression() {
+    use crate::kernel::WriterFontFamily;
+    use crate::writer::project_paragraph;
+    // Tight unit: vertical natural widths (0.5 + 4.0 = 4.5) fit in 8 rows;
+    // padded short ruby (6.0) must shrink instead of compressing the long ruby.
+    let tight_raw = "｜一二三四五六《か》｜七《あいうえおかきく》";
+    let tight_proj = project_paragraph(tight_raw);
+    let tv = place_vertical_projected_with_policy(&tight_proj, 8, &DEFAULT_TYPESET_POLICY);
+    let tr = &tv.annotations().expect("tight v track").rubies;
+    assert_eq!(tr.len(), 2);
+    assert!((tr[0].axis_start - 0.0).abs() < 1e-4);
+    assert!((tr[0].axis_end - 4.0).abs() < 1e-4);
+    assert!((tr[1].axis_start - 4.0).abs() < 1e-4);
+    assert!((tr[1].axis_end - 8.0).abs() < 1e-4);
+
+    // Same tight-unit scenario horizontally (S=20px, max_width=160px, ruby=10px).
+    let tight_h_raw = "｜漢字三四五《か》｜六《あいうえおかきく》";
+    let tight_h_proj = project_paragraph(tight_h_raw);
+    let mut measurer =
+        |s: &str, _: WriterFontFamily, size: f32, _: i8| s.chars().count() as f32 * size;
+    let th = place_horizontal_projected_with_measurer(
+        &tight_h_proj,
+        HorizontalLayoutSpec {
+            max_width: 160.0,
+            font_family: WriterFontFamily::Mincho,
+            font_size_px: 20.0,
+            font_weight: 0,
+        },
+        &DEFAULT_TYPESET_POLICY,
+        &mut measurer,
+    );
+    let thr = &th.annotations().expect("tight h track").rubies;
+    assert_eq!(thr.len(), 2);
+    assert!(thr[0].axis_end <= thr[1].axis_start + 1e-4);
+    assert!((thr[1].axis_end - thr[1].axis_start - 80.0).abs() < 1e-3);
+
+    // Slack available: short ruby shrinks symmetrically and stays centered over `漢字`.
+    let slack_raw = "あ｜漢字《か》｜字《ちょうなが》";
+    let slack_proj = project_paragraph(slack_raw);
+    let sv = place_vertical_projected_with_policy(&slack_proj, 10, &DEFAULT_TYPESET_POLICY);
+    let sr = &sv.annotations().expect("slack v track").rubies;
+    assert_eq!(sr.len(), 2);
+    let c0 = 0.5 * (sr[0].axis_start + sr[0].axis_end);
+    assert!(
+        (c0 - 2.0).abs() < 1e-4,
+        "short ruby shifted off-center: {c0}"
+    );
+    assert!((sr[1].axis_start - 2.25).abs() < 1e-4);
+    assert!((sr[1].axis_end - 4.75).abs() < 1e-4);
 }

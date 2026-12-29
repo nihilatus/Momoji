@@ -234,7 +234,7 @@ pub(super) fn draw_horizontal_paragraph_cached(
 
     if let Some(track) = slice.layout.annotations() {
         let ruby_font_size = font_size_px * track.font_scale;
-        let ruby_style = TextStyle::new(family, ruby_font_size, weight_level, 0x00);
+        let ruby_style = TextStyle::new(family, ruby_font_size, weight_level, 0x00).with_ruby(true);
         let descender_pad = ruby_font_size * HORIZONTAL_RUBY_DESCENDER_RATIO;
         for ann in &track.rubies {
             let unit = ann.local_unit as usize;
@@ -262,14 +262,38 @@ pub(super) fn draw_horizontal_paragraph_cached(
             let span_left = left + ann.axis_start;
             let span_right = left + ann.axis_end;
             let span_w = (span_right - span_left).max(0.0);
-            let total_w = fonts.measure_text(ruby_text, family, ruby_font_size, weight_level);
+            let total_w =
+                fonts.measure_text_with_ruby(ruby_text, family, ruby_font_size, weight_level, true);
             let clip = Some(RectF::new(
                 span_left,
                 ctx.bounds.top,
                 span_right,
                 baseline_y,
             ));
-            if total_w <= span_w + 0.5 || total_w <= 0.0 {
+            if total_w < span_w - 0.5 && total_w > 0.0 {
+                // 1-2-1 equal distribution (均等割り付け) across base span.
+                let clusters: Vec<&str> = ruby_text.graphemes(true).collect();
+                if clusters.len() == 1 {
+                    let draw_x = span_left + (span_w - total_w) * 0.5;
+                    fonts.draw_text(canvas, ruby_text, draw_x, ruby_baseline_y, ruby_style, clip);
+                } else {
+                    let slack = span_w - total_w;
+                    let end_gap = slack / (2.0 * clusters.len() as f32);
+                    let mid_gap = slack / (clusters.len() as f32);
+                    let mut pen_x = span_left + end_gap;
+                    for cluster in clusters {
+                        let adv = fonts.draw_text(
+                            canvas,
+                            cluster,
+                            pen_x,
+                            ruby_baseline_y,
+                            ruby_style,
+                            clip,
+                        );
+                        pen_x += adv + mid_gap;
+                    }
+                }
+            } else if total_w <= span_w + 0.5 || total_w <= 0.0 {
                 let draw_x = span_left + (span_w - total_w) * 0.5;
                 fonts.draw_text(canvas, ruby_text, draw_x, ruby_baseline_y, ruby_style, clip);
             } else {
@@ -277,7 +301,13 @@ pub(super) fn draw_horizontal_paragraph_cached(
                 let scale = span_w / total_w;
                 let mut pen_x = span_left;
                 for cluster in ruby_text.graphemes(true) {
-                    let adv = fonts.measure_text(cluster, family, ruby_font_size, weight_level);
+                    let adv = fonts.measure_text_with_ruby(
+                        cluster,
+                        family,
+                        ruby_font_size,
+                        weight_level,
+                        true,
+                    );
                     fonts.draw_text(canvas, cluster, pen_x, ruby_baseline_y, ruby_style, clip);
                     pen_x += adv * scale;
                 }

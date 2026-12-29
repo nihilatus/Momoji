@@ -23,7 +23,7 @@ fn draw_vertical_cluster(
     fonts: &mut SwashFontEngine,
     draw: VerticalCellDraw<'_>,
 ) {
-    if fonts.has_vertical_glyph(draw.style.family, draw.cluster) {
+    if fonts.has_vertical_glyph_for_style(draw.style.family, draw.cluster, draw.style.ruby) {
         fonts.draw_vertical_glyph_centered(
             canvas,
             VerticalGlyphSpec {
@@ -314,7 +314,8 @@ pub(super) fn draw_vertical_paragraph_cached(
 
     if let Some(track) = slice.layout.annotations() {
         let ruby_font_size = font_size_px * track.font_scale;
-        let ruby_style = crate::render::TextStyle::new(family, ruby_font_size, weight_level, 0x00);
+        let ruby_style = crate::render::TextStyle::new(family, ruby_font_size, weight_level, 0x00)
+            .with_ruby(true);
         for ann in &track.rubies {
             let unit = ann.local_unit as usize;
             if unit < first_local || unit > last_local {

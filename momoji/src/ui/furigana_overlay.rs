@@ -174,7 +174,7 @@ fn render_preview(
     let base_text = truncate_to_width(fonts, view.base_text, inner_w, base_size, 0);
     let base_w = fonts.measure_text(&base_text, WriterFontFamily::Gothic, base_size, 0);
 
-    let ruby_size = (base_size * 0.45).clamp(13.0, 18.0);
+    let ruby_size = (base_size * crate::writer::DEFAULT_RUBY_FONT_SCALE).clamp(13.0, 20.0);
     let live_reading = format!(
         "{}{}{}",
         view.reading_before_cursor, view.ime_state.inline_text, view.reading_after_cursor
@@ -186,7 +186,13 @@ fn render_preview(
         live_reading.as_str()
     };
     let ruby_text = truncate_to_width(fonts, ruby_raw, inner_w, ruby_size, 0);
-    let ruby_w = fonts.measure_text(&ruby_text, WriterFontFamily::Gothic, ruby_size, 0);
+    let ruby_w = fonts.measure_text_with_ruby(
+        &ruby_text,
+        WriterFontFamily::Gothic,
+        ruby_size,
+        0,
+        !is_placeholder,
+    );
 
     let ruby_baseline = preview_rect.top + 30.0;
     let base_baseline = preview_rect.top + 38.0 + base_size * 1.02;
@@ -201,7 +207,8 @@ fn render_preview(
             ruby_size,
             0,
             if is_placeholder { 0x66 } else { 0x00 },
-        ),
+        )
+        .with_ruby(!is_placeholder),
         Some(preview_rect),
     );
     fonts.draw_text(

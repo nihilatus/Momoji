@@ -1,12 +1,15 @@
 use crate::kernel::{WriterFontFamily, WritingDirection};
-use crate::writer::cjk_rules::{snap_to_cluster_boundary, TypesetPolicy, DEFAULT_TYPESET_POLICY};
-use crate::writer::inline_text::InlineProjectionMode;
+use crate::writer::cjk_rules::{
+    char_roles_for_cluster, is_inseparable_pair, next_word_unit_cluster_end,
+    snap_to_cluster_boundary, TypesetPolicy, DEFAULT_TYPESET_POLICY, NO_LINE_END,
+};
+use crate::writer::inline_text::{InlineProjectionMode, VisibleCluster};
 use std::borrow::Cow;
 
-/// Default Ruby reading font scale relative to the base glyph size.
-pub const DEFAULT_RUBY_FONT_SCALE: f32 = 0.45;
+/// Default Ruby reading font scale relative to the base glyph size (exact 二分ルビ).
+pub const DEFAULT_RUBY_FONT_SCALE: f32 = 0.50;
 /// Default Ruby reading font scale in permille (matches [`DEFAULT_RUBY_FONT_SCALE`]).
-pub const DEFAULT_RUBY_SCALE_PERMILLE: u16 = 450;
+pub const DEFAULT_RUBY_SCALE_PERMILLE: u16 = 500;
 
 /// Direction of a cursor movement request, decoupled from hardware key
 /// codes so the writer layout core never depends on the IME/input layer.
@@ -36,7 +39,7 @@ pub struct LayoutKey {
     /// Vertical: rows per column. Horizontal: exact `f32::to_bits()` max width.
     pub constraint_bits: u32,
     /// Ruby font-size scale in permille (`0` disables Ruby / `Plain` mode;
-    /// `DEFAULT_RUBY_SCALE_PERMILLE` = `450` enables `ExplicitRuby` overlay).
+    /// `DEFAULT_RUBY_SCALE_PERMILLE` = `500` enables `ExplicitRuby` overlay).
     pub ruby_scale_permille: u16,
     pub policy: TypesetPolicy,
 }
@@ -488,4 +491,43 @@ pub(super) fn oidashi_push_count(
         return None;
     }
     Some(len - anchor_idx)
+}
+
+pub(super) const MAX_LINE_END_KINSOKU_RUN: usize = 4;
+
+/// Returns the exclusive cluster index of the indivisible group starting at a
+/// `NO_LINE_END` cluster (up to [`MAX_LINE_END_KINSOKU_RUN`] consecutive single
+/// opening marks plus the following glyph, inseparable pair, or Western word),
+/// or `None` when the run ends at EOF or a newline.
+pub(super) fn line_end_kinsoku_group_end(
+    clusters: &[VisibleCluster<'_>],
+    start_idx: usize,
+    policy: &TypesetPolicy,
+) -> Option<usize> {
+    let len = clusters.len();
+    let mut after = start_idx;
+    while after < len && after - start_idx < MAX_LINE_END_KINSOKU_RUN {
+        let text = clusters[after].text;
+        if matches!(text, "\n" | "\r\n" | "\r")
+            || next_word_unit_cluster_end(clusters, after) != after + 1
+            || !char_roles_for_cluster(text).contains(NO_LINE_END)
+        {
+            break;
+        }
+        after += 1;
+    }
+    if after >= len || matches!(clusters[after].text, "\n" | "\r\n" | "\r") {
+        return None;
+    }
+    let unit_end = next_word_unit_cluster_end(clusters, after);
+    if unit_end > after + 1 {
+        Some(unit_end)
+    } else if policy.inseparable_pairs
+        && after + 1 < len
+        && is_inseparable_pair(clusters[after].text, clusters[after + 1].text)
+    {
+        Some(after + 2)
+    } else {
+        Some(after + 1)
+    }
 }

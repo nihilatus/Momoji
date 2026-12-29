@@ -1,5 +1,5 @@
 use super::cmap::{map_glyph_id, scaled_glyph_id_advance};
-use super::gsub::DEFAULT_VERTICAL_BASELINE_RATIO;
+use super::gsub::{SingleSubstTable, DEFAULT_VERTICAL_BASELINE_RATIO};
 use super::{CachedGlyph, LoadedFont, ResolvedGlyph, SwashFontEngine};
 use crate::kernel::{clamp_font_weight, font_weight_variable_axis, WriterFontFamily};
 use std::collections::HashMap;
@@ -18,6 +18,16 @@ pub(super) enum GlyphTransform {
     VerticalSubst,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GlyphRequest {
+    pub(super) family: WriterFontFamily,
+    pub(super) size_px: u16,
+    pub(super) weight: i8,
+    pub(super) glyph: ResolvedGlyph,
+    pub(super) transform: GlyphTransform,
+    pub(super) ruby: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct GlyphCacheKey {
     pub(super) family: WriterFontFamily,
@@ -25,6 +35,7 @@ pub(super) struct GlyphCacheKey {
     pub(super) weight: i8,
     pub(super) glyph: ResolvedGlyph,
     pub(super) transform: GlyphTransform,
+    pub(super) ruby: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,6 +43,29 @@ pub(super) struct AdvanceCacheKey {
     pub(super) family: WriterFontFamily,
     pub(super) size_px: u16,
     pub(super) glyph: ResolvedGlyph,
+    pub(super) ruby: bool,
+}
+
+/// Resolves the final GID after optional `ruby` and `vert` single substitutions.
+pub(super) fn resolve_substituted_gid(
+    vert: &SingleSubstTable,
+    ruby: &SingleSubstTable,
+    base_gid: u16,
+    transform: GlyphTransform,
+    use_ruby: bool,
+) -> u16 {
+    match (transform, use_ruby) {
+        (GlyphTransform::VerticalSubst, true) => ruby
+            .lookup(base_gid)
+            .and_then(|r| vert.lookup(r))
+            .or_else(|| vert.lookup(base_gid).and_then(|v| ruby.lookup(v)))
+            .or_else(|| vert.lookup(base_gid))
+            .or_else(|| ruby.lookup(base_gid))
+            .unwrap_or(base_gid),
+        (GlyphTransform::VerticalSubst, false) => vert.lookup(base_gid).unwrap_or(base_gid),
+        (_, true) => ruby.lookup(base_gid).unwrap_or(base_gid),
+        (_, false) => base_gid,
+    }
 }
 
 pub(super) fn resolve_glyph_face<'a>(
@@ -76,17 +110,19 @@ impl SwashFontEngine {
         family: WriterFontFamily,
         size_px: u16,
         glyph: ResolvedGlyph,
+        ruby: bool,
     ) -> f32 {
         let key = AdvanceCacheKey {
             family,
             size_px,
             glyph,
+            ruby,
         };
         if let Some(&advance) = self.advance_cache.get(&key) {
             return advance;
         }
 
-        let advance = self.compute_advance(family, size_px, glyph);
+        let advance = self.compute_advance(family, size_px, glyph, ruby);
         if self.advance_cache.len() >= MAX_ADVANCE_CACHE_ENTRIES {
             self.advance_cache.remove_lru();
         }
@@ -94,12 +130,24 @@ impl SwashFontEngine {
         advance
     }
 
-    fn compute_advance(&self, family: WriterFontFamily, size_px: u16, glyph: ResolvedGlyph) -> f32 {
-        let Some((_, _, font_ref, base_gid)) = resolve_glyph_face(&self.font_data, family, glyph)
+    fn compute_advance(
+        &self,
+        family: WriterFontFamily,
+        size_px: u16,
+        glyph: ResolvedGlyph,
+        ruby: bool,
+    ) -> f32 {
+        let Some((_, loaded, font_ref, base_gid)) =
+            resolve_glyph_face(&self.font_data, family, glyph)
         else {
             return fallback_placeholder_advance(glyph.ch, size_px as f32);
         };
-        scaled_glyph_id_advance(&font_ref, base_gid, glyph.ch, size_px as f32)
+        let glyph_id = if ruby {
+            loaded.ruby.lookup(base_gid).unwrap_or(base_gid)
+        } else {
+            base_gid
+        };
+        scaled_glyph_id_advance(&font_ref, glyph_id, glyph.ch, size_px as f32)
     }
 
     pub(super) fn cache_bitmap_glyph(&mut self, key: GlyphCacheKey, glyph: CachedGlyph) {
@@ -125,63 +173,56 @@ impl SwashFontEngine {
         debug_assert!(old.is_none());
     }
 
-    pub(super) fn get_glyph(
-        &mut self,
-        family: WriterFontFamily,
-        size_px: u16,
-        weight: i8,
-        glyph: ResolvedGlyph,
-        transform: GlyphTransform,
-    ) -> Option<&CachedGlyph> {
-        let clamped_w = clamp_font_weight(weight);
+    pub(super) fn get_glyph(&mut self, req: GlyphRequest) -> Option<&CachedGlyph> {
+        let clamped_w = clamp_font_weight(req.weight);
         let key = GlyphCacheKey {
-            family,
-            size_px,
+            family: req.family,
+            size_px: req.size_px,
             weight: clamped_w,
-            glyph,
-            transform,
+            glyph: req.glyph,
+            transform: req.transform,
+            ruby: req.ruby,
         };
         if self.glyph_cache.contains_key(&key) {
             return self.glyph_cache.get(&key);
         }
-        let rasterized = self.rasterize_glyph(family, size_px, clamped_w, glyph, transform);
+        let rasterized = self.rasterize_glyph(GlyphRequest {
+            weight: clamped_w,
+            ..req
+        });
         self.cache_bitmap_glyph(key, rasterized);
         self.glyph_cache.get(&key)
     }
 
-    fn rasterize_glyph(
-        &mut self,
-        family: WriterFontFamily,
-        size_px: u16,
-        weight: i8,
-        glyph: ResolvedGlyph,
-        transform: GlyphTransform,
-    ) -> CachedGlyph {
+    fn rasterize_glyph(&mut self, req: GlyphRequest) -> CachedGlyph {
         let Some((resolved_family, loaded, font_ref, base_gid)) =
-            resolve_glyph_face(&self.font_data, family, glyph)
+            resolve_glyph_face(&self.font_data, req.family, req.glyph)
         else {
-            return fallback_placeholder_glyph(glyph.ch, size_px as f32);
+            return fallback_placeholder_glyph(req.glyph.ch, req.size_px as f32);
         };
 
-        let glyph_id = if transform == GlyphTransform::VerticalSubst {
-            loaded.vert.lookup(base_gid).unwrap_or(base_gid)
-        } else {
-            base_gid
-        };
-        let fsize = size_px as f32;
+        let glyph_id = resolve_substituted_gid(
+            &loaded.vert,
+            &loaded.ruby,
+            base_gid,
+            req.transform,
+            req.ruby,
+        );
+        let fsize = req.size_px as f32;
 
-        let var_axis = font_weight_variable_axis(weight);
+        let var_axis = font_weight_variable_axis(req.weight);
         let mut builder = self.scale_ctx.builder(font_ref).size(fsize).hint(true);
         if resolved_family.is_variable_weight() {
             builder = builder.variations(&[("wght", var_axis)]);
         }
         let mut scaler = builder.build();
 
-        let advance = scaled_glyph_id_advance(&font_ref, glyph_id, glyph.ch, fsize);
+        let advance = scaled_glyph_id_advance(&font_ref, glyph_id, req.glyph.ch, fsize);
 
-        let embolden = if !resolved_family.is_variable_weight() && weight > -2 {
+        let embolden = if !resolved_family.is_variable_weight() && req.weight > -2 {
             // Smooth optical stroke thickening for static fonts (Klee One)
-            fsize * [0.004, 0.008, 0.014, 0.020, 0.028, 0.036][(weight + 1).clamp(0, 5) as usize]
+            fsize
+                * [0.004, 0.008, 0.014, 0.020, 0.028, 0.036][(req.weight + 1).clamp(0, 5) as usize]
         } else {
             0.0
         };
@@ -203,14 +244,35 @@ impl SwashFontEngine {
             };
         };
 
-        let bw = image.placement.width as usize;
-        let bh = image.placement.height as usize;
+        let (Ok(bw), Ok(bh)) = (
+            usize::try_from(image.placement.width),
+            usize::try_from(image.placement.height),
+        ) else {
+            return CachedGlyph {
+                width: 0,
+                height: 0,
+                left: 0,
+                top: 0,
+                advance,
+                bitmap: Vec::new(),
+            };
+        };
 
-        if transform == GlyphTransform::Rotate90 && bw > 0 && bh > 0 {
+        if req.transform == GlyphTransform::Rotate90 && bw > 0 && bh > 0 {
             // Rotate bitmap 90° clockwise: dst(bh - 1 - sy, sx) = src(sx, sy)
             let rw = bh;
             let rh = bw;
-            let mut rotated = vec![0u8; rw * rh];
+            let Some(rotated_len) = rw.checked_mul(rh) else {
+                return CachedGlyph {
+                    width: 0,
+                    height: 0,
+                    left: 0,
+                    top: 0,
+                    advance,
+                    bitmap: Vec::new(),
+                };
+            };
+            let mut rotated = vec![0u8; rotated_len];
             for sy in 0..bh {
                 for sx in 0..bw {
                     let dx = bh - 1 - sy;
@@ -221,8 +283,8 @@ impl SwashFontEngine {
             CachedGlyph {
                 width: rw,
                 height: rh,
-                left: 0,
-                top: 0,
+                left: image.placement.left,
+                top: image.placement.top,
                 advance,
                 bitmap: rotated,
             }

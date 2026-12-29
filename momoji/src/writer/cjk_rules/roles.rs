@@ -51,9 +51,9 @@ pub const ROTATE_VERTICAL: CharRoles = CharRoles::ROTATE_VERTICAL;
 /// small-kana shift.
 pub const fn char_roles(ch: char) -> CharRoles {
     let mut bits = 0u8;
-    // Subsets of NO_LINE_START are classified once and unioned in,
-    // so the small-kana / hanging / inseparable lists appear only
-    // here instead of being repeated in the line-start match.
+    // Small-kana and hanging lists are subsets of NO_LINE_START so they are
+    // defined once and unioned in; inseparable marks are NOT line-start
+    // prohibited per JLREQ §3.1.7 cl-08 (only lower kunojiten 〵 is listed).
     let small_kana = matches!(
         ch,
         'ぁ' | 'ぃ'
@@ -79,9 +79,10 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | 'ヮ'
             | 'ヵ'
             | 'ヶ'
+            | '\u{31F0}'..='\u{31FF}'
     );
     let hanging_allowed = matches!(ch, '。' | '、' | '，' | '．');
-    let inseparable = matches!(ch, '…' | '⋯' | '‥' | '―' | '—' | '〳' | '〴' | '〵');
+    let inseparable = matches!(ch, '…' | '⋯' | '‥' | '―' | '—' | '─' | '〳' | '〴' | '〵');
     if matches!(
         ch,
         '」' | '』'
@@ -94,6 +95,16 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | '］'
             | '｝'
             | '〟'
+            | '〞'
+            | ']'
+            | '}'
+            | '”'
+            | '’'
+            | '〗'
+            | '〙'
+            | '〛'
+            | '｠'
+            | '｣'
             | '‐'
             | '゠'
             | '–'
@@ -111,21 +122,73 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | '・'
             | '：'
             | '；'
+            | '｡'
+            | '､'
+            | '･'
+            | 'ｰ'
+            | ','
+            | '.'
+            | ':'
+            | ';'
+            | '％'
+            | '%'
+            | '‰'
+            | '℃'
+            | '℉'
+            | '°'
+            | '′'
+            | '″'
+            | 'ｧ'
+            | 'ｨ'
+            | 'ｩ'
+            | 'ｪ'
+            | 'ｫ'
+            | 'ｯ'
+            | 'ｬ'
+            | 'ｭ'
+            | 'ｮ'
             | '々'
             | '〻'
             | 'ゝ'
             | 'ゞ'
             | 'ヽ'
             | 'ヾ'
+            | '〵'
     ) || small_kana
         || hanging_allowed
-        || inseparable
     {
         bits |= NO_LINE_START.0;
     }
     if matches!(
         ch,
-        '「' | '『' | '（' | '【' | '《' | '〈' | '〔' | '［' | '｛' | '〝'
+        '「' | '『'
+            | '（'
+            | '【'
+            | '《'
+            | '〈'
+            | '〔'
+            | '［'
+            | '｛'
+            | '〝'
+            | '('
+            | '['
+            | '{'
+            | '“'
+            | '‘'
+            | '〖'
+            | '〘'
+            | '〚'
+            | '｟'
+            | '｢'
+            | '￥'
+            | '¥'
+            | '＄'
+            | '$'
+            | '£'
+            | '€'
+            | '＃'
+            | '〒'
+            | '№'
     ) {
         bits |= NO_LINE_END.0;
     }
@@ -144,7 +207,8 @@ pub const fn char_roles(ch: char) -> CharRoles {
     let cp = ch as u32;
     if matches!(
         ch,
-        'ー' | '―'
+        'ー' | 'ｰ'
+            | '―'
             | '—'
             | '–'
             | '‐'
@@ -162,10 +226,6 @@ pub const fn char_roles(ch: char) -> CharRoles {
             | '：'
             | ':'
             | ';'
-            | '←'
-            | '→'
-            | '↑'
-            | '↓'
     ) || (cp >= 0x21 && cp <= 0x7E)
     {
         bits |= ROTATE_VERTICAL.0;
@@ -174,13 +234,15 @@ pub const fn char_roles(ch: char) -> CharRoles {
 }
 
 /// Roles for a whole grapheme cluster: returns the base character's roles
-/// when any trailing code points are variation selectors, else empty.
+/// when any trailing code points are variation selectors or combining
+/// dakuten/handakuten (preserving NFD iteration marks such as `ゝ\u{3099}`),
+/// else empty.
 pub fn char_roles_for_cluster(cluster: &str) -> CharRoles {
     let mut it = cluster.chars();
     let Some(ch) = it.next() else {
         return CharRoles(0);
     };
-    if !it.all(is_variation_selector) {
+    if !it.all(|c| is_variation_selector(c) || matches!(c, '\u{3099}' | '\u{309A}')) {
         return CharRoles(0);
     }
     char_roles(ch)
@@ -202,22 +264,24 @@ pub struct TypesetMetrics {
 }
 
 /// Column-0 center inset from `bounds.right` in base-font-size units,
-/// reserving the right-side ruby track (`[+0.56*S, +1.01*S]`) inside `body_rect`.
-pub const VERTICAL_FIRST_COL_RIGHT_INSET_RATIO: f32 = 1.05;
+/// reserving the right-side ruby track (`[+0.56*S, +1.06*S]`) strictly inside
+/// `body_rect` with a `0.04*S` margin.
+pub const VERTICAL_FIRST_COL_RIGHT_INSET_RATIO: f32 = 1.10;
 /// Line-0 baseline offset below `bounds.top` in base-font-size units,
-/// reserving top-side ruby headroom (`[-1.43*S, -0.98*S]`) inside `body_rect`.
-pub const HORIZONTAL_FIRST_LINE_BASELINE_RATIO: f32 = 1.48;
+/// reserving top-side ruby headroom (`[-1.48*S, -0.98*S]`) strictly inside
+/// `body_rect` with a `0.06*S` margin.
+pub const HORIZONTAL_FIRST_LINE_BASELINE_RATIO: f32 = 1.54;
 /// Horizontal gap from a vertical base column center to the near edge of its right-side ruby.
 pub const VERTICAL_RUBY_GAP_RATIO: f32 = 0.56;
 /// Vertical gap from a horizontal base line's baseline to the ruby descender pad.
 pub const HORIZONTAL_RUBY_GAP_RATIO: f32 = 0.98;
 /// Descender padding below horizontal ruby baseline in ruby-font-size units.
 pub const HORIZONTAL_RUBY_DESCENDER_RATIO: f32 = 0.12;
-/// Cell advance step for vertical ruby glyphs in ruby-font-size units.
-pub const RUBY_VERTICAL_CELL_STEP_RATIO: f32 = 1.04;
+/// Cell advance step for vertical ruby glyphs in ruby-font-size units (exact 二分ルビ).
+pub const RUBY_VERTICAL_CELL_STEP_RATIO: f32 = 1.00;
 
 pub const DEFAULT_TYPESET_METRICS: TypesetMetrics = TypesetMetrics {
-    vertical_cell_step_ratio: 1.12,
+    vertical_cell_step_ratio: 1.00,
     vertical_col_step_ratio: 1.85,
     horizontal_line_step_ratio: 1.90,
     vertical_upper_right_shift: (0.60, -0.62),
@@ -301,7 +365,10 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph<'_> {
             shift_small_kana: false,
         };
     };
-    if it.next().is_some() {
+    let trailing = it.as_str();
+    let has_trailing = !trailing.is_empty();
+    // Leave uncomposed combining dakuten/handakuten and halfwidth marks upright (no punct swap/rotation).
+    if has_trailing && !trailing.chars().all(is_variation_selector) {
         return VerticalGlyph {
             text: Cow::Borrowed(cluster),
             rotate90: false,
@@ -310,34 +377,37 @@ pub fn map_for_vertical(cluster: &str) -> VerticalGlyph<'_> {
         };
     }
 
-    let mapped_punct = match ch {
-        '「' => Some("﹁"),
-        '」' => Some("﹂"),
-        '『' => Some("﹃"),
-        '』' => Some("﹄"),
-        '（' | '(' => Some("︵"),
-        '）' | ')' => Some("︶"),
-        '【' => Some("︻"),
-        '】' => Some("︼"),
-        '《' => Some("︽"),
-        '》' => Some("︾"),
-        '〈' | '＜' => Some("︿"),
-        '〉' | '＞' => Some("﹀"),
-        '〔' => Some("︹"),
-        '〕' => Some("︺"),
-        '［' => Some("﹇"),
-        '］' => Some("﹈"),
-        '｛' => Some("︷"),
-        '｝' => Some("︸"),
-        _ => None,
-    };
-    if let Some(p) = mapped_punct {
-        return VerticalGlyph {
-            text: Cow::Borrowed(p),
-            rotate90: false,
-            shift_upper_right: false,
-            shift_small_kana: false,
+    // Keep mapped_punct strictly single-codepoint so variation selectors are never dropped.
+    if !has_trailing {
+        let mapped_punct = match ch {
+            '「' => Some("﹁"),
+            '」' => Some("﹂"),
+            '『' => Some("﹃"),
+            '』' => Some("﹄"),
+            '（' | '(' => Some("︵"),
+            '）' | ')' => Some("︶"),
+            '【' => Some("︻"),
+            '】' => Some("︼"),
+            '《' => Some("︽"),
+            '》' => Some("︾"),
+            '〈' | '＜' => Some("︿"),
+            '〉' | '＞' => Some("﹀"),
+            '〔' => Some("︹"),
+            '〕' => Some("︺"),
+            '［' => Some("﹇"),
+            '］' => Some("﹈"),
+            '｛' => Some("︷"),
+            '｝' => Some("︸"),
+            _ => None,
         };
+        if let Some(p) = mapped_punct {
+            return VerticalGlyph {
+                text: Cow::Borrowed(p),
+                rotate90: false,
+                shift_upper_right: false,
+                shift_small_kana: false,
+            };
+        }
     }
 
     let roles = char_roles(ch);

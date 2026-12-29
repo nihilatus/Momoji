@@ -10,6 +10,7 @@ fn test_glyph_key(ch: char) -> GlyphCacheKey {
             variation_selector: None,
         },
         transform: GlyphTransform::Upright,
+        ruby: false,
     }
 }
 
@@ -267,7 +268,7 @@ fn advance_cache_evicts_only_the_lru_entry_at_capacity() {
             ch: char::from_u32(index as u32).unwrap(),
             variation_selector: None,
         };
-        fonts.cached_advance(WriterFontFamily::Mincho, 32, glyph);
+        fonts.cached_advance(WriterFontFamily::Mincho, 32, glyph, false);
     }
     let retained = ResolvedGlyph {
         ch: '\0',
@@ -277,17 +278,18 @@ fn advance_cache_evicts_only_the_lru_entry_at_capacity() {
         ch: '\u{1}',
         variation_selector: None,
     };
-    fonts.cached_advance(WriterFontFamily::Mincho, 32, retained);
+    fonts.cached_advance(WriterFontFamily::Mincho, 32, retained, false);
     let newest = ResolvedGlyph {
         ch: char::from_u32(MAX_ADVANCE_CACHE_ENTRIES as u32).unwrap(),
         variation_selector: None,
     };
-    fonts.cached_advance(WriterFontFamily::Mincho, 32, newest);
+    fonts.cached_advance(WriterFontFamily::Mincho, 32, newest, false);
 
     let retained_key = AdvanceCacheKey {
         family: WriterFontFamily::Mincho,
         size_px: 32,
         glyph: retained,
+        ruby: false,
     };
     let evicted_key = AdvanceCacheKey {
         glyph: evicted,
@@ -632,14 +634,14 @@ fn ink_bbox_norm(canvas: &GrayCanvas, center_x: f32, center_y: f32, size_px: f32
 #[test]
 fn gsub_vert_parses_real_fonts_and_handles_truncated_bytes() {
     let synthetic = synthetic_gsub_vert_table();
-    let parsed = VertSubstTable::parse_bytes(&synthetic);
+    let parsed = SingleSubstTable::parse_bytes(&synthetic);
     assert_eq!(parsed.lookup(20), Some(30));
     assert_eq!(parsed.lookup(25), Some(35));
     assert_eq!(parsed.lookup(30), Some(130));
     assert_eq!(parsed.lookup(31), Some(131));
     assert_eq!(parsed.lookup(99), None);
     for cut in 0..synthetic.len() {
-        let _ = VertSubstTable::parse_bytes(&synthetic[..cut]);
+        let _ = SingleSubstTable::parse_bytes(&synthetic[..cut]);
     }
 
     let Some(fonts) = load_real_fonts_or_skip() else {
@@ -882,43 +884,43 @@ fn build_pan_cjk_gsub(
 fn gsub_vert_selects_lang_sys_with_default_dflt_and_feature_list_fallbacks() {
     let pan_cjk = build_pan_cjk_gsub(true, true, false);
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"JAN ")).lookup(10),
+        SingleSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"JAN ")).lookup(10),
         Some(110)
     );
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"ZHT ")).lookup(10),
+        SingleSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"ZHT ")).lookup(10),
         Some(120)
     );
     // Unlisted language falls back to `hani` defaultLangSys (lookup 0 -> 100).
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"KOR ")).lookup(10),
+        SingleSubstTable::parse_bytes_with_lang(&pan_cjk, Some(*b"KOR ")).lookup(10),
         Some(100)
     );
     // `requiredFeatureIndex` is honored when featureIndexCount == 0.
     let pan_req = build_pan_cjk_gsub(true, false, true);
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&pan_req, Some(*b"JAN ")).lookup(10),
+        SingleSubstTable::parse_bytes_with_lang(&pan_req, Some(*b"JAN ")).lookup(10),
         Some(110)
     );
     // Missing `hani` script falls back to `DFLT`.
     let dflt_only = build_pan_cjk_gsub(false, true, false);
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&dflt_only, Some(*b"ZHT ")).lookup(10),
+        SingleSubstTable::parse_bytes_with_lang(&dflt_only, Some(*b"ZHT ")).lookup(10),
         Some(100)
     );
     // Missing ScriptList entries fall back to the full FeatureList scan (first lookup 0 -> 100).
     let no_scripts = build_pan_cjk_gsub(false, false, false);
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&no_scripts, Some(*b"ZHT ")).lookup(10),
+        SingleSubstTable::parse_bytes_with_lang(&no_scripts, Some(*b"ZHT ")).lookup(10),
         Some(100)
     );
     assert_eq!(
-        VertSubstTable::parse_bytes_with_lang(&pan_cjk, None).lookup(10),
-        VertSubstTable::parse_bytes(&pan_cjk).lookup(10)
+        SingleSubstTable::parse_bytes_with_lang(&pan_cjk, None).lookup(10),
+        SingleSubstTable::parse_bytes(&pan_cjk).lookup(10)
     );
     // Truncated input never panics.
     for cut in 0..pan_cjk.len() {
-        let _ = VertSubstTable::parse_bytes_with_lang(&pan_cjk[..cut], Some(*b"ZHT "));
+        let _ = SingleSubstTable::parse_bytes_with_lang(&pan_cjk[..cut], Some(*b"ZHT "));
     }
 }
 
@@ -956,8 +958,711 @@ fn set_vertical_gsub_lang_tag_updates_tag_and_clears_glyph_cache() {
     fonts.set_vertical_gsub_lang_tag(None);
     assert!(!fonts.cached_glyphs().is_empty());
 
-    // Switching the tag updates the stored tag and clears the glyph cache.
+    // Switching the tag updates the stored tag and clears both caches.
+    let _ = fonts.measure_text("漢", WriterFontFamily::Mincho, 32.0, 0);
+    assert!(!fonts.advance_cache.is_empty());
+    fonts.set_vertical_gsub_lang_tag(None);
+    assert!(!fonts.advance_cache.is_empty());
     fonts.set_vertical_gsub_lang_tag(Some(*b"ZHT "));
     assert_eq!(fonts.vertical_gsub_lang_tag(), Some(*b"ZHT "));
+    assert!(fonts.advance_cache.is_empty());
     assert!(fonts.cached_glyphs().is_empty());
+}
+
+fn build_script_feature_gsub(
+    script_tag: &[u8; 4],
+    feature_tag: &[u8; 4],
+    pairs: &[(u16, u16)],
+) -> Vec<u8> {
+    let mut sorted = pairs.to_vec();
+    sorted.sort_by_key(|&(base, _)| base);
+
+    let mut gsub = Vec::new();
+    push_u16(&mut gsub, 1); // majorVersion
+    push_u16(&mut gsub, 0); // minorVersion
+    let script_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+    let feature_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+    let lookup_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+
+    // ScriptList with one script and defaultLangSys -> feature 0
+    let script_list_off = gsub.len();
+    push_u16(&mut gsub, 1);
+    gsub.extend_from_slice(script_tag);
+    push_u16(&mut gsub, 8); // relative to script_list_off
+    push_u16(&mut gsub, 4); // defaultLangSysOffset relative to script table
+    push_u16(&mut gsub, 0); // langSysCount
+    push_u16(&mut gsub, 0); // lookupOrder
+    push_u16(&mut gsub, 0xFFFF); // requiredFeatureIndex = none
+    push_u16(&mut gsub, 1); // featureIndexCount
+    push_u16(&mut gsub, 0); // featureIndex 0
+
+    // FeatureList with one feature -> lookup 0
+    let feature_list_off = gsub.len();
+    push_u16(&mut gsub, 1);
+    gsub.extend_from_slice(feature_tag);
+    push_u16(&mut gsub, 8); // relative to feature_list_off
+    push_u16(&mut gsub, 0); // featureParams
+    push_u16(&mut gsub, 1); // lookupIndexCount
+    push_u16(&mut gsub, 0); // lookupIndex 0
+
+    // LookupList with one SingleSubst Format 2 subtable
+    let lookup_list_off = gsub.len();
+    push_u16(&mut gsub, 1); // lookupCount
+    push_u16(&mut gsub, 4); // lookup 0 relative to lookup_list_off
+    push_u16(&mut gsub, 1); // SingleSubst
+    push_u16(&mut gsub, 0); // lookupFlag
+    push_u16(&mut gsub, 1); // subTableCount
+    push_u16(&mut gsub, 8); // subtableOffset relative to lookup 0
+
+    let cov_off = (6 + sorted.len() * 2) as u16;
+    push_u16(&mut gsub, 2); // substFormat = 2
+    push_u16(&mut gsub, cov_off);
+    push_u16(&mut gsub, sorted.len() as u16);
+    for &(_, sub_gid) in &sorted {
+        push_u16(&mut gsub, sub_gid);
+    }
+    push_u16(&mut gsub, 1); // coverage format 1
+    push_u16(&mut gsub, sorted.len() as u16);
+    for &(base_gid, _) in &sorted {
+        push_u16(&mut gsub, base_gid);
+    }
+
+    gsub[script_list_off_pos..script_list_off_pos + 2]
+        .copy_from_slice(&(script_list_off as u16).to_be_bytes());
+    gsub[feature_list_off_pos..feature_list_off_pos + 2]
+        .copy_from_slice(&(feature_list_off as u16).to_be_bytes());
+    gsub[lookup_list_off_pos..lookup_list_off_pos + 2]
+        .copy_from_slice(&(lookup_list_off as u16).to_be_bytes());
+    gsub
+}
+
+fn build_hani_vert_kana_ruby_gsub() -> Vec<u8> {
+    // `hani` references only `vert` (feature 0 -> lookup 0), while `kana` references `ruby` (feature 1 -> lookup 1).
+    let mut gsub = Vec::new();
+    push_u16(&mut gsub, 1); // majorVersion
+    push_u16(&mut gsub, 0); // minorVersion
+    let script_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+    let feature_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+    let lookup_list_off_pos = gsub.len();
+    push_u16(&mut gsub, 0);
+
+    let script_list_off = gsub.len();
+    push_u16(&mut gsub, 2);
+    gsub.extend_from_slice(b"hani");
+    let hani_ptr = gsub.len();
+    push_u16(&mut gsub, 0);
+    gsub.extend_from_slice(b"kana");
+    let kana_ptr = gsub.len();
+    push_u16(&mut gsub, 0);
+
+    for (ptr, feat_idx) in [(hani_ptr, 0u16), (kana_ptr, 1u16)] {
+        let script_off = gsub.len();
+        gsub[ptr..ptr + 2].copy_from_slice(&((script_off - script_list_off) as u16).to_be_bytes());
+        push_u16(&mut gsub, 4); // defaultLangSysOffset
+        push_u16(&mut gsub, 0); // langSysCount
+        push_u16(&mut gsub, 0); // lookupOrder
+        push_u16(&mut gsub, 0xFFFF); // requiredFeatureIndex = none
+        push_u16(&mut gsub, 1); // featureIndexCount
+        push_u16(&mut gsub, feat_idx);
+    }
+
+    let feature_list_off = gsub.len();
+    push_u16(&mut gsub, 2);
+    gsub.extend_from_slice(b"vert");
+    let vert_ptr = gsub.len();
+    push_u16(&mut gsub, 0);
+    gsub.extend_from_slice(b"ruby");
+    let ruby_ptr = gsub.len();
+    push_u16(&mut gsub, 0);
+
+    for (ptr, lookup_idx) in [(vert_ptr, 0u16), (ruby_ptr, 1u16)] {
+        let feat_off = gsub.len();
+        gsub[ptr..ptr + 2].copy_from_slice(&((feat_off - feature_list_off) as u16).to_be_bytes());
+        push_u16(&mut gsub, 0); // featureParams
+        push_u16(&mut gsub, 1); // lookupIndexCount
+        push_u16(&mut gsub, lookup_idx);
+    }
+
+    let lookup_list_off = gsub.len();
+    push_u16(&mut gsub, 2);
+    let l0_ptr = gsub.len();
+    push_u16(&mut gsub, 0);
+    let l1_ptr = gsub.len();
+    push_u16(&mut gsub, 0);
+
+    for (ptr, delta) in [(l0_ptr, 50u16), (l1_ptr, 80u16)] {
+        let l_off = gsub.len();
+        gsub[ptr..ptr + 2].copy_from_slice(&((l_off - lookup_list_off) as u16).to_be_bytes());
+        push_u16(&mut gsub, 1); // SingleSubst
+        push_u16(&mut gsub, 0); // lookupFlag
+        push_u16(&mut gsub, 1); // subTableCount
+        push_u16(&mut gsub, 8); // subtableOffset
+        push_u16(&mut gsub, 1); // substFormat = 1
+        push_u16(&mut gsub, 6); // coverageOffset
+        push_u16(&mut gsub, delta);
+        push_u16(&mut gsub, 1); // coverage format 1
+        push_u16(&mut gsub, 1); // glyphCount
+        push_u16(&mut gsub, 10);
+    }
+
+    gsub[script_list_off_pos..script_list_off_pos + 2]
+        .copy_from_slice(&(script_list_off as u16).to_be_bytes());
+    gsub[feature_list_off_pos..feature_list_off_pos + 2]
+        .copy_from_slice(&(feature_list_off as u16).to_be_bytes());
+    gsub[lookup_list_off_pos..lookup_list_off_pos + 2]
+        .copy_from_slice(&(lookup_list_off as u16).to_be_bytes());
+    gsub
+}
+
+#[test]
+fn gsub_ruby_parses_hani_kana_and_dflt_scripts_and_chains_precedence() {
+    for script in [b"hani", b"kana", b"DFLT"] {
+        let gsub = build_script_feature_gsub(script, b"ruby", &[(10, 40), (12, 42)]);
+        for lang in [Some(*b"JAN "), None] {
+            let table = SingleSubstTable::parse_bytes_feature_with_lang(&gsub, b"ruby", lang);
+            assert_eq!(table.lookup(10), Some(40), "script {:?}", script);
+            assert_eq!(table.lookup(12), Some(42), "script {:?}", script);
+            assert_eq!(
+                SingleSubstTable::parse_bytes_feature_with_lang(&gsub, b"vert", lang).lookup(10),
+                None
+            );
+        }
+        for cut in 0..gsub.len() {
+            let _ = SingleSubstTable::parse_bytes_feature_with_lang(
+                &gsub[..cut],
+                b"ruby",
+                Some(*b"JAN "),
+            );
+        }
+    }
+
+    let split = build_hani_vert_kana_ruby_gsub();
+    assert_eq!(
+        SingleSubstTable::parse_bytes_feature_with_lang(&split, b"vert", Some(*b"JAN ")).lookup(10),
+        Some(60)
+    );
+    assert_eq!(
+        SingleSubstTable::parse_bytes_feature_with_lang(&split, b"ruby", Some(*b"JAN ")).lookup(10),
+        Some(90)
+    );
+
+    let ruby_table = SingleSubstTable::parse_bytes_feature_with_lang(
+        &build_script_feature_gsub(
+            b"DFLT",
+            b"ruby",
+            &[(10, 20), (11, 21), (13, 23), (30, 300), (31, 310)],
+        ),
+        b"ruby",
+        None,
+    );
+    let vert_table = SingleSubstTable::parse_bytes_feature_with_lang(
+        &build_script_feature_gsub(b"DFLT", b"vert", &[(10, 30), (11, 31), (12, 32), (20, 200)]),
+        b"vert",
+        None,
+    );
+
+    // `ruby -> vert` beats `vert -> ruby`.
+    assert_eq!(
+        resolve_substituted_gid(
+            &vert_table,
+            &ruby_table,
+            10,
+            GlyphTransform::VerticalSubst,
+            true
+        ),
+        200
+    );
+    // Fallback to `vert -> ruby`.
+    assert_eq!(
+        resolve_substituted_gid(
+            &vert_table,
+            &ruby_table,
+            11,
+            GlyphTransform::VerticalSubst,
+            true
+        ),
+        310
+    );
+    // Fallback to `vert`-only.
+    assert_eq!(
+        resolve_substituted_gid(
+            &vert_table,
+            &ruby_table,
+            12,
+            GlyphTransform::VerticalSubst,
+            true
+        ),
+        32
+    );
+    // Fallback to `ruby`-only.
+    assert_eq!(
+        resolve_substituted_gid(
+            &vert_table,
+            &ruby_table,
+            13,
+            GlyphTransform::VerticalSubst,
+            true
+        ),
+        23
+    );
+    // No substitution available.
+    assert_eq!(
+        resolve_substituted_gid(
+            &vert_table,
+            &ruby_table,
+            14,
+            GlyphTransform::VerticalSubst,
+            true
+        ),
+        14
+    );
+    // Non-ruby vertical uses only `vert`.
+    assert_eq!(
+        resolve_substituted_gid(
+            &vert_table,
+            &ruby_table,
+            10,
+            GlyphTransform::VerticalSubst,
+            false
+        ),
+        30
+    );
+    // Horizontal ruby uses only `ruby`.
+    assert_eq!(
+        resolve_substituted_gid(&vert_table, &ruby_table, 10, GlyphTransform::Upright, true),
+        20
+    );
+    assert_eq!(
+        resolve_substituted_gid(&vert_table, &ruby_table, 10, GlyphTransform::Upright, false),
+        10
+    );
+}
+
+#[test]
+fn resolve_cluster_parts_handles_halfwidth_and_uncomposed_dakuten() {
+    assert_eq!(resolve_cluster_parts(""), None);
+    assert_eq!(
+        resolve_cluster_parts("あ"),
+        Some((
+            ResolvedGlyph {
+                ch: 'あ',
+                variation_selector: None,
+            },
+            None,
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("ｶﾞ"),
+        Some((
+            ResolvedGlyph {
+                ch: 'ｶ',
+                variation_selector: None,
+            },
+            Some(ClusterMark::HalfwidthSpacing('ﾞ')),
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("ﾊﾟ"),
+        Some((
+            ResolvedGlyph {
+                ch: 'ﾊ',
+                variation_selector: None,
+            },
+            Some(ClusterMark::HalfwidthSpacing('ﾟ')),
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("あ\u{3099}"),
+        Some((
+            ResolvedGlyph {
+                ch: 'あ',
+                variation_selector: None,
+            },
+            Some(ClusterMark::CombiningDakuten('\u{3099}')),
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("ん\u{3099}"),
+        Some((
+            ResolvedGlyph {
+                ch: 'ん',
+                variation_selector: None,
+            },
+            Some(ClusterMark::CombiningDakuten('\u{3099}')),
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("か\u{309A}"),
+        Some((
+            ResolvedGlyph {
+                ch: 'か',
+                variation_selector: None,
+            },
+            Some(ClusterMark::CombiningDakuten('\u{309A}')),
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("か\u{3099}"),
+        Some((
+            ResolvedGlyph {
+                ch: 'が',
+                variation_selector: None,
+            },
+            None,
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("葛\u{E0100}"),
+        Some((
+            ResolvedGlyph {
+                ch: '葛',
+                variation_selector: Some('\u{E0100}'),
+            },
+            None,
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("あ\u{3099}\u{FE00}"),
+        Some((
+            ResolvedGlyph {
+                ch: 'あ',
+                variation_selector: Some('\u{FE00}'),
+            },
+            Some(ClusterMark::CombiningDakuten('\u{3099}')),
+        ))
+    );
+    assert_eq!(
+        resolve_cluster_parts("あX"),
+        Some((
+            ResolvedGlyph {
+                ch: 'あ',
+                variation_selector: None,
+            },
+            None,
+        ))
+    );
+}
+
+fn ink_bounds(canvas: &GrayCanvas) -> (usize, usize, usize, usize) {
+    let mut min_x = usize::MAX;
+    let mut max_x = 0usize;
+    let mut min_y = usize::MAX;
+    let mut max_y = 0usize;
+    for y in 0..canvas.height {
+        for x in 0..canvas.width {
+            if canvas.pixels[y * canvas.width + x] < 0xF0 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    assert!(min_x <= max_x && min_y <= max_y, "glyph rendered no ink");
+    (min_x, max_x, min_y, max_y)
+}
+
+fn total_ink(canvas: &GrayCanvas) -> u64 {
+    canvas.pixels.iter().map(|&p| (255 - p) as u64).sum()
+}
+
+fn quadrant_added_ink(voiced: &GrayCanvas, base: &GrayCanvas, min_x: usize, max_y: usize) -> u64 {
+    let mut diff = 0u64;
+    for y in 0..=max_y.min(voiced.height.saturating_sub(1)) {
+        for x in min_x..voiced.width {
+            let idx = y * voiced.width + x;
+            let vp = voiced.pixels[idx];
+            let bp = base.pixels[idx];
+            if vp < bp {
+                diff += (bp - vp) as u64;
+            }
+        }
+    }
+    diff
+}
+
+#[test]
+fn real_fonts_ruby_gsub_and_vertical_ruby_rendering() {
+    let Some(mut fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    for family in WriterFontFamily::ALL {
+        let loaded = fonts
+            .font_data
+            .get(&family)
+            .expect("all 3 production fonts must be loaded");
+        assert!(
+            !loaded.ruby.is_empty(),
+            "{family:?} should expose a non-empty GSUB ruby table"
+        );
+    }
+    // Google Fonts builds of NotoSerifJP-VF / NotoSansJP-VF only ship 5 Bopomofo
+    // mark substitutions in GSUB `ruby`, whereas KleeOne-Regular ships 221 kana entries.
+    let klee = fonts
+        .font_data
+        .get(&WriterFontFamily::Kyokasho)
+        .expect("KleeOne-Regular must be loaded");
+    let klee_ref = FontRef::from_index(klee.backing.as_slice(), 0).unwrap();
+    for ch in ['あ', 'い', 'う', 'っ', 'ー', 'ア'] {
+        let base_gid = map_glyph_id(
+            &klee_ref,
+            ResolvedGlyph {
+                ch,
+                variation_selector: None,
+            },
+        );
+        assert_ne!(base_gid, 0);
+        let ruby_gid = klee
+            .ruby
+            .lookup(base_gid)
+            .unwrap_or_else(|| panic!("Kyokasho should map {ch:?} through GSUB ruby"));
+        assert_ne!(
+            ruby_gid, base_gid,
+            "Kyokasho ruby lookup for {ch:?} must differ from base gid"
+        );
+    }
+    for family in [WriterFontFamily::Mincho, WriterFontFamily::Gothic] {
+        let loaded = fonts.font_data.get(&family).unwrap();
+        assert_eq!(
+            loaded.ruby.len(),
+            5,
+            "{family:?} upstream Noto JP VF ruby table count changed"
+        );
+    }
+
+    let size_px = 64.0;
+    let center = 64.0;
+    for family in WriterFontFamily::ALL {
+        let ruby_style = TextStyle::new(family, size_px, 0, 0x00).with_ruby(true);
+        let mut c_tsu = GrayCanvas::new(128, 128);
+        fonts.draw_vertical_glyph_centered(
+            &mut c_tsu,
+            VerticalGlyphSpec {
+                cluster: "っ",
+                center_x: center,
+                center_y: center,
+                style: ruby_style,
+                rotate90: false,
+                use_vert: fonts.has_vertical_glyph_for_style(family, "っ", true),
+            },
+        );
+        let (cx, cy) = ink_bbox_norm(&c_tsu, center, center, size_px);
+        // KleeOne-Regular's dedicated vertical-ruby 'っ' (gid=12764, ruby->vert / vert->ruby)
+        // is optically enlarged slightly toward center (~0.569 bbox mid / 0.578 rasterized).
+        assert!(
+            cx >= 0.55 && cy <= 0.62,
+            "{family:?} vertical ruby 'っ' landed at ({cx:.3}, {cy:.3}), expected cx>=0.55, cy<=0.62"
+        );
+
+        let mut c_bar = GrayCanvas::new(128, 128);
+        fonts.draw_vertical_glyph_centered(
+            &mut c_bar,
+            VerticalGlyphSpec {
+                cluster: "ー",
+                center_x: center,
+                center_y: center,
+                style: ruby_style,
+                rotate90: false,
+                use_vert: fonts.has_vertical_glyph_for_style(family, "ー", true),
+            },
+        );
+        let (min_x, max_x, min_y, max_y) = ink_bounds(&c_bar);
+        let width = max_x - min_x + 1;
+        let height = max_y - min_y + 1;
+        assert!(
+            height > width,
+            "{family:?} vertical ruby 'ー' must stay vertical (height={height} <= width={width})"
+        );
+    }
+}
+
+#[test]
+fn real_fonts_render_halfwidth_and_uncomposed_dakuten() {
+    let Some(mut fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    let size_px = 64.0;
+    for family in WriterFontFamily::ALL {
+        let style = TextStyle::new(family, size_px, 0, 0x00);
+
+        let w_base = fonts.measure_text("ｶ", family, size_px, 0);
+        let w_voiced = fonts.measure_text("ｶﾞ", family, size_px, 0);
+        assert!(
+            w_voiced > w_base,
+            "{family:?} horizontal 'ｶﾞ' advance ({w_voiced}) must exceed 'ｶ' ({w_base})"
+        );
+
+        let mut h_base = GrayCanvas::new(128, 128);
+        let mut h_voiced = GrayCanvas::new(128, 128);
+        fonts.draw_text(&mut h_base, "ｶ", 16.0, 88.0, style, None);
+        fonts.draw_text(&mut h_voiced, "ｶﾞ", 16.0, 88.0, style, None);
+        assert!(
+            total_ink(&h_voiced) > total_ink(&h_base),
+            "{family:?} horizontal 'ｶﾞ' must render more ink than 'ｶ'"
+        );
+
+        let mut v_base = GrayCanvas::new(128, 128);
+        let mut v_voiced = GrayCanvas::new(128, 128);
+        fonts.draw_vertical_glyph_centered(
+            &mut v_base,
+            VerticalGlyphSpec {
+                cluster: "ｶ",
+                center_x: 64.0,
+                center_y: 64.0,
+                style,
+                rotate90: false,
+                use_vert: false,
+            },
+        );
+        fonts.draw_vertical_glyph_centered(
+            &mut v_voiced,
+            VerticalGlyphSpec {
+                cluster: "ｶﾞ",
+                center_x: 64.0,
+                center_y: 64.0,
+                style,
+                rotate90: false,
+                use_vert: false,
+            },
+        );
+        assert!(
+            total_ink(&v_voiced) > total_ink(&v_base),
+            "{family:?} vertical 'ｶﾞ' must render more ink than 'ｶ'"
+        );
+
+        for (plain, voiced) in [("あ", "あ\u{3099}"), ("ん", "ん\u{3099}")] {
+            let mut ch_plain = GrayCanvas::new(128, 128);
+            let mut ch_voiced = GrayCanvas::new(128, 128);
+            fonts.draw_text(&mut ch_plain, plain, 16.0, 88.0, style, None);
+            fonts.draw_text(&mut ch_voiced, voiced, 16.0, 88.0, style, None);
+            assert!(
+                total_ink(&ch_voiced) > total_ink(&ch_plain),
+                "{family:?} horizontal {voiced:?} must render more ink than {plain:?}"
+            );
+            assert!(
+                quadrant_added_ink(&ch_voiced, &ch_plain, 48, 64) > 0,
+                "{family:?} horizontal {voiced:?} must add ink in upper-right quadrant"
+            );
+
+            let mut cv_plain = GrayCanvas::new(128, 128);
+            let mut cv_voiced = GrayCanvas::new(128, 128);
+            fonts.draw_vertical_glyph_centered(
+                &mut cv_plain,
+                VerticalGlyphSpec {
+                    cluster: plain,
+                    center_x: 64.0,
+                    center_y: 64.0,
+                    style,
+                    rotate90: false,
+                    use_vert: false,
+                },
+            );
+            fonts.draw_vertical_glyph_centered(
+                &mut cv_voiced,
+                VerticalGlyphSpec {
+                    cluster: voiced,
+                    center_x: 64.0,
+                    center_y: 64.0,
+                    style,
+                    rotate90: false,
+                    use_vert: false,
+                },
+            );
+            assert!(
+                total_ink(&cv_voiced) > total_ink(&cv_plain),
+                "{family:?} vertical {voiced:?} must render more ink than {plain:?}"
+            );
+            assert!(
+                quadrant_added_ink(&cv_voiced, &cv_plain, 64, 64) > 0,
+                "{family:?} vertical {voiced:?} must add ink in upper-right quadrant"
+            );
+        }
+    }
+}
+
+#[test]
+fn real_fonts_rotate90_aligns_baseline_left_edges() {
+    let Some(mut fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    let size_px = 64.0;
+    for family in WriterFontFamily::ALL {
+        let style = TextStyle::new(family, size_px, 0, 0x00);
+        let mut left_edges = Vec::new();
+        for ch in ["H", "a", "."] {
+            let mut canvas = GrayCanvas::new(128, 128);
+            fonts.draw_vertical_glyph_centered(
+                &mut canvas,
+                VerticalGlyphSpec {
+                    cluster: ch,
+                    center_x: 64.0,
+                    center_y: 64.0,
+                    style,
+                    rotate90: true,
+                    use_vert: false,
+                },
+            );
+            let (min_x, _, _, _) = ink_bounds(&canvas);
+            left_edges.push((ch, min_x));
+        }
+        let min_edge = left_edges.iter().map(|&(_, x)| x).min().unwrap();
+        let max_edge = left_edges.iter().map(|&(_, x)| x).max().unwrap();
+        assert!(
+            max_edge - min_edge <= 2,
+            "{family:?} Rotate90 left edges diverged: {left_edges:?}"
+        );
+    }
+}
+
+#[test]
+fn real_fonts_halfwidth_spacing_stays_upright_in_vertical_mode() {
+    let Some(mut fonts) = load_real_fonts_or_skip() else {
+        return;
+    };
+    let style = TextStyle::new(WriterFontFamily::Mincho, 48.0, 0, 0x00);
+    for cluster in ["ｶﾞ", "ｰﾞ"] {
+        for family in WriterFontFamily::ALL {
+            assert!(
+                !fonts.has_vertical_glyph_for_style(family, cluster, false),
+                "{family:?} must not claim vertical substitution for halfwidth cluster {cluster:?}"
+            );
+            assert!(
+                !fonts.has_vertical_glyph_for_style(family, cluster, true),
+                "{family:?} must not claim vertical ruby substitution for halfwidth cluster {cluster:?}"
+            );
+        }
+        let mut upright = GrayCanvas::new(128, 128);
+        let mut with_flags = GrayCanvas::new(128, 128);
+        fonts.draw_vertical_glyph_centered(
+            &mut upright,
+            VerticalGlyphSpec {
+                cluster,
+                center_x: 64.0,
+                center_y: 64.0,
+                style,
+                rotate90: false,
+                use_vert: false,
+            },
+        );
+        fonts.draw_vertical_glyph_centered(
+            &mut with_flags,
+            VerticalGlyphSpec {
+                cluster,
+                center_x: 64.0,
+                center_y: 64.0,
+                style,
+                rotate90: true,
+                use_vert: true,
+            },
+        );
+        assert_eq!(
+            upright.pixels, with_flags.pixels,
+            "HalfwidthSpacing cluster {cluster:?} must stay upright regardless of vert/rotate90"
+        );
+    }
 }

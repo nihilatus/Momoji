@@ -40,20 +40,29 @@ pub(super) fn vertical_baseline_ratio(font_ref: &FontRef<'_>) -> f32 {
     }
 }
 
-/// Pre-parsed OpenType `GSUB vert` single-substitution table (`base_gid -> vert_gid`).
+/// Pre-parsed OpenType `GSUB` single-substitution table for a feature tag (e.g.
+/// `vert` or `ruby`), mapping `base_gid -> subst_gid`.
 /// Sorted and deduplicated by `base_gid` for compact memory (~1.5 KiB per CJK font)
 /// and O(log n) lookup on glyph-cache misses.
 #[derive(Debug, Clone, Default)]
-pub(super) struct VertSubstTable {
+pub(super) struct SingleSubstTable {
     entries: Vec<(u16, u16)>,
 }
 
-impl VertSubstTable {
+impl SingleSubstTable {
     pub(super) fn parse_with_lang(font_ref: &FontRef<'_>, lang_tag: Option<[u8; 4]>) -> Self {
+        Self::parse_feature_with_lang(font_ref, b"vert", lang_tag)
+    }
+
+    pub(super) fn parse_feature_with_lang(
+        font_ref: &FontRef<'_>,
+        feature_tag: &[u8; 4],
+        lang_tag: Option<[u8; 4]>,
+    ) -> Self {
         let Some(gsub) = font_ref.table_by_tag(tag_from_bytes(b"GSUB")) else {
             return Self::default();
         };
-        Self::parse_bytes_with_lang(gsub, lang_tag)
+        Self::parse_bytes_feature_with_lang(gsub, feature_tag, lang_tag)
     }
 
     #[cfg(test)]
@@ -61,7 +70,16 @@ impl VertSubstTable {
         Self::parse_bytes_with_lang(gsub, None)
     }
 
+    #[cfg(test)]
     pub(super) fn parse_bytes_with_lang(gsub: &[u8], lang_tag: Option<[u8; 4]>) -> Self {
+        Self::parse_bytes_feature_with_lang(gsub, b"vert", lang_tag)
+    }
+
+    pub(super) fn parse_bytes_feature_with_lang(
+        gsub: &[u8],
+        feature_tag: &[u8; 4],
+        lang_tag: Option<[u8; 4]>,
+    ) -> Self {
         let Some(feature_list_off) = read_be_u16(gsub, 6).map(usize::from) else {
             return Self::default();
         };
@@ -70,14 +88,19 @@ impl VertSubstTable {
         };
         let lookup_indices = match lang_tag {
             Some(tag) => {
-                let by_lang = collect_vert_lookup_indices_for_lang(gsub, feature_list_off, tag);
+                let by_lang = collect_feature_lookup_indices_for_lang(
+                    gsub,
+                    feature_list_off,
+                    feature_tag,
+                    tag,
+                );
                 if by_lang.is_empty() {
-                    collect_vert_lookup_indices(gsub, feature_list_off)
+                    collect_feature_lookup_indices(gsub, feature_list_off, feature_tag)
                 } else {
                     by_lang
                 }
             }
-            None => collect_vert_lookup_indices(gsub, feature_list_off),
+            None => collect_feature_lookup_indices(gsub, feature_list_off, feature_tag),
         };
         if lookup_indices.is_empty() {
             return Self::default();
@@ -123,6 +146,11 @@ impl VertSubstTable {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
@@ -229,9 +257,10 @@ fn push_feature_lookups(
     }
 }
 
-fn collect_vert_lookup_indices_for_lang(
+fn collect_feature_lookup_indices_for_lang(
     gsub: &[u8],
     feature_list_off: usize,
+    feature_tag: &[u8; 4],
     lang_tag: [u8; 4],
 ) -> Vec<u16> {
     let Some(script_list_off) = read_be_u16(gsub, 4).map(usize::from) else {
@@ -246,7 +275,7 @@ fn collect_vert_lookup_indices_for_lang(
     let Some(records_off) = feature_list_off.checked_add(2) else {
         return Vec::new();
     };
-    for script_tag in [b"hani", b"DFLT"] {
+    for script_tag in [b"hani", b"kana", b"DFLT"] {
         let Some(script_off) = find_script_table(gsub, script_list_off, script_tag) else {
             continue;
         };
@@ -269,7 +298,7 @@ fn collect_vert_lookup_indices_for_lang(
             let Some(tag) = gsub.get(rec_off..tag_end) else {
                 continue;
             };
-            if tag == b"vert" {
+            if tag == feature_tag {
                 push_feature_lookups(gsub, feature_list_off, tag_end, &mut indices);
             }
         }
@@ -282,7 +311,11 @@ fn collect_vert_lookup_indices_for_lang(
     Vec::new()
 }
 
-fn collect_vert_lookup_indices(gsub: &[u8], feature_list_off: usize) -> Vec<u16> {
+fn collect_feature_lookup_indices(
+    gsub: &[u8],
+    feature_list_off: usize,
+    feature_tag: &[u8; 4],
+) -> Vec<u16> {
     let Some(feature_count) = read_be_u16(gsub, feature_list_off).map(usize::from) else {
         return Vec::new();
     };
@@ -300,7 +333,7 @@ fn collect_vert_lookup_indices(gsub: &[u8], feature_list_off: usize) -> Vec<u16>
         let Some(tag) = gsub.get(rec_off..tag_end) else {
             break;
         };
-        if tag != b"vert" {
+        if tag != feature_tag {
             continue;
         }
         push_feature_lookups(gsub, feature_list_off, tag_end, &mut indices);

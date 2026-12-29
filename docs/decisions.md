@@ -23,6 +23,7 @@
 | **移植 Google Mozc C++ 引擎本體或魔改全局 POS 權重** | 不做 | 違反純 Rust 靜態連結邊界，且 Mozc OSS 不含商用版私有搭配模型，無法根治同品詞同音異義冷啟動問題；已知侷限交由學習表／`user_dict.tsv` 處理（[Mozc OSS 侷限與不修正邊界](ime-mozc-oss-limitations.md)）。 |
 | **為追求微秒級低延遲而犧牲功能正確性、穩定性或待機省電的優化** | 不做 | 單核 MT8110 搭配 E-Ink 刷新主導延遲；功能正確性（含轉換正確性）是不可交換的前提，優化優先序固定為：**防死當重開／防掉稿 ＞ 可除錯性 ＞ 待機省電 ＞ 體感微調**。 |
 | **`btservice` 背景 CPU 自旋監控與定時重啟** | 不做（維持主動開／關藍牙失敗時的被動重啟復原） | 原先懷疑與「不明硬重啟」有關的 `btservice` 背景自旋屬未證實社群傳聞；RNDIS SSH 即時監控已確認先前的硬重啟元兇為 `sickel` 透過 session D-Bus 復活（[sickel 實測日誌](hardware/logs/2026-12-22_root-shell_sickel-dbus-activation-and-reboot.md)），當時 `btservice` 並未自旋（`tk=80`），平時亦處於閒置（[硬體 SSOT §2](hardware/kobo-clara-bw.md#2-bluetooth-architecture-mtk-bluedroid-over-system-d-bus)）。現有程式保留開／關藍牙失敗或 `Powered=false` 時的一次性 `mtkbtd`/`btservice` 重啟復原（`mtk/adapter/power.rs`），不額外做背景 CPU 輪詢。 |
+| **DTP 級日文組版（兩端對齊／動態約物縮排矩陣／打破零重排ルビ／隱式ルビ）** | 不做（保留固定格網、零重排顯式ルビ與局部刷新穩定性） | 定位為單核 E-Ink 純文字寫作終端而非出版 DTP 軟體；逐項盤點與暫緩觀察項見 [日本語組版與印刷慣例邊界](japanese-typography-conventions.md)。 |
 
 ---
 

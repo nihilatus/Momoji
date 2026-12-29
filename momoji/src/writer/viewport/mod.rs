@@ -81,7 +81,7 @@ impl BodyInsets {
 }
 
 /// Shared vertical column center X coordinate inside `bounds` under default metrics, keeping
-/// column 0's right-side ruby track (`[+0.56*S, +1.01*S]`) strictly inside `body_rect`.
+/// column 0's right-side ruby track (`[+0.56*S, +1.06*S]`) strictly inside `body_rect`.
 pub fn vertical_col_center_x(bounds_right: f32, vis_col: usize, font_size_px: f32) -> f32 {
     vertical_col_center_x_with_metrics(
         bounds_right,
@@ -105,7 +105,7 @@ pub fn vertical_col_center_x_with_metrics(
 }
 
 /// Shared horizontal line baseline Y coordinate inside `bounds` under default metrics, keeping
-/// line 0's top-side ruby headroom (`[-1.43*S, -0.98*S]`) strictly inside `body_rect`.
+/// line 0's top-side ruby headroom (`[-1.48*S, -0.98*S]`) strictly inside `body_rect`.
 pub fn horizontal_line_baseline_y(bounds_top: f32, vis_line: usize, font_size_px: f32) -> f32 {
     horizontal_line_baseline_y_with_metrics(
         bounds_top,

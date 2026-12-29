@@ -1068,7 +1068,7 @@ fn transient_phantom_line_endings_match_composed_layout() {
             if idx == 60 {
                 para60_start = long.len();
             }
-            long.push_str(&format!("第{idx}段落 あいうえおかきくけこさしすせそ\n"));
+            long.push_str(&format!("第{idx}段落 あいうえおかきくけこさしす\n"));
         }
         let anchor = para60_start + "第60段落 あ".len();
         let mut buf = WriterDocumentBuffer::new(long);
@@ -1326,7 +1326,8 @@ fn glyph_probe_center(
 ) -> (f32, f32) {
     match direction {
         WritingDirection::VerticalRl => {
-            let placement = place_vertical(composed, 6);
+            let rows_per_col = BodyInsets::DEFAULT.vertical_rows_per_col(172.0, 22.0);
+            let placement = place_vertical(composed, rows_per_col);
             let col = placement.stop_cols[composed_byte];
             let row = placement.stop_rows[composed_byte] as f32;
             let cell_step_y = 22.0f32 * DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio;
@@ -1628,15 +1629,14 @@ fn vertical_rows_per_col_reserves_a_row_only_at_large_font_sizes() {
             "tight font={font_size_px}"
         );
     }
-    // 72px at 1000px bounds: slack (32.3 + 48 margin) < one cell.
-    assert_eq!(
-        vertical_rows_per_col(1000.0, 72.0),
-        legacy(1000.0, 72.0) - 1
-    );
-    // 60px tight bound: 14 rows leave ~10px slack, so one row is
-    // reserved; the same size with generous slack keeps 14 rows.
-    assert_eq!(vertical_rows_per_col(950.8, 60.0), legacy(950.8, 60.0) - 1);
-    assert_eq!(vertical_rows_per_col(1000.0, 60.0), legacy(1000.0, 60.0));
+    // 72px at 1000px bounds: 13 rows leave slack (64.0 + 48.0 = 112.0 >= 72.0),
+    // while 950px bounds leave 13 rows with slack (14.0 + 48.0 = 62.0 < 72.0), reserving one row.
+    assert_eq!(vertical_rows_per_col(950.0, 72.0), legacy(950.0, 72.0) - 1);
+    assert_eq!(vertical_rows_per_col(1000.0, 72.0), legacy(1000.0, 72.0));
+    // 60px tight bound: 15 rows leave (5.0 + 48.0 = 53.0 < 60.0), so one row is
+    // reserved; the same size with generous slack keeps 15 rows.
+    assert_eq!(vertical_rows_per_col(905.0, 60.0), legacy(905.0, 60.0) - 1);
+    assert_eq!(vertical_rows_per_col(950.0, 60.0), legacy(950.0, 60.0));
     assert_eq!(vertical_rows_per_col(10.0, 72.0), 1, "never below one row");
 }
 
@@ -2475,6 +2475,92 @@ fn ruby_renders_in_track_unclipped_at_col0_line0_and_rotates_prolonged_mark() {
         assert!(
             w > 0.0,
             "ruby draw width must be positive at size {ruby_sz}"
+        );
+    }
+}
+
+#[test]
+fn short_ruby_uses_one_two_one_distribution_in_vertical_and_horizontal() {
+    let zero_insets = BodyInsets {
+        horizontal: 0.0,
+        top: 0.0,
+        bottom: 0.0,
+    };
+    let body_rect = RectF::new(0.0, 0.0, 400.0, 320.0);
+    let font_size_px = 44.0f32;
+
+    for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
+        let ruby_buf = WriterDocumentBuffer::new("｜漢字《かな》");
+        let plain_buf = WriterDocumentBuffer::new("漢字");
+        let typography =
+            WriterTypography::new(direction, WriterFontFamily::Mincho, font_size_px, 0);
+
+        let render_one = |buf: &WriterDocumentBuffer| -> GrayCanvas {
+            let mut canvas = GrayCanvas::new(400, 320);
+            let mut fonts = SwashFontEngine::empty();
+            let mut viewport = WriterViewport::default();
+            let mut cache = PaneLayoutCache::new();
+            let window = prepare_visible_window(
+                &mut viewport,
+                &mut cache,
+                &mut fonts,
+                &WindowPrepInput {
+                    body_rect,
+                    insets: zero_insets,
+                    typography,
+                    buf,
+                    inline: None,
+                    phantom_gap: None,
+                },
+            );
+            render_writer_body(
+                &mut canvas,
+                &mut fonts,
+                &PreparedPaneFrame {
+                    window: &window,
+                    buf,
+                    cache: &cache,
+                    diff: None,
+                },
+            );
+            canvas
+        };
+
+        let with_ruby = render_one(&ruby_buf);
+        let without_ruby = render_one(&plain_buf);
+        let mut ruby_pixels = Vec::new();
+        for y in 0..320 {
+            for x in 0..400 {
+                let idx = y * 400 + x;
+                if with_ruby.pixels[idx] < without_ruby.pixels[idx] {
+                    ruby_pixels.push((x as f32, y as f32));
+                }
+            }
+        }
+        assert!(
+            !ruby_pixels.is_empty(),
+            "expected ruby pixels for {direction:?}"
+        );
+
+        let coords: Vec<f32> = ruby_pixels
+            .iter()
+            .map(|&(x, y)| match direction {
+                WritingDirection::VerticalRl => y,
+                WritingDirection::Horizontal => x,
+            })
+            .collect();
+        let min_c = coords.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_c = coords.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mid_c = 0.5 * (min_c + max_c);
+        let outer_span = max_c - min_c;
+        let center_gap_empty = coords.iter().all(|&c| (c - mid_c).abs() >= 5.0);
+        let expected_min_outer = match direction {
+            WritingDirection::VerticalRl => font_size_px * 1.25,
+            WritingDirection::Horizontal => font_size_px * 1.20,
+        };
+        assert!(
+            outer_span >= expected_min_outer && center_gap_empty,
+            "{direction:?} ruby not 1-2-1 distributed: min={min_c}, max={max_c}, outer_span={outer_span}, center_gap_empty={center_gap_empty}"
         );
     }
 }

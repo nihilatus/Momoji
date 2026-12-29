@@ -73,6 +73,78 @@ pub fn compose_japanese_nfd_kana(base: char, mark: char) -> Option<char> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClusterMark {
+    /// Half-width voiced/semi-voiced mark (`ﾞ` U+FF9E / `ﾟ` U+FF9F), rendered sequentially.
+    HalfwidthSpacing(char),
+    /// Uncomposed combining dakuten/handakuten (`U+3099` / `U+309A`), overlaid at upper-right of base em-box.
+    CombiningDakuten(char),
+}
+
+pub fn resolve_cluster_parts(cluster: &str) -> Option<(ResolvedGlyph, Option<ClusterMark>)> {
+    let mut chars = cluster.chars();
+    let first = chars.next()?;
+    let Some(second) = chars.next() else {
+        return Some((
+            ResolvedGlyph {
+                ch: first,
+                variation_selector: None,
+            },
+            None,
+        ));
+    };
+
+    if let Some(composed) = compose_japanese_nfd_kana(first, second) {
+        let variation_selector = chars.next().filter(|&ch| is_variation_selector(ch));
+        return Some((
+            ResolvedGlyph {
+                ch: composed,
+                variation_selector,
+            },
+            None,
+        ));
+    }
+
+    if matches!(second, '\u{FF9E}' | '\u{FF9F}') {
+        return Some((
+            ResolvedGlyph {
+                ch: first,
+                variation_selector: None,
+            },
+            Some(ClusterMark::HalfwidthSpacing(second)),
+        ));
+    }
+
+    if matches!(second, '\u{3099}' | '\u{309A}') {
+        let variation_selector = chars.next().filter(|&ch| is_variation_selector(ch));
+        return Some((
+            ResolvedGlyph {
+                ch: first,
+                variation_selector,
+            },
+            Some(ClusterMark::CombiningDakuten(second)),
+        ));
+    }
+
+    if is_variation_selector(second) {
+        return Some((
+            ResolvedGlyph {
+                ch: first,
+                variation_selector: Some(second),
+            },
+            None,
+        ));
+    }
+
+    Some((
+        ResolvedGlyph {
+            ch: first,
+            variation_selector: None,
+        },
+        None,
+    ))
+}
+
 pub fn resolve_glyph_cluster(cluster: &str) -> Option<ResolvedGlyph> {
     let mut chars = cluster.chars();
     let first = chars.next()?;

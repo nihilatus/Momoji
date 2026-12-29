@@ -1,8 +1,8 @@
 use super::annotation::build_vertical_annotations;
 use super::model::{
-    oidashi_push_count, paragraph_u32, ParagraphLayout, ParagraphPlaced, PlacedVerticalChar,
-    PlacedVerticalItem, PushEntry, PushKind, VerticalClusterStop, VerticalPlacement,
-    DEFAULT_RUBY_FONT_SCALE,
+    line_end_kinsoku_group_end, oidashi_push_count, paragraph_u32, ParagraphLayout,
+    ParagraphPlaced, PlacedVerticalChar, PlacedVerticalItem, PushEntry, PushKind,
+    VerticalClusterStop, VerticalPlacement, DEFAULT_RUBY_FONT_SCALE,
 };
 use crate::writer::cjk_rules::{
     char_roles_for_cluster, is_breaking_space_cluster, is_inseparable_pair,
@@ -95,6 +95,7 @@ fn layout_vertical_projected(
     // pushability for multi-character push-out (追い出し) walkback.
     let mut hanging_in_col = 0usize;
     let mut unit_entries: Vec<PushEntry> = Vec::new();
+    let mut last_single_in_unit: Option<&str> = None;
     let mut idx = 0usize;
     while idx < cluster_count {
         let unit_end_idx = next_word_unit_cluster_end(&clusters, idx);
@@ -114,6 +115,7 @@ fn layout_vertical_projected(
             row = 0;
             hanging_in_col = 0;
             unit_entries.clear();
+            last_single_in_unit = None;
             idx = unit_end_idx;
             continue;
         }
@@ -126,6 +128,7 @@ fn layout_vertical_projected(
                 row = 0;
                 hanging_in_col = 0;
                 unit_entries.clear();
+                last_single_in_unit = None;
             }
             if collect {
                 stops.push(VerticalClusterStop {
@@ -146,6 +149,7 @@ fn layout_vertical_projected(
                     kind: PushKind::Barrier,
                     width: 1.0,
                 });
+                last_single_in_unit = None;
             }
             idx = unit_end_idx;
             continue;
@@ -210,6 +214,7 @@ fn layout_vertical_projected(
                                     width: 1.0,
                                 },
                             );
+                            last_single_in_unit = None;
                             continue;
                         }
                     }
@@ -229,6 +234,7 @@ fn layout_vertical_projected(
                         }
                         hanging_in_col += 1;
                         row += 1;
+                        last_single_in_unit = None;
                         placed_overflow = true;
                         break;
                     }
@@ -238,6 +244,7 @@ fn layout_vertical_projected(
                     row = 0;
                     hanging_in_col = 0;
                     unit_entries.clear();
+                    last_single_in_unit = None;
                     break;
                 }
                 if placed_overflow {
@@ -249,28 +256,30 @@ fn layout_vertical_projected(
                 row = 0;
                 hanging_in_col = 0;
                 unit_entries.clear();
+                last_single_in_unit = None;
             }
 
-            // Line-end kinsoku: an opening bracket that would take
-            // the last row while more text follows moves to the
-            // next column instead of sitting at the column end.
-            if policy.line_end_kinsoku
-                && roles.contains(NO_LINE_END)
-                && row > 0
-                && row + 1 == safe_rows
-                && idx + 1 < cluster_count
-                && !matches!(clusters[idx + 1].text, "\n" | "\r\n" | "\r")
-            {
-                col += 1;
-                row = 0;
-                hanging_in_col = 0;
-                unit_entries.clear();
+            // Line-end kinsoku: keep opening brackets with the following glyph,
+            // inseparable pair, or Western word instead of stranding them at row end.
+            if policy.line_end_kinsoku && roles.contains(NO_LINE_END) && row > 0 {
+                if let Some(group_end) = line_end_kinsoku_group_end(&clusters, idx, policy) {
+                    let group_len = group_end - idx;
+                    if (group_len <= safe_rows && row.saturating_add(group_len) > safe_rows)
+                        || (group_len > safe_rows && row.checked_add(1) == Some(safe_rows))
+                    {
+                        col += 1;
+                        row = 0;
+                        hanging_in_col = 0;
+                        unit_entries.clear();
+                        last_single_in_unit = None;
+                    }
+                }
             }
-            // Inseparable pairs (……, ――, 〳〵, 〴〵): keep the first
+            // Inseparable pairs (……, ――, ──, 〳〵, 〴〵): keep the first
             // member with its partner instead of stranding it at row end.
             if policy.inseparable_pairs
                 && row > 0
-                && row + 1 == safe_rows
+                && row.checked_add(1) == Some(safe_rows)
                 && idx + 1 < cluster_count
                 && is_inseparable_pair(cluster, clusters[idx + 1].text)
             {
@@ -278,6 +287,7 @@ fn layout_vertical_projected(
                 row = 0;
                 hanging_in_col = 0;
                 unit_entries.clear();
+                last_single_in_unit = None;
             }
 
             if collect {
@@ -293,21 +303,25 @@ fn layout_vertical_projected(
                     rel_end_byte: paragraph_u32(unit_end),
                 });
             }
+            let is_carry = roles.contains(NO_LINE_START)
+                || (policy.inseparable_pairs
+                    && last_single_in_unit.is_some_and(|prev| is_inseparable_pair(prev, cluster)));
             unit_entries.push(PushEntry {
-                kind: if roles.contains(NO_LINE_START) {
+                kind: if is_carry {
                     PushKind::Carry
                 } else {
                     PushKind::Anchor
                 },
                 width: 1.0,
             });
+            last_single_in_unit = Some(cluster);
             row += 1;
             idx = unit_end_idx;
             continue;
         }
 
         let word_len = unit_end_idx - idx;
-        if row > 0 && row + word_len > safe_rows && word_len <= safe_rows {
+        if row > 0 && row.saturating_add(word_len) > safe_rows && word_len <= safe_rows {
             col += 1;
             row = 0;
             hanging_in_col = 0;
@@ -340,6 +354,7 @@ fn layout_vertical_projected(
             });
             row += 1;
         }
+        last_single_in_unit = None;
         idx = unit_end_idx;
     }
 

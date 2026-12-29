@@ -35,7 +35,7 @@ impl Default for TypesetProfile {
     }
 }
 
-/// Default Japanese manuscript profile (100% identical to legacy behavior).
+/// Default Japanese manuscript profile (JLREQ defaults and `JAN ` GSUB tag).
 pub const TYPESET_PROFILE_JA: TypesetProfile = TypesetProfile {
     metrics: DEFAULT_TYPESET_METRICS,
     policy: DEFAULT_TYPESET_POLICY,
@@ -45,7 +45,7 @@ pub const TYPESET_PROFILE_JA: TypesetProfile = TypesetProfile {
     genko_lines_per_sheet: GENKO_LINES_PER_SHEET,
     default_projection_mode: InlineProjectionMode::ExplicitRuby,
     ruby_features_enabled: true,
-    vertical_gsub_lang_tag: None,
+    vertical_gsub_lang_tag: Some(*b"JAN "),
 };
 
 /// Traditional Chinese (CLREQ) reference profile: centered vertical

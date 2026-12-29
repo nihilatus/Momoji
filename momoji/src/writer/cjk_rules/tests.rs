@@ -94,8 +94,8 @@ fn char_roles_cover_kinsoku_hanging_small_kana_and_rotation() {
         ('ゃ', NO_LINE_START | SMALL_KANA),
         ('ヵ', NO_LINE_START | SMALL_KANA),
         ('「', NO_LINE_END),
-        ('…', NO_LINE_START | INSEPARABLE | ROTATE_VERTICAL),
-        ('―', NO_LINE_START | INSEPARABLE | ROTATE_VERTICAL),
+        ('…', INSEPARABLE | ROTATE_VERTICAL),
+        ('―', INSEPARABLE | ROTATE_VERTICAL),
         ('ー', NO_LINE_START | ROTATE_VERTICAL),
         ('A', ROTATE_VERTICAL),
         ('あ', CharRoles(0)),
@@ -118,7 +118,10 @@ fn char_roles_cover_kinsoku_hanging_small_kana_and_rotation() {
     let rotated = map_for_vertical("…");
     assert!(rotated.rotate90);
     // Metrics match centralized ruby-ready defaults.
-    assert_eq!(DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio, 1.12);
+    assert_eq!(DEFAULT_TYPESET_METRICS.vertical_cell_step_ratio, 1.00);
+    assert_eq!(RUBY_VERTICAL_CELL_STEP_RATIO, 1.00);
+    assert_eq!(VERTICAL_FIRST_COL_RIGHT_INSET_RATIO, 1.10);
+    assert_eq!(HORIZONTAL_FIRST_LINE_BASELINE_RATIO, 1.54);
     assert_eq!(DEFAULT_TYPESET_METRICS.vertical_col_step_ratio, 1.85);
     assert_eq!(DEFAULT_TYPESET_METRICS.horizontal_line_step_ratio, 1.90);
     assert_eq!(
@@ -175,12 +178,18 @@ fn jlreq_cl01_through_cl11_roles_and_inseparable_pairs() {
             "cl-06/07 {ch:?} missing NO_LINE_START|HANGING_ALLOWED"
         );
     }
-    for ch in ['—', '―', '…', '‥', '〳', '〴', '〵'] {
+    for ch in ['—', '―', '─', '…', '‥', '〳', '〴'] {
+        let roles = char_roles(ch);
         assert!(
-            char_roles(ch).contains(NO_LINE_START | INSEPARABLE),
-            "cl-08 {ch:?} missing NO_LINE_START|INSEPARABLE"
+            roles.contains(INSEPARABLE),
+            "cl-08 {ch:?} missing INSEPARABLE"
+        );
+        assert!(
+            !roles.contains(NO_LINE_START),
+            "cl-08 {ch:?} must not be NO_LINE_START"
         );
     }
+    assert!(char_roles('〵').contains(NO_LINE_START | INSEPARABLE));
     for ch in ['々', '〻', 'ゝ', 'ゞ', 'ヽ', 'ヾ'] {
         assert!(
             char_roles(ch).contains(NO_LINE_START),
@@ -197,6 +206,7 @@ fn jlreq_cl01_through_cl11_roles_and_inseparable_pairs() {
 
     assert!(is_inseparable_pair("…", "…"));
     assert!(is_inseparable_pair("―", "―"));
+    assert!(is_inseparable_pair("─", "─"));
     assert!(is_inseparable_pair("〳", "〵"));
     assert!(is_inseparable_pair("〴", "〵"));
     assert!(!is_inseparable_pair("〳", "〳"));
@@ -364,6 +374,7 @@ fn typeset_profile_zh_tw_centers_punctuation_disables_hanging_and_skips_ruby_par
         InlineProjectionMode::Plain
     );
     assert_eq!(TYPESET_PROFILE_ZH_TW.vertical_gsub_lang_tag, Some(*b"ZHT "));
+    assert_eq!(TYPESET_PROFILE_JA.vertical_gsub_lang_tag, Some(*b"JAN "));
     assert_eq!(TYPESET_PROFILE_JA.policy.max_hanging_chars, 1);
     assert_eq!(
         TYPESET_PROFILE_JA.default_projection_mode,
@@ -425,4 +436,60 @@ fn measure_text_with_config_respects_plain_mode_and_custom_genko_cols() {
         compute_genko_grid_with_mode(ruby_text, 20, true, InlineProjectionMode::ExplicitRuby),
         (1, 1)
     );
+}
+
+#[test]
+fn jlreq_missing_chars_nfd_iteration_and_vs_vertical_mapping() {
+    for ch in [
+        '〞', ']', '}', '”', '’', '〗', '〙', '〛', '｠', '｣', '｡', '､', '･', 'ｰ', ',', '.', ':',
+        ';', '％', '%', '‰', '℃', '℉', '°', '′', '″', 'ｧ', 'ｨ', 'ｩ', 'ｪ', 'ｫ', 'ｯ', 'ｬ', 'ｭ', 'ｮ',
+        '〵',
+    ] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START),
+            "missing NO_LINE_START for {ch:?}"
+        );
+    }
+    for ch in [
+        '(', '[', '{', '“', '‘', '〖', '〘', '〚', '｟', '｢', '￥', '¥', '＄', '$', '£', '€', '＃',
+        '〒', '№',
+    ] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_END),
+            "missing NO_LINE_END for {ch:?}"
+        );
+    }
+    for ch in ['ㇰ', 'ㇿ'] {
+        assert!(
+            char_roles(ch).contains(NO_LINE_START | SMALL_KANA),
+            "missing SMALL_KANA|NO_LINE_START for {ch:?}"
+        );
+    }
+    assert!(char_roles('ｰ').contains(NO_LINE_START | ROTATE_VERTICAL));
+    for arrow in ['←', '→', '↑', '↓'] {
+        assert!(
+            !char_roles(arrow).contains(ROTATE_VERTICAL),
+            "arrow {arrow:?} must stay upright per UAX #50"
+        );
+    }
+
+    // NFD iteration marks preserve NO_LINE_START; ordinary NFD kana stays empty.
+    assert!(char_roles_for_cluster("ゝ\u{3099}").contains(NO_LINE_START));
+    assert!(char_roles_for_cluster("ヽ\u{3099}").contains(NO_LINE_START));
+    assert_eq!(char_roles_for_cluster("あ\u{3099}"), CharRoles(0));
+    assert_eq!(char_roles_for_cluster("ゝ\u{3099}x"), CharRoles(0));
+
+    // map_for_vertical preserves base roles on VS clusters without dropping VS via mapped_punct.
+    let vs_rot = map_for_vertical("ー\u{FE00}");
+    assert_eq!(vs_rot.text, "ー\u{FE00}");
+    assert!(vs_rot.rotate90);
+    let vs_punct = map_for_vertical("。\u{FE00}");
+    assert_eq!(vs_punct.text, "。\u{FE00}");
+    assert!(vs_punct.shift_upper_right);
+    let vs_bracket = map_for_vertical("「\u{FE00}");
+    assert_eq!(vs_bracket.text, "「\u{FE00}");
+    assert!(!vs_bracket.rotate90);
+    assert_eq!(map_for_vertical("「").text, "﹁");
+    let non_vs = map_for_vertical("a\u{0301}");
+    assert!(!non_vs.rotate90);
 }

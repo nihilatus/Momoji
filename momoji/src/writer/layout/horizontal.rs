@@ -1,8 +1,9 @@
 use super::annotation::{build_horizontal_annotations, HorizontalAnnotationSpec};
 use super::model::{
-    oidashi_push_count, paragraph_u32, HorizontalClusterStop, HorizontalLayoutSpec,
-    HorizontalPlacement, ParagraphLayout, ParagraphPlaced, PlacedHorizontalChar,
-    PlacedHorizontalItem, PushEntry, PushKind, DEFAULT_RUBY_FONT_SCALE,
+    line_end_kinsoku_group_end, oidashi_push_count, paragraph_u32, HorizontalClusterStop,
+    HorizontalLayoutSpec, HorizontalPlacement, ParagraphLayout, ParagraphPlaced,
+    PlacedHorizontalChar, PlacedHorizontalItem, PushEntry, PushKind, DEFAULT_RUBY_FONT_SCALE,
+    MAX_LINE_END_KINSOKU_RUN,
 };
 use crate::kernel::{TextMeasurer, WriterFontFamily};
 use crate::writer::cjk_rules::{
@@ -137,6 +138,7 @@ fn layout_horizontal_projected(
     // count plus per-entry pushability for multi-char push-out walkback.
     let mut hanging_in_line = 0usize;
     let mut unit_entries: Vec<PushEntry> = Vec::new();
+    let mut last_single_in_unit: Option<&str> = None;
     let mut idx = 0usize;
     while idx < cluster_count {
         let unit_end_idx = next_word_unit_cluster_end(&clusters, idx);
@@ -156,6 +158,7 @@ fn layout_horizontal_projected(
             x = 0.0;
             hanging_in_line = 0;
             unit_entries.clear();
+            last_single_in_unit = None;
             idx = unit_end_idx;
             continue;
         }
@@ -189,6 +192,7 @@ fn layout_horizontal_projected(
                 kind: PushKind::Barrier,
                 width,
             });
+            last_single_in_unit = None;
             idx = unit_end_idx;
             continue;
         }
@@ -197,35 +201,68 @@ fn layout_horizontal_projected(
             let cluster = first.text;
             let roles = char_roles_for_cluster(cluster);
             let prohibited = policy.line_start_kinsoku && roles.contains(NO_LINE_START);
-            let width = measure_cluster(cluster)
-                .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_glyph_ratio);
+            let min_glyph_w = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_glyph_ratio;
+            let min_word_w = font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_word_ratio;
+            let width = measure_cluster(cluster).max(min_glyph_w);
             let fits = x <= 0.0 || x + width <= safe_max_w;
 
             if fits {
-                // Line-end kinsoku and inseparable pairs: when the
-                // next character would no longer fit on this line,
-                // break *before* this character so it is not
-                // stranded at the right edge.
-                let pair_ahead = policy.inseparable_pairs
-                    && idx + 1 < cluster_count
-                    && is_inseparable_pair(cluster, clusters[idx + 1].text);
-                let next_is_newline = idx + 1 < cluster_count
-                    && matches!(clusters[idx + 1].text, "\n" | "\r\n" | "\r");
-                if x > 0.0
-                    && idx + 1 < cluster_count
-                    && ((policy.line_end_kinsoku
-                        && roles.contains(NO_LINE_END)
-                        && !next_is_newline)
-                        || pair_ahead)
-                    && safe_max_w >= width * 2.0
-                {
-                    let next_width = measure_cluster(clusters[idx + 1].text)
-                        .max(font_size_px * DEFAULT_TYPESET_METRICS.horizontal_min_glyph_ratio);
-                    if x + width + next_width > safe_max_w {
+                // Line-end kinsoku and inseparable pairs: break before this
+                // cluster when its indivisible group no longer fits on the line.
+                if x > 0.0 {
+                    let should_break = if policy.line_end_kinsoku && roles.contains(NO_LINE_END) {
+                        if let Some(group_end) = line_end_kinsoku_group_end(&clusters, idx, policy)
+                        {
+                            let mut group_w = width;
+                            let mut next_single_w = 0.0f32;
+                            let mut in_word_tail = false;
+                            for (offset, next_cl) in clusters[idx + 1..group_end].iter().enumerate()
+                            {
+                                let cl_idx = idx + 1 + offset;
+                                if !in_word_tail
+                                    && (offset + 1 == MAX_LINE_END_KINSOKU_RUN
+                                        || !char_roles_for_cluster(next_cl.text)
+                                            .contains(NO_LINE_END)
+                                        || next_word_unit_cluster_end(&clusters, cl_idx)
+                                            != cl_idx + 1)
+                                {
+                                    in_word_tail = cl_idx + 1 < group_end
+                                        && next_word_unit_cluster_end(&clusters, cl_idx)
+                                            > cl_idx + 1;
+                                }
+                                let cw = measure_cluster(next_cl.text).max(if in_word_tail {
+                                    min_word_w
+                                } else {
+                                    min_glyph_w
+                                });
+                                if offset == 0 {
+                                    next_single_w = cw;
+                                }
+                                group_w += cw;
+                            }
+                            (group_w <= safe_max_w && x + group_w > safe_max_w)
+                                || (group_w > safe_max_w
+                                    && safe_max_w >= width * 2.0
+                                    && x + width + next_single_w > safe_max_w)
+                        } else {
+                            false
+                        }
+                    } else if policy.inseparable_pairs
+                        && idx + 1 < cluster_count
+                        && is_inseparable_pair(cluster, clusters[idx + 1].text)
+                        && safe_max_w >= width * 2.0
+                    {
+                        let next_w = measure_cluster(clusters[idx + 1].text).max(min_glyph_w);
+                        x + width + next_w > safe_max_w
+                    } else {
+                        false
+                    };
+                    if should_break {
                         line += 1;
                         x = 0.0;
                         hanging_in_line = 0;
                         unit_entries.clear();
+                        last_single_in_unit = None;
                     }
                 }
                 if collect {
@@ -243,14 +280,19 @@ fn layout_horizontal_projected(
                     });
                 }
                 x += width;
+                let is_carry = roles.contains(NO_LINE_START)
+                    || (policy.inseparable_pairs
+                        && last_single_in_unit
+                            .is_some_and(|prev| is_inseparable_pair(prev, cluster)));
                 unit_entries.push(PushEntry {
-                    kind: if roles.contains(NO_LINE_START) {
+                    kind: if is_carry {
                         PushKind::Carry
                     } else {
                         PushKind::Anchor
                     },
                     width,
                 });
+                last_single_in_unit = Some(cluster);
                 idx = unit_end_idx;
                 continue;
             }
@@ -305,6 +347,7 @@ fn layout_horizontal_projected(
                             for entry in &mut unit_entries {
                                 entry.kind = PushKind::Barrier;
                             }
+                            last_single_in_unit = None;
                             continue;
                         }
                     }
@@ -325,6 +368,7 @@ fn layout_horizontal_projected(
                         }
                         hanging_in_line += 1;
                         x += width;
+                        last_single_in_unit = None;
                         placed_overflow = true;
                         break;
                     }
@@ -334,6 +378,7 @@ fn layout_horizontal_projected(
                     x = 0.0;
                     hanging_in_line = 0;
                     unit_entries.clear();
+                    last_single_in_unit = None;
                     break;
                 }
                 if placed_overflow {
@@ -358,14 +403,19 @@ fn layout_horizontal_projected(
                     });
                 }
                 x += width;
+                let is_carry = roles.contains(NO_LINE_START)
+                    || (policy.inseparable_pairs
+                        && last_single_in_unit
+                            .is_some_and(|prev| is_inseparable_pair(prev, cluster)));
                 unit_entries.push(PushEntry {
-                    kind: if roles.contains(NO_LINE_START) {
+                    kind: if is_carry {
                         PushKind::Carry
                     } else {
                         PushKind::Anchor
                     },
                     width,
                 });
+                last_single_in_unit = Some(cluster);
                 idx = unit_end_idx;
                 continue;
             }
@@ -390,14 +440,16 @@ fn layout_horizontal_projected(
                 });
             }
             x += width;
+            let is_carry = roles.contains(NO_LINE_START);
             unit_entries.push(PushEntry {
-                kind: if roles.contains(NO_LINE_START) {
+                kind: if is_carry {
                     PushKind::Carry
                 } else {
                     PushKind::Anchor
                 },
                 width,
             });
+            last_single_in_unit = Some(cluster);
             idx = unit_end_idx;
             continue;
         }
@@ -444,6 +496,7 @@ fn layout_horizontal_projected(
                 width,
             });
         }
+        last_single_in_unit = None;
         idx = unit_end_idx;
     }
 
