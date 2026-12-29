@@ -73,11 +73,11 @@ pub use layout::{
 #[cfg(test)]
 pub use layout::{move_cursor_horizontal, move_cursor_vertical_rl};
 pub use viewport::{
-    horizontal_line_baseline_y, prepare_visible_window, vertical_col_center_x,
-    virtual_para_start_unit, virtual_total_units, virtual_unit_to_para, BodyGeometry, BodyInsets,
-    InlineOverlayInput, LayoutConstraint, ParagraphPatch, PreparedCursor, PreparedWindow,
-    SubParagraph, TransientOverlay, TransientOverlayRequest, WindowPrepInput, WriterTypography,
-    WriterViewport,
+    horizontal_line_baseline_y, horizontal_line_baseline_y_with_metrics, prepare_visible_window,
+    vertical_col_center_x, vertical_col_center_x_with_metrics, virtual_para_start_unit,
+    virtual_total_units, virtual_unit_to_para, BodyGeometry, BodyInsets, InlineOverlayInput,
+    LayoutConstraint, ParagraphPatch, PreparedCursor, PreparedWindow, SubParagraph,
+    TransientOverlay, TransientOverlayRequest, WindowPrepInput, WriterTypography, WriterViewport,
 };
 
 #[cfg(test)]

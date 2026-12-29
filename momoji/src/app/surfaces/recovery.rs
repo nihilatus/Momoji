@@ -6,7 +6,9 @@ use crate::app::menu::TouchOutcome;
 use crate::app::{RefreshMode, WriterApp};
 use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, KeyCode};
-use crate::ui::{hit_test_recovery_dialog, render_recovery_dialog, RecoveryDialogAction};
+use crate::ui::{
+    hit_test_recovery_dialog, render_recovery_dialog_with_sheet_cells, RecoveryDialogAction,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecoveryKeyAction {
@@ -115,11 +117,13 @@ pub(super) fn handle_touch<H: HardwareBackend>(
 
 pub(super) fn render(app: &mut WriterApp) {
     if let Some(candidate) = app.current_recovery().cloned() {
-        render_recovery_dialog(
+        let genko_cells_per_sheet = app.typeset_profile.genko_cells_per_sheet();
+        render_recovery_dialog_with_sheet_cells(
             app.display.logical_canvas_mut(),
             &mut app.fonts,
             &candidate,
             app.pending_recoveries.len(),
+            genko_cells_per_sheet,
         );
     }
 }

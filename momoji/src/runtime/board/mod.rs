@@ -7,13 +7,4 @@ pub use kobo_clara_bw::{
     KoboRuntimePlatform, KOBO_CAPABILITIES, KOBO_DEFAULT_BASE_DIR, KOBO_RUNTIME_TIMINGS,
 };
 
-use crate::kernel::ScreenOrientation;
-
-/// Static hardware capabilities for one target Linux E-Ink board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeviceCapabilities {
-    pub has_bluetooth: bool,
-    pub default_orientation: ScreenOrientation,
-    pub low_battery_exit_pct: u8,
-    pub default_base_dir: &'static str,
-}
+pub use crate::kernel::DeviceCapabilities;

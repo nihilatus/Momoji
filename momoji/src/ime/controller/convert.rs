@@ -218,7 +218,7 @@ impl JapaneseImeController {
             let morphemes = committed_morphemes_for_clause(c, surf);
             committed_clauses.push(CommittedClause {
                 surface: surf.to_string(),
-                yomi: c.yomi.clone(),
+                reading: c.yomi.clone(),
                 morphemes,
             });
             if self.learning_enabled {
@@ -451,7 +451,7 @@ fn committed_morphemes_for_clause(
                     .iter()
                     .map(|m| CommittedMorpheme {
                         surface: m.surface.clone(),
-                        yomi: m.yomi.clone(),
+                        reading: m.yomi.clone(),
                     })
                     .collect();
             }
@@ -459,7 +459,7 @@ fn committed_morphemes_for_clause(
     }
     vec![CommittedMorpheme {
         surface: surface.to_string(),
-        yomi: clause.yomi.clone(),
+        reading: clause.yomi.clone(),
     }]
 }
 
@@ -492,12 +492,12 @@ pub(super) fn truncate_committed_conversion(
         let target_in_clause = truncate_at - acc;
         let mut m_acc = 0usize;
         let mut kept_morphemes = Vec::new();
-        let mut truncated_yomi = String::new();
+        let mut truncated_reading = String::new();
         let mut aligned = false;
         for m in &clause.morphemes {
             let m_next = m_acc + m.surface.len();
             if m_next <= target_in_clause {
-                truncated_yomi.push_str(&m.yomi);
+                truncated_reading.push_str(&m.reading);
                 kept_morphemes.push(m.clone());
                 m_acc = m_next;
                 if m_acc == target_in_clause {
@@ -514,7 +514,7 @@ pub(super) fn truncate_committed_conversion(
         }
         kept_clauses.push(CommittedClause {
             surface: clause.surface[..target_in_clause].to_string(),
-            yomi: truncated_yomi,
+            reading: truncated_reading,
             morphemes: kept_morphemes,
         });
         acc = truncate_at;

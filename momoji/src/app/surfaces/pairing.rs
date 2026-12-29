@@ -137,6 +137,11 @@ pub(super) fn handle_touch<H: HardwareBackend>(
 
 pub(super) fn render(app: &mut WriterApp) {
     if let Some(prompt) = app.bt.active_pairing_prompt().cloned() {
-        render_pairing_dialog(app.display.logical_canvas_mut(), &mut app.fonts, &prompt);
+        render_pairing_dialog(
+            app.display.logical_canvas_mut(),
+            &mut app.fonts,
+            &prompt,
+            app.device_name,
+        );
     }
 }

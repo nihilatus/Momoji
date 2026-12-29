@@ -4,7 +4,6 @@ use crate::kernel::{RectF, WriterFontFamily};
 use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, ButtonSpec};
-use crate::writer::GENKO_CELLS_PER_SHEET;
 
 /// Phase 4C: four drafts per page (was five) so the workspace action row
 /// fits between the top action row and the list without overlapping the
@@ -141,7 +140,7 @@ pub(super) fn render(
     {
         let rect = draft_slot_rect(left, right, top, slot);
         let is_cur = draft.id == state.current_draft_id;
-        let sheets = loc::format_genko_sheets(draft.genko_cells, GENKO_CELLS_PER_SHEET);
+        let sheets = loc::format_genko_sheets(draft.genko_cells, state.genko_cells_per_sheet);
         let label = loc::format_menu_draft_row(&draft.title_preview, draft.char_count, &sheets);
         draw_button(canvas, fonts, ButtonSpec::new(rect, &label, is_cur, 22.0));
     }

@@ -31,11 +31,13 @@ impl WriterApp {
             show_candidate,
         );
         let direction = self.config().direction;
+        let genko_cells_per_sheet = self.typeset_profile.genko_cells_per_sheet();
         render_status_bar(
             self.display.logical_canvas_mut(),
             &mut self.fonts,
             self.workspace.pane(pane_id).viewport(),
             direction,
+            genko_cells_per_sheet,
             &global_model,
         );
         if show_candidate && !ime_state.active_candidates.is_empty() {

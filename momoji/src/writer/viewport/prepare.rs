@@ -6,7 +6,6 @@ use super::window::{
 use super::{BodyGeometry, BodyInsets, LayoutConstraint, WriterTypography, WriterViewport};
 use crate::kernel::{RectF, TextMeasurer, WritingDirection};
 use crate::writer::buffer::WriterDocumentBuffer;
-use crate::writer::cjk_rules::DEFAULT_TYPESET_POLICY;
 use crate::writer::inline_text::project_paragraph_with_mode;
 use crate::writer::layout::{
     horizontal_stop_at, place_horizontal_projected_with_ruby, place_vertical_projected_with_ruby,
@@ -216,7 +215,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
                 LayoutConstraint::Vertical { rows_per_col } => place_vertical_projected_with_ruby(
                     &projected,
                     rows_per_col,
-                    &DEFAULT_TYPESET_POLICY,
+                    &geometry.layout_key.policy,
                     geometry.layout_key.ruby_font_scale(),
                 ),
                 LayoutConstraint::Horizontal { max_width } => {
@@ -229,7 +228,7 @@ pub fn prepare_visible_window<M: TextMeasurer + ?Sized>(
                             font_size_px: typography.font_size_px,
                             font_weight: typography.weight_level,
                         },
-                        &DEFAULT_TYPESET_POLICY,
+                        &geometry.layout_key.policy,
                         &mut dyn_measurer,
                         geometry.layout_key.ruby_font_scale(),
                     )

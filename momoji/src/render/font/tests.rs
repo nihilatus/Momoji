@@ -921,3 +921,43 @@ fn gsub_vert_selects_lang_sys_with_default_dflt_and_feature_list_fallbacks() {
         let _ = VertSubstTable::parse_bytes_with_lang(&pan_cjk[..cut], Some(*b"ZHT "));
     }
 }
+
+#[test]
+fn set_vertical_gsub_lang_tag_updates_tag_and_clears_glyph_cache() {
+    let require_real_assets = crate::sys_util::real_assets_required_for_tests();
+    let fonts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/momoji-assets")
+        .join("fonts");
+    if !fonts_dir.join("NotoSerifJP-VF.ttf").is_file() {
+        assert!(
+            !require_real_assets,
+            "missing required font assets under {}",
+            fonts_dir.display()
+        );
+        return;
+    }
+
+    let mut fonts = SwashFontEngine::load_from_dir_strict_with_lang(&fonts_dir, None)
+        .expect("all production fonts must load");
+    assert_eq!(fonts.vertical_gsub_lang_tag(), None);
+
+    let mut canvas = GrayCanvas::new(96, 96);
+    fonts.draw_text(
+        &mut canvas,
+        "漢",
+        8.0,
+        72.0,
+        TextStyle::new(WriterFontFamily::Mincho, 32.0, 0, 0x00),
+        None,
+    );
+    assert!(!fonts.cached_glyphs().is_empty());
+
+    // Setting the same tag is a no-op and preserves the glyph cache.
+    fonts.set_vertical_gsub_lang_tag(None);
+    assert!(!fonts.cached_glyphs().is_empty());
+
+    // Switching the tag updates the stored tag and clears the glyph cache.
+    fonts.set_vertical_gsub_lang_tag(Some(*b"ZHT "));
+    assert_eq!(fonts.vertical_gsub_lang_tag(), Some(*b"ZHT "));
+    assert!(fonts.cached_glyphs().is_empty());
+}

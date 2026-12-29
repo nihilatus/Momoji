@@ -530,6 +530,7 @@ impl HardwareBackend for MockHardware {
 
 #[derive(Default)]
 struct MockPlatform {
+    caps: Option<DeviceCapabilities>,
     sync_calls: usize,
     tz_calls: usize,
     trim_calls: usize,
@@ -538,7 +539,7 @@ struct MockPlatform {
 
 impl RuntimePlatform for MockPlatform {
     fn capabilities(&self) -> DeviceCapabilities {
-        KOBO_CAPABILITIES
+        self.caps.unwrap_or(KOBO_CAPABILITIES)
     }
 
     fn sync_filesystem(&mut self) {
@@ -917,4 +918,99 @@ fn sleep_and_shutdown_teardown_furigana_edit_and_menu_without_leaking_ruby_ime()
         assert!(!content.contains("に"), "ruby pre-edit leaked: {content}");
     }
     let _ = std::fs::remove_dir_all(root2);
+}
+
+#[test]
+fn low_battery_threshold_from_capabilities_governs_event_loop_and_sleep() {
+    // 1. Higher threshold (25%) triggers LowBattery exit at 20% in event loop.
+    let (root1, mut app1) = make_test_app("momoji-rt-cap-bat-high", 20);
+    let fb1 = MockDisplay::new(240, 320);
+    let mut hw1 = MockHardware::new(20, false);
+    let mut platform1 = MockPlatform {
+        caps: Some(DeviceCapabilities {
+            low_battery_exit_pct: 25,
+            ..KOBO_CAPABILITIES
+        }),
+        ..MockPlatform::default()
+    };
+    let (_tx1, rx1) = mpsc::channel();
+    let running1 = AtomicBool::new(true);
+    let fast_timings = RuntimeTimings {
+        battery_poll_interval: Duration::ZERO,
+        main_loop_active_timeout: Duration::from_millis(5),
+        main_loop_idle_timeout: Duration::from_millis(5),
+        ..TEST_TIMINGS
+    };
+    run_event_loop_with(
+        &mut app1,
+        &fb1,
+        &mut hw1,
+        &rx1,
+        &running1,
+        &mut platform1,
+        EventLoopConfig {
+            timings: fast_timings,
+            perf_enabled: false,
+        },
+    );
+    assert_eq!(app1.exit_reason(), Some(ExitReason::LowBattery));
+    app1.bt_mut().shutdown(Duration::from_millis(200));
+    let _ = std::fs::remove_dir_all(root1);
+
+    // 2. Lower threshold (10%) does NOT trigger LowBattery exit at 15% on sleep wake.
+    let (root2, mut app2) = make_test_app("momoji-rt-cap-bat-low", 15);
+    let fb2 = MockDisplay::new(240, 320);
+    let mut hw2 = MockHardware::new(15, false);
+    let mut platform2 = MockPlatform {
+        caps: Some(DeviceCapabilities {
+            low_battery_exit_pct: 10,
+            ..KOBO_CAPABILITIES
+        }),
+        ..MockPlatform::default()
+    };
+    let (_tx2, rx2) = mpsc::channel();
+    let running2 = AtomicBool::new(true);
+    run_sleep_cycle_with(
+        &mut app2,
+        &fb2,
+        &mut hw2,
+        &rx2,
+        &running2,
+        &mut platform2,
+        TEST_TIMINGS,
+    );
+    assert_eq!(app2.exit_reason(), None);
+    assert_eq!(hw2.resume_fl_calls, 1);
+    app2.bt_mut().shutdown(Duration::from_millis(200));
+    let _ = std::fs::remove_dir_all(root2);
+}
+
+#[test]
+fn startup_bluetooth_skipped_when_capability_disabled() {
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let reconnect_calls = Arc::new(AtomicUsize::new(0));
+    let backend = StartupTestBackend {
+        refresh_calls: Arc::clone(&refresh_calls),
+        reconnect_calls: Arc::clone(&reconnect_calls),
+        reconnect_target: Arc::new(Mutex::new(None)),
+        devices: Vec::new(),
+    };
+    let mut bt = BluetoothService::spawn_with_keyboard_nodes(Box::new(backend), Vec::new);
+    let config = AppConfig {
+        bt_auto_connect: true,
+        bt_last_mac: Some("AA:BB:CC:DD:EE:FF".into()),
+        bt_last_name: Some("Remembered KB".into()),
+        ..AppConfig::default()
+    };
+
+    super::schedule_startup_bluetooth_if_enabled(
+        &bt,
+        &config,
+        Some(("WriterDeck KB".into(), true)),
+        false,
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(reconnect_calls.load(Ordering::SeqCst), 0);
+    bt.shutdown(Duration::from_secs(2));
 }

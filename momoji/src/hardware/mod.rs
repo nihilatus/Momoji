@@ -45,8 +45,12 @@ pub struct DeviceState {
 }
 
 impl DeviceState {
+    pub fn is_low_battery_exit_below(&self, threshold_pct: u8) -> bool {
+        self.battery_pct <= threshold_pct && !self.is_charging
+    }
+
     pub fn is_low_battery_exit(&self) -> bool {
-        self.battery_pct <= LOW_BATTERY_EXIT_PCT && !self.is_charging
+        self.is_low_battery_exit_below(LOW_BATTERY_EXIT_PCT)
     }
 }
 

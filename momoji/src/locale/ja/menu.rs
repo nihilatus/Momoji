@@ -7,7 +7,9 @@ pub const MENU_TAB_BLUETOOTH: &str = "接続";
 pub const MENU_TITLE: &str = "設定メニュー";
 pub const MENU_REFRESH_BTN: &str = "画面リフレッシュ";
 pub const MENU_EXIT_ARMED: &str = "もう一度タップで終了";
-pub const MENU_EXIT_DEFAULT: &str = "Koboに戻る";
+pub fn format_menu_exit_default(device_name: &str) -> String {
+    format!("{device_name}に戻る")
+}
 
 pub fn format_menu_battery(pct: u8, is_charging: bool) -> String {
     if is_charging {

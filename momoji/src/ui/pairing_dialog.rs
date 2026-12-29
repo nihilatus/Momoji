@@ -75,6 +75,7 @@ pub fn render_pairing_dialog(
     canvas: &mut GrayCanvas,
     fonts: &mut SwashFontEngine,
     prompt: &PairingPrompt,
+    device_name: &str,
 ) {
     let layout = compute_pairing_dialog_layout(canvas.width, canvas.height, prompt);
     let c = layout.card;
@@ -143,8 +144,12 @@ pub fn render_pairing_dialog(
         );
     }
 
-    let (line1, line2) =
-        loc::pairing_dialog_instructions(prompt.kind, prompt.confirmed_by_user, prompt.entered);
+    let (line1, line2) = loc::pairing_dialog_instructions(
+        prompt.kind,
+        prompt.confirmed_by_user,
+        prompt.entered,
+        device_name,
+    );
 
     fonts.draw_text(
         canvas,

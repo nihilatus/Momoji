@@ -171,7 +171,10 @@ pub fn run_event_loop_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePlat
                 app.set_device_state(new_state);
                 pending_refresh = pending_refresh.merge(RefreshMode::QualityGc16);
             }
-            if app.device_state().is_low_battery_exit() {
+            if app
+                .device_state()
+                .is_low_battery_exit_below(platform.capabilities().low_battery_exit_pct)
+            {
                 eprintln!(
                     "[battery] Low battery ({}%, not charging) — saving and exiting...",
                     app.device_state().battery_pct

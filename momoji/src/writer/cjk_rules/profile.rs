@@ -19,6 +19,12 @@ pub struct TypesetProfile {
     pub vertical_gsub_lang_tag: Option<[u8; 4]>,
 }
 
+impl TypesetProfile {
+    pub const fn genko_cells_per_sheet(self) -> usize {
+        self.genko_cols.saturating_mul(self.genko_lines_per_sheet)
+    }
+}
+
 impl Default for TypesetProfile {
     fn default() -> Self {
         TYPESET_PROFILE_JA
@@ -42,11 +48,7 @@ pub const TYPESET_PROFILE_JA: TypesetProfile = TypesetProfile {
 /// punctuation, no hanging punctuation, plain text projection (avoiding
 /// collision with 《書名號》), Ruby features disabled, and `ZHT ` GSUB tag.
 pub const TYPESET_PROFILE_ZH_TW: TypesetProfile = TypesetProfile {
-    metrics: TypesetMetrics {
-        vertical_upper_right_shift: (0.0, 0.0),
-        vertical_small_kana_shift: (0.0, 0.0),
-        ..DEFAULT_TYPESET_METRICS
-    },
+    metrics: DEFAULT_TYPESET_METRICS,
     policy: TypesetPolicy {
         max_hanging_chars: 0,
         ..DEFAULT_TYPESET_POLICY

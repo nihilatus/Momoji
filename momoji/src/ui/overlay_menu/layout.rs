@@ -27,6 +27,14 @@ impl MenuLayout {
 }
 
 pub fn compute_menu_layout(logical_w: usize, logical_h: usize) -> MenuLayout {
+    compute_menu_layout_for(logical_w, logical_h, true)
+}
+
+pub fn compute_menu_layout_for(
+    logical_w: usize,
+    logical_h: usize,
+    has_bluetooth: bool,
+) -> MenuLayout {
     let w = logical_w as f32;
     let h = logical_h as f32;
     let card_w = (w - 48.0).min(880.0);
@@ -48,9 +56,10 @@ pub fn compute_menu_layout(logical_w: usize, logical_h: usize) -> MenuLayout {
     let tab_gap = 10.0;
     let inner_left = card.left + 20.0;
     let inner_right = card.right - 20.0;
-    let tab_count = MenuTab::ALL.len() as f32;
+    let visible_tabs = MenuTab::visible_tabs(has_bluetooth);
+    let tab_count = visible_tabs.len() as f32;
     let tab_w = ((inner_right - inner_left) - tab_gap * (tab_count - 1.0)) / tab_count;
-    let tab_btns: Vec<(MenuTab, RectF)> = MenuTab::ALL
+    let tab_btns: Vec<(MenuTab, RectF)> = visible_tabs
         .iter()
         .enumerate()
         .map(|(i, &tab)| {

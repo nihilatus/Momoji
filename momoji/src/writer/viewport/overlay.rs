@@ -1,7 +1,7 @@
 use super::{LayoutConstraint, WriterTypography};
 use crate::kernel::{InlineClauseSpan, TextMeasurer};
 use crate::writer::buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
-use crate::writer::cjk_rules::{snap_to_cluster_boundary, DEFAULT_TYPESET_POLICY};
+use crate::writer::cjk_rules::snap_to_cluster_boundary;
 use crate::writer::inline_text::project_paragraph_with_mode;
 use crate::writer::layout::{
     place_horizontal_projected_with_ruby, place_vertical_projected_with_ruby, DynMeasurer,
@@ -320,7 +320,7 @@ impl TransientOverlay {
                         place_vertical_projected_with_ruby(
                             &projected,
                             rows_per_col,
-                            &DEFAULT_TYPESET_POLICY,
+                            &req.layout_key.policy,
                             req.layout_key.ruby_font_scale(),
                         )
                     }
@@ -334,7 +334,7 @@ impl TransientOverlay {
                                 font_size_px: typography.font_size_px,
                                 font_weight: typography.weight_level,
                             },
-                            &DEFAULT_TYPESET_POLICY,
+                            &req.layout_key.policy,
                             &mut dyn_measurer,
                             req.layout_key.ruby_font_scale(),
                         )

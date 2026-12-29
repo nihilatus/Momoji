@@ -88,16 +88,21 @@ pub struct SwashFontEngine {
     advance_cache: LruCache<raster::AdvanceCacheKey, f32>,
     glyph_cache: LruCache<raster::GlyphCacheKey, CachedGlyph>,
     glyph_cache_bitmap_bytes: usize,
+    vertical_gsub_lang_tag: Option<[u8; 4]>,
 }
 
 impl SwashFontEngine {
-    fn with_font_data(font_data: HashMap<WriterFontFamily, LoadedFont>) -> Self {
+    fn with_font_data(
+        font_data: HashMap<WriterFontFamily, LoadedFont>,
+        vertical_gsub_lang_tag: Option<[u8; 4]>,
+    ) -> Self {
         Self {
             font_data,
             scale_ctx: ScaleContext::new(),
             advance_cache: LruCache::with_capacity(raster::MAX_ADVANCE_CACHE_ENTRIES),
             glyph_cache: LruCache::with_capacity(raster::MAX_BITMAP_CACHE_ENTRIES),
             glyph_cache_bitmap_bytes: 0,
+            vertical_gsub_lang_tag,
         }
     }
 
@@ -119,7 +124,11 @@ impl SwashFontEngine {
         Self::read_valid_font(path).map(|_| ()).map_err(err)
     }
 
-    fn load_fonts(fonts_dir: &Path, strict: bool) -> io::Result<Self> {
+    fn load_fonts(
+        fonts_dir: &Path,
+        strict: bool,
+        vertical_gsub_lang_tag: Option<[u8; 4]>,
+    ) -> io::Result<Self> {
         let mut font_data = HashMap::new();
         for family in WriterFontFamily::ALL {
             let name = font_file_name(family);
@@ -142,7 +151,7 @@ impl SwashFontEngine {
                 let font_ref = FontRef::from_index(backing.as_slice(), 0)
                     .expect("validated font must parse with swash");
                 (
-                    gsub::VertSubstTable::parse(&font_ref),
+                    gsub::VertSubstTable::parse_with_lang(&font_ref, vertical_gsub_lang_tag),
                     gsub::vertical_baseline_ratio(&font_ref),
                 )
             };
@@ -156,15 +165,48 @@ impl SwashFontEngine {
                 },
             );
         }
-        Ok(Self::with_font_data(font_data))
+        Ok(Self::with_font_data(font_data, vertical_gsub_lang_tag))
     }
 
     pub fn load_from_dir(fonts_dir: &Path) -> Self {
-        Self::load_fonts(fonts_dir, false).expect("best-effort font loading never returns Err")
+        Self::load_from_dir_with_lang(fonts_dir, None)
+    }
+
+    pub fn load_from_dir_with_lang(
+        fonts_dir: &Path,
+        vertical_gsub_lang_tag: Option<[u8; 4]>,
+    ) -> Self {
+        Self::load_fonts(fonts_dir, false, vertical_gsub_lang_tag)
+            .expect("best-effort font loading never returns Err")
     }
 
     pub fn load_from_dir_strict(fonts_dir: &Path) -> io::Result<Self> {
-        Self::load_fonts(fonts_dir, true)
+        Self::load_from_dir_strict_with_lang(fonts_dir, None)
+    }
+
+    pub fn load_from_dir_strict_with_lang(
+        fonts_dir: &Path,
+        vertical_gsub_lang_tag: Option<[u8; 4]>,
+    ) -> io::Result<Self> {
+        Self::load_fonts(fonts_dir, true, vertical_gsub_lang_tag)
+    }
+
+    pub fn vertical_gsub_lang_tag(&self) -> Option<[u8; 4]> {
+        self.vertical_gsub_lang_tag
+    }
+
+    pub fn set_vertical_gsub_lang_tag(&mut self, lang_tag: Option<[u8; 4]>) {
+        if self.vertical_gsub_lang_tag == lang_tag {
+            return;
+        }
+        self.vertical_gsub_lang_tag = lang_tag;
+        for loaded in self.font_data.values_mut() {
+            if let Some(font_ref) = FontRef::from_index(loaded.backing.as_slice(), 0) {
+                loaded.vert = gsub::VertSubstTable::parse_with_lang(&font_ref, lang_tag);
+            }
+        }
+        self.glyph_cache.clear();
+        self.glyph_cache_bitmap_bytes = 0;
     }
 
     pub fn empty() -> Self {
@@ -174,6 +216,7 @@ impl SwashFontEngine {
             advance_cache: LruCache::with_capacity(0),
             glyph_cache: LruCache::with_capacity(0),
             glyph_cache_bitmap_bytes: 0,
+            vertical_gsub_lang_tag: None,
         }
     }
 

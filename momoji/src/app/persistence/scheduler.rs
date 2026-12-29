@@ -260,15 +260,9 @@ impl WriterApp {
                         LearningSaveSnapshot::Clean
                     };
                     let learning_part = match learning_snapshot {
-                        LearningSaveSnapshot::Ready {
-                            revision,
-                            unigram,
-                            bigram,
-                        } => Some(LearningSavePart {
-                            revision,
-                            unigram,
-                            bigram,
-                        }),
+                        LearningSaveSnapshot::Ready { revision, files } => {
+                            Some(LearningSavePart { revision, files })
+                        }
                         LearningSaveSnapshot::NoBackingFile => {
                             self.ime.clear_learning_dirty_without_file();
                             self.observe_learning_dirty_at(now);

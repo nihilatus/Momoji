@@ -314,8 +314,7 @@ fn execute_draft_part(part: DraftSavePart) -> DraftSaveDone {
 #[derive(Debug)]
 pub(crate) struct LearningSavePart {
     pub revision: u64,
-    pub unigram: Option<(PathBuf, Vec<u8>)>,
-    pub bigram: Option<(PathBuf, Vec<u8>)>,
+    pub files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Debug)]
@@ -377,16 +376,10 @@ impl BackgroundSaveWorker {
                             let draft = job.draft.map(execute_draft_part);
                             let learning = job.learning.map(|part| {
                                 let mut result: Result<(), (PathBuf, io::Error)> = Ok(());
-                                if let Some((path, bytes)) = part.unigram {
+                                for (path, bytes) in part.files {
                                     if let Err(err) = write_atomic_bytes(&path, &bytes) {
                                         result = Err((path, err));
-                                    }
-                                }
-                                if result.is_ok() {
-                                    if let Some((bg_path, bg_bytes)) = part.bigram {
-                                        if let Err(err) = write_atomic_bytes(&bg_path, &bg_bytes) {
-                                            result = Err((bg_path, err));
-                                        }
+                                        break;
                                     }
                                 }
                                 LearningSaveDone {

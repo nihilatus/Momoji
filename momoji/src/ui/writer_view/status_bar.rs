@@ -2,7 +2,8 @@ use super::{WriterRenderModel, MENU_TRIGGER_W, STATUS_BAR_HEIGHT};
 use crate::kernel::{RectF, WriterFontFamily, WritingDirection};
 use crate::locale::active as loc;
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
-use crate::writer::{compute_page_numbers, WriterViewport, GENKO_CELLS_PER_SHEET};
+use crate::writer::compute_page_numbers;
+use crate::writer::WriterViewport;
 
 pub fn menu_trigger_rect(logical_w: usize, logical_h: usize) -> RectF {
     let w = logical_w as f32;
@@ -20,6 +21,7 @@ pub(crate) fn render_status_bar(
     fonts: &mut SwashFontEngine,
     viewport: &WriterViewport,
     direction: WritingDirection,
+    genko_cells_per_sheet: usize,
     model: &WriterRenderModel<'_>,
 ) {
     let w = canvas.width as f32;
@@ -129,7 +131,7 @@ pub(crate) fn render_status_bar(
     } else {
         String::new()
     };
-    let sheets = loc::format_genko_sheets(model.committed_genko_cells, GENKO_CELLS_PER_SHEET);
+    let sheets = loc::format_genko_sheets(model.committed_genko_cells, genko_cells_per_sheet);
     let battery_suffix = if bat_str.is_empty() {
         String::new()
     } else {

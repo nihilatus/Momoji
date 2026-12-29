@@ -97,17 +97,20 @@ pub fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePla
         eprintln!("[sleep] Display update did not complete cleanly: {}", error);
     }
 
+    let caps = platform.capabilities();
     // Synchronously stop BT discovery / cancel any in-flight D-Bus ops before suspending SoC
-    let suspend_ack = app
-        .bt_mut()
-        .prepare_suspend(platform.bt_suspend_ack_timeout());
-    app.reset_pairing_modal_state();
-    if suspend_ack != SuspendAck::Acked {
-        eprintln!(
-            "[bt-suspend] Proceeding to sleep without full ACK ({:?}); wake will reconcile state",
-            suspend_ack
-        );
+    if caps.has_bluetooth {
+        let suspend_ack = app
+            .bt_mut()
+            .prepare_suspend(platform.bt_suspend_ack_timeout());
+        if suspend_ack != SuspendAck::Acked {
+            eprintln!(
+                "[bt-suspend] Proceeding to sleep without full ACK ({:?}); wake will reconcile state",
+                suspend_ack
+            );
+        }
     }
+    app.reset_pairing_modal_state();
 
     platform.sync_filesystem();
     if !timings.pre_suspend_settle.is_zero() {
@@ -123,7 +126,14 @@ pub fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePla
                 "[sleep] Kernel suspend-to-RAM unavailable ({}), holding in soft sleep",
                 e
             );
-            hold_soft_sleep(app, hw, input_rx, running, timings);
+            hold_soft_sleep(
+                app,
+                hw,
+                input_rx,
+                running,
+                timings,
+                caps.low_battery_exit_pct,
+            );
         }
     }
 
@@ -148,7 +158,10 @@ pub fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePla
 
     platform.sync_kernel_timezone("wake");
     app.set_device_state(hw.read_state());
-    if app.device_state().is_low_battery_exit() {
+    if app
+        .device_state()
+        .is_low_battery_exit_below(caps.low_battery_exit_pct)
+    {
         eprintln!(
             "[battery] Low battery on wake ({}%, not charging) — exiting...",
             app.device_state().battery_pct
@@ -165,7 +178,9 @@ pub fn run_sleep_cycle_with<D: DisplayBackend, H: HardwareBackend, P: RuntimePla
         eprintln!(
             "[wake] Post-wake keyboard probe: existing={existing_keyboard:?} evdev_connected={evdev_connected}"
         );
-        app.bt_mut().notify_wake(evdev_connected);
+        if caps.has_bluetooth {
+            app.bt_mut().notify_wake(evdev_connected);
+        }
         app.render_and_flush(fb, RefreshMode::ForceFull);
         if perf_debug_enabled() {
             log_frame_perf(
@@ -191,6 +206,7 @@ fn hold_soft_sleep<H: HardwareBackend>(
     input_rx: &mpsc::Receiver<InputEvent>,
     running: &AtomicBool,
     timings: RuntimeTimings,
+    low_battery_exit_pct: u8,
 ) {
     let mut last_battery_check = Instant::now();
     let mut retry_step = 1usize;
@@ -215,7 +231,10 @@ fn hold_soft_sleep<H: HardwareBackend>(
         if last_battery_check.elapsed() >= timings.soft_sleep_battery_check_interval {
             app.set_device_state(hw.read_state());
             last_battery_check = Instant::now();
-            if app.device_state().is_low_battery_exit() {
+            if app
+                .device_state()
+                .is_low_battery_exit_below(low_battery_exit_pct)
+            {
                 eprintln!(
                     "[sleep] Low battery during soft sleep ({}%, not charging) — exiting...",
                     app.device_state().battery_pct

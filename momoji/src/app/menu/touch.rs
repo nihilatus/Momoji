@@ -133,7 +133,9 @@ impl WriterApp {
         // Bottom-right [ ☰ ] trigger
         if menu_trigger_rect(lw, lh).contains(lx, ly) {
             let closed_overlay = self.open_menu_default();
-            self.bt.send(BtCommand::Refresh);
+            if self.has_bluetooth {
+                self.bt.send(BtCommand::Refresh);
+            }
             let refresh = if closed_overlay {
                 RefreshMode::ForceFull
             } else {
@@ -153,7 +155,7 @@ impl WriterApp {
                     return (TouchOutcome::CandidateBar(kind), refresh);
                 }
             }
-        } else if bt_badge_rect(lw, lh).contains(lx, ly) {
+        } else if self.has_bluetooth && bt_badge_rect(lw, lh).contains(lx, ly) {
             // Tapping the KB status badge opens the Bluetooth tab directly
             let closed_overlay = self.open_menu_tab(MenuTab::Bluetooth);
             self.bt.send(BtCommand::Refresh);

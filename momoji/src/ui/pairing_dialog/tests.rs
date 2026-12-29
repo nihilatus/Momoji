@@ -20,7 +20,7 @@ fn confirm_dialog_renders_and_hit_tests_in_portrait_and_landscape() {
         let prompt = sample_prompt(PairingPromptKind::ConfirmPasskey, false);
         let mut canvas = GrayCanvas::new(w, h);
         let mut fonts = SwashFontEngine::empty();
-        render_pairing_dialog(&mut canvas, &mut fonts, &prompt);
+        render_pairing_dialog(&mut canvas, &mut fonts, &prompt, "Kobo");
 
         let layout = compute_pairing_dialog_layout(w, h, &prompt);
         let confirm = layout.confirm_btn.expect("confirm button");
@@ -46,7 +46,7 @@ fn confirm_dialog_renders_and_hit_tests_in_portrait_and_landscape() {
 
         // Once confirmed by user, only full-width Cancel remains active.
         let confirmed_prompt = sample_prompt(PairingPromptKind::ConfirmPasskey, true);
-        render_pairing_dialog(&mut canvas, &mut fonts, &confirmed_prompt);
+        render_pairing_dialog(&mut canvas, &mut fonts, &confirmed_prompt, "Kobo");
         let confirmed_layout = compute_pairing_dialog_layout(w, h, &confirmed_prompt);
         assert!(confirmed_layout.confirm_btn.is_none());
         assert_eq!(
@@ -69,7 +69,7 @@ fn enter_on_keyboard_dialog_renders_and_only_exposes_cancel() {
         prompt.entered = Some(2);
         let mut canvas = GrayCanvas::new(w, h);
         let mut fonts = SwashFontEngine::empty();
-        render_pairing_dialog(&mut canvas, &mut fonts, &prompt);
+        render_pairing_dialog(&mut canvas, &mut fonts, &prompt, "Kobo");
 
         let layout = compute_pairing_dialog_layout(w, h, &prompt);
         assert!(layout.confirm_btn.is_none());

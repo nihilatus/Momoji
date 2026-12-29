@@ -1175,11 +1175,10 @@ fn auto_ruby_mode_a_toggle_commits_skip_focus_mode_and_ruby_field_isolation() {
     app.close_editor_overlay();
 
     // 10. user_store learning table stays free of Ruby delimiters.
-    if let crate::ime::LearningSaveSnapshot::Ready {
-        unigram, bigram, ..
-    } = app.ime.snapshot_learning_for_save()
+    if let crate::ime::LearningSaveSnapshot::Ready { files, .. } =
+        app.ime.snapshot_learning_for_save()
     {
-        for (_, bytes) in [unigram, bigram].into_iter().flatten() {
+        for (_, bytes) in files {
             let tsv = String::from_utf8(bytes).expect("utf8 learning tsv");
             assert!(!tsv.contains('｜'), "{tsv}");
             assert!(!tsv.contains('《'), "{tsv}");
@@ -1462,10 +1461,10 @@ fn ruby_features_disabled_profile_blocks_overlay_and_auto_ruby() {
         surface: "漢字".to_string(),
         clauses: vec![crate::ime::CommittedClause {
             surface: "漢字".to_string(),
-            yomi: "かんじ".to_string(),
+            reading: "かんじ".to_string(),
             morphemes: vec![crate::ime::CommittedMorpheme {
                 surface: "漢字".to_string(),
-                yomi: "かんじ".to_string(),
+                reading: "かんじ".to_string(),
             }],
         }],
     };
