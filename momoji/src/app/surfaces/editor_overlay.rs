@@ -188,7 +188,7 @@ impl WriterApp {
 
         let saved_body_ime_mode = self.config().ime;
         let ruby_ime_prefs = ImePrefs {
-            japanese_mode: true,
+            native_mode: true,
             ..saved_body_ime_mode
         };
         let sanitized = sanitize_ruby_text(&initial_reading.into());

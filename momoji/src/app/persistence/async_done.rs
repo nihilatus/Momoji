@@ -18,7 +18,7 @@ impl WriterApp {
             any_failed |= self.apply_async_draft_done(draft_done, now);
         }
         if let Some(learning_done) = done.learning {
-            any_failed |= self.apply_async_learning_done(learning_done);
+            any_failed |= self.apply_async_learning_done(learning_done, now);
         }
         if let Some(config_done) = done.config {
             any_failed |= self.apply_async_config_done(config_done, now);
@@ -28,7 +28,7 @@ impl WriterApp {
             self.persistence
                 .set_flush_retry_after(now + FLUSH_RETRY_BACKOFF);
         }
-        self.sync_learning_dirty();
+        self.observe_learning_dirty_at(now);
         self.clear_dirty_since_if_clean();
 
         let next_error = self.workspace.save_error_snapshot();
@@ -154,13 +154,18 @@ impl WriterApp {
 
     /// Applies a completed background learning-dict flush. Returns
     /// whether the flush failed.
-    fn apply_async_learning_done(&mut self, learning_done: LearningSaveDone) -> bool {
+    fn apply_async_learning_done(&mut self, learning_done: LearningSaveDone, now: Instant) -> bool {
         match learning_done.result {
             Ok(()) => {
                 self.ime
                     .kkc_engine
                     .user_store
                     .complete_learning_save(learning_done.revision);
+                self.persistence.finish_learning_save(
+                    self.ime.kkc_engine.user_store.is_learning_dirty(),
+                    self.ime.kkc_engine.user_store.learning_revision(),
+                    now,
+                );
                 false
             }
             Err((path, err)) => {

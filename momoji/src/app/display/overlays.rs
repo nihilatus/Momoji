@@ -5,8 +5,7 @@
 
 use crate::app::{ImeTarget, PaneId, RefreshMode, WriterApp};
 use crate::display::DisplayBackend;
-use crate::ime::ImeRenderState;
-use crate::kernel::RectF;
+use crate::kernel::{ImeRenderState, RectF};
 use crate::ui::writer_view::{
     compute_candidate_bar_layout, menu_trigger_rect, render_candidate_bar, render_status_bar,
     STATUS_BAR_HEIGHT,

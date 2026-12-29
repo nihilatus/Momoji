@@ -22,7 +22,7 @@ fn config_string_filters_line_breaks_from_string_values() {
 fn ime_prefs_conf_round_trip_preserves_legacy_keys() {
     let config = AppConfig {
         ime: ImePrefs {
-            japanese_mode: false,
+            native_mode: false,
             keyboard_layout: PhysicalKeyboardLayout::Jis,
             space_width_mode: SpaceWidthMode::MarkdownHalfWidth,
             vertical_arrow_mode: VerticalImeArrowMode::VisualDirection,
@@ -32,6 +32,7 @@ fn ime_prefs_conf_round_trip_preserves_legacy_keys() {
 
     let serialized = config.to_conf_string();
     assert!(serialized.contains("japanese_mode=false\n"));
+    assert!(!serialized.contains("native_mode="));
     assert!(serialized.contains("keyboard_layout=jis\n"));
     assert!(serialized.contains("space_width_mode=half\n"));
     assert!(serialized.contains("vertical_arrow_mode=visual\n"));
@@ -40,6 +41,44 @@ fn ime_prefs_conf_round_trip_preserves_legacy_keys() {
     let issues = parsed.apply_str(&serialized);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(parsed.ime, config.ime);
+}
+
+#[test]
+fn native_mode_and_japanese_mode_both_parse_while_save_writes_japanese_mode() {
+    let sandbox = momoji_test_support::TestSandbox::new("config_dual_mode_key");
+
+    let legacy_path = sandbox.path("legacy.conf");
+    sandbox.write_text("legacy.conf", "japanese_mode=false\n");
+    assert!(!AppConfig::load_file(&legacy_path).ime.native_mode);
+    assert!(
+        !AppConfig::load_file_strict(&legacy_path)
+            .unwrap()
+            .ime
+            .native_mode
+    );
+
+    let neutral_path = sandbox.path("neutral.conf");
+    sandbox.write_text("neutral.conf", "native_mode=false\n");
+    let loaded = AppConfig::load_file(&neutral_path);
+    assert!(!loaded.ime.native_mode);
+    assert!(
+        !AppConfig::load_file_strict(&neutral_path)
+            .unwrap()
+            .ime
+            .native_mode
+    );
+
+    let saved_path = sandbox.path("saved.conf");
+    loaded.save_file(&saved_path).unwrap();
+    let saved_text = fs::read_to_string(&saved_path).unwrap();
+    assert!(saved_text.contains("japanese_mode=false\n"));
+    assert!(!saved_text.contains("native_mode="));
+
+    let mut cfg = AppConfig::default();
+    let issues = cfg.apply_str("native_mode=maybe\n");
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].message.contains("native_mode"), "{issues:?}");
+    assert!(cfg.ime.native_mode);
 }
 
 #[test]
@@ -68,7 +107,7 @@ fn malformed_values_produce_line_diagnostics_and_preserve_valid_values() {
 
     assert_eq!(config.orientation, original.orientation);
     assert_eq!(config.font_family, original.font_family);
-    assert_eq!(config.ime.japanese_mode, original.ime.japanese_mode);
+    assert_eq!(config.ime.native_mode, original.ime.native_mode);
     assert_eq!(config.font_size_px, FONT_SIZE_MAX_PX);
 }
 

@@ -12,8 +12,7 @@ use crate::writer::layout::{
 };
 
 pub use overlay::{
-    InlineClauseSpan, InlineOverlayInput, ParagraphPatch, SubParagraph, TransientOverlay,
-    TransientOverlayRequest,
+    InlineOverlayInput, ParagraphPatch, SubParagraph, TransientOverlay, TransientOverlayRequest,
 };
 pub use prepare::{prepare_visible_window, PreparedCursor, PreparedWindow, WindowPrepInput};
 use window::{has_manual_mode, resolve_manual_start_unit};

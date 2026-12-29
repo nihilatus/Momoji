@@ -36,4 +36,4 @@
 
 ## 6. Viewport & Window Preparation (`viewport/`)
 
-- `viewport/` owns `WriterViewport`, `BodyInsets` (shared page-margin geometry so `writer` and `ui` derive identical `rows_per_col` / `max_width`), `TransientOverlay` (neutral `InlineOverlayInput` / `InlineClauseSpan` DTOs so `writer` never depends on `ime`), and `prepare_visible_window`, which converges the visible layout window and materializes every visible non-overlay paragraph (with `overflow_layouts` fallback if LRU item-cap eviction triggers) before read-only `ui/` rendering.
+- `viewport/` owns `WriterViewport`, `BodyInsets` (shared page-margin geometry so `writer` and `ui` derive identical `rows_per_col` / `max_width`), `TransientOverlay` (`InlineOverlayInput` consuming shared `kernel::InlineClauseSpan` so `writer` never depends on `ime`), and `prepare_visible_window`, which converges the visible layout window and materializes every visible non-overlay paragraph (with `overflow_layouts` fallback if LRU item-cap eviction triggers) before read-only `ui/` rendering.

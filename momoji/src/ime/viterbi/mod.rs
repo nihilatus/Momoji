@@ -16,13 +16,10 @@ use crate::sys_util::{duration_us, perf_debug_enabled, perf_us_display};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KkcCandidate {
-    pub surface: String,
-    pub yomi: String,
-    pub note: Option<String>,
-    pub is_learned: bool,
-}
+pub use crate::kernel::ImeCandidate;
+
+/// Backward-compatible alias for [`ImeCandidate`] inside the Japanese KKC engine.
+pub type KkcCandidate = ImeCandidate;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LearnedMorpheme {

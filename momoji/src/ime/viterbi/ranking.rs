@@ -355,7 +355,7 @@ impl ViterbiKkcEngine {
                 let is_learned = self.user_store.is_learned(clause_yomi, &item.surface);
                 result.push(KkcCandidate {
                     surface: item.surface,
-                    yomi: clause_yomi.to_string(),
+                    reading: clause_yomi.to_string(),
                     note,
                     is_learned,
                 });
@@ -378,7 +378,7 @@ impl ViterbiKkcEngine {
                 let note = self.resolve_candidate_note(clause_yomi, &surface, None);
                 result.push(KkcCandidate {
                     surface: surface.clone(),
-                    yomi: clause_yomi.to_string(),
+                    reading: clause_yomi.to_string(),
                     note,
                     is_learned: self.user_store.is_learned(clause_yomi, &surface),
                 });
@@ -401,7 +401,7 @@ impl ViterbiKkcEngine {
                 let is_learned = self.user_store.is_learned(clause_yomi, &fb);
                 result.push(KkcCandidate {
                     surface: fb.clone(),
-                    yomi: clause_yomi.to_string(),
+                    reading: clause_yomi.to_string(),
                     note,
                     is_learned,
                 });

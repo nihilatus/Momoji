@@ -14,13 +14,14 @@ pub mod suffix_supp;
 pub mod user_dict;
 pub mod viterbi;
 
-pub use controller::{
-    CommittedClause, CommittedConversion, CommittedMorpheme, ImeKeyOutcome, ImePhase,
-    ImeRenderState, JapaneseImeController,
+pub use crate::kernel::{
+    CommittedClause, CommittedConversion, CommittedMorpheme, ImeCandidate, ImeKeyOutcome, ImePhase,
+    ImeRenderState, LearningSaveSnapshot,
 };
+pub use controller::JapaneseImeController;
 pub use mozc_dict::{EmptyKkcDictionary, KkcDictionary, MozcMmapDictionary};
 pub use notes::{CandidateNoteProvider, NoopNoteProvider};
-pub use user_dict::{LearningSaveSnapshot, UserDictionaryStore};
+pub use user_dict::UserDictionaryStore;
 pub use viterbi::{KkcCandidate, ViterbiKkcEngine};
 
 #[cfg(test)]

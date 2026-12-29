@@ -1,7 +1,6 @@
 use super::status_bar::menu_trigger_rect;
 use super::STATUS_BAR_HEIGHT;
-use crate::ime::KkcCandidate;
-use crate::kernel::{RectF, WriterFontFamily};
+use crate::kernel::{ImeCandidate, RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use std::ops::RangeInclusive;
 
@@ -51,7 +50,7 @@ impl CandidateBarLayout {
 pub fn compute_candidate_bar_layout(
     logical_w: usize,
     logical_h: usize,
-    candidates: &[KkcCandidate],
+    candidates: &[ImeCandidate],
     selected_index: usize,
     body_font_size_px: f32,
     fonts: &mut SwashFontEngine,

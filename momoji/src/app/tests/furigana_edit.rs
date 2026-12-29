@@ -514,7 +514,7 @@ fn candidate_bar_docking_and_gikun_isolation_without_side_effects() {
     app.doc_buffer_mut().set_text("測る", None, true);
     app.sync_last_saved_state();
     app.set_active_doc_dirty(false);
-    app.update_config(|c| c.ime.japanese_mode = false);
+    app.update_config(|c| c.ime.native_mode = false);
     assert!(app.save_config());
     assert!(!app.config_dirty());
 
@@ -598,7 +598,7 @@ fn candidate_bar_docking_and_gikun_isolation_without_side_effects() {
     assert!(!app.doc_dirty());
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
     assert!(!app.config_dirty());
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
 
     // Non-IME modal (Lexicon) suppresses CandidateBar.
     app.open_lexicon_overlay(0..6, "測る").unwrap();

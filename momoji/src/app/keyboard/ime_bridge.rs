@@ -218,7 +218,7 @@ impl WriterApp {
         if ime_prefs != self.config().ime {
             self.update_config(|config| config.ime = ime_prefs);
         }
-        self.sync_learning_dirty();
+        self.observe_learning_dirty();
         match outcome {
             ImeKeyOutcome::Consumed {
                 commit_text,
@@ -232,6 +232,7 @@ impl WriterApp {
                     if self.ime.phase() != ImePhase::Idle {
                         let _ = self.ime.flush_and_commit_all();
                         let _ = self.ime.take_last_committed_conversion();
+                        self.observe_learning_dirty();
                     }
                     self.last_candidate_bar = None;
                     self.clear_phantom_gap();
@@ -308,7 +309,7 @@ impl WriterApp {
         let flushed = self.ime.flush_and_commit_all();
         let committed_conversion = self.ime.take_last_committed_conversion();
         // Committing clauses records selections in the learning store.
-        self.sync_learning_dirty();
+        self.observe_learning_dirty();
         if flushed.is_empty() {
             return false;
         }

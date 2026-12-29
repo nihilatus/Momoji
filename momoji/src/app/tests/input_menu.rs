@@ -398,7 +398,7 @@ fn non_default_ime_prefs_take_effect_on_startup_without_manual_sync() {
 
     let config = AppConfig {
         ime: ImePrefs {
-            japanese_mode: false,
+            native_mode: false,
             keyboard_layout: PhysicalKeyboardLayout::Jis,
             space_width_mode: SpaceWidthMode::MarkdownHalfWidth,
             ..ImePrefs::default()
@@ -411,7 +411,7 @@ fn non_default_ime_prefs_take_effect_on_startup_without_manual_sync() {
     assert_eq!(app.doc_buffer().text(), "@");
 
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Kana));
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Space));
     assert_eq!(app.doc_buffer().text(), "@ ");
 
@@ -423,7 +423,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
     use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("keyboard_toggle_dirty");
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert!(!app.config_dirty());
 
     app.handle_key_stroke(HardwareKeyStroke::with_mods(
@@ -432,7 +432,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
         true,
         false,
     ));
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
     assert_eq!(app.config().ime.mode_badge(), "A");
     assert!(app.config_dirty());
     assert!(app.has_dirty_since());
@@ -443,7 +443,7 @@ fn keyboard_mode_toggle_updates_config_ime_and_dirty_state() {
         true,
         false,
     ));
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert_eq!(app.config().ime.mode_badge(), "あ");
     assert!(!app.config_dirty());
     assert!(!app.has_dirty_since());
@@ -457,7 +457,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
     use crate::kernel::{HardwareKeyStroke, KeyCode};
 
     let (mut app, root) = test_app("idle_muhenkan_henkan_guards");
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert!(!app.config_dirty());
 
     // [あ] + Muhenkan -> [A], marks config dirty, refreshes QualityGc16
@@ -465,7 +465,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
         RefreshMode::QualityGc16
     );
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
     assert!(app.config_dirty());
 
     // Repeated Muhenkan while [A] -> RefreshMode::None (no redundant E-Ink flash)
@@ -473,7 +473,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
         RefreshMode::None
     );
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
 
     // Subsequent ASCII key inserts directly
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));
@@ -484,7 +484,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
         RefreshMode::QualityGc16
     );
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert!(!app.config_dirty());
 
     // Repeated Henkan while idle [あ] -> RefreshMode::None
@@ -502,7 +502,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
         RefreshMode::QualityGc16
     );
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
     assert_eq!(app.doc_buffer().selection_range(), Some((0, 5)));
     assert_eq!(app.doc_buffer().text(), "hello");
 
@@ -513,7 +513,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan)),
         RefreshMode::QualityGc16
     );
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert_ne!(
         app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
         Some(READ_ONLY_NOTICE)
@@ -522,7 +522,7 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
         RefreshMode::QualityGc16
     );
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
     assert_ne!(
         app.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
         Some(READ_ONLY_NOTICE)
@@ -531,14 +531,14 @@ fn idle_muhenkan_and_henkan_switch_mode_with_dirty_and_guard_invariants() {
 
     // OverlayMenu open + Muhenkan closes menu, switches to [A], returns ForceFull
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Henkan));
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     app.set_menu_open(true);
     assert_eq!(
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Muhenkan)),
         RefreshMode::ForceFull
     );
     assert!(!app.menu.is_open());
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
 
     stop_test_app(app, root);
 }
@@ -805,8 +805,8 @@ fn menu_ime_actions_update_single_source_and_flush_preedit_on_english_switch() {
     assert_eq!(app.ime.phase(), ImePhase::Idle);
     assert_eq!(app.doc_buffer().text(), "か");
     assert!(app.doc_dirty());
-    assert!(!app.config().ime.japanese_mode);
-    assert!(!app.build_menu_state().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
+    assert!(!app.build_menu_state().ime.native_mode);
 
     app.apply_menu_action(
         MenuTouchAction::SetKeyboardLayout(PhysicalKeyboardLayout::Jis),

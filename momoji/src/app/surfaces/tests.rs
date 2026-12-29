@@ -106,7 +106,7 @@ fn overlay_menu_distinguishes_close_only_and_close_and_forward() {
     assert!(!app.menu_open());
 
     // End-to-end dispatch forwards plain key to Editor while forcing ForceFull.
-    app.update_config(|cfg| cfg.ime.japanese_mode = false);
+    app.update_config(|cfg| cfg.ime.native_mode = false);
     app.set_menu_open(true);
     assert_eq!(
         app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A)),
@@ -338,7 +338,7 @@ fn pairing_and_recovery_key_and_touch_results_distinguish_variants() {
 #[test]
 fn overlay_menu_does_not_forward_past_lower_recovery_modal() {
     let (mut app, root) = test_app("surfaces_overlay_menu_recovery_guard");
-    app.update_config(|cfg| cfg.ime.japanese_mode = false);
+    app.update_config(|cfg| cfg.ime.native_mode = false);
     app.doc_buffer_mut().set_text("既存", None, true);
     app.pending_recoveries
         .push(make_recovery_candidate("draft_r.txt"));

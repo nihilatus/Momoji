@@ -225,8 +225,8 @@ impl AppConfig {
                     }
                     Err(_) => issues.push(invalid(line_no, k, v, "an integer from 0 to 100")),
                 },
-                "japanese_mode" => match crate::sys_util::parse_bool_str(v) {
-                    Some(value) => self.ime.japanese_mode = value,
+                "japanese_mode" | "native_mode" => match crate::sys_util::parse_bool_str(v) {
+                    Some(value) => self.ime.native_mode = value,
                     None => issues.push(invalid(line_no, k, v, BOOL_EXPECTED)),
                 },
                 "keyboard_layout" => match PhysicalKeyboardLayout::from_conf_str(v) {
@@ -287,7 +287,7 @@ impl AppConfig {
         if let Some(w) = self.warmth {
             s.push_str(&format!("warmth={}\n", w.min(100)));
         }
-        s.push_str(&format!("japanese_mode={}\n", self.ime.japanese_mode));
+        s.push_str(&format!("japanese_mode={}\n", self.ime.native_mode));
         s.push_str(&format!(
             "keyboard_layout={}\n",
             self.ime.keyboard_layout.as_conf_str()

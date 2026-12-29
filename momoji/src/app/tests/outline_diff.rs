@@ -10,7 +10,7 @@ fn ctrl_g_outline_lifecycle_and_focus_rules() {
     let (mut app, root) = test_app("outline_lifecycle");
     let doc = "# 一\n本文一\n# 二\n本文二\n# 三\n本文三";
     app.doc_buffer_mut().set_text(doc, None, true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
 
     // Closed -> open + focused, selecting the cursor's chapter (# 三).
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
@@ -142,7 +142,7 @@ fn outline_alt_arrows_move_sections_and_respect_guards() {
     let original = "# 第一章\n本文一\n## 1-1\n本文1-1\n## 1-2\n本文1-2\n\
                     # 第二章\n本文二\n# 第三章\n本文三";
     app.doc_buffer_mut().set_text(original, None, true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
 
     assert_eq!(app.handle_key_stroke(ctrl_g()), RefreshMode::ForceFull);
     // Cursor starts in # 第三章; its section moves up twice by
@@ -425,7 +425,7 @@ fn ctrl_b_opens_readonly_bak_diff_and_handles_missing_bak() {
     fs::write(&bak_path, bak_text).unwrap();
     app.doc_buffer_mut().set_text(primary_text, Some(0), true);
     app.set_document_dirty(app.active_document_id(), true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
     let primary_doc_id = app.active_document_id();
 
     assert_eq!(
@@ -534,7 +534,7 @@ fn split_diff_hunk_navigation_sync_scroll_and_lone_cr_bridge() {
     )
     .unwrap();
     app.doc_buffer_mut().set_text(primary_text, Some(0), true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
 
     let alt_page_down = alt_stroke(KeyCode::PageDown);
     let alt_page_up = alt_stroke(KeyCode::PageUp);
@@ -754,7 +754,7 @@ fn split_diff_jump_and_pane_switch_preserve_other_viewport() {
     )
     .unwrap();
     app.doc_buffer_mut().set_text(primary_text, Some(0), true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
 
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(KeyCode::B)),

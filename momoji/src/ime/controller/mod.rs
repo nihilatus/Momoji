@@ -2,80 +2,13 @@ mod convert;
 mod pre_edit;
 
 use crate::ime::romaji;
-use crate::ime::viterbi::{BunsetsuClause, KkcCandidate, ViterbiKkcEngine};
+use crate::ime::viterbi::{BunsetsuClause, ViterbiKkcEngine};
+pub use crate::kernel::{
+    CommittedClause, CommittedConversion, CommittedMorpheme, ImeKeyOutcome, ImePhase,
+    ImeRenderState, InlineClauseSpan,
+};
 use crate::kernel::{HardwareKeyStroke, ImePrefs, KeyCode, WritingDirection};
 use std::ops::RangeInclusive;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImePhase {
-    Idle,
-    PreEdit,
-    InlineConvert,
-    CandidateBar,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InlineClauseSpan {
-    pub start_byte: usize,
-    pub end_byte: usize,
-    pub is_focused: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ImeRenderState {
-    pub phase: ImePhase,
-    pub inline_text: String,
-    pub inline_cursor_byte: usize,
-    pub clause_spans: Vec<InlineClauseSpan>,
-    pub active_candidates: Vec<KkcCandidate>,
-    pub selected_candidate_index: usize,
-}
-
-impl ImeRenderState {
-    pub fn idle() -> Self {
-        Self {
-            phase: ImePhase::Idle,
-            inline_text: String::new(),
-            inline_cursor_byte: 0,
-            clause_spans: Vec::new(),
-            active_candidates: Vec::new(),
-            selected_candidate_index: 0,
-        }
-    }
-
-    pub fn is_composing(&self) -> bool {
-        self.phase != ImePhase::Idle && !self.inline_text.is_empty()
-    }
-
-    pub fn show_candidate_bar(&self) -> bool {
-        self.phase == ImePhase::CandidateBar && !self.active_candidates.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImeKeyOutcome {
-    NotHandled,
-    Consumed {
-        commit_text: String,
-        delete_before_chars: usize,
-    },
-}
-
-impl ImeKeyOutcome {
-    pub(super) fn consumed_empty() -> Self {
-        Self::Consumed {
-            commit_text: String::new(),
-            delete_before_chars: 0,
-        }
-    }
-
-    pub(super) fn consumed_commit(text: impl Into<String>) -> Self {
-        Self::Consumed {
-            commit_text: text.into(),
-            delete_before_chars: 0,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TranslitCmd {
@@ -84,25 +17,6 @@ pub(super) enum TranslitCmd {
     HalfKatakana,
     LatinCycle,
     KanaCycle,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommittedMorpheme {
-    pub surface: String,
-    pub yomi: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommittedClause {
-    pub surface: String,
-    pub yomi: String,
-    pub morphemes: Vec<CommittedMorpheme>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommittedConversion {
-    pub surface: String,
-    pub clauses: Vec<CommittedClause>,
 }
 
 pub struct JapaneseImeController {
@@ -303,21 +217,21 @@ impl JapaneseImeController {
         self.last_committed_conversion = None;
         if is_mode_toggle_stroke(stroke) {
             let flushed = self.flush_and_commit_all();
-            prefs.japanese_mode = !prefs.japanese_mode;
+            prefs.native_mode = !prefs.native_mode;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
         if stroke.key == KeyCode::Kana {
-            let flushed = if !prefs.japanese_mode {
+            let flushed = if !prefs.native_mode {
                 self.flush_and_commit_all()
             } else {
                 String::new()
             };
-            prefs.japanese_mode = true;
+            prefs.native_mode = true;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
         if stroke.key == KeyCode::Eisu {
             let flushed = self.flush_and_commit_all();
-            prefs.japanese_mode = false;
+            prefs.native_mode = false;
             return ImeKeyOutcome::consumed_commit(flushed);
         }
         // Conditional dual-use for JIS Muhenkan / Henkan (Windows MS-IME / Mozc
@@ -329,16 +243,16 @@ impl JapaneseImeController {
         // so E-Ink avoids redundant refreshes and viewport resets.
         if self.phase == ImePhase::Idle && !stroke.ctrl && !stroke.alt {
             if stroke.key == KeyCode::Muhenkan {
-                return if prefs.japanese_mode {
-                    prefs.japanese_mode = false;
+                return if prefs.native_mode {
+                    prefs.native_mode = false;
                     ImeKeyOutcome::consumed_empty()
                 } else {
                     ImeKeyOutcome::NotHandled
                 };
             }
             if stroke.key == KeyCode::Henkan {
-                return if !prefs.japanese_mode {
-                    prefs.japanese_mode = true;
+                return if !prefs.native_mode {
+                    prefs.native_mode = true;
                     ImeKeyOutcome::consumed_empty()
                 } else {
                     ImeKeyOutcome::NotHandled

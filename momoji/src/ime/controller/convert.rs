@@ -378,7 +378,7 @@ impl JapaneseImeController {
                     0,
                     KkcCandidate {
                         surface: target,
-                        yomi,
+                        reading: yomi,
                         note: None,
                         is_learned: false,
                     },

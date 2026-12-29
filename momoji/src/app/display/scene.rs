@@ -8,8 +8,7 @@ use crate::app::{
     DocumentId, ImeTarget, PaneDrawStamp, PaneId, RefreshMode, WorkspaceMode, WriterApp,
 };
 use crate::display::DisplayBackend;
-use crate::ime::{ImeRenderState, KkcCandidate};
-use crate::kernel::RectF;
+use crate::kernel::{ImeCandidate, ImeRenderState, RectF};
 use crate::ui::{
     compute_outline_geometry, compute_split_geometry, render_outline_panel, render_split_title_bar,
     render_writer_body, render_writer_screen, PreparedPaneFrame, PreparedScreenFrame,
@@ -93,7 +92,7 @@ impl WriterApp {
     pub(super) fn build_writer_render_model<'a>(
         &self,
         snapshot: &'a PaneRenderSnapshot,
-        candidates: &'a [KkcCandidate],
+        candidates: &'a [ImeCandidate],
         selected_candidate_index: usize,
         show_candidate_bar: bool,
     ) -> WriterRenderModel<'a> {

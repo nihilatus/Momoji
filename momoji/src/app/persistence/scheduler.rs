@@ -1,8 +1,8 @@
-//! Autosave scheduling policy, virtual-time learning sync, and job assembly.
+//! Autosave scheduling policy, learning dirty tracking, and job assembly.
 
 use super::FlushOptions;
 use crate::app::{DocumentId, DocumentState, RefreshMode, WriterApp, AUTOSAVE_INTERVAL};
-use crate::ime::LearningSaveSnapshot;
+use crate::kernel::LearningSaveSnapshot;
 use crate::writer::save_worker::{
     ConfigSavePart, DraftSavePart, DraftWriteMode, LearningSavePart, SaveJob,
 };
@@ -113,61 +113,26 @@ impl WriterApp {
         if self.persistence.config_dirty() {
             consider(self.persistence.config_dirty_since());
         }
-        consider(self.learning_dirty_since_adjusted());
+        if self.ime.kkc_engine.user_store.is_learning_dirty() {
+            consider(
+                self.persistence
+                    .learning_dirty_since()
+                    .or_else(|| Some(self.now())),
+            );
+        }
         earliest
     }
 
-    /// Maps a real-clock instant (user-store timestamps are recorded
-    /// with `Instant::now`) into `now()` coordinates. When the clock is
-    /// unfrozen this is simply `real + sim_time_offset`. With a
-    /// frozen clock base the real elapsed since `real` is subtracted
-    /// from the frozen now, so the result never lands ahead of the
-    /// frozen clock (which would break `duration_since` gates).
-    pub(in crate::app) fn adjust_real_instant(&self, real: Instant) -> Instant {
-        match self.sim_frozen_base {
-            Some(base) => {
-                let frozen_now = base + self.sim_time_offset;
-                let real_now = Instant::now();
-                let elapsed = if real_now >= real {
-                    real_now.duration_since(real)
-                } else {
-                    Duration::ZERO
-                };
-                frozen_now.checked_sub(elapsed).unwrap_or(frozen_now)
-            }
-            None => real + self.sim_time_offset,
-        }
+    pub(in crate::app) fn observe_learning_dirty(&mut self) {
+        let now = self.now();
+        self.observe_learning_dirty_at(now);
     }
 
-    /// Learning dirty-since in `now()` coordinates (virtual-time frozen
-    /// cache aware), shared by `effective_dirty_since` and the timer's
-    /// learning-due check so `advance_virtual_time` semantics agree.
-    pub(in crate::app) fn learning_dirty_since_adjusted(&self) -> Option<Instant> {
-        let learning_since = self.ime.kkc_engine.user_store.learning_dirty_since()?;
-        Some(match self.persistence.learning_dirty_cache() {
-            Some((source, adjusted)) if source == learning_since => adjusted,
-            _ => self.adjust_real_instant(learning_since),
-        })
-    }
-
-    /// Freezes the user-store learning instant into sim-time coordinates
-    /// the first time it is observed dirty (called from
-    /// `advance_virtual_time` before the offset moves, preserving the
-    /// original shared dirty-since semantics under virtual time).
-    pub(in crate::app) fn sync_learning_dirty(&mut self) {
-        match self.ime.kkc_engine.user_store.learning_dirty_since() {
-            None => self.persistence.clear_learning_dirty_cache(),
-            Some(source) => {
-                let stale = self
-                    .persistence
-                    .learning_dirty_cache()
-                    .is_none_or(|(cached_source, _)| cached_source != source);
-                if stale {
-                    let adjusted = self.adjust_real_instant(source);
-                    self.persistence.set_learning_dirty_cache(source, adjusted);
-                }
-            }
-        }
+    pub(in crate::app) fn observe_learning_dirty_at(&mut self, now: Instant) {
+        let is_dirty = self.ime.kkc_engine.user_store.is_learning_dirty();
+        let revision = self.ime.kkc_engine.user_store.learning_revision();
+        self.persistence
+            .sync_learning_state(is_dirty, revision, now);
     }
 
     pub(in crate::app) fn clear_dirty_since_if_clean(&mut self) {
@@ -248,7 +213,7 @@ impl WriterApp {
     pub(in crate::app) fn tick_autosave(&mut self, now: Instant) -> RefreshMode {
         let mut refresh = RefreshMode::None;
         // All persistent state shares a quiet period measured from its first dirty change.
-        self.sync_learning_dirty();
+        self.observe_learning_dirty_at(now);
         let retry_ready = self.persistence.is_retry_ready(now);
         if retry_ready
             && self
@@ -278,7 +243,8 @@ impl WriterApp {
                     };
                 let learning_due = self.ime.kkc_engine.user_store.is_learning_dirty()
                     && self
-                        .learning_dirty_since_adjusted()
+                        .persistence
+                        .learning_dirty_since()
                         .is_some_and(|since| now.duration_since(since) >= learning_interval);
                 // Small stores keep the original hitchhike behaviour
                 // (any due background job also flushes learning); large
@@ -310,7 +276,7 @@ impl WriterApp {
                                 .kkc_engine
                                 .user_store
                                 .clear_learning_dirty_without_file();
-                            self.sync_learning_dirty();
+                            self.observe_learning_dirty_at(now);
                             None
                         }
                         LearningSaveSnapshot::Clean => None,

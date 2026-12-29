@@ -208,32 +208,3 @@ impl HardwareKeyStroke {
         }
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImePrefs {
-    pub japanese_mode: bool,
-    pub keyboard_layout: PhysicalKeyboardLayout,
-    pub space_width_mode: SpaceWidthMode,
-    pub vertical_arrow_mode: VerticalImeArrowMode,
-}
-
-impl Default for ImePrefs {
-    fn default() -> Self {
-        Self {
-            japanese_mode: true,
-            keyboard_layout: PhysicalKeyboardLayout::Us,
-            space_width_mode: SpaceWidthMode::GenkoFullWidth,
-            vertical_arrow_mode: VerticalImeArrowMode::StandardIme,
-        }
-    }
-}
-
-impl ImePrefs {
-    pub fn mode_badge(self) -> &'static str {
-        if self.japanese_mode {
-            "あ"
-        } else {
-            "A"
-        }
-    }
-}

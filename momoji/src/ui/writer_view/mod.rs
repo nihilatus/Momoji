@@ -4,8 +4,7 @@ mod horizontal;
 mod status_bar;
 mod vertical;
 
-use crate::ime::KkcCandidate;
-use crate::kernel::RectF;
+use crate::kernel::{ImeCandidate, RectF};
 use crate::render::{GrayCanvas, SwashFontEngine};
 use crate::writer::{
     virtual_para_start_unit, AbsoluteClauseSpan, BodyInsets, PaneLayoutCache, ParagraphLayout,
@@ -102,7 +101,7 @@ pub struct WriterRenderModel<'a> {
     pub bt_keyboard_connected: bool,
     pub status_notice: Option<&'a str>,
     pub show_candidate_bar: bool,
-    pub candidates: &'a [KkcCandidate],
+    pub candidates: &'a [ImeCandidate],
     pub selected_candidate_index: usize,
 }
 

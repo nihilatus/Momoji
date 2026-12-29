@@ -1,5 +1,5 @@
 use super::{LayoutConstraint, WriterTypography};
-use crate::kernel::TextMeasurer;
+use crate::kernel::{InlineClauseSpan, TextMeasurer};
 use crate::writer::buffer::{AbsoluteClauseSpan, WriterDocumentBuffer};
 use crate::writer::cjk_rules::{snap_to_cluster_boundary, DEFAULT_TYPESET_POLICY};
 use crate::writer::inline_text::project_paragraph_with_mode;
@@ -8,15 +8,6 @@ use crate::writer::layout::{
     HorizontalLayoutSpec, LayoutKey, PaneLayoutCache, ParagraphLayout, PhantomDeletionGap,
 };
 use std::ops::Range;
-
-/// Neutral clause span DTO for transient inline overlays so `writer`
-/// stays completely decoupled from `ime`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InlineClauseSpan {
-    pub start_byte: usize,
-    pub end_byte: usize,
-    pub is_focused: bool,
-}
 
 /// Neutral IME inline-composition input consumed by `writer/viewport`.
 #[derive(Debug, Clone, Copy)]

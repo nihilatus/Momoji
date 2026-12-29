@@ -20,7 +20,7 @@ pub(super) fn render(
             "内蔵IME 入力モード",
             "あ 日本語",
             "A 直接英数",
-            state.ime.japanese_mode,
+            state.ime.native_mode,
         ),
         (
             "物理キーボード配列",

@@ -201,6 +201,7 @@ impl WriterApp {
                         return Some((CandidateTouch::Pick, mode));
                     }
                     let committed = self.ime.pick_candidate_by_index(idx)?;
+                    self.observe_learning_dirty();
                     let committed_conversion = self.ime.take_last_committed_conversion();
                     if !committed.is_empty() {
                         let effective = self.format_body_ime_commit(
