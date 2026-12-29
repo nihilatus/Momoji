@@ -6,15 +6,19 @@
 pub mod bluetooth;
 pub mod geometry;
 pub mod hid;
+pub mod ime;
 pub mod input;
 pub mod typography;
 
 pub use bluetooth::{BtDeviceRow, PairingPrompt, PairingPromptKind, BT_STATUS_IDLE};
 pub use geometry::{RectF, ScreenOrientation, SCREEN_ORIENTATION_DEFAULT};
 pub use hid::{HidProbe, NoopHidProbe, SysfsKeyboardNode};
+pub use ime::{
+    CommittedClause, CommittedConversion, CommittedMorpheme, ImeCandidate, ImeKeyOutcome, ImePhase,
+    ImePrefs, ImeRenderState, InlineClauseSpan, LearningSaveSnapshot,
+};
 pub use input::{
-    HardwareKeyStroke, ImePrefs, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode,
-    VerticalImeArrowMode,
+    HardwareKeyStroke, KeyCode, PhysicalKeyboardLayout, SpaceWidthMode, VerticalImeArrowMode,
 };
 pub use typography::{
     clamp_font_size, clamp_font_weight, font_weight_jp_label, font_weight_variable_axis,

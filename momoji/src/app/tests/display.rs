@@ -650,7 +650,7 @@ fn split_same_doc_primary_typing_redraws_inactive_pane() {
         orientation: ScreenOrientation::Portrait0,
         direction: WritingDirection::Horizontal,
         ime: crate::kernel::ImePrefs {
-            japanese_mode: false,
+            native_mode: false,
             ..crate::kernel::ImePrefs::default()
         },
         ..AppConfig::default()
@@ -748,7 +748,7 @@ fn split_focus_switch_leaves_no_phantom_or_ime_ghost() {
 
     // IME preedit in the secondary, then Ctrl+W back: the commit lands
     // in the shared document and the leaving pane loses its underline.
-    app.update_config(|config| config.ime.japanese_mode = true);
+    app.update_config(|config| config.ime.native_mode = true);
     let secondary_top2 = (geometry.secondary.top + SPLIT_TITLE_HEIGHT) as usize;
     let secondary_bottom2 = geometry.secondary.bottom as usize;
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::A));

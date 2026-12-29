@@ -8,7 +8,7 @@ fn same_draft_secondary_cursor_translates_through_head_and_tail_edits() {
     let (mut app, root) = test_app("split_same_doc_two_edits");
     let initial = format!("{}MID{}", "a".repeat(50), "b".repeat(50));
     app.doc_buffer_mut().set_text(&initial, None, true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
 
     assert_eq!(
         app.handle_key_stroke(ctrl_stroke(KeyCode::E)),
@@ -54,7 +54,7 @@ fn same_draft_dual_panes_keep_independent_cursors_translated_through_edits() {
     // NFD kana cluster must survive translation at grapheme boundaries.
     let initial = "あか\u{3099}うえおかきくけこ";
     app.doc_buffer_mut().set_text(initial, None, true);
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
 
     // Ctrl+E opens split in same-draft dual view.
     assert_eq!(
@@ -448,7 +448,7 @@ fn read_only_pane_blocks_edits_but_allows_navigation_and_copy() {
     }
 
     // Direct english-mode commit is blocked too.
-    app.update_config(|config| config.ime.japanese_mode = false);
+    app.update_config(|config| config.ime.native_mode = false);
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::B));
     assert_eq!(app.doc_buffer().to_string_full(), original);
 

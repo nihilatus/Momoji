@@ -175,7 +175,7 @@ fn double_esc_in_furigana_edit_has_zero_side_effects() {
     app.sync_last_saved_state();
     app.set_active_doc_dirty(false);
     // Start body in alphanumeric mode to verify save/restore without config_dirty.
-    app.update_config(|c| c.ime.japanese_mode = false);
+    app.update_config(|c| c.ime.native_mode = false);
     assert!(app.save_config());
     assert!(!app.config_dirty());
 
@@ -211,7 +211,7 @@ fn double_esc_in_furigana_edit_has_zero_side_effects() {
 
     // Toggle ruby IME mode in-memory; AppConfig must stay untouched.
     app.handle_key_stroke(HardwareKeyStroke::simple(KeyCode::Eisu));
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
     assert!(!app.config_dirty());
 
     // Idle non-confirm keys never leak into body doc.
@@ -232,7 +232,7 @@ fn double_esc_in_furigana_edit_has_zero_side_effects() {
     assert!(app.editor_overlay().is_none());
     assert_eq!(app.ime_target(), ImeTarget::BodyEditor);
     assert!(app.ime.learning_enabled());
-    assert!(!app.config().ime.japanese_mode);
+    assert!(!app.config().ime.native_mode);
     assert!(!app.config_dirty());
     assert!(!app.doc_dirty());
     assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
@@ -711,7 +711,7 @@ fn furigana_edit_supports_idle_muhenkan_and_henkan_without_mutating_app_config()
     app.doc_buffer_mut().set_text("漢字", None, true);
     app.sync_last_saved_state();
     app.set_active_doc_dirty(false);
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert!(app.save_config());
     assert!(!app.config_dirty());
 
@@ -719,7 +719,7 @@ fn furigana_edit_supports_idle_muhenkan_and_henkan_without_mutating_app_config()
         .expect("open furigana");
     assert_eq!(app.ime_target(), ImeTarget::RubyField);
     match app.editor_overlay() {
-        Some(EditorOverlay::FuriganaEdit(f)) => assert!(f.ruby_ime_prefs.japanese_mode),
+        Some(EditorOverlay::FuriganaEdit(f)) => assert!(f.ruby_ime_prefs.native_mode),
         other => panic!("expected FuriganaEdit, got {other:?}"),
     }
 
@@ -729,10 +729,10 @@ fn furigana_edit_supports_idle_muhenkan_and_henkan_without_mutating_app_config()
         RefreshMode::QualityGc16
     );
     match app.editor_overlay() {
-        Some(EditorOverlay::FuriganaEdit(f)) => assert!(!f.ruby_ime_prefs.japanese_mode),
+        Some(EditorOverlay::FuriganaEdit(f)) => assert!(!f.ruby_ime_prefs.native_mode),
         other => panic!("expected FuriganaEdit, got {other:?}"),
     }
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert!(!app.config_dirty());
 
     // Typing "AI" inserts directly into reading_input
@@ -755,10 +755,10 @@ fn furigana_edit_supports_idle_muhenkan_and_henkan_without_mutating_app_config()
         RefreshMode::QualityGc16
     );
     match app.editor_overlay() {
-        Some(EditorOverlay::FuriganaEdit(f)) => assert!(f.ruby_ime_prefs.japanese_mode),
+        Some(EditorOverlay::FuriganaEdit(f)) => assert!(f.ruby_ime_prefs.native_mode),
         other => panic!("expected FuriganaEdit, got {other:?}"),
     }
-    assert!(app.config().ime.japanese_mode);
+    assert!(app.config().ime.native_mode);
     assert!(!app.config_dirty());
 
     // Repeated Henkan in [あ] -> RefreshMode::None

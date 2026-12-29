@@ -159,7 +159,7 @@ pub(super) fn run_assert_state(
         "japanese_mode" => {
             let expected = parse_bool_arg("japanese_mode", expected_str)?;
             check(
-                s.app.config().ime.japanese_mode == expected,
+                s.app.config().ime.native_mode == expected,
                 format!("expected japanese_mode={}", expected),
             )
         }

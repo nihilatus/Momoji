@@ -67,8 +67,8 @@ impl FlushResult {
 
 /// Persistence-side state: config dirty tracking, the background
 /// save worker, and the shared 30-second silent-flush bookkeeping
-/// (per-document dirty-since lives on `DocumentState`; the learning
-/// dirty-since is frozen here for virtual-time advances).
+/// (per-document dirty-since lives on `DocumentState`; learning
+/// dirty-since is tracked here via `app.now()`).
 pub(in crate::app) struct PersistenceState {
     config_path: PathBuf,
     config_dirty: bool,
@@ -85,9 +85,8 @@ pub(in crate::app) struct PersistenceState {
     /// background save was in flight; honored on save completion.
     draft_index_refresh_pending: bool,
     flush_retry_after: Option<Instant>,
-    /// Frozen `(user-store learning instant, offset-adjusted instant)` so
-    /// virtual-time advances preserve the original shared-flush semantics.
-    learning_dirty_cache: Option<(Instant, Instant)>,
+    learning_dirty_since: Option<Instant>,
+    last_observed_learning_rev: u64,
 }
 
 impl PersistenceState {
@@ -103,7 +102,8 @@ impl PersistenceState {
             last_background_save_doc: None,
             draft_index_refresh_pending: false,
             flush_retry_after: None,
-            learning_dirty_cache: None,
+            learning_dirty_since: None,
+            last_observed_learning_rev: 0,
         }
     }
 
@@ -173,6 +173,7 @@ impl PersistenceState {
 
     pub(in crate::app) fn clear_clean_timers(&mut self) {
         self.config_dirty_since = None;
+        self.learning_dirty_since = None;
         self.flush_retry_after = None;
     }
 
@@ -284,16 +285,44 @@ impl PersistenceState {
         }
     }
 
-    pub(in crate::app) fn learning_dirty_cache(&self) -> Option<(Instant, Instant)> {
-        self.learning_dirty_cache
+    pub(in crate::app) fn learning_dirty_since(&self) -> Option<Instant> {
+        self.learning_dirty_since
     }
 
-    pub(in crate::app) fn set_learning_dirty_cache(&mut self, source: Instant, adjusted: Instant) {
-        self.learning_dirty_cache = Some((source, adjusted));
+    pub(in crate::app) fn sync_learning_state(
+        &mut self,
+        is_dirty: bool,
+        revision: u64,
+        now: Instant,
+    ) {
+        if !is_dirty {
+            self.learning_dirty_since = None;
+            self.last_observed_learning_rev = revision;
+        } else if self.learning_dirty_since.is_none() || self.last_observed_learning_rev != revision
+        {
+            // Keep the first dirty timestamp while already dirty so repeated
+            // selections cannot starve autosave.
+            if self.learning_dirty_since.is_none() {
+                self.learning_dirty_since = Some(now);
+            }
+            self.last_observed_learning_rev = revision;
+        }
     }
 
-    pub(in crate::app) fn clear_learning_dirty_cache(&mut self) {
-        self.learning_dirty_cache = None;
+    pub(in crate::app) fn finish_learning_save(
+        &mut self,
+        is_dirty: bool,
+        revision: u64,
+        now: Instant,
+    ) {
+        if !is_dirty {
+            self.learning_dirty_since = None;
+        } else {
+            // New learning arrived while the background write was in flight:
+            // restart the quiet period from completion time.
+            self.learning_dirty_since = Some(now);
+        }
+        self.last_observed_learning_rev = revision;
     }
 
     pub(in crate::app) fn try_recv_done(&mut self) -> Option<SaveJobDone> {

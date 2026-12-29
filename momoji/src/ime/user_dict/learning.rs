@@ -7,7 +7,6 @@ use super::{
 };
 use crate::ime::mozc_dict::{DictToken, PosRole};
 use std::io::{self, BufWriter, Write};
-use std::time::Instant;
 
 impl UserDictionaryStore {
     pub(super) fn load_learned_tsv(&mut self, content: &str) {
@@ -144,9 +143,6 @@ impl UserDictionaryStore {
         self.unigram_dirty = true;
         self.learning_dirty = true;
         self.learning_revision = self.learning_revision.wrapping_add(1);
-        if self.learning_dirty_at.is_none() {
-            self.learning_dirty_at = Some(Instant::now());
-        }
     }
 
     pub fn record_bigram_selection(&mut self, prev_context: &str, yomi: &str, surface: &str) {
@@ -197,9 +193,6 @@ impl UserDictionaryStore {
         self.bigram_dirty = true;
         self.learning_dirty = true;
         self.learning_revision = self.learning_revision.wrapping_add(1);
-        if self.learning_dirty_at.is_none() {
-            self.learning_dirty_at = Some(Instant::now());
-        }
     }
 
     /// Writes every learned entry as `{yomi}\t{surface}\t{count}\t{last_seq}\n`.
@@ -312,12 +305,10 @@ impl UserDictionaryStore {
     /// [`Self::snapshot_learning_for_save`]. The dirty flag is cleared
     /// only when no selection was recorded (and no reload happened)
     /// while the write was in flight; otherwise the store stays dirty
-    /// and the quiet period restarts from now.
+    /// so the caller restarts its dirty timer.
     pub fn complete_learning_save(&mut self, saved_revision: u64) {
         if self.learning_revision == saved_revision {
             self.clear_learning_dirty();
-        } else if self.learning_dirty {
-            self.learning_dirty_at = Some(Instant::now());
         }
     }
 

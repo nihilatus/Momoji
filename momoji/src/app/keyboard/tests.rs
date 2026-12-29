@@ -102,7 +102,7 @@ fn ime_not_handled_keys_do_not_edit_document_during_composition() {
     use crate::ime::ImePhase;
 
     let (mut app, root) = test_app("ime_not_handled_no_leak");
-    app.update_config(|cfg| cfg.ime.japanese_mode = true);
+    app.update_config(|cfg| cfg.ime.native_mode = true);
     let mid_cursor = "あ".len();
     app.doc_buffer_mut().set_text("あいう", None, true);
     app.doc_buffer_mut().move_cursor(mid_cursor, false);

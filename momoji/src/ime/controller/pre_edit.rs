@@ -20,7 +20,7 @@ impl JapaneseImeController {
             return ImeKeyOutcome::NotHandled;
         }
         if stroke.key == KeyCode::Space {
-            if !prefs.japanese_mode {
+            if !prefs.native_mode {
                 return ImeKeyOutcome::consumed_commit(" ");
             }
             let use_full = match prefs.space_width_mode {
@@ -37,7 +37,7 @@ impl JapaneseImeController {
             return ImeKeyOutcome::NotHandled;
         };
 
-        if !prefs.japanese_mode {
+        if !prefs.native_mode {
             return ImeKeyOutcome::consumed_commit(ch.to_string());
         }
         if ch.is_ascii_digit() {
@@ -244,7 +244,7 @@ impl JapaneseImeController {
                 });
                 cands.push(KkcCandidate {
                     surface: surf,
-                    yomi: flushed.clone(),
+                    reading: flushed.clone(),
                     note: None,
                     is_learned: false,
                 });

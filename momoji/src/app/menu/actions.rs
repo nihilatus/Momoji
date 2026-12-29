@@ -135,7 +135,7 @@ impl WriterApp {
                         auto_ruby: AutoRubyCommitPolicy::FollowConfig,
                     });
                 }
-                self.update_config(|config| config.ime.japanese_mode = en);
+                self.update_config(|config| config.ime.native_mode = en);
                 RefreshMode::QualityGc16
             }
             MenuTouchAction::SetKeyboardLayout(lay) => {

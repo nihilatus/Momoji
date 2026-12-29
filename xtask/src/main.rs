@@ -5,6 +5,7 @@ mod verify;
 use momoji::assets::{
     AssetId, FONTS_SUBDIR, IME_SUBDIR, MOZC_CONN_MAGIC, MOZC_DICT_MAGIC, MOZC_DICT_VERSION,
 };
+use momoji::ime::user_dict::{MOZC_USER_DICT_MAX_POS_ID, MOZC_USER_DICT_POS_CHECKS};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
@@ -33,21 +34,6 @@ const FONT_SPECS: &[(&str, &str, &str)] = &[
 ];
 
 const MOZC_COMMIT: &str = "2b9916deb8204f121a91e6ddad7bf88f0567d706";
-const USER_DICT_POS_CHECKS: &[(usize, &str)] = &[
-    (12, "副詞,一般,"),
-    (1841, "名詞,サ変接続,"),
-    (1851, "名詞,一般,"),
-    (1920, "名詞,固有名詞,一般,"),
-    (1921, "名詞,固有名詞,人名,一般,"),
-    (1924, "名詞,固有名詞,地域,一般,"),
-    (1929, "名詞,固有名詞,組織,"),
-    (1931, "名詞,形容動詞語幹,"),
-    (1999, "名詞,接尾,人名,"),
-    (2044, "名詞,数,アラビア数字,"),
-    (2046, "名詞,数,漢数字,"),
-    (2591, "感動詞,"),
-];
-const USER_DICT_MAX_POS_ID: usize = 2591;
 const MOZC_FILES: &[(&str, &str)] = &[
     (
         "id.def",
@@ -329,7 +315,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
     // 1. Parse id.def -> POS roles (0=CONTENT, 1=FUNCTIONAL, 2=PREFIX)
     let id_def_path = fetch("id.def")?;
     let mut role_map: HashMap<usize, u8> = HashMap::with_capacity(4096);
-    let mut verified_user_dict_pos = [false; USER_DICT_POS_CHECKS.len()];
+    let mut verified_user_dict_pos = [false; MOZC_USER_DICT_POS_CHECKS.len()];
     {
         let reader = BufReader::new(File::open(&id_def_path)?);
         for line in reader.lines() {
@@ -344,7 +330,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
                 continue;
             };
             let desc = trimmed[sp + 1..].trim();
-            if let Some((index, &(_, expected_prefix))) = USER_DICT_POS_CHECKS
+            if let Some((index, &(_, expected_prefix))) = MOZC_USER_DICT_POS_CHECKS
                 .iter()
                 .enumerate()
                 .find(|(_, &(pos_id, _))| pos_id == id)
@@ -393,7 +379,7 @@ fn compile_mozc_dictionary(ime_dir: &Path, cache_dir: &Path) -> std::io::Result<
                 format!("bad pos_count: {}", e),
             )
         })?;
-        if pos_count <= USER_DICT_MAX_POS_ID {
+        if pos_count <= MOZC_USER_DICT_MAX_POS_ID {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "Mozc connection matrix is missing user dictionary POS IDs",

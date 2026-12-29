@@ -1,35 +1,21 @@
 use super::*;
-use crate::ime::ImeRenderState;
-use crate::kernel::{WriterFontFamily, WritingDirection};
+use crate::kernel::{ImeRenderState, WriterFontFamily, WritingDirection};
 use crate::render::font::ResolvedGlyph;
 use crate::writer::viewport::{
     max_carry_units_for_page, resolve_cached_start_unit, AutoFollowTarget,
 };
 use crate::writer::{
     horizontal_line_baseline_y, place_horizontal, place_vertical, prepare_visible_window,
-    vertical_col_center_x, BodyInsets, InlineClauseSpan, InlineOverlayInput, LayoutKey,
-    PhantomDeletionGap, PhantomLayoutView, WindowPrepInput, DEFAULT_RUBY_SCALE_PERMILLE,
-    DEFAULT_TYPESET_METRICS,
+    vertical_col_center_x, BodyInsets, InlineOverlayInput, LayoutKey, PhantomDeletionGap,
+    PhantomLayoutView, WindowPrepInput, DEFAULT_RUBY_SCALE_PERMILLE, DEFAULT_TYPESET_METRICS,
 };
 use std::borrow::Cow;
 
-fn inline_from_ime<'a>(
-    ime: &'a ImeRenderState,
-    spans_out: &'a mut Vec<InlineClauseSpan>,
-) -> Option<InlineOverlayInput<'a>> {
-    if !ime.is_composing() {
-        return None;
-    }
-    spans_out.clear();
-    spans_out.extend(ime.clause_spans.iter().map(|s| InlineClauseSpan {
-        start_byte: s.start_byte,
-        end_byte: s.end_byte,
-        is_focused: s.is_focused,
-    }));
-    Some(InlineOverlayInput {
+fn inline_from_ime(ime: &ImeRenderState) -> Option<InlineOverlayInput<'_>> {
+    ime.is_composing().then_some(InlineOverlayInput {
         text: &ime.inline_text,
         cursor_byte: ime.inline_cursor_byte,
-        clause_spans: spans_out.as_slice(),
+        clause_spans: ime.clause_spans.as_slice(),
     })
 }
 
@@ -55,8 +41,7 @@ fn prep_and_render_screen(
         canvas.width as f32,
         canvas.height as f32 - STATUS_BAR_HEIGHT,
     );
-    let mut spans = Vec::new();
-    let inline = inline_from_ime(input.ime, &mut spans);
+    let inline = inline_from_ime(input.ime);
     let window = prepare_visible_window(
         viewport,
         cache,
@@ -131,7 +116,7 @@ fn render_vertical_sample(fonts: &mut SwashFontEngine, text: &str) -> GrayCanvas
 }
 
 fn idle_ime() -> ImeRenderState {
-    use crate::ime::ImePhase;
+    use crate::kernel::ImePhase;
     ImeRenderState {
         phase: ImePhase::Idle,
         inline_text: String::new(),
@@ -199,7 +184,7 @@ fn build_display_snapshot<'a>(
 
 #[test]
 fn display_snapshot_borrows_when_idle_and_owns_when_composing() {
-    use crate::ime::controller::{ImePhase, InlineClauseSpan};
+    use crate::kernel::{ImePhase, InlineClauseSpan};
 
     let mut buf = WriterDocumentBuffer::new("あいうえお");
     buf.move_cursor("あ".len(), false);
@@ -367,7 +352,7 @@ fn assert_cached_transient_matches_composed_layout(
 
 #[test]
 fn single_paragraph_ime_and_phantom_overlays_match_composed_layout() {
-    use crate::ime::controller::{ImePhase, InlineClauseSpan};
+    use crate::kernel::{ImePhase, InlineClauseSpan};
 
     let text = "あいう。\nえおかっ、！？ supercalifragilisticexpialidocious\n末尾";
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
@@ -379,9 +364,9 @@ fn single_paragraph_ime_and_phantom_overlays_match_composed_layout() {
             let mut buf = WriterDocumentBuffer::new(text);
             buf.move_cursor("あいう。\nえお".len(), false);
             let candidates = if phase == ImePhase::CandidateBar {
-                vec![KkcCandidate {
+                vec![ImeCandidate {
                     surface: "変換".into(),
-                    yomi: "へんかん".into(),
+                    reading: "へんかん".into(),
                     note: Some("テスト".into()),
                     is_learned: false,
                 }]
@@ -678,7 +663,7 @@ fn unmeasured_long_document_first_frame_stays_lazy_and_pages_to_cursor() {
 
 #[test]
 fn long_document_edits_relayout_at_most_two_paragraphs_per_key() {
-    use crate::ime::ImePhase;
+    use crate::kernel::ImePhase;
     use std::time::Duration;
 
     let text = (0..2_000)
@@ -985,7 +970,7 @@ fn vertical_rl_preserves_nfd_kana_dakuten_and_ivs_clusters() {
 }
 
 fn composing_ime(inline: &str, inline_cursor_byte: usize) -> ImeRenderState {
-    use crate::ime::ImePhase;
+    use crate::kernel::ImePhase;
     ImeRenderState {
         phase: ImePhase::PreEdit,
         inline_text: inline.into(),
@@ -998,7 +983,7 @@ fn composing_ime(inline: &str, inline_cursor_byte: usize) -> ImeRenderState {
 
 #[test]
 fn transient_ime_line_endings_match_composed_layout() {
-    use crate::ime::controller::InlineClauseSpan;
+    use crate::kernel::InlineClauseSpan;
     let text = "あいう。\nえおかっ、！？\n末尾行です";
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
         for inline in [
@@ -1484,7 +1469,7 @@ fn phantom_hidden_glyph_slots_stay_white_while_following_selection_paints() {
 
 #[test]
 fn ime_clause_spans_paint_lines_that_absent_spans_do_not() {
-    use crate::ime::controller::InlineClauseSpan;
+    use crate::kernel::InlineClauseSpan;
     let text = "あいうえお\nかきくけこ";
     for direction in [WritingDirection::VerticalRl, WritingDirection::Horizontal] {
         let mut buf = WriterDocumentBuffer::new(text);
@@ -1658,8 +1643,7 @@ fn render_body_at(
     buf: &WriterDocumentBuffer,
     ime: &ImeRenderState,
 ) {
-    let mut spans = Vec::new();
-    let inline = inline_from_ime(ime, &mut spans);
+    let inline = inline_from_ime(ime);
     let window = prepare_visible_window(
         viewport,
         cache,
@@ -1951,7 +1935,7 @@ fn auto_follow_short_and_long_paragraphs_respect_one_fifth_carry_cap() {
 
 #[test]
 fn auto_follow_ime_preedit_wrap_does_not_bounce_on_shortening() {
-    use crate::ime::ImePhase;
+    use crate::kernel::ImePhase;
 
     let body_rect = RectF::new(0.0, 0.0, 1072.0, 1372.0); // VerticalRl 44px: 11 cols/page
     let mut canvas = GrayCanvas::new(body_rect.width() as usize, body_rect.height() as usize);

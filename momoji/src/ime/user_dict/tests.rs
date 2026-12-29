@@ -317,7 +317,7 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     store.record_selection("かたかな", "言葉");
     store.complete_learning_save(revision);
     assert!(store.is_learning_dirty());
-    assert!(store.learning_dirty_since().is_some());
+    assert_ne!(store.learning_revision(), revision);
 
     // Completing the newest revision clears the flag.
     let revision2 = match store.snapshot_learning_for_save() {
@@ -327,7 +327,7 @@ fn snapshot_complete_learning_save_keeps_dirty_when_selection_races() {
     assert_ne!(revision2, revision);
     store.complete_learning_save(revision2);
     assert!(!store.is_learning_dirty());
-    assert!(store.learning_dirty_since().is_none());
+    assert_eq!(store.learning_revision(), revision2);
 
     // Completing with no intervening selection also clears cleanly.
     store.record_selection("かたかな", "片仮名");
@@ -581,4 +581,14 @@ fn flush_learning_now_error_reports_failing_file_path() {
     store.flush_learning_now().unwrap();
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mozc_user_dict_max_pos_id_matches_check_table() {
+    let max_id = super::MOZC_USER_DICT_POS_CHECKS
+        .iter()
+        .map(|&(id, _)| id)
+        .max()
+        .expect("POS check table must be non-empty");
+    assert_eq!(super::MOZC_USER_DICT_MAX_POS_ID, max_id);
 }

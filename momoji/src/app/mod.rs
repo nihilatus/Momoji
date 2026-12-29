@@ -359,7 +359,7 @@ impl WriterApp {
     }
 
     pub fn advance_virtual_time(&mut self, delta: Duration) {
-        self.sync_learning_dirty();
+        self.observe_learning_dirty();
         self.sim_time_offset += delta;
     }
 

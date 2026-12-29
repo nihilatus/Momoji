@@ -270,13 +270,13 @@ fn next_character_autocommit_replaces_converted_suffix() {
 #[test]
 fn ime_prefs_defaults_and_mode_badge() {
     let mut prefs = ImePrefs::default();
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
     assert_eq!(prefs.keyboard_layout, PhysicalKeyboardLayout::Us);
     assert_eq!(prefs.space_width_mode, SpaceWidthMode::GenkoFullWidth);
     assert_eq!(prefs.vertical_arrow_mode, VerticalImeArrowMode::StandardIme);
     assert_eq!(prefs.mode_badge(), "あ");
 
-    prefs.japanese_mode = false;
+    prefs.native_mode = false;
     assert_eq!(prefs.mode_badge(), "A");
 }
 
@@ -336,7 +336,7 @@ fn handle_key_mutates_prefs_and_applies_external_pref_changes() {
             delete_before_chars: 0,
         }
     );
-    assert!(!prefs.japanese_mode);
+    assert!(!prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::Idle);
 
     // Keyboard layout changes take effect immediately without syncing to controller
@@ -376,7 +376,7 @@ fn handle_key_mutates_prefs_and_applies_external_pref_changes() {
         "",
         None,
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
 
     // Space width preference takes effect immediately
     assert_eq!(
@@ -414,7 +414,7 @@ fn handle_key_mutates_prefs_and_applies_external_pref_changes() {
         "",
         None,
     );
-    assert!(!prefs.japanese_mode);
+    assert!(!prefs.native_mode);
     ime.handle_key(
         HardwareKeyStroke::simple(KeyCode::ZenkakuHankaku),
         &mut prefs,
@@ -422,7 +422,7 @@ fn handle_key_mutates_prefs_and_applies_external_pref_changes() {
         "",
         None,
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
 
     // Vertical arrow mode takes effect immediately during VerticalRl conversion
     for key in [
@@ -1099,10 +1099,10 @@ fn discard_composition_clears_all_non_idle_phases_without_learning() {
 }
 
 #[test]
-fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
+fn idle_muhenkan_and_henkan_conditionally_switch_native_mode() {
     let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
     let mut prefs = ImePrefs::default();
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
 
     // Idle [あ] + Muhenkan -> switches to [A]
     let out = ime.handle_key(
@@ -1119,7 +1119,7 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
             delete_before_chars: 0,
         }
     );
-    assert!(!prefs.japanese_mode);
+    assert!(!prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::Idle);
 
     // Repeated Muhenkan while already [A] -> NotHandled (no redundant refresh)
@@ -1133,7 +1133,7 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
         ),
         ImeKeyOutcome::NotHandled
     );
-    assert!(!prefs.japanese_mode);
+    assert!(!prefs.native_mode);
 
     // Idle [A] + Henkan -> switches back to [あ]
     let out = ime.handle_key(
@@ -1150,7 +1150,7 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
             delete_before_chars: 0,
         }
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::Idle);
 
     // Repeated Henkan while already [あ] -> NotHandled
@@ -1164,7 +1164,7 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
         ),
         ImeKeyOutcome::NotHandled
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
 
     // Shift rollover still switches cleanly
     let out = ime.handle_key(
@@ -1175,7 +1175,7 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
         None,
     );
     assert!(matches!(out, ImeKeyOutcome::Consumed { .. }));
-    assert!(!prefs.japanese_mode);
+    assert!(!prefs.native_mode);
     let out = ime.handle_key(
         HardwareKeyStroke::with_mods(KeyCode::Henkan, true, false, false),
         &mut prefs,
@@ -1184,7 +1184,7 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
         None,
     );
     assert!(matches!(out, ImeKeyOutcome::Consumed { .. }));
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
 
     // Ctrl/Alt chords never switch mode
     for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
@@ -1199,10 +1199,10 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
                 ),
                 ImeKeyOutcome::NotHandled
             );
-            assert!(prefs.japanese_mode);
+            assert!(prefs.native_mode);
         }
     }
-    prefs.japanese_mode = false;
+    prefs.native_mode = false;
     for key in [KeyCode::Muhenkan, KeyCode::Henkan] {
         for (ctrl, alt) in [(true, false), (false, true), (true, true)] {
             assert_eq!(
@@ -1215,12 +1215,12 @@ fn idle_muhenkan_and_henkan_conditionally_switch_japanese_mode() {
                 ),
                 ImeKeyOutcome::NotHandled
             );
-            assert!(!prefs.japanese_mode);
+            assert!(!prefs.native_mode);
         }
     }
 
     // Full typing sequence: [あ] "ka"+Enter -> Muhenkan -> "abc" -> Henkan -> "ka" PreEdit
-    prefs.japanese_mode = true;
+    prefs.native_mode = true;
     for key in [KeyCode::K, KeyCode::A] {
         ime.handle_key(
             HardwareKeyStroke::simple(key),
@@ -1340,7 +1340,7 @@ fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
             "",
             None,
         );
-        assert!(prefs.japanese_mode);
+        assert!(prefs.native_mode);
         assert_eq!(ime.phase(), ImePhase::InlineConvert);
         assert_eq!(ime.render_state().inline_text, expected);
     }
@@ -1361,7 +1361,7 @@ fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
     assert_eq!(ime.phase(), ImePhase::Idle);
 
     // PreEdit "かんじ" -> Henkan starts InlineConvert -> Henkan opens CandidateBar & steps
-    // -> Shift+Henkan steps back -> Muhenkan cycles kana while keeping japanese_mode == true
+    // -> Shift+Henkan steps back -> Muhenkan cycles kana while keeping native_mode == true
     for key in [KeyCode::K, KeyCode::A, KeyCode::N, KeyCode::J, KeyCode::I] {
         ime.handle_key(
             HardwareKeyStroke::simple(key),
@@ -1379,7 +1379,7 @@ fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
         "",
         None,
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::InlineConvert);
     assert_eq!(ime.render_state().inline_text, "漢字");
 
@@ -1390,7 +1390,7 @@ fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
         "",
         None,
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::CandidateBar);
     assert_eq!(ime.render_state().inline_text, "感じ");
 
@@ -1401,7 +1401,7 @@ fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
         "",
         None,
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::CandidateBar);
     assert_eq!(ime.render_state().inline_text, "漢字");
 
@@ -1412,16 +1412,16 @@ fn composing_muhenkan_and_henkan_preserve_kana_cycle_and_conversion() {
         "",
         None,
     );
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
     assert_eq!(ime.phase(), ImePhase::CandidateBar);
     assert_eq!(ime.render_state().inline_text, "かんじ");
 }
 
 #[test]
-fn katakana_hiragana_no_longer_toggles_japanese_mode_while_kana_still_does() {
+fn katakana_hiragana_no_longer_toggles_native_mode_while_kana_still_does() {
     let mut ime = JapaneseImeController::new(ViterbiKkcEngine::empty());
     let mut prefs = ImePrefs {
-        japanese_mode: false,
+        native_mode: false,
         ..ImePrefs::default()
     };
 
@@ -1435,7 +1435,7 @@ fn katakana_hiragana_no_longer_toggles_japanese_mode_while_kana_still_does() {
         ),
         ImeKeyOutcome::NotHandled
     );
-    assert!(!prefs.japanese_mode);
+    assert!(!prefs.native_mode);
 
     let kana_out = ime.handle_key(
         HardwareKeyStroke::simple(KeyCode::Kana),
@@ -1445,7 +1445,7 @@ fn katakana_hiragana_no_longer_toggles_japanese_mode_while_kana_still_does() {
         None,
     );
     assert!(matches!(kana_out, ImeKeyOutcome::Consumed { .. }));
-    assert!(prefs.japanese_mode);
+    assert!(prefs.native_mode);
 }
 
 #[test]

@@ -10,7 +10,7 @@ fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
     app.update_config(|config| {
         config.brightness = Some(60);
         config.font_size_px = saved_font_size + 2;
-        config.ime.japanese_mode = false;
+        config.ime.native_mode = false;
     });
     assert!(app.config_dirty());
     assert!(!app.config_path().exists());
@@ -18,7 +18,7 @@ fn config_changes_are_deferred_and_reverting_to_saved_values_clears_dirty() {
     app.update_config(|config| {
         config.brightness = None;
         config.font_size_px = saved_font_size;
-        config.ime.japanese_mode = true;
+        config.ime.native_mode = true;
     });
     assert!(!app.config_dirty());
     assert!(!app.has_dirty_since());
@@ -301,6 +301,88 @@ fn advance_virtual_time_shifts_learning_dirty_since_without_premature_autosave()
             .unwrap()
             .contains("かな\t仮名")
     );
+    stop_test_app(app, root);
+}
+
+#[test]
+fn learning_dirty_clock_pins_first_dirty_and_restarts_after_inflight_save() {
+    use crate::writer::save_worker::{LearningSaveDone, SaveJobDone};
+
+    let (mut app, root) = test_app("learning_clock_semantics");
+    app.freeze_sim_clock();
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("かな", "仮名");
+    app.observe_learning_dirty();
+    let t0 = app.persistence.learning_dirty_since().unwrap();
+
+    // Repeated selections while already dirty must not reset the quiet timer.
+    app.advance_virtual_time(Duration::from_secs(10));
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("かんじ", "漢字");
+    app.observe_learning_dirty();
+    assert_eq!(app.persistence.learning_dirty_since(), Some(t0));
+
+    // Snapshot rev1, then record new learning before rev1's save completes:
+    // completing rev1 must leave learning dirty and restart the timer at `now`.
+    let rev1 = app.ime.kkc_engine.user_store.learning_revision();
+    app.advance_virtual_time(Duration::from_secs(5));
+    app.ime
+        .kkc_engine
+        .user_store
+        .record_selection("もじ", "文字");
+    let completion_now = app.now();
+    app.apply_async_save_done(SaveJobDone {
+        draft: None,
+        learning: Some(LearningSaveDone {
+            revision: rev1,
+            result: Ok(()),
+        }),
+        config: None,
+    });
+    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert_eq!(app.persistence.learning_dirty_since(), Some(completion_now));
+
+    // Completing the newest revision clears both dirty state and timer.
+    let rev2 = app.ime.kkc_engine.user_store.learning_revision();
+    app.apply_async_save_done(SaveJobDone {
+        draft: None,
+        learning: Some(LearningSaveDone {
+            revision: rev2,
+            result: Ok(()),
+        }),
+        config: None,
+    });
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert_eq!(app.persistence.learning_dirty_since(), None);
+    stop_test_app(app, root);
+}
+
+#[test]
+fn body_candidate_bar_pick_observes_learning_dirty_immediately() {
+    use crate::ime::ImePhase;
+    use crate::kernel::{HardwareKeyStroke, KeyCode};
+    use crate::ui::writer_view::CandidateTapAction;
+
+    let (mut app, root) = test_app("touch_candidate_pick_learning_clock");
+    app.freeze_sim_clock();
+    app.advance_virtual_time(Duration::from_secs(42));
+    for key in [KeyCode::K, KeyCode::A, KeyCode::Space, KeyCode::Space] {
+        app.handle_key_stroke(HardwareKeyStroke::simple(key));
+    }
+    assert_eq!(app.ime.phase(), ImePhase::CandidateBar);
+    assert!(!app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert_eq!(app.persistence.learning_dirty_since(), None);
+
+    let expected_now = app.now();
+    assert!(app
+        .apply_candidate_bar_tap(CandidateTapAction::PickCandidate(0))
+        .is_some());
+    assert!(app.ime.kkc_engine.user_store.is_learning_dirty());
+    assert_eq!(app.persistence.learning_dirty_since(), Some(expected_now));
     stop_test_app(app, root);
 }
 

@@ -41,7 +41,7 @@ impl WriterApp {
         hw: Option<&mut dyn HardwareBackend>,
     ) -> RefreshMode {
         let ctx = self.input_context();
-        let ime_jp_before = self.config().ime.japanese_mode;
+        let ime_jp_before = self.config().ime.native_mode;
         let (mode, decision) = self.handle_key_stroke_inner(stroke, hw);
         // Keep pane cursor records authoritative after any routed edit:
         // the active pane mirrors its buffer, and a same-draft inactive
@@ -59,7 +59,7 @@ impl WriterApp {
         // (see `split_diff_sync_snapshot` callers below).
         // Single-exit [key] diagnostic: only non-text strokes log
         // (see `should_log_key`), never resolved manuscript text.
-        let ime_jp_after = self.config().ime.japanese_mode;
+        let ime_jp_after = self.config().ime.native_mode;
         let ime_jp_changed = ime_jp_before != ime_jp_after;
         if should_log_key(ctx, stroke, decision, ime_jp_changed) {
             if ime_jp_changed {

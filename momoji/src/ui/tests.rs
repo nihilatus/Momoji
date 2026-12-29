@@ -1,5 +1,5 @@
 use super::*;
-use crate::ime::KkcCandidate;
+use crate::kernel::ImeCandidate;
 use crate::kernel::{
     BtDeviceRow, ImePrefs, RectF, ScreenOrientation, WriterFontFamily, WritingDirection,
     FONT_SIZE_DEFAULT_PX, FONT_WEIGHT_DEFAULT,
@@ -183,15 +183,15 @@ fn writer_screen_and_candidate_bar_render_without_panic() {
     let mut fonts = SwashFontEngine::empty();
     let mut viewport = WriterViewport::default();
     let cands = vec![
-        KkcCandidate {
+        ImeCandidate {
             surface: "測る".into(),
-            yomi: "はかる".into(),
+            reading: "はかる".into(),
             note: Some("長さ・高さ・深さ・面積".into()),
             is_learned: false,
         },
-        KkcCandidate {
+        ImeCandidate {
             surface: "計る".into(),
-            yomi: "はかる".into(),
+            reading: "はかる".into(),
             note: Some("時間・数・計算".into()),
             is_learned: false,
         },
@@ -377,15 +377,15 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     let mut canvas = GrayCanvas::new(1448, 1072);
     let mut viewport = WriterViewport::default();
     let cands = vec![
-        KkcCandidate {
+        ImeCandidate {
             surface: "測る".into(),
-            yomi: "はかる".into(),
+            reading: "はかる".into(),
             note: Some("長さ・高さ・深さ・面積".into()),
             is_learned: false,
         },
-        KkcCandidate {
+        ImeCandidate {
             surface: "計る".into(),
-            yomi: "はかる".into(),
+            reading: "はかる".into(),
             note: Some("時間・数・計算".into()),
             is_learned: false,
         },
@@ -596,7 +596,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     let _ = render_lexicon_overlay(&mut canvas, &mut fonts, &lex_empty);
 
     {
-        use crate::ime::{ImePhase, ImeRenderState};
+        use crate::kernel::{ImePhase, ImeRenderState};
         let idle = ImeRenderState::idle();
         let furi_new = FuriganaOverlayView {
             base_text: "漢字",
@@ -611,7 +611,7 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
             phase: ImePhase::PreEdit,
             inline_text: "かん".into(),
             inline_cursor_byte: "かん".len(),
-            clause_spans: vec![crate::ime::controller::InlineClauseSpan {
+            clause_spans: vec![crate::kernel::InlineClauseSpan {
                 start_byte: 0,
                 end_byte: "かん".len(),
                 is_focused: false,
@@ -696,8 +696,8 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     // directions, diff side bars + inline marks, the [差分] title
     // tags and the 差分なし status notice.
     {
-        use crate::ime::{ImePhase, ImeRenderState};
         use crate::kernel::RectF;
+        use crate::kernel::{ImePhase, ImeRenderState};
         use crate::writer::{DiffKind, WriterDocumentBuffer};
 
         let left_text = "共通行\n旧行\n変更前の文です\n末尾行";
@@ -915,7 +915,7 @@ fn lexicon_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
 
 #[test]
 fn furigana_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
-    use crate::ime::{ImePhase, ImeRenderState};
+    use crate::kernel::{ImePhase, ImeRenderState};
     use crate::ui::writer_view::compute_candidate_bar_layout;
 
     let idle = ImeRenderState::idle();
@@ -923,7 +923,7 @@ fn furigana_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
         phase: ImePhase::PreEdit,
         inline_text: "かん".into(),
         inline_cursor_byte: "かん".len(),
-        clause_spans: vec![crate::ime::controller::InlineClauseSpan {
+        clause_spans: vec![crate::kernel::InlineClauseSpan {
             start_byte: 0,
             end_byte: "かん".len(),
             is_focused: false,
@@ -931,9 +931,9 @@ fn furigana_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
         active_candidates: Vec::new(),
         selected_candidate_index: 0,
     };
-    let sample_cands = vec![KkcCandidate {
+    let sample_cands = vec![ImeCandidate {
         surface: "漢字".into(),
-        yomi: "かんじ".into(),
+        reading: "かんじ".into(),
         note: Some("中国由来の表意文字".into()),
         is_learned: false,
     }];

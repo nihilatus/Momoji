@@ -1,13 +1,13 @@
 mod learning;
 mod tsv;
 
+pub use crate::kernel::LearningSaveSnapshot;
 pub use tsv::{normalize_reading_to_hiragana, DEFAULT_USER_DICT_TEMPLATE};
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 pub(super) const MAX_LEARNING_ENTRIES: usize = 12_000;
 pub(super) const MAX_BIGRAM_ENTRIES: usize = 3_000;
@@ -20,19 +20,40 @@ pub(super) const BIGRAM_PER_HIT_BOOST: i32 = 250;
 pub(super) const BIGRAM_MAX_HIT_STEPS: i32 = 6;
 pub(super) const BIGRAM_RECENCY_BONUS: i32 = 200;
 pub(super) const USER_DICT_DEFAULT_COST: i32 = 2400;
-pub(crate) const MOZC_POS_GENERAL_NOUN: usize = 1851;
 pub(crate) const LEARNED_OOV_BASE_COST: i32 = 4200;
-pub(super) const MOZC_POS_SAHEN_NOUN: usize = 1841;
-pub(super) const MOZC_POS_PROPER_NOUN: usize = 1920;
-pub(super) const MOZC_POS_PERSON_NAME: usize = 1921;
-pub(super) const MOZC_POS_PLACE_NAME: usize = 1924;
-pub(super) const MOZC_POS_ORGANIZATION: usize = 1929;
-pub(super) const MOZC_POS_NA_ADJECTIVE: usize = 1931;
-pub(super) const MOZC_POS_ADVERB: usize = 12;
-pub(super) const MOZC_POS_INTERJECTION: usize = 2591;
-pub(crate) const MOZC_POS_PERSON_SUFFIX: usize = 1999;
-pub(crate) const MOZC_POS_NUMBER_ARABIC: usize = 2044;
-pub(crate) const MOZC_POS_NUMBER_KANJI: usize = 2046;
+pub const MOZC_POS_ADVERB: usize = 12;
+pub const MOZC_POS_SAHEN_NOUN: usize = 1841;
+pub const MOZC_POS_GENERAL_NOUN: usize = 1851;
+pub const MOZC_POS_PROPER_NOUN: usize = 1920;
+pub const MOZC_POS_PERSON_NAME: usize = 1921;
+pub const MOZC_POS_PLACE_NAME: usize = 1924;
+pub const MOZC_POS_ORGANIZATION: usize = 1929;
+pub const MOZC_POS_NA_ADJECTIVE: usize = 1931;
+pub const MOZC_POS_PERSON_SUFFIX: usize = 1999;
+pub const MOZC_POS_NUMBER_ARABIC: usize = 2044;
+pub const MOZC_POS_NUMBER_KANJI: usize = 2046;
+pub const MOZC_POS_INTERJECTION: usize = 2591;
+
+/// Mozc `id.def` prefix checks for every POS ID referenced by the user
+/// dictionary and rewriters. Single source of truth shared by `momoji` and
+/// `xtask` dictionary compilation.
+pub const MOZC_USER_DICT_POS_CHECKS: &[(usize, &str)] = &[
+    (MOZC_POS_ADVERB, "副詞,一般,"),
+    (MOZC_POS_SAHEN_NOUN, "名詞,サ変接続,"),
+    (MOZC_POS_GENERAL_NOUN, "名詞,一般,"),
+    (MOZC_POS_PROPER_NOUN, "名詞,固有名詞,一般,"),
+    (MOZC_POS_PERSON_NAME, "名詞,固有名詞,人名,一般,"),
+    (MOZC_POS_PLACE_NAME, "名詞,固有名詞,地域,一般,"),
+    (MOZC_POS_ORGANIZATION, "名詞,固有名詞,組織,"),
+    (MOZC_POS_NA_ADJECTIVE, "名詞,形容動詞語幹,"),
+    (MOZC_POS_PERSON_SUFFIX, "名詞,接尾,人名,"),
+    (MOZC_POS_NUMBER_ARABIC, "名詞,数,アラビア数字,"),
+    (MOZC_POS_NUMBER_KANJI, "名詞,数,漢数字,"),
+    (MOZC_POS_INTERJECTION, "感動詞,"),
+];
+
+/// Largest Mozc POS ID required in `connection_single_column.txt` / `id.def`.
+pub const MOZC_USER_DICT_MAX_POS_ID: usize = MOZC_POS_INTERJECTION;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserWordEntry {
@@ -47,21 +68,6 @@ pub(super) struct LearnedEntry {
     pub(super) surface: String,
     pub(super) count: i32,
     pub(super) last_seq: u64,
-}
-
-/// Point-in-time snapshot of the learned-frequency state, taken on the
-/// main thread and written by the background save worker. `Ready`
-/// captures the exact bytes `flush_learning_now` would write plus the
-/// [`UserDictionaryStore`] revision they belong to.
-#[derive(Debug)]
-pub enum LearningSaveSnapshot {
-    Clean,
-    NoBackingFile,
-    Ready {
-        revision: u64,
-        unigram: Option<(PathBuf, Vec<u8>)>,
-        bigram: Option<(PathBuf, Vec<u8>)>,
-    },
 }
 
 pub struct UserDictionaryStore {
@@ -87,7 +93,6 @@ pub struct UserDictionaryStore {
     pub(super) unigram_dirty: bool,
     pub(super) bigram_dirty: bool,
     pub(super) learning_dirty: bool,
-    pub(super) learning_dirty_at: Option<Instant>,
 }
 
 impl UserDictionaryStore {
@@ -110,7 +115,6 @@ impl UserDictionaryStore {
             unigram_dirty: false,
             bigram_dirty: false,
             learning_dirty: false,
-            learning_dirty_at: None,
         }
     }
 
@@ -141,7 +145,6 @@ impl UserDictionaryStore {
             unigram_dirty: false,
             bigram_dirty: false,
             learning_dirty: false,
-            learning_dirty_at: None,
         };
         store.reload_from_disk();
         store
@@ -161,10 +164,6 @@ impl UserDictionaryStore {
 
     pub fn is_learning_dirty(&self) -> bool {
         self.learning_dirty
-    }
-
-    pub fn learning_dirty_since(&self) -> Option<Instant> {
-        self.learning_dirty_at
     }
 
     pub fn learning_revision(&self) -> u64 {
@@ -207,7 +206,6 @@ impl UserDictionaryStore {
         self.unigram_dirty = false;
         self.bigram_dirty = false;
         self.learning_dirty = false;
-        self.learning_dirty_at = None;
     }
 }
 

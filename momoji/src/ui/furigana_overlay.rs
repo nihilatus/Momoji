@@ -4,8 +4,7 @@
 //! Accepts borrowed view-model structs only; has zero dependency on
 //! `crate::app` or `crate::lexicon` and holds no mutable state.
 
-use crate::ime::{ImePhase, ImeRenderState};
-use crate::kernel::{RectF, WriterFontFamily};
+use crate::kernel::{ImePhase, ImeRenderState, RectF, WriterFontFamily};
 use crate::render::{GrayCanvas, SwashFontEngine, TextStyle};
 use crate::ui::primitives::{draw_button, truncate_to_width, ButtonSpec};
 use crate::ui::writer_view::STATUS_BAR_HEIGHT;

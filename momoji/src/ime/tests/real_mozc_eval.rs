@@ -304,7 +304,7 @@ fn real_mozc_conversion_and_resize_preserve_structural_invariants() {
             assert!(!clause.candidates.is_empty());
             let mut surfaces = std::collections::HashSet::new();
             for candidate in &clause.candidates {
-                assert!(candidate.yomi == clause.yomi);
+                assert!(candidate.reading == clause.yomi);
                 assert!(
                     surfaces.insert(&candidate.surface),
                     "duplicate {} for {}",

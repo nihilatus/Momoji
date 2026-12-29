@@ -1,13 +1,12 @@
 use crate::app::{PaneId, Workspace, WriterApp};
-use crate::ime::ImeRenderState;
-use crate::kernel::{RectF, TextMeasurer};
+use crate::kernel::{ImeRenderState, RectF, TextMeasurer};
 use crate::ui::{ParaDiffMark, PreparedDiffMarks, STATUS_BAR_HEIGHT};
 use crate::writer::{
     diff_hunk_index_at, diff_paragraph_inline_with_stats, map_para_across_diff,
     prepare_visible_window, virtual_para_start_unit, BodyInsets, DiffHunk, DiffKind,
-    InlineClauseSpan, InlineDiffCache, InlineDiffKey, InlineOverlayInput, PaneLayoutCache,
-    ParaMeta, ParagraphTree, PhantomDeletionGap, PreparedWindow, WindowPrepInput,
-    WriterDocumentBuffer, WriterTypography, WriterViewport, DEFAULT_RUBY_SCALE_PERMILLE,
+    InlineDiffCache, InlineDiffKey, InlineOverlayInput, PaneLayoutCache, ParaMeta, ParagraphTree,
+    PhantomDeletionGap, PreparedWindow, WindowPrepInput, WriterDocumentBuffer, WriterTypography,
+    WriterViewport, DEFAULT_RUBY_SCALE_PERMILLE,
 };
 use std::ops::Range;
 
@@ -35,15 +34,6 @@ pub(super) fn single_pane_body_rect(logical_w: usize, logical_h: usize) -> RectF
         logical_w as f32,
         logical_h as f32 - STATUS_BAR_HEIGHT,
     )
-}
-
-fn fill_inline_clause_spans(ime: &ImeRenderState, out: &mut Vec<InlineClauseSpan>) {
-    out.clear();
-    out.extend(ime.clause_spans.iter().map(|span| InlineClauseSpan {
-        start_byte: span.start_byte,
-        end_byte: span.end_byte,
-        is_focused: span.is_focused,
-    }));
 }
 
 fn inline_diff_key(left: &ParaMeta, right: &ParaMeta) -> InlineDiffKey {
@@ -185,17 +175,11 @@ pub(super) fn prepare_pane_window<M: TextMeasurer + ?Sized>(
     req: &PanePrepRequest<'_>,
 ) -> (PreparedWindow, u64) {
     let t0 = crate::sys_util::perf_debug_enabled().then(std::time::Instant::now);
-    let mut clause_spans = Vec::new();
-    let inline = if req.ime.is_composing() {
-        fill_inline_clause_spans(req.ime, &mut clause_spans);
-        Some(InlineOverlayInput {
-            text: &req.ime.inline_text,
-            cursor_byte: req.ime.inline_cursor_byte,
-            clause_spans: clause_spans.as_slice(),
-        })
-    } else {
-        None
-    };
+    let inline = req.ime.is_composing().then_some(InlineOverlayInput {
+        text: &req.ime.inline_text,
+        cursor_byte: req.ime.inline_cursor_byte,
+        clause_spans: req.ime.clause_spans.as_slice(),
+    });
     let window = prepare_visible_window(
         viewport,
         cache,
@@ -256,8 +240,7 @@ impl WriterApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ime::{controller::InlineClauseSpan as ImeClauseSpan, ImePhase};
-    use crate::kernel::{WriterFontFamily, WritingDirection};
+    use crate::kernel::{ImePhase, WriterFontFamily, WritingDirection};
     use crate::render::SwashFontEngine;
     use crate::writer::diff_paragraph_trees;
 
@@ -268,46 +251,6 @@ mod tests {
         assert_eq!(rect.top, 0.0);
         assert_eq!(rect.right, 1448.0);
         assert_eq!(rect.bottom, 1072.0 - STATUS_BAR_HEIGHT);
-    }
-
-    #[test]
-    fn fill_inline_clause_spans_preserves_offsets_and_focus() {
-        let ime = ImeRenderState {
-            phase: ImePhase::InlineConvert,
-            inline_text: "変換かな".into(),
-            inline_cursor_byte: 6,
-            clause_spans: vec![
-                ImeClauseSpan {
-                    start_byte: 0,
-                    end_byte: 6,
-                    is_focused: true,
-                },
-                ImeClauseSpan {
-                    start_byte: 6,
-                    end_byte: 12,
-                    is_focused: false,
-                },
-            ],
-            active_candidates: Vec::new(),
-            selected_candidate_index: 0,
-        };
-        let mut out = Vec::new();
-        fill_inline_clause_spans(&ime, &mut out);
-        assert_eq!(
-            out,
-            vec![
-                InlineClauseSpan {
-                    start_byte: 0,
-                    end_byte: 6,
-                    is_focused: true,
-                },
-                InlineClauseSpan {
-                    start_byte: 6,
-                    end_byte: 12,
-                    is_focused: false,
-                },
-            ]
-        );
     }
 
     #[test]

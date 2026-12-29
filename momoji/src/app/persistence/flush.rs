@@ -99,7 +99,7 @@ impl WriterApp {
                 auto_ruby: crate::app::keyboard::AutoRubyCommitPolicy::FollowConfig,
             });
         }
-        self.sync_learning_dirty();
+        self.observe_learning_dirty();
 
         let mut manuscript = PersistenceOutcome::Saved;
         let mut configuration = PersistenceOutcome::Saved;
@@ -138,7 +138,7 @@ impl WriterApp {
             .map(|t| crate::sys_util::duration_us(t.elapsed()))
             .unwrap_or(0);
 
-        self.sync_learning_dirty();
+        self.observe_learning_dirty();
         self.clear_dirty_since_if_clean();
         let result = FlushResult {
             manuscript,
