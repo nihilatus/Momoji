@@ -213,12 +213,13 @@ fn pure_and_view_layers_ban_mutable_global_state() {
 // 16. Pure view layer (`ui/`) forbids `&mut` business/cache/viewport refs
 // ---------------------------------------------------------------------------
 
-const FORBIDDEN_UI_MUT_TYPES: [&str; 5] = [
+const FORBIDDEN_UI_MUT_TYPES: [&str; 6] = [
     "WriterViewport",
     "PaneLayoutCache",
     "WriterDocumentBuffer",
     "JapaneseImeController",
     "DraftRepository",
+    "InlineDiffCache",
 ];
 
 /// Scans non-test code under `momoji/src/ui/` for `&mut` (or `&'a mut`)

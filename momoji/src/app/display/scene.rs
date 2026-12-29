@@ -2,7 +2,7 @@
 //! shared overlay rendering tail (menu / recovery / pairing).
 
 use super::frame_prep::{
-    build_pane_diff_context, prepare_pane_window, single_pane_body_rect, PanePrepRequest,
+    prepare_pane_diff_marks, prepare_pane_window, single_pane_body_rect, PanePrepRequest,
 };
 use crate::app::{
     DocumentId, ImeTarget, PaneDrawStamp, PaneId, RefreshMode, WorkspaceMode, WriterApp,
@@ -313,16 +313,21 @@ impl WriterApp {
                 &req,
             )
         };
+        let (diff_marks, diff_prep_us) =
+            prepare_pane_diff_marks(&mut self.workspace, pane_id, &window);
         let doc = self.workspace.document(doc_id).expect("checked above");
         let frame = PreparedPaneFrame {
             window: &window,
             buf: &doc.buffer,
             cache: &self.workspace.pane(pane_id).layout_cache,
-            diff: build_pane_diff_context(&self.workspace, pane_id),
+            diff: diff_marks.as_ref(),
         };
         let output = render_writer_body(self.display.logical_canvas_mut(), &mut self.fonts, &frame);
-        self.display
-            .record_body_metrics(output.metrics.with_added_us(prep_us));
+        self.display.record_body_metrics(
+            output
+                .metrics
+                .with_added_us(prep_us.saturating_add(diff_prep_us)),
+        );
 
         if let Some((cursor, anchor)) = restore {
             if let Some(doc) = self.workspace.document_mut(doc_id) {

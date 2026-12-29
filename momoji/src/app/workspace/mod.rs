@@ -17,6 +17,7 @@ mod pane;
 mod sync;
 
 pub use document::{DocumentId, DocumentState};
+pub(in crate::app) use pane::SplitDiffPrepParts;
 pub use pane::{
     DiffCache, OutlineCache, PaneDrawStamp, PaneId, PaneState, SplitDiffState, WorkspaceMode,
 };
@@ -197,6 +198,38 @@ impl Workspace {
             WorkspaceMode::Split { diff } => diff.as_mut(),
             _ => None,
         }
+    }
+
+    /// Borrows hunks/buffers/layout cache immutably and `inline_cache` mutably
+    /// across disjoint `Workspace` fields so frame prep can compute Tier-2
+    /// inline marks before calling the read-only `ui/` layer.
+    pub(in crate::app) fn split_diff_prep_parts_mut(
+        &mut self,
+        pane_id: PaneId,
+    ) -> Option<SplitDiffPrepParts<'_>> {
+        let state = match &mut self.mode {
+            WorkspaceMode::Split { diff: Some(state) } => state,
+            _ => return None,
+        };
+        let this_pane = &self.panes[pane_id.index()];
+        let other_pane = &self.panes[pane_id.other().index()];
+        let from_left = pane_id == PaneId::Secondary;
+        let this_doc = self
+            .documents
+            .iter()
+            .find(|d| d.id == this_pane.document_id)?;
+        let other_doc = self
+            .documents
+            .iter()
+            .find(|d| d.id == other_pane.document_id)?;
+        Some(SplitDiffPrepParts {
+            hunks: &state.cache.hunks,
+            from_left,
+            this_buf: &this_doc.buffer,
+            other_tree: other_doc.buffer.paragraph_tree(),
+            cache: &this_pane.layout_cache,
+            inline_cache: &mut state.cache.inline_cache,
+        })
     }
 
     /// Updates the split-diff cache in place and records the bumped

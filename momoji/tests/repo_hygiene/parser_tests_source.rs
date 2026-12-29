@@ -308,6 +308,24 @@ fn t(v: &mut WriterViewport) {}
 }
 
 #[test]
+fn ui_forbidden_mut_ref_scan_flags_inline_diff_cache() {
+    let bad = "\
+fn a(cache: &mut InlineDiffCache) {}
+fn b<'a>(cache: &'a mut crate::writer::InlineDiffCache) {}
+";
+    assert_eq!(
+        ui_forbidden_mut_ref_violations(bad),
+        vec![
+            (1, "&mut InlineDiffCache".to_string()),
+            (2, "&mut InlineDiffCache".to_string()),
+        ]
+    );
+
+    let clean = "fn ok(cache: &InlineDiffCache) {}\n";
+    assert!(ui_forbidden_mut_ref_violations(clean).is_empty());
+}
+
+#[test]
 fn product_line_ratchet_flags_over_cap_and_stale_entries() {
     let base = std::env::temp_dir().join(format!(
         "momoji_ratchet_test_{}_{}",
