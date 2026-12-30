@@ -12,14 +12,14 @@ use crate::ui::{menu_trigger_rect, MenuTouchAction};
 use std::cell::Cell;
 use std::sync::Arc;
 
-struct NoopDisplay {
+pub(super) struct NoopDisplay {
     w: u16,
     h: u16,
     draws: Cell<usize>,
 }
 
 impl NoopDisplay {
-    fn new(w: u16, h: u16) -> Self {
+    pub(super) fn new(w: u16, h: u16) -> Self {
         Self {
             w,
             h,

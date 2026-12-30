@@ -71,6 +71,7 @@ impl WriterApp {
             AppCommand::ToggleSplitDiff => self.toggle_split_diff(),
             AppCommand::ToggleOutline => self.toggle_outline(),
             AppCommand::OpenLexicon => self.open_lexicon_from_cursor(),
+            AppCommand::OpenZhuyinLookup => self.open_zhuyin_from_cursor(),
             AppCommand::OpenFuriganaEdit => {
                 if !self.typeset_profile.ruby_features_enabled {
                     return RefreshMode::None;

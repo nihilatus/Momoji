@@ -19,3 +19,9 @@
 
 - `homophone/data_core.rs` and `homophone/data_literary.rs` hold the curated `(yomi, surface, note)` entries backing `StaticHomophoneLexicon`. Keep every submodule at or below 600 product lines.
 - Cross-verification against the real Mozc dictionary lives in `momoji/src/app/tests/lexicon.rs::real_mozc_cross_checks_every_static_homophone_entry` (not inside `lexicon/` or `ime/`, preserving bidirectional isolation).
+
+## 4. Optional `MMZY` v1 Zhuyin Reverse-Lookup Index
+
+- `AssetId::ZhuyinIndex` (`assets/lexicon/momoji_zhuyin.bin`, magic `MMZY`, version `1`) is **optional** (`required: false`) and must never block `--check-assets`, alter `golden-manifest.txt`, or modify `KDMD`/`KDCN`.
+- Sections: 40-byte header + sorted 12B syllables (`Sec1`) + 8B postings (`Sec2`) + 16B entries (`Sec3`) + 20B kanji-length-sorted skeleton index (`Sec4`) + UTF-8 blob (`Sec5`). Build locally via `cargo run --release -p xtask -- compile-zhuyin [--lexicon <momoji_lexicon.bin>]`.
+- `ZhuyinStore::open_optional` returns `Ok(None)` only for `ErrorKind::NotFound` and propagates corruption/I/O errors. Validate all counts/offsets with `usize::try_from` and `checked_add`/`checked_mul`, keep search bounded (`MAX_SEARCH_PROBES`), and never panic on malformed files.

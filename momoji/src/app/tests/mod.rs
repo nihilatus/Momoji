@@ -9,6 +9,7 @@ mod persistence;
 mod recovery;
 mod timers;
 mod workspace;
+mod zhuyin_overlay;
 
 use super::*;
 use crate::bluetooth::{BluetoothBackend, BtStatusSnapshot, ConnectOutcome};

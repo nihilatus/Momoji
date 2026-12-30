@@ -38,7 +38,7 @@ pub use persistence::{FlushResult, PersistenceOutcome};
 pub use surfaces::editor_overlay::{
     BindingInvalidReason, EditorOverlay, FuriganaEditState, ImeTarget, LexiconCandidate,
     LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState, LexiconSynonymGroupState,
-    OverlayBindingToken,
+    OverlayBindingToken, ZhuyinCandidate, ZhuyinOverlayState,
 };
 pub use timers::TickPerfBreakdown;
 
@@ -48,7 +48,9 @@ use crate::hardware::DeviceState;
 use crate::kernel::{DeviceCapabilities, ImeEngine};
 use crate::lexicon::CompositeLexicon;
 use crate::render::SwashFontEngine;
-use crate::ui::{CandidateBarLayout, FuriganaOverlayLayout, LexiconOverlayLayout};
+use crate::ui::{
+    CandidateBarLayout, FuriganaOverlayLayout, LexiconOverlayLayout, ZhuyinOverlayLayout,
+};
 use crate::writer::{
     DraftRepository, ParagraphTree, RecoveryCandidate, RecoveryKind, TypesetProfile,
     WalReconcileEvent, WriterDocumentBuffer, TYPESET_PROFILE_JA,
@@ -492,6 +494,18 @@ impl WriterApp {
             self.last_editor_overlay_layout.as_ref(),
         ) {
             (Some(EditorOverlay::Lexicon(_)), Some(EditorOverlayLayout::Lexicon(layout))) => {
+                Some(layout)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn last_zhuyin_layout(&self) -> Option<&ZhuyinOverlayLayout> {
+        match (
+            self.editor_overlay.as_ref(),
+            self.last_editor_overlay_layout.as_ref(),
+        ) {
+            (Some(EditorOverlay::ZhuyinLookup(_)), Some(EditorOverlayLayout::Zhuyin(layout))) => {
                 Some(layout)
             }
             _ => None,

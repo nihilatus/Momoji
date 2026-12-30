@@ -9,6 +9,7 @@ pub use super::lexicon_overlay::{
     LexiconCandidate, LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState,
     LexiconSynonymGroupState,
 };
+pub use super::zhuyin_overlay::{ZhuyinCandidate, ZhuyinOverlayState};
 use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keymap::{AppCommand, KeyDecision};
 use crate::app::menu::TouchOutcome;
@@ -20,7 +21,7 @@ use crate::app::{
 };
 use crate::hardware::HardwareBackend;
 use crate::kernel::{HardwareKeyStroke, ImePrefs};
-use crate::ui::{FuriganaOverlayLayout, LexiconOverlayLayout};
+use crate::ui::{FuriganaOverlayLayout, LexiconOverlayLayout, ZhuyinOverlayLayout};
 use crate::writer::buffer::DocumentEditKind;
 use crate::writer::inline_text::{plan_replacement, project_paragraph_with_mode};
 use std::ops::Range;
@@ -69,6 +70,7 @@ pub struct FuriganaEditState {
 pub enum EditorOverlay {
     FuriganaEdit(FuriganaEditState),
     Lexicon(LexiconOverlayState),
+    ZhuyinLookup(ZhuyinOverlayState),
 }
 
 /// Cached hit-test layout for the currently open [`EditorOverlay`].
@@ -80,6 +82,7 @@ pub enum EditorOverlay {
 pub(in crate::app) enum EditorOverlayLayout {
     Furigana(FuriganaOverlayLayout),
     Lexicon(LexiconOverlayLayout),
+    Zhuyin(ZhuyinOverlayLayout),
 }
 
 /// Single authoritative IME owner, always derived from
@@ -99,7 +102,9 @@ impl WriterApp {
     pub fn ime_target(&self) -> ImeTarget {
         match self.editor_overlay.as_ref() {
             Some(EditorOverlay::FuriganaEdit(_)) => ImeTarget::RubyField,
-            Some(EditorOverlay::Lexicon(_)) | None => ImeTarget::BodyEditor,
+            Some(EditorOverlay::Lexicon(_) | EditorOverlay::ZhuyinLookup(_)) | None => {
+                ImeTarget::BodyEditor
+            }
         }
     }
 
@@ -269,7 +274,7 @@ impl WriterApp {
                 }
                 self.ime.set_learning_enabled(true);
             }
-            EditorOverlay::Lexicon(_) => {}
+            EditorOverlay::Lexicon(_) | EditorOverlay::ZhuyinLookup(_) => {}
         }
         self.last_candidate_bar = None;
         self.last_editor_overlay_layout = None;
@@ -291,9 +296,12 @@ impl WriterApp {
             let start_para = buf
                 .paragraph_tree()
                 .para_idx_at_byte(binding.raw_range.start);
-            let end_para = buf
-                .paragraph_tree()
-                .para_idx_at_byte(binding.raw_range.end.saturating_sub(1));
+            let end_probe = if binding.raw_range.start == binding.raw_range.end {
+                binding.raw_range.start
+            } else {
+                binding.raw_range.end.saturating_sub(1)
+            };
+            let end_para = buf.paragraph_tree().para_idx_at_byte(end_probe);
             let (para_start, body_end, _) = buf.paragraph_raw_bounds_at(binding.raw_range.start);
             if start_para != end_para
                 || binding.raw_range.start < para_start
@@ -385,11 +393,15 @@ pub(super) fn handle_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> Moda
             decision: KeyDecision::Command(AppCommand::ForceFullRefresh),
         };
     }
-    let is_furigana = matches!(app.editor_overlay, Some(EditorOverlay::FuriganaEdit(_)));
-    if !is_furigana {
-        return super::lexicon_overlay::handle_lexicon_key(app, stroke);
+    match app.editor_overlay.as_ref() {
+        Some(EditorOverlay::Lexicon(_)) => super::lexicon_overlay::handle_lexicon_key(app, stroke),
+        Some(EditorOverlay::ZhuyinLookup(_)) => {
+            super::zhuyin_overlay::handle_zhuyin_key(app, stroke)
+        }
+        Some(EditorOverlay::FuriganaEdit(_)) | None => {
+            super::furigana_edit::handle_furigana_key(app, stroke)
+        }
     }
-    super::furigana_edit::handle_furigana_key(app, stroke)
 }
 
 pub(super) fn handle_touch<H: HardwareBackend>(
@@ -402,6 +414,9 @@ pub(super) fn handle_touch<H: HardwareBackend>(
 ) -> ModalTouchResult {
     if matches!(app.editor_overlay, Some(EditorOverlay::Lexicon(_))) {
         return super::lexicon_overlay::handle_lexicon_touch(app, lx, ly);
+    }
+    if matches!(app.editor_overlay, Some(EditorOverlay::ZhuyinLookup(_))) {
+        return super::zhuyin_overlay::handle_zhuyin_touch(app, lx, ly);
     }
     if matches!(app.editor_overlay, Some(EditorOverlay::FuriganaEdit(_))) {
         return super::furigana_edit::handle_furigana_touch(app, lx, ly);
@@ -418,6 +433,9 @@ pub(super) fn render(app: &mut WriterApp) {
     match app.editor_overlay.as_ref() {
         Some(EditorOverlay::Lexicon(_)) => {
             super::lexicon_overlay::render_lexicon_overlay_surface(app);
+        }
+        Some(EditorOverlay::ZhuyinLookup(_)) => {
+            super::zhuyin_overlay::render_zhuyin_overlay_surface(app);
         }
         Some(EditorOverlay::FuriganaEdit(_)) => {
             super::furigana_edit::render_furigana_overlay_surface(app);

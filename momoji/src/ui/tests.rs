@@ -1213,3 +1213,62 @@ fn input_tab_hides_auto_ruby_row_when_ruby_features_disabled() {
     let mut fonts = SwashFontEngine::empty();
     render_overlay_menu(&mut canvas, &mut fonts, &state);
 }
+
+#[test]
+fn zhuyin_overlay_render_pagination_and_hit_test() {
+    let mut canvas = GrayCanvas::new(1448, 1072);
+    let mut fonts = SwashFontEngine::empty();
+    let cands: Vec<ZhuyinCandidateView<'_>> = (0..12)
+        .map(|i| ZhuyinCandidateView {
+            surface: if i == 0 { "脆弱" } else { "揺れる" },
+            reading: if i == 0 {
+                "ぜいじゃく"
+            } else {
+                "ゆれる"
+            },
+            brief_note: "もろくて弱いさま",
+            has_okurigana: i != 0,
+            in_lexicon: i == 0,
+            tone_exact: i < 10,
+        })
+        .collect();
+    let view = ZhuyinOverlayView {
+        zhuyin_display: "ㄘㄨㄟˋ ㄖㄨㄛˋ",
+        invalid_active: false,
+        index_available: true,
+        read_only: false,
+        candidates: &cands,
+        selected_index: 0,
+    };
+    let layout = render_zhuyin_overlay(&mut canvas, &mut fonts, &view);
+    assert!(layout.visible_rows >= 4);
+    assert!(layout.clear_btn.is_some());
+    assert!(layout.lexicon_btn.is_some());
+    assert!(layout.prev_page_btn.is_some());
+    assert!(layout.next_page_btn.is_some());
+    assert_eq!(
+        layout.hit_test(layout.close_btn.center_x(), layout.close_btn.center_y()),
+        ZhuyinTouchAction::Close
+    );
+    let clear = layout.clear_btn.unwrap();
+    assert_eq!(
+        layout.hit_test(clear.center_x(), clear.center_y()),
+        ZhuyinTouchAction::ClearInput
+    );
+    let lex = layout.lexicon_btn.unwrap();
+    assert_eq!(
+        layout.hit_test(lex.center_x(), lex.center_y()),
+        ZhuyinTouchAction::OpenLexicon
+    );
+    let next = layout.next_page_btn.unwrap();
+    assert_eq!(
+        layout.hit_test(next.center_x(), next.center_y()),
+        ZhuyinTouchAction::NextPage
+    );
+    let row0 = layout.candidate_rows[0].rect;
+    assert_eq!(
+        layout.hit_test(row0.center_x(), row0.center_y()),
+        ZhuyinTouchAction::SelectCandidate(0)
+    );
+    assert_eq!(layout.hit_test(2.0, 2.0), ZhuyinTouchAction::OutsideCard);
+}

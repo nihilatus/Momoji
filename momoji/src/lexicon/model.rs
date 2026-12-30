@@ -1,5 +1,6 @@
 use crate::lexicon::homophone;
 use crate::lexicon::store::LexiconStore;
+use crate::lexicon::zhuyin::ZhuyinStore;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,15 +122,25 @@ impl LexiconQuery for NoopLexicon {
 
 /// Queries an optional `mmap`-backed [`LexiconStore`] first and falls back to
 /// an injected [`LexiconQuery`] (defaulting to [`StaticHomophoneLexicon`]) when
-/// the store is absent or misses.
+/// the store is absent or misses. Optionally carries a [`ZhuyinStore`] for
+/// Mandarin Zhuyin reverse lookup.
 pub struct CompositeLexicon {
     store: Option<LexiconStore>,
+    zhuyin: Option<ZhuyinStore>,
     fallback: Box<dyn LexiconQuery + Send + Sync>,
 }
 
 impl CompositeLexicon {
     pub fn new(store: Option<LexiconStore>) -> Self {
         Self::with_fallback(store, Box::new(StaticHomophoneLexicon))
+    }
+
+    pub fn new_with_zhuyin(store: Option<LexiconStore>, zhuyin: Option<ZhuyinStore>) -> Self {
+        Self {
+            store,
+            zhuyin,
+            fallback: Box::new(StaticHomophoneLexicon),
+        }
     }
 
     pub fn static_only() -> Self {
@@ -140,11 +151,19 @@ impl CompositeLexicon {
         store: Option<LexiconStore>,
         fallback: Box<dyn LexiconQuery + Send + Sync>,
     ) -> Self {
-        Self { store, fallback }
+        Self {
+            store,
+            zhuyin: None,
+            fallback,
+        }
     }
 
     pub fn store(&self) -> Option<&LexiconStore> {
         self.store.as_ref()
+    }
+
+    pub fn zhuyin(&self) -> Option<&ZhuyinStore> {
+        self.zhuyin.as_ref()
     }
 }
 

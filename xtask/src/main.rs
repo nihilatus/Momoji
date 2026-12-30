@@ -2,6 +2,7 @@ mod ime_eval;
 mod lexicon_compiler;
 mod sim;
 mod verify;
+mod zhuyin_compiler;
 
 use momoji::assets::{
     AssetId, FONTS_SUBDIR, IME_SUBDIR, MOZC_CONN_MAGIC, MOZC_DICT_MAGIC, MOZC_DICT_VERSION,
@@ -110,6 +111,11 @@ fn main() {
         return;
     }
 
+    if cmd == "compile-zhuyin" {
+        zhuyin_compiler::run_cli(&args[1..]);
+        return;
+    }
+
     let mut out_dir = PathBuf::from("target/momoji-assets");
     let mut cache_dir = PathBuf::from("target/asset-cache");
 
@@ -154,6 +160,9 @@ fn main() {
             eprintln!(
                 "  cargo run -p xtask -- compile-lexicon --meikyo <zip> --thesaurus <zip> --out <path>"
             );
+            eprintln!(
+                "  cargo run -p xtask -- compile-zhuyin [--unihan <zip>] [--mozc-dir <dir>] [--lexicon <bin>] [--out <path>]"
+            );
             eprintln!("  cargo xtask sim [options]            (pass --help for simulator options)");
             eprintln!(
                 "  cargo xtask verify [--fast|--host|--ci]  (default: --fast; pass --help for details)"
@@ -186,7 +195,7 @@ fn sha256_hex(path: &Path) -> std::io::Result<String> {
     Ok(out)
 }
 
-fn download_verified(
+pub(crate) fn download_verified(
     url: &str,
     dest: &Path,
     expected_sha: &str,

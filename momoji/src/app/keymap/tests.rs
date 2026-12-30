@@ -653,6 +653,14 @@ fn function_and_dedicated_key_routing_across_contexts_and_guards() {
             KeyDecision::Command(AppCommand::OpenLexicon)
         );
         assert_eq!(
+            resolve_key(InputContext::Editor, state, shift(KeyCode::F3)),
+            KeyDecision::Command(AppCommand::OpenZhuyinLookup)
+        );
+        assert_eq!(
+            resolve_key(InputContext::Editor, state, ctrl(KeyCode::F)),
+            KeyDecision::Command(AppCommand::OpenZhuyinLookup)
+        );
+        assert_eq!(
             resolve_key(
                 InputContext::Editor,
                 state,
@@ -672,13 +680,11 @@ fn function_and_dedicated_key_routing_across_contexts_and_guards() {
         "Shift+KatakanaHiragana toggles auto-ruby mode"
     );
     // Unbound Shift variants and Ctrl/Alt chords are ignored.
-    for key in [KeyCode::F3, KeyCode::LeftMeta] {
-        assert_eq!(
-            resolve_key(InputContext::Editor, composing, shift(key)),
-            KeyDecision::Ignore,
-            "Shift+{key:?}"
-        );
-    }
+    assert_eq!(
+        resolve_key(InputContext::Editor, composing, shift(KeyCode::LeftMeta)),
+        KeyDecision::Ignore,
+        "Shift+LeftMeta"
+    );
     for key in [
         KeyCode::F1,
         KeyCode::F2,

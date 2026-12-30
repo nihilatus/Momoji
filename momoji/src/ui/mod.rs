@@ -13,6 +13,7 @@ pub mod recovery_dialog;
 pub mod sleep_screen;
 pub mod split_view;
 pub mod writer_view;
+pub mod zhuyin_overlay;
 
 pub use furigana_overlay::{
     render_furigana_overlay, FuriganaOverlayLayout, FuriganaOverlayView, FuriganaTouchAction,
@@ -48,6 +49,10 @@ pub use writer_view::{
     bt_badge_rect, menu_trigger_rect, render_writer_body, render_writer_screen, BodyRenderMetrics,
     BodyRenderOutput, CandidateBarLayout, CandidateTapAction, ParaDiffMark, PreparedDiffMarks,
     PreparedPaneFrame, PreparedScreenFrame, WriterRenderModel, STATUS_BAR_HEIGHT,
+};
+pub use zhuyin_overlay::{
+    render_zhuyin_overlay, ZhuyinCandidateRowLayout, ZhuyinCandidateView, ZhuyinOverlayLayout,
+    ZhuyinOverlayView, ZhuyinTouchAction,
 };
 
 #[cfg(test)]

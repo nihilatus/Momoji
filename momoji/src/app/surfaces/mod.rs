@@ -17,6 +17,7 @@ pub(in crate::app) mod lexicon_overlay;
 pub(in crate::app) mod overlay_menu;
 pub(in crate::app) mod pairing;
 pub(in crate::app) mod recovery;
+pub(in crate::app) mod zhuyin_overlay;
 
 use crate::app::keymap::{EditorKeyCaps, InputContext, KeyDecision};
 use crate::app::menu::TouchOutcome;

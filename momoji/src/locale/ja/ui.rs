@@ -118,6 +118,30 @@ pub fn format_lexicon_entry_line(reading: &str, body_text: &str) -> String {
     }
 }
 
+// Zhuyin reverse-lookup overlay
+pub const ZHUYIN_TITLE: &str = "注音反査（大千）";
+pub const ZHUYIN_PLACEHOLDER: &str = "大千注音（含聲調；1聲=Space）";
+pub const ZHUYIN_CLEAR_BTN: &str = "清除";
+pub const ZHUYIN_LEXICON_BTN: &str = "辞典・類語";
+pub const ZHUYIN_NO_INDEX: &str = "找不到選填注音索引 momoji_zhuyin.bin";
+pub const ZHUYIN_EMPTY_GUIDE: &str = "敲擊大千注音鍵位反査日文詞（含送り仮名）";
+pub const ZHUYIN_NO_MATCH: &str = "找不到符合的日文詞";
+pub const ZHUYIN_BADGE_OKURIGANA: &str = "[送]";
+pub const ZHUYIN_BADGE_LEXICON: &str = "[辞]";
+pub const ZHUYIN_BADGE_RELAXED: &str = "[音]";
+pub const ZHUYIN_HINT_INSERT: &str =
+    "↑↓ 選択 / Enter 挿入 / Alt+1-9 直選 / Tab 辞典 / Backspace 修正 / Esc 閉じる";
+pub const ZHUYIN_HINT_READ_ONLY: &str =
+    "↑↓ 閲覧 / Tab 辞典 / Backspace 修正 / Esc 閉じる (読取専用)";
+
+pub fn format_zhuyin_candidate_title(idx_1based: usize, surface: &str, reading: &str) -> String {
+    if !reading.trim().is_empty() && reading.trim() != surface {
+        format!("{}. {}（{}）", idx_1based, surface, reading.trim())
+    } else {
+        format!("{}. {}", idx_1based, surface)
+    }
+}
+
 // Pairing dialog
 pub fn pairing_dialog_title(kind: PairingPromptKind) -> &'static str {
     match kind {

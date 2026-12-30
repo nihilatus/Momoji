@@ -143,7 +143,8 @@ pub fn validate_required_assets(base_dir: &Path) -> io::Result<()> {
                 crate::ime::validate_required_assets(base_dir)?;
                 ime_ok = true;
             }
-            AssetId::MozcDict | AssetId::MozcConn | AssetId::LexiconDict => {}
+            AssetId::MozcDict | AssetId::MozcConn | AssetId::LexiconDict | AssetId::ZhuyinIndex => {
+            }
         }
     }
     Ok(())

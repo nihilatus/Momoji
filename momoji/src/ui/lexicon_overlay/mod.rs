@@ -5,6 +5,7 @@
 //! `crate::lexicon` or `crate::app` and holds no mutable state.
 
 mod render;
+mod thesaurus;
 
 use crate::kernel::RectF;
 use crate::locale::active as loc;

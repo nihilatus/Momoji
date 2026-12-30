@@ -84,8 +84,10 @@ pub(super) enum AppCommand {
     ToggleSplitScreen,
     ToggleSplitDiff,
     ToggleOutline,
-    /// `Ctrl+T` in the editor: open the dictionary/synonym lookup overlay.
+    /// `Ctrl+T` / `F3` in the editor: open the dictionary/synonym lookup overlay.
     OpenLexicon,
+    /// `Ctrl+F` / `Shift+F3` in the editor: open Daqian Zhuyin reverse lookup.
+    OpenZhuyinLookup,
     /// `Ctrl+J` in the editor: open the isolated furigana (Ruby) editor overlay.
     OpenFuriganaEdit,
     /// `Ctrl+Shift+J` / `Shift+KatakanaHiragana` in the editor: toggle persistent auto-ruby mode.
@@ -408,6 +410,7 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
             KeyCode::B => return KeyDecision::Command(AppCommand::ToggleSplitDiff),
             KeyCode::G => return KeyDecision::Command(AppCommand::ToggleOutline),
             KeyCode::T => return KeyDecision::Command(AppCommand::OpenLexicon),
+            KeyCode::F => return KeyDecision::Command(AppCommand::OpenZhuyinLookup),
             KeyCode::J => {
                 if !caps.ruby_features_enabled {
                     return KeyDecision::Ignore;
@@ -495,6 +498,7 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
     }
     match (stroke.shift, stroke.key) {
         (false, KeyCode::F3) => return KeyDecision::Command(AppCommand::OpenLexicon),
+        (true, KeyCode::F3) => return KeyDecision::Command(AppCommand::OpenZhuyinLookup),
         (false, KeyCode::KatakanaHiragana) => {
             return if caps.ruby_features_enabled {
                 KeyDecision::Command(AppCommand::OpenFuriganaEdit)
@@ -509,7 +513,7 @@ fn resolve_editor(caps: EditorKeyCaps, stroke: HardwareKeyStroke) -> KeyDecision
                 KeyDecision::Ignore
             };
         }
-        (true, KeyCode::F3 | KeyCode::LeftMeta) => {
+        (true, KeyCode::LeftMeta) => {
             return KeyDecision::Ignore;
         }
         _ => {}

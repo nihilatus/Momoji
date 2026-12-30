@@ -16,6 +16,8 @@ pub const MOZC_DICT_VERSION: u32 = 1;
 pub const MOZC_CONN_MAGIC: &[u8; 4] = b"KDCN";
 pub const LEXICON_MAGIC: &[u8; 4] = b"MMLX";
 pub const LEXICON_VERSION: u32 = 2;
+pub const ZHUYIN_MAGIC: &[u8; 4] = b"MMZY";
+pub const ZHUYIN_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetSpec {
@@ -34,19 +36,21 @@ pub enum AssetId {
     MozcDict,
     MozcConn,
     LexiconDict,
+    ZhuyinIndex,
 }
 
 impl AssetId {
     /// Required entries stay first and in the exact order used by
     /// `xtask/src/sim/golden.rs::asset_fingerprint` so the committed
     /// `golden-manifest.txt` SHA-256 fingerprint stays identical.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::FontMincho,
         Self::FontGothic,
         Self::FontKyokasho,
         Self::MozcDict,
         Self::MozcConn,
         Self::LexiconDict,
+        Self::ZhuyinIndex,
     ];
 
     #[deny(clippy::wildcard_enum_match_arm)]
@@ -102,6 +106,13 @@ impl AssetId {
                 base_relative_path: "assets/lexicon/momoji_lexicon.bin",
                 required: false,
                 magic: Some(LEXICON_MAGIC),
+            },
+            Self::ZhuyinIndex => AssetSpec {
+                file_name: "momoji_zhuyin.bin",
+                asset_relative_path: "lexicon/momoji_zhuyin.bin",
+                base_relative_path: "assets/lexicon/momoji_zhuyin.bin",
+                required: false,
+                magic: Some(ZHUYIN_MAGIC),
             },
         }
     }
@@ -165,6 +176,11 @@ mod tests {
         assert_eq!(lexicon.magic, Some(b"MMLX".as_slice()));
         assert_eq!(LEXICON_VERSION, 2);
         assert_eq!(LEXICON_SUBDIR, "lexicon");
+        let zhuyin = AssetId::ZhuyinIndex.spec();
+        assert!(!zhuyin.required);
+        assert_eq!(zhuyin.asset_relative_path, "lexicon/momoji_zhuyin.bin");
+        assert_eq!(zhuyin.magic, Some(b"MMZY".as_slice()));
+        assert_eq!(ZHUYIN_VERSION, 1);
     }
 
     #[test]

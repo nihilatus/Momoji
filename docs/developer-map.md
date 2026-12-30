@@ -20,8 +20,8 @@
 | `render`（`momoji/src/render/`） | Layer 3：`GrayCanvas` 與互逆座標轉換、髒矩形規劃（`dirty_rect.rs`）、`SwashFontEngine` 字型載入與 `GSUB vert`（`font/`，實作 `TextMeasurer`） | 不做文件排版、不依賴 `config`／`writer`、不發 ioctl、不定義 widget 版面 | [render/mod.rs](../momoji/src/render/mod.rs) |
 | `writer`（`momoji/src/writer/`） | Layer 3：文件緩衝（`buffer/`）、段落樹（`paragraph_tree/`）、內聯 Ruby 投影（`inline_text/`）、排版與游標（`layout/`）、視窗收斂（`viewport/`）、字簇／禁則／`TypesetProfile`（`cjk_rules/`）、兩層差分（`diff/`）、草稿／WAL（`drafts/`、`wal/`）與背景存檔 worker（`save_worker.rs`） | 不依賴 `render`／`config`／`ime`／`locale`、不畫像素、不排程存檔；`DocHash`／`byte_len`／`\n` 永不經 `inline_text` | [writer/AGENTS.md](../momoji/src/writer/AGENTS.md) |
 | `ime`（`momoji/src/ime/`） | Layer 3：無 UI 日文轉換核心：`controller/`（`JapaneseImeController`）、`mozc_dict`（mmap 辭典與資產驗證）、`viterbi/`、`romaji.rs`、`notes.rs`（註記注入介面）、`user_dict/`（無時鐘學習字頻與存檔快照） | 不擁有 `ImePrefs`／跨層 DTO、不依賴 `lexicon`、不排程存檔、不直接編輯文件 | [ime/AGENTS.md](../momoji/src/ime/AGENTS.md) |
-| `lexicon`（`momoji/src/lexicon/`） | Layer 3：獨立唯讀離線詞意／多群組類語／同音短註模組（`model.rs`、`store.rs` `MMLX` v2 mmap、`homophone/`） | 嚴禁依賴 `ime`（僅經 `app/lexicon_adapter.rs` 注入）、無 UI、無可變全域狀態 | [lexicon/AGENTS.md](../momoji/src/lexicon/AGENTS.md) |
-| `ui`（`momoji/src/ui/`） | Layer 4：純唯讀檢視層：`writer_view/`、`overlay_menu/`、`outline_view.rs`、`split_view.rs`、`furigana_overlay.rs`、`lexicon_overlay/`、`pairing_dialog.rs`、`recovery_dialog.rs`、`sleep_screen.rs`、`primitives.rs`；文案取自 `locale::active` | 不持有狀態、不接受業務型別 `&mut`、不依賴 `ime`／`app`／`config`／硬體層 | [ui/mod.rs](../momoji/src/ui/mod.rs) |
+| `lexicon`（`momoji/src/lexicon/`） | Layer 3：獨立唯讀離線詞意／多群組類語／同音短註／注音反查（`model.rs`、`store.rs` `MMLX` v2、`zhuyin/` `MMZY` v1、`homophone/`） | 嚴禁依賴 `ime`（僅經 `app/lexicon_adapter.rs` 注入）、無 UI、無可變全域狀態 | [lexicon/AGENTS.md](../momoji/src/lexicon/AGENTS.md) |
+| `ui`（`momoji/src/ui/`） | Layer 4：純唯讀檢視層：`writer_view/`、`overlay_menu/`、`outline_view.rs`、`split_view.rs`、`furigana_overlay.rs`、`lexicon_overlay/`、`zhuyin_overlay/`、`pairing_dialog.rs`、`recovery_dialog.rs`、`sleep_screen.rs`、`primitives.rs`；文案取自 `locale::active` | 不持有狀態、不接受業務型別 `&mut`、不依賴 `ime`／`app`／`config`／硬體層 | [ui/mod.rs](../momoji/src/ui/mod.rs) |
 | `app`（`momoji/src/app/`） | Layer 5：唯一編排層：`WriterApp` 與無環子協調器：`workspace/`、`persistence/`、`display/`、`keyboard/`、`keymap.rs`、`ruby_utils.rs`、`menu/`、`lifecycle.rs`、`surfaces/`（單表模態分派 `ActiveModal`）、`lexicon_adapter.rs`、`timers.rs`、`outline.rs`、`diff_mode.rs`、`recovery.rs` | 不定義硬體事實、不直讀 `/proc` 或呼叫 `libc::`、不依賴 `runtime`、不在 `surfaces/` 外硬寫模態優先序、禁止 `keymap`/`keyboard` ↔ `surfaces` 環 | [app/AGENTS.md](../momoji/src/app/AGENTS.md) |
 | `runtime`（`momoji/src/runtime/`） | Layer 6：生命週期與執行期編排：機型抽象（`board/`、`board/kobo_clara_bw.rs`）、資產 preflight（`preflight.rs`）、主迴圈（`event_loop.rs`）、休眠／喚醒（`sleep.rs`）、關閉重試與退出碼（`shutdown.rs`）、效能監控（`perf.rs`）、硬體探針（`probe.rs`） | 不處理按鍵語意、不繪製 UI widget、不呼叫 `reboot`／`poweroff` | [runtime/AGENTS.md](../momoji/src/runtime/AGENTS.md) |
 
@@ -119,7 +119,7 @@ NickelMenu: Momoji / Momoji Debug
 | 觸控點選、選單互動回應 | `momoji/src/app/menu/`、`momoji/src/app/surfaces/` | 命中區域定義於對應 `ui/` layout 函式 |
 | IME 轉換、romaji、學習字頻 | `momoji/src/ime/controller/`、`momoji/src/ime/viterbi/`、`momoji/src/ime/romaji.rs`、`momoji/src/ime/user_dict/`、`momoji/src/ime/notes.rs` | 偏好走 `WriterApp::update_config`；同音短註經 `app/lexicon_adapter.rs` 注入 |
 | 振假名（Ruby）排版、編輯彈窗、自動ルビ | `momoji/src/writer/inline_text/`、`momoji/src/writer/layout/annotation.rs`、`momoji/src/app/keyboard/auto_ruby.rs`、`momoji/src/app/surfaces/furigana_edit.rs`、`momoji/src/ui/furigana_overlay.rs` | `DocHash`／`byte_len`／`\n` 永不經 `inline_text`；`editor_overlay.rs` 隔離 `ImeTarget`，`lifecycle.rs` 統一收尾 |
-| 離線詞意／同義詞／同音短註與查詢彈窗 | `momoji/src/lexicon/`、`momoji/src/app/surfaces/lexicon_overlay/`、`momoji/src/ui/lexicon_overlay/`、`momoji/src/app/lexicon_adapter.rs` | 與 `ime` 雙向隔離；`AssetId::LexiconDict`（`MMLX` v2）選填，可用 `xtask compile-lexicon` 建置 |
+| 離線詞意／類語／同音短註與注音反查彈窗 | `momoji/src/lexicon/`、`momoji/src/app/surfaces/{lexicon,zhuyin}_overlay/`、`momoji/src/ui/{lexicon,zhuyin}_overlay/`、`momoji/src/app/lexicon_adapter.rs` | 與 `ime` 雙向隔離；`MMLX` v2／`MMZY` v1 選填，用 `xtask compile-{lexicon,zhuyin}` 建置 |
 | Mozc 二進位格式、辭典建置 | `xtask/src/main.rs`＋`momoji/src/ime/mozc_dict.rs` | 改格式須升版；缺檔／不相容由 preflight 擋下 |
 | 直排／橫排版式、禁則、原稿用紙換算 | `momoji/src/writer/cjk_rules/`、`momoji/src/writer/inline_text/`、`momoji/src/writer/layout/` | 量測經 `TextMeasurer`，勿讓 `writer` 依賴 `render` |
 | 游標移動、刪除、選取的字簇邊界 | `momoji/src/writer/cjk_rules/`、`momoji/src/writer/layout/cursor.rs` | 禁以 `.chars()`／位元組偏移切割 |
@@ -157,7 +157,7 @@ NickelMenu: Momoji / Momoji Debug
 | 字簇邊界、禁則與排版量測常數 | `momoji/src/writer/cjk_rules/` |
 | 設定值擁有者 | `momoji/src/config.rs`（`AppConfig`） |
 | Mozc 二進位格式與 POS ID 契約 | `momoji/src/ime/mozc_dict.rs`、`momoji/src/ime/user_dict/`（見 [ime/AGENTS.md](../momoji/src/ime/AGENTS.md)） |
-| 離線辭典格式（`MMLX` v2） | `momoji/src/lexicon/store.rs`、`momoji/src/assets/mod.rs`（見 [lexicon/AGENTS.md](../momoji/src/lexicon/AGENTS.md)） |
+| 離線辭典／注音反查格式（`MMLX` v2／`MMZY` v1） | `momoji/src/lexicon/{store.rs,zhuyin/store.rs}`、`momoji/src/assets/mod.rs`（見 [lexicon/AGENTS.md](../momoji/src/lexicon/AGENTS.md)） |
 | ioctl、UAPI 結構與波形常數 | `momoji/src/display/hwtcon.rs`、`momoji/src/display/fbdev/mod.rs` |
 | 輸入裝置探測基準常數 | `momoji/src/input/sysfs.rs`、`momoji/src/input/discovery.rs`、`momoji/src/input/mod.rs` |
 | 雙軌 D-Bus 與 MTK Bluedroid 守則 | [momoji/src/bluetooth/AGENTS.md](../momoji/src/bluetooth/AGENTS.md) |

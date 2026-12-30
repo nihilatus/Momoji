@@ -246,7 +246,7 @@ pub(in crate::app::surfaces) fn handle_lexicon_key(
 
     let Some(active_tab) = app.editor_overlay.as_ref().and_then(|o| match o {
         EditorOverlay::Lexicon(state) => Some(state.active_tab),
-        EditorOverlay::FuriganaEdit(_) => None,
+        EditorOverlay::FuriganaEdit(_) | EditorOverlay::ZhuyinLookup(_) => None,
     }) else {
         return ModalKeyResult::Consumed {
             refresh: RefreshMode::None,

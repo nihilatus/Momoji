@@ -290,6 +290,7 @@ fn command_triggers_split_diff_sync(cmd: AppCommand) -> bool {
         | AppCommand::ToggleSplitDiff
         | AppCommand::ToggleOutline
         | AppCommand::OpenLexicon
+        | AppCommand::OpenZhuyinLookup
         | AppCommand::OpenFuriganaEdit
         | AppCommand::ToggleAutoRubyMode
         | AppCommand::FocusOutline

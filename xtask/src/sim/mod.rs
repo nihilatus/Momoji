@@ -10,7 +10,7 @@ use golden::GoldenContext;
 use harness::{ScenarioResult, SimAssets, SimRenderOptions};
 use momoji::assets::AssetId;
 use momoji::ime::MozcMmapDictionary;
-use momoji::lexicon::{CompositeLexicon, LexiconStore};
+use momoji::lexicon::{CompositeLexicon, LexiconStore, ZhuyinStore};
 use scenarios::all_scenarios;
 use std::fmt::Write as _;
 use std::fs;
@@ -21,6 +21,7 @@ struct SimConfig {
     assets_dir: PathBuf,
     out_dir: PathBuf,
     lexicon_path: Option<PathBuf>,
+    zhuyin_path: Option<PathBuf>,
     scenario_filters: Vec<String>,
     list_only: bool,
     write_pngs: bool,
@@ -36,6 +37,7 @@ impl Default for SimConfig {
             assets_dir: PathBuf::from("target/momoji-assets"),
             out_dir: PathBuf::from("target/sim-output"),
             lexicon_path: None,
+            zhuyin_path: None,
             scenario_filters: Vec::new(),
             list_only: false,
             write_pngs: true,
@@ -62,6 +64,9 @@ fn print_sim_help() {
     eprintln!("  --out-dir <dir>          Output directory (default: target/sim-output)");
     eprintln!(
         "  --lexicon <path>         Optional MMLX v2 lexicon file (skips golden pixel checks)"
+    );
+    eprintln!(
+        "  --zhuyin <path>          Optional MMZY v1 Zhuyin index file (skips golden pixel checks)"
     );
     eprintln!("  --scenario <filter>      Filter scenarios by ID/substring (repeatable)");
     eprintln!("  --list                   List built-in scenarios and exit");
@@ -101,6 +106,13 @@ fn parse_args(args: &[String]) -> Result<Option<SimConfig>, String> {
                     .get(i + 1)
                     .ok_or_else(|| "--lexicon requires a path".to_string())?;
                 cfg.lexicon_path = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--zhuyin" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--zhuyin requires a path".to_string())?;
+                cfg.zhuyin_path = Some(PathBuf::from(val));
                 i += 2;
             }
             "--scenario" => {
@@ -165,6 +177,7 @@ fn load_sim_assets(
     assets_dir: &Path,
     allow_empty: bool,
     lexicon_path: Option<&Path>,
+    zhuyin_path: Option<&Path>,
 ) -> Result<SimAssets, String> {
     let missing = find_missing_assets(assets_dir);
     if missing.is_empty() {
@@ -177,7 +190,7 @@ fn load_sim_assets(
                 e
             )
         })?;
-        let lexicon = match lexicon_path {
+        let lex_store = match lexicon_path {
             Some(path) => {
                 let store = LexiconStore::open(path).map_err(|e| {
                     format!("failed to open MMLX v2 lexicon {}: {}", path.display(), e)
@@ -188,9 +201,37 @@ fn load_sim_assets(
                     store.entry_count(),
                     store.synonym_group_count()
                 );
-                Some(Arc::new(CompositeLexicon::new(Some(store))))
+                Some(store)
             }
             None => None,
+        };
+        let zhuyin_store = match zhuyin_path {
+            Some(path) => {
+                let store = ZhuyinStore::open(path).map_err(|e| {
+                    format!(
+                        "failed to open MMZY v1 Zhuyin index {}: {}",
+                        path.display(),
+                        e
+                    )
+                })?;
+                println!(
+                    "[sim] Loaded MMZY v1 Zhuyin index: {} ({} buckets, {} skeletons, {} entries)",
+                    path.display(),
+                    store.syllable_bucket_count(),
+                    store.skeleton_count(),
+                    store.entry_count()
+                );
+                Some(store)
+            }
+            None => None,
+        };
+        let lexicon = if lex_store.is_some() || zhuyin_store.is_some() {
+            Some(Arc::new(CompositeLexicon::new_with_zhuyin(
+                lex_store,
+                zhuyin_store,
+            )))
+        } else {
+            None
         };
         let fingerprint = golden::asset_fingerprint(assets_dir)?;
         return Ok(SimAssets::Real {
@@ -202,9 +243,9 @@ fn load_sim_assets(
     }
 
     if allow_empty {
-        if lexicon_path.is_some() {
+        if lexicon_path.is_some() || zhuyin_path.is_some() {
             return Err(
-                "--lexicon requires real assets (fonts + Mozc dictionary); cannot use empty fallback"
+                "--lexicon/--zhuyin require real assets (fonts + Mozc dictionary); cannot use empty fallback"
                     .to_string(),
             );
         }
@@ -278,11 +319,13 @@ fn build_golden_context(
     assets: &SimAssets,
 ) -> Result<Option<Arc<GoldenContext>>, String> {
     let path = golden::manifest_path();
-    if cfg.lexicon_path.is_some() {
+    if cfg.lexicon_path.is_some() || cfg.zhuyin_path.is_some() {
         if cfg.update_golden {
-            return Err("--update-golden cannot be used with --lexicon".to_string());
+            return Err("--update-golden cannot be used with --lexicon or --zhuyin".to_string());
         }
-        eprintln!("[sim] Warning: custom --lexicon specified, golden pixel comparison skipped");
+        eprintln!(
+            "[sim] Warning: custom --lexicon/--zhuyin specified, golden pixel comparison skipped"
+        );
         return Ok(None);
     }
     if cfg.update_golden {
@@ -345,6 +388,7 @@ fn run_cli_inner(args: &[String]) -> Result<(), i32> {
         &cfg.assets_dir,
         cfg.allow_empty_assets,
         cfg.lexicon_path.as_deref(),
+        cfg.zhuyin_path.as_deref(),
     ) {
         Ok(a) => a,
         Err(err) => {

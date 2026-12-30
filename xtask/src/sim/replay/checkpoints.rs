@@ -15,6 +15,7 @@ pub(super) fn editor_overlay_matches(
         "None" => Ok(overlay.is_none()),
         "FuriganaEdit" => Ok(matches!(overlay, Some(EditorOverlay::FuriganaEdit(_)))),
         "Lexicon" => Ok(matches!(overlay, Some(EditorOverlay::Lexicon(_)))),
+        "ZhuyinLookup" => Ok(matches!(overlay, Some(EditorOverlay::ZhuyinLookup(_)))),
         other => Err(format!("unknown editor_overlay label: {other:?}")),
     }
 }

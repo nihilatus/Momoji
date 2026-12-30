@@ -2,7 +2,9 @@ use crate::ime::{
     CandidateNoteProvider, JapaneseImeController, KkcDictionary, UserDictionaryStore,
     ViterbiKkcEngine,
 };
-use crate::lexicon::{CompositeLexicon, LexiconQuery, LexiconStore, StaticHomophoneLexicon};
+use crate::lexicon::{
+    CompositeLexicon, LexiconQuery, LexiconStore, StaticHomophoneLexicon, ZhuyinStore,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -24,38 +26,62 @@ impl<L: LexiconQuery> CandidateNoteProvider for LexiconNoteAdapter<L> {
     }
 }
 
-/// Loads the optional `MMLX` v2 lexicon via `mmap`, falling back cleanly to
-/// [`CompositeLexicon::static_only`] when absent or unreadable.
+/// Loads the optional `MMLX` v2 lexicon and optional `MMZY` v1 Zhuyin index via
+/// `mmap`, falling back cleanly when absent or unreadable.
 ///
-/// Accepts either a direct `.bin` file path or a Momoji base directory
-/// (passed to [`LexiconStore::open_optional`]).
+/// Accepts either a direct `.bin` file path (lexicon only) or a Momoji base
+/// directory (passed to [`LexiconStore::open_optional`] and
+/// [`ZhuyinStore::open_optional`]).
 pub fn load_composite_lexicon(path: Option<&Path>) -> Arc<CompositeLexicon> {
     let Some(path) = path else {
         return Arc::new(CompositeLexicon::static_only());
     };
-    let loaded = if path.is_file() {
-        LexiconStore::open(path).map(Some)
+    let (lex_loaded, zhuyin_loaded) = if path.is_file() {
+        (LexiconStore::open(path).map(Some), Ok(None))
     } else {
-        LexiconStore::open_optional(path)
+        (
+            LexiconStore::open_optional(path),
+            ZhuyinStore::open_optional(path),
+        )
     };
-    match loaded {
+    let store = match lex_loaded {
         Ok(Some(store)) => {
             eprintln!(
                 "[lexicon] mmap-loaded optional lexicon ({} entries, {} synonym groups)",
                 store.entry_count(),
                 store.synonym_group_count()
             );
-            Arc::new(CompositeLexicon::new(Some(store)))
+            Some(store)
         }
-        Ok(None) => Arc::new(CompositeLexicon::static_only()),
+        Ok(None) => None,
         Err(err) => {
             eprintln!(
                 "[lexicon] Optional lexicon unavailable at {} ({err}); falling back to static homophones",
                 path.display()
             );
-            Arc::new(CompositeLexicon::static_only())
+            None
         }
-    }
+    };
+    let zhuyin = match zhuyin_loaded {
+        Ok(Some(zh)) => {
+            eprintln!(
+                "[lexicon] mmap-loaded optional Zhuyin index ({} buckets, {} skeletons, {} entries)",
+                zh.syllable_bucket_count(),
+                zh.skeleton_count(),
+                zh.entry_count()
+            );
+            Some(zh)
+        }
+        Ok(None) => None,
+        Err(err) => {
+            eprintln!(
+                "[lexicon] Optional Zhuyin index unavailable at {} ({err})",
+                path.display()
+            );
+            None
+        }
+    };
+    Arc::new(CompositeLexicon::new_with_zhuyin(store, zhuyin))
 }
 
 /// Default IME note provider backed by the built-in static homophone tables.
