@@ -7,6 +7,7 @@
 
 pub use super::lexicon_overlay::{
     LexiconCandidate, LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState,
+    LexiconSynonymGroupState,
 };
 use super::{ModalKeyResult, ModalTouchResult};
 use crate::app::keymap::{AppCommand, KeyDecision};

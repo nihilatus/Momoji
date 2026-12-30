@@ -10,6 +10,7 @@ use golden::GoldenContext;
 use harness::{ScenarioResult, SimAssets, SimRenderOptions};
 use momoji::assets::AssetId;
 use momoji::ime::MozcMmapDictionary;
+use momoji::lexicon::{CompositeLexicon, LexiconStore};
 use scenarios::all_scenarios;
 use std::fmt::Write as _;
 use std::fs;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 struct SimConfig {
     assets_dir: PathBuf,
     out_dir: PathBuf,
+    lexicon_path: Option<PathBuf>,
     scenario_filters: Vec<String>,
     list_only: bool,
     write_pngs: bool,
@@ -33,6 +35,7 @@ impl Default for SimConfig {
         Self {
             assets_dir: PathBuf::from("target/momoji-assets"),
             out_dir: PathBuf::from("target/sim-output"),
+            lexicon_path: None,
             scenario_filters: Vec::new(),
             list_only: false,
             write_pngs: true,
@@ -57,6 +60,9 @@ fn print_sim_help() {
     eprintln!("Options:");
     eprintln!("  --assets-dir <dir>       Assets directory (default: target/momoji-assets)");
     eprintln!("  --out-dir <dir>          Output directory (default: target/sim-output)");
+    eprintln!(
+        "  --lexicon <path>         Optional MMLX v2 lexicon file (skips golden pixel checks)"
+    );
     eprintln!("  --scenario <filter>      Filter scenarios by ID/substring (repeatable)");
     eprintln!("  --list                   List built-in scenarios and exit");
     eprintln!("  --no-png                 Run assertions only without writing PNGs/HTML");
@@ -88,6 +94,13 @@ fn parse_args(args: &[String]) -> Result<Option<SimConfig>, String> {
                     .get(i + 1)
                     .ok_or_else(|| "--out-dir requires a path".to_string())?;
                 cfg.out_dir = PathBuf::from(val);
+                i += 2;
+            }
+            "--lexicon" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--lexicon requires a path".to_string())?;
+                cfg.lexicon_path = Some(PathBuf::from(val));
                 i += 2;
             }
             "--scenario" => {
@@ -148,7 +161,11 @@ fn find_missing_assets(assets_dir: &Path) -> Vec<PathBuf> {
     missing
 }
 
-fn load_sim_assets(assets_dir: &Path, allow_empty: bool) -> Result<SimAssets, String> {
+fn load_sim_assets(
+    assets_dir: &Path,
+    allow_empty: bool,
+    lexicon_path: Option<&Path>,
+) -> Result<SimAssets, String> {
     let missing = find_missing_assets(assets_dir);
     if missing.is_empty() {
         let dict_path = AssetId::MozcDict.path_under_assets(assets_dir);
@@ -160,15 +177,37 @@ fn load_sim_assets(assets_dir: &Path, allow_empty: bool) -> Result<SimAssets, St
                 e
             )
         })?;
+        let lexicon = match lexicon_path {
+            Some(path) => {
+                let store = LexiconStore::open(path).map_err(|e| {
+                    format!("failed to open MMLX v2 lexicon {}: {}", path.display(), e)
+                })?;
+                println!(
+                    "[sim] Loaded MMLX v2 lexicon: {} ({} entries, {} synonym groups)",
+                    path.display(),
+                    store.entry_count(),
+                    store.synonym_group_count()
+                );
+                Some(Arc::new(CompositeLexicon::new(Some(store))))
+            }
+            None => None,
+        };
         let fingerprint = golden::asset_fingerprint(assets_dir)?;
         return Ok(SimAssets::Real {
             fonts_dir: assets_dir.join("fonts"),
             dict: Arc::new(dict),
+            lexicon,
             fingerprint,
         });
     }
 
     if allow_empty {
+        if lexicon_path.is_some() {
+            return Err(
+                "--lexicon requires real assets (fonts + Mozc dictionary); cannot use empty fallback"
+                    .to_string(),
+            );
+        }
         eprintln!(
             "[sim] Warning: running with --allow-empty-assets (missing {} asset file(s) under {})",
             missing.len(),
@@ -239,6 +278,13 @@ fn build_golden_context(
     assets: &SimAssets,
 ) -> Result<Option<Arc<GoldenContext>>, String> {
     let path = golden::manifest_path();
+    if cfg.lexicon_path.is_some() {
+        if cfg.update_golden {
+            return Err("--update-golden cannot be used with --lexicon".to_string());
+        }
+        eprintln!("[sim] Warning: custom --lexicon specified, golden pixel comparison skipped");
+        return Ok(None);
+    }
     if cfg.update_golden {
         if !assets.is_real() {
             return Err(
@@ -295,7 +341,11 @@ fn run_cli_inner(args: &[String]) -> Result<(), i32> {
         return Err(2);
     }
 
-    let assets = match load_sim_assets(&cfg.assets_dir, cfg.allow_empty_assets) {
+    let assets = match load_sim_assets(
+        &cfg.assets_dir,
+        cfg.allow_empty_assets,
+        cfg.lexicon_path.as_deref(),
+    ) {
         Ok(a) => a,
         Err(err) => {
             eprintln!("[sim] {}", err);

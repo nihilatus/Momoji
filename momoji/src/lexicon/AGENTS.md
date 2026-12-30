@@ -1,6 +1,6 @@
 # AGENTS.md — `momoji/src/lexicon` Offline Lexicon & Synonym Guidelines
 
-> This module is a UI-free, hardware-independent, read-only Layer 3 offline lexicon engine (meaning/gloss lookup, synonym groups, optional `MMLX` v1 `mmap` binary store, and built-in static homophone tables).
+> This module is a UI-free, hardware-independent, read-only Layer 3 offline lexicon engine (meaning/gloss lookup, multi-group synonyms, optional `MMLX` v2 `mmap` binary store, and built-in static homophone tables).
 
 ## 1. Strict Isolation from `ime/`
 
@@ -8,9 +8,10 @@
 - **Never** import `crate::ime` from `lexicon/` (even inside `#[cfg(test)]`), and never let `ime/` import `crate::lexicon`. Wiring between the two happens strictly in `momoji/src/app/lexicon_adapter.rs` via `ime::CandidateNoteProvider`.
 - Keep `lexicon/` free of mutable global or thread-local state (enforced by `repo_hygiene` Check 15); read-only single-init `OnceLock<T>` is allowed.
 
-## 2. Optional `MMLX` v1 `mmap` Format & 32-bit Safety
+## 2. Optional `MMLX` v2 `mmap` Format & 32-bit Safety
 
-- `AssetId::LexiconDict` (`assets/lexicon/momoji_lexicon.bin`, magic `MMLX`, version `1`) is **optional** (`required: false`) and must never block `--check-assets`, alter `golden-manifest.txt`, or modify `KDMD`/`KDCN`.
+- `AssetId::LexiconDict` (`assets/lexicon/momoji_lexicon.bin`, magic `MMLX`, version `2`) is **optional** (`required: false`) and must never block `--check-assets`, alter `golden-manifest.txt`, or modify `KDMD`/`KDCN`.
+- `MMLX` v2 allows duplicate `(headword, reading)` dictionary entries, maps `headword -> [group_id]` many-to-many via a sorted index table, stores synonym member `surface`/`reading`/`usage`, and keeps group-level `usage_notes`. Build locally from Yomitan ZIPs via `cargo run --release -p xtask -- compile-lexicon`.
 - `LexiconStore::open` uses `sys_util::ByteBacking::mmap_file`; `open_optional` returns `Ok(None)` only for `ErrorKind::NotFound` and propagates corruption or I/O errors.
 - Follow the root [`AGENTS.md` §3](../../../AGENTS.md#3-global-invariants-not-fully-test-enforced--read-these) 32-bit rules: convert header lengths/counts via `usize::try_from` (checking `isize::MAX`), compute every offset and size with `checked_add`/`checked_mul`, validate every string slice and UTF-8 boundary on read, and never panic on malformed offsets.
 

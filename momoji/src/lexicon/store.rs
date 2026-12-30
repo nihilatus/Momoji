@@ -1,37 +1,47 @@
 use crate::assets::{AssetId, LEXICON_MAGIC, LEXICON_VERSION};
-use crate::lexicon::model::{LexiconEntry, LexiconQuery, SynonymGroup};
+use crate::lexicon::model::{LexiconEntry, LexiconQuery, SynonymGroup, SynonymMember};
 use crate::sys_util::ByteBacking;
 use std::cmp::Ordering;
 use std::io;
 use std::path::Path;
 
-const HEADER_BYTES: usize = 32;
-const ENTRY_STRIDE: usize = 36;
+const HEADER_BYTES: usize = 40;
+const ENTRY_STRIDE: usize = 32;
 const READING_INDEX_STRIDE: usize = 4;
-const SYNONYM_GROUP_STRIDE: usize = 16;
-const SYNONYM_MEMBER_STRIDE: usize = 8;
-const NO_SYNONYM_GROUP: u32 = u32::MAX;
+const HEADWORD_SYN_STRIDE: usize = 12;
+const SYNONYM_GROUP_STRIDE: usize = 24;
+const SYNONYM_MEMBER_STRIDE: usize = 24;
 
 /// Zero-copy read-only `mmap` reader for optional `momoji_lexicon.bin`
-/// (`MMLX` v1).
+/// (`MMLX` v2).
 ///
 /// Layout (all integers little-endian):
-/// - Header (32 bytes): magic `MMLX`, version `1`, `entry_count`,
-///   `synonym_group_count`, `synonym_member_count`, `string_blob_len`,
-///   `flags` (must be `0`), `reserved` (must be `0`).
-/// - Entry table (`entry_count * 36` bytes), sorted by `(headword, reading)`.
+/// - Header (40 bytes): magic `MMLX`, version `2`, `entry_count`,
+///   `synonym_group_count`, `synonym_member_count`, `headword_syn_count`,
+///   `string_blob_len`, `flags` (must be `0`), `reserved0` (must be `0`),
+///   `reserved1` (must be `0`).
+/// - Entry table (`entry_count * 32` bytes), sorted by `(headword, reading)`:
+///   8 × `u32` (`headword_off/len`, `reading_off/len`, `brief_note_off/len`,
+///   `definition_off/len`). Duplicate `(headword, reading)` pairs are allowed.
 /// - Reading index (`entry_count * 4` bytes): `u32` entry indices sorted by
 ///   `(reading, headword)`.
-/// - Synonym group table (`synonym_group_count * 16` bytes).
-/// - Synonym member table (`synonym_member_count * 8` bytes).
+/// - Headword-to-synonym-group index (`headword_syn_count * 12` bytes), sorted
+///   by `(headword, group_id)`: 3 × `u32` (`headword_off`, `headword_len`,
+///   `group_id`).
+/// - Synonym group table (`synonym_group_count * 24` bytes): 6 × `u32`
+///   (`label_off/len`, `usage_notes_off/len`, `member_start`, `member_count`).
+/// - Synonym member table (`synonym_member_count * 24` bytes): 6 × `u32`
+///   (`surface_off/len`, `reading_off/len`, `usage_off/len`).
 /// - UTF-8 string blob (`string_blob_len` bytes).
 pub struct LexiconStore {
     backing: ByteBacking,
     entry_count: usize,
     synonym_group_count: usize,
     synonym_member_count: usize,
+    headword_syn_count: usize,
     entries_off: usize,
     reading_index_off: usize,
+    headword_syn_off: usize,
     synonym_groups_off: usize,
     synonym_members_off: usize,
     string_blob_off: usize,
@@ -68,6 +78,17 @@ impl LexiconStore {
         self.synonym_group_count
     }
 
+    pub fn headword_syn_count(&self) -> usize {
+        self.headword_syn_count
+    }
+
+    pub fn entry_headword_and_reading(&self, idx: usize) -> Option<(&str, &str)> {
+        let rec = self.raw_entry_bytes(idx)?;
+        let headword = self.blob_str(read_u32_in(rec, 0)?, read_u32_in(rec, 4)?)?;
+        let reading = self.blob_str(read_u32_in(rec, 8)?, read_u32_in(rec, 12)?)?;
+        Some((headword, reading))
+    }
+
     fn from_backing(backing: ByteBacking) -> io::Result<Self> {
         let buf = backing.as_slice();
         if buf.len() < HEADER_BYTES || &buf[0..4] != LEXICON_MAGIC {
@@ -86,13 +107,17 @@ impl LexiconStore {
         let entry_count = u32_to_safe_usize(read_u32_le(buf, 8)?)?;
         let synonym_group_count = u32_to_safe_usize(read_u32_le(buf, 12)?)?;
         let synonym_member_count = u32_to_safe_usize(read_u32_le(buf, 16)?)?;
-        let string_blob_len = u32_to_safe_usize(read_u32_le(buf, 20)?)?;
-        let flags = read_u32_le(buf, 24)?;
-        let reserved = read_u32_le(buf, 28)?;
-        if flags != 0 || reserved != 0 {
+        let headword_syn_count = u32_to_safe_usize(read_u32_le(buf, 20)?)?;
+        let string_blob_len = u32_to_safe_usize(read_u32_le(buf, 24)?)?;
+        let flags = read_u32_le(buf, 28)?;
+        let reserved0 = read_u32_le(buf, 32)?;
+        let reserved1 = read_u32_le(buf, 36)?;
+        if flags != 0 || reserved0 != 0 || reserved1 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("unsupported MMLX header flags={flags} reserved={reserved}"),
+                format!(
+                    "unsupported MMLX header flags={flags} reserved0={reserved0} reserved1={reserved1}"
+                ),
             ));
         }
 
@@ -100,7 +125,9 @@ impl LexiconStore {
         let entries_bytes = checked_layout_mul(entry_count, ENTRY_STRIDE)?;
         let reading_index_off = checked_layout_add(entries_off, entries_bytes)?;
         let reading_index_bytes = checked_layout_mul(entry_count, READING_INDEX_STRIDE)?;
-        let synonym_groups_off = checked_layout_add(reading_index_off, reading_index_bytes)?;
+        let headword_syn_off = checked_layout_add(reading_index_off, reading_index_bytes)?;
+        let headword_syn_bytes = checked_layout_mul(headword_syn_count, HEADWORD_SYN_STRIDE)?;
+        let synonym_groups_off = checked_layout_add(headword_syn_off, headword_syn_bytes)?;
         let synonym_groups_bytes = checked_layout_mul(synonym_group_count, SYNONYM_GROUP_STRIDE)?;
         let synonym_members_off = checked_layout_add(synonym_groups_off, synonym_groups_bytes)?;
         let synonym_members_bytes =
@@ -119,8 +146,10 @@ impl LexiconStore {
             entry_count,
             synonym_group_count,
             synonym_member_count,
+            headword_syn_count,
             entries_off,
             reading_index_off,
+            headword_syn_off,
             synonym_groups_off,
             synonym_members_off,
             string_blob_off,
@@ -169,22 +198,11 @@ impl LexiconStore {
         let reading = self.blob_str(read_u32_in(rec, 8)?, read_u32_in(rec, 12)?)?;
         let brief_note = self.blob_str(read_u32_in(rec, 16)?, read_u32_in(rec, 20)?)?;
         let definition = self.blob_str(read_u32_in(rec, 24)?, read_u32_in(rec, 28)?)?;
-        let raw_group = read_u32_in(rec, 32)?;
-        let synonym_group_id = if raw_group == NO_SYNONYM_GROUP {
-            None
-        } else {
-            let group_idx = usize::try_from(raw_group).ok()?;
-            if group_idx >= self.synonym_group_count {
-                return None;
-            }
-            Some(raw_group)
-        };
         Some(LexiconEntry {
             headword: headword.to_string(),
             reading: reading.to_string(),
             brief_note: brief_note.to_string(),
             definition: definition.to_string(),
-            synonym_group_id,
         })
     }
 
@@ -199,6 +217,20 @@ impl LexiconStore {
         let raw = self.backing.as_slice().get(off..end)?;
         let idx = usize::try_from(u32::from_le_bytes(raw.try_into().ok()?)).ok()?;
         (idx < self.entry_count).then_some(idx)
+    }
+
+    fn headword_syn_record(&self, pos: usize) -> Option<(&[u8], u32)> {
+        if pos >= self.headword_syn_count {
+            return None;
+        }
+        let off = pos
+            .checked_mul(HEADWORD_SYN_STRIDE)
+            .and_then(|rel| self.headword_syn_off.checked_add(rel))?;
+        let end = off.checked_add(HEADWORD_SYN_STRIDE)?;
+        let rec = self.backing.as_slice().get(off..end)?;
+        let headword = self.blob_slice(read_u32_in(rec, 0)?, read_u32_in(rec, 4)?)?;
+        let group_id = read_u32_in(rec, 8)?;
+        Some((headword, group_id))
     }
 
     fn lower_bound_headword(&self, target: &[u8]) -> Option<usize> {
@@ -232,6 +264,21 @@ impl LexiconStore {
         Some(lo)
     }
 
+    fn lower_bound_headword_syn(&self, target: &[u8]) -> Option<usize> {
+        let mut lo = 0usize;
+        let mut hi = self.headword_syn_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (headword, _) = self.headword_syn_record(mid)?;
+            if headword < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
+    }
+
     fn decode_synonym_group(&self, group_id: u32) -> Option<SynonymGroup> {
         let group_idx = usize::try_from(group_id).ok()?;
         if group_idx >= self.synonym_group_count {
@@ -243,8 +290,9 @@ impl LexiconStore {
         let end = off.checked_add(SYNONYM_GROUP_STRIDE)?;
         let rec = self.backing.as_slice().get(off..end)?;
         let label = self.blob_str(read_u32_in(rec, 0)?, read_u32_in(rec, 4)?)?;
-        let member_start = usize::try_from(read_u32_in(rec, 8)?).ok()?;
-        let member_count = usize::try_from(read_u32_in(rec, 12)?).ok()?;
+        let usage_notes = self.blob_str(read_u32_in(rec, 8)?, read_u32_in(rec, 12)?)?;
+        let member_start = usize::try_from(read_u32_in(rec, 16)?).ok()?;
+        let member_count = usize::try_from(read_u32_in(rec, 20)?).ok()?;
         let member_end = member_start.checked_add(member_count)?;
         if member_end > self.synonym_member_count {
             return None;
@@ -257,14 +305,21 @@ impl LexiconStore {
                 .and_then(|rel| self.synonym_members_off.checked_add(rel))?;
             let m_end = m_off.checked_add(SYNONYM_MEMBER_STRIDE)?;
             let m_rec = self.backing.as_slice().get(m_off..m_end)?;
-            let member = self.blob_str(read_u32_in(m_rec, 0)?, read_u32_in(m_rec, 4)?)?;
-            members.push(member.to_string());
+            let surface = self.blob_str(read_u32_in(m_rec, 0)?, read_u32_in(m_rec, 4)?)?;
+            let reading = self.blob_str(read_u32_in(m_rec, 8)?, read_u32_in(m_rec, 12)?)?;
+            let usage = self.blob_str(read_u32_in(m_rec, 16)?, read_u32_in(m_rec, 20)?)?;
+            members.push(SynonymMember {
+                surface: surface.to_string(),
+                reading: reading.to_string(),
+                usage: usage.to_string(),
+            });
         }
 
         Some(SynonymGroup {
             group_id,
             label: label.to_string(),
             members,
+            usage_notes: usage_notes.to_string(),
         })
     }
 }
@@ -283,8 +338,11 @@ impl LexiconQuery for LexiconStore {
                 break;
             }
             if yomi == target_reading {
-                let entry = self.decode_entry(idx)?;
-                return (!entry.brief_note.trim().is_empty()).then_some(entry.brief_note);
+                if let Some(entry) = self.decode_entry(idx) {
+                    if !entry.brief_note.trim().is_empty() {
+                        return Some(entry.brief_note);
+                    }
+                }
             }
             idx += 1;
         }
@@ -343,17 +401,29 @@ impl LexiconQuery for LexiconStore {
     }
 
     fn lookup_synonyms(&self, headword: &str) -> Vec<SynonymGroup> {
+        if headword.is_empty() || self.headword_syn_count == 0 {
+            return Vec::new();
+        }
+        let target = headword.as_bytes();
+        let Some(mut pos) = self.lower_bound_headword_syn(target) else {
+            return Vec::new();
+        };
         let mut groups = Vec::new();
         let mut seen_ids = Vec::new();
-        for entry in self.lookup_entries(headword) {
-            if let Some(group_id) = entry.synonym_group_id {
-                if !seen_ids.contains(&group_id) {
-                    if let Some(group) = self.decode_synonym_group(group_id) {
-                        seen_ids.push(group_id);
-                        groups.push(group);
-                    }
+        while pos < self.headword_syn_count {
+            let Some((head, group_id)) = self.headword_syn_record(pos) else {
+                break;
+            };
+            if head != target {
+                break;
+            }
+            if !seen_ids.contains(&group_id) {
+                if let Some(group) = self.decode_synonym_group(group_id) {
+                    seen_ids.push(group_id);
+                    groups.push(group);
                 }
             }
+            pos += 1;
         }
         groups
     }

@@ -8,14 +8,21 @@ pub struct LexiconEntry {
     pub reading: String,
     pub brief_note: String,
     pub definition: String,
-    pub synonym_group_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SynonymMember {
+    pub surface: String,
+    pub reading: String,
+    pub usage: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SynonymGroup {
     pub group_id: u32,
     pub label: String,
-    pub members: Vec<String>,
+    pub members: Vec<SynonymMember>,
+    pub usage_notes: String,
 }
 
 /// Read-only offline lexicon query interface for meanings, brief glosses,
@@ -66,7 +73,6 @@ impl LexiconQuery for StaticHomophoneLexicon {
                 reading: yomi.to_string(),
                 brief_note: note.to_string(),
                 definition: note.to_string(),
-                synonym_group_id: None,
             })
             .collect()
     }
@@ -82,7 +88,6 @@ impl LexiconQuery for StaticHomophoneLexicon {
                 reading: yomi.to_string(),
                 brief_note: note.to_string(),
                 definition: note.to_string(),
-                synonym_group_id: None,
             })
             .collect()
     }

@@ -15,7 +15,7 @@ pub const MOZC_DICT_MAGIC: &[u8; 4] = b"KDMD";
 pub const MOZC_DICT_VERSION: u32 = 1;
 pub const MOZC_CONN_MAGIC: &[u8; 4] = b"KDCN";
 pub const LEXICON_MAGIC: &[u8; 4] = b"MMLX";
-pub const LEXICON_VERSION: u32 = 1;
+pub const LEXICON_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetSpec {
@@ -163,7 +163,7 @@ mod tests {
         assert!(!lexicon.required);
         assert_eq!(lexicon.asset_relative_path, "lexicon/momoji_lexicon.bin");
         assert_eq!(lexicon.magic, Some(b"MMLX".as_slice()));
-        assert_eq!(LEXICON_VERSION, 1);
+        assert_eq!(LEXICON_VERSION, 2);
         assert_eq!(LEXICON_SUBDIR, "lexicon");
     }
 

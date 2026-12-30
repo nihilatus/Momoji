@@ -983,6 +983,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "momoji",
  "momoji-test-support",
  "png",

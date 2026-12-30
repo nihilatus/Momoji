@@ -27,6 +27,7 @@ use menu::MenuOverlayState;
 use persistence::PersistenceState;
 use surfaces::editor_overlay::EditorOverlayLayout;
 
+pub use crate::ui::LexiconTab;
 pub use display::FramePerfBreakdown;
 pub use lexicon_adapter::{
     build_ime_controller, build_ime_controller_with_lexicon, default_ime_note_provider,
@@ -36,7 +37,8 @@ pub use lifecycle::TeardownReason;
 pub use persistence::{FlushResult, PersistenceOutcome};
 pub use surfaces::editor_overlay::{
     BindingInvalidReason, EditorOverlay, FuriganaEditState, ImeTarget, LexiconCandidate,
-    LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState, OverlayBindingToken,
+    LexiconCandidateKind, LexiconEntrySummary, LexiconOverlayState, LexiconSynonymGroupState,
+    OverlayBindingToken,
 };
 pub use timers::TickPerfBreakdown;
 

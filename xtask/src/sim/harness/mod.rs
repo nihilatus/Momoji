@@ -9,6 +9,7 @@ pub use session::SimSession;
 
 use momoji::display::Waveform;
 use momoji::ime::KkcDictionary;
+use momoji::lexicon::CompositeLexicon;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ pub enum SimAssets {
     Real {
         fonts_dir: PathBuf,
         dict: Arc<dyn KkcDictionary + Send + Sync>,
+        lexicon: Option<Arc<CompositeLexicon>>,
         fingerprint: String,
     },
     Empty,

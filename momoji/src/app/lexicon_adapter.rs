@@ -24,7 +24,7 @@ impl<L: LexiconQuery> CandidateNoteProvider for LexiconNoteAdapter<L> {
     }
 }
 
-/// Loads the optional `MMLX` v1 lexicon via `mmap`, falling back cleanly to
+/// Loads the optional `MMLX` v2 lexicon via `mmap`, falling back cleanly to
 /// [`CompositeLexicon::static_only`] when absent or unreadable.
 ///
 /// Accepts either a direct `.bin` file path or a Momoji base directory

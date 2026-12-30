@@ -91,7 +91,13 @@ impl SimSession {
                 ),
             };
 
-        let lexicon = Arc::new(CompositeLexicon::static_only());
+        let lexicon = match assets {
+            SimAssets::Real {
+                lexicon: Some(custom),
+                ..
+            } => Arc::clone(custom),
+            _ => Arc::new(CompositeLexicon::static_only()),
+        };
         let ime = build_ime_controller_with_lexicon(dict_box, user_store, Arc::clone(&lexicon));
         let bt_state = Arc::new(Mutex::new(MockBtState::default()));
         let bt_nodes = Arc::clone(&bt_state);

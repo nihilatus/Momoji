@@ -1,39 +1,36 @@
-//! App-side Dictionary / Homophone / Synonym Lookup Overlay (`LexiconOverlay`).
+//! App-side Dual-Tab Dictionary / Homophone / Synonym Lookup Overlay (`LexiconOverlay`).
 //!
 //! Handles smart markup-safe word extraction (selection, Ruby span,
 //! dictionary-guided longest match, `extract_lookup_target` fallback),
-//! query assembly over [`CompositeLexicon`], keyboard/touch navigation,
-//! atomic single-step replacement with `OverlayBindingToken` validation,
-//! and pure view-model rendering via `crate::ui::render_lexicon_overlay`.
+//! query assembly over [`CompositeLexicon`], dual-tab state (`Dictionary` /
+//! `Thesaurus`), multi-group switching, and pure view-model rendering via
+//! `crate::ui::render_lexicon_overlay`.
+
+mod input;
+
+pub(super) use input::{handle_lexicon_key, handle_lexicon_touch};
 
 use super::editor_overlay::{EditorOverlay, EditorOverlayLayout, OverlayBindingToken};
-use super::{ModalKeyResult, ModalTouchResult};
-use crate::app::keymap::KeyDecision;
-use crate::app::menu::TouchOutcome;
-use crate::app::{
-    AutoRubyCommitPolicy, CommitImeOptions, RefreshMode, WriterApp, READ_ONLY_NOTICE,
-};
-use crate::kernel::{HardwareKeyStroke, KeyCode};
+use crate::app::{AutoRubyCommitPolicy, CommitImeOptions, RefreshMode, WriterApp};
 use crate::lexicon::{CompositeLexicon, LexiconQuery};
 use crate::ui::{
     render_lexicon_overlay, LexiconCandidateBadge, LexiconCandidateView, LexiconEntryView,
-    LexiconOverlayView, LexiconTouchAction,
+    LexiconOverlayView, LexiconSynonymGroupView, LexiconTab,
 };
 use crate::writer::inline_text::{
     classify_cluster, extract_lookup_target, is_plain_cluster, project_paragraph_with_mode,
     InlineRun, ProjectedParagraph,
 };
 use crate::writer::WriterDocumentBuffer;
+use std::collections::HashSet;
 use std::ops::Range;
 
 const MAX_LONGEST_MATCH_CLUSTERS: usize = 8;
-const MAX_DEFINITIONS: usize = 3;
-const MAX_CANDIDATES: usize = 9;
+const MAX_DEFINITIONS: usize = 16;
+const MAX_HOMOPHONE_CANDIDATES: usize = 16;
 
 use crate::locale::active::{
-    NOTICE_LEXICON_DRAFT_FOCUS_REPLACE as NOTICE_DRAFT_FOCUS_REPLACE,
     NOTICE_LEXICON_MULTI_PARA as NOTICE_MULTI_PARA, NOTICE_LEXICON_NO_TARGET as NOTICE_NO_TARGET,
-    NOTICE_LEXICON_STALE_BINDING as NOTICE_STALE_BINDING,
 };
 
 /// Source classification of a replacement candidate inside [`LexiconOverlayState`].
@@ -44,6 +41,7 @@ pub enum LexiconCandidateKind {
 }
 
 impl LexiconCandidateKind {
+    #[deny(clippy::wildcard_enum_match_arm)]
     fn to_ui_badge(self) -> LexiconCandidateBadge {
         match self {
             Self::Synonym => LexiconCandidateBadge::Synonym,
@@ -65,20 +63,36 @@ pub struct LexiconEntrySummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexiconCandidate {
     pub surface: String,
+    pub reading: String,
     pub kind: LexiconCandidateKind,
     pub note: String,
 }
 
-/// Runtime state for the offline dictionary / synonym / homophone lookup overlay.
+/// One deduplicated synonym group with its selectable members and usage notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LexiconSynonymGroupState {
+    pub label: String,
+    pub usage_notes: String,
+    pub candidates: Vec<LexiconCandidate>,
+}
+
+/// Runtime state for the dual-tab offline dictionary / synonym / homophone lookup overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexiconOverlayState {
     pub binding: OverlayBindingToken,
     pub query_word: String,
     pub query_reading: Option<String>,
     pub read_only: bool,
+    pub active_tab: LexiconTab,
     pub definitions: Vec<LexiconEntrySummary>,
+    pub dict_scroll_line: usize,
+    pub synonym_groups: Vec<LexiconSynonymGroupState>,
+    pub active_group_index: usize,
+    pub homophone_candidates: Vec<LexiconCandidate>,
     pub candidates: Vec<LexiconCandidate>,
     pub selected_index: usize,
+    pub notes_scroll_line: usize,
+    pub total_thesaurus_count: usize,
 }
 
 struct ResolvedLexiconTarget {
@@ -246,6 +260,22 @@ fn resolve_lexicon_target_in_doc(
     })
 }
 
+pub(super) fn rebuild_active_candidates(state: &mut LexiconOverlayState) {
+    state.candidates.clear();
+    let mut seen_surfaces: HashSet<String> = HashSet::new();
+    if let Some(group) = state.synonym_groups.get(state.active_group_index) {
+        for cand in &group.candidates {
+            seen_surfaces.insert(cand.surface.clone());
+            state.candidates.push(cand.clone());
+        }
+    }
+    for homo in &state.homophone_candidates {
+        if seen_surfaces.insert(homo.surface.clone()) {
+            state.candidates.push(homo.clone());
+        }
+    }
+}
+
 pub(super) fn build_lexicon_overlay_state(
     binding: OverlayBindingToken,
     query_word: String,
@@ -282,30 +312,45 @@ pub(super) fn build_lexicon_overlay_state(
             .filter(|r| !r.trim().is_empty())
     });
 
-    let mut seen_surfaces = vec![query_word.clone()];
-    let mut candidates = Vec::new();
-
-    // 1. Synonyms first.
+    // 1. Collect all synonym groups (deduplicating members by (surface, reading)).
+    let mut synonym_groups = Vec::new();
     for group in lexicon.lookup_synonyms(&query_word) {
+        let mut seen_members: HashSet<(String, String)> = HashSet::new();
+        let mut group_cands = Vec::new();
         for member in group.members {
-            if candidates.len() >= MAX_CANDIDATES {
-                break;
-            }
-            if member.trim().is_empty() || seen_surfaces.iter().any(|s| s == &member) {
+            let surface = member.surface.trim().to_string();
+            let reading = member.reading.trim().to_string();
+            if surface.is_empty() || surface == query_word {
                 continue;
             }
-            let note =
-                first_note_for_surface(lexicon, &member).unwrap_or_else(|| group.label.clone());
-            seen_surfaces.push(member.clone());
-            candidates.push(LexiconCandidate {
-                surface: member,
+            if !seen_members.insert((surface.clone(), reading.clone())) {
+                continue;
+            }
+            let note = if !member.usage.trim().is_empty() {
+                member.usage
+            } else {
+                first_note_for_surface(lexicon, &surface).unwrap_or_else(|| group.label.clone())
+            };
+            group_cands.push(LexiconCandidate {
+                surface,
+                reading,
                 kind: LexiconCandidateKind::Synonym,
                 note,
             });
         }
+        if !group_cands.is_empty()
+            || !group.usage_notes.trim().is_empty()
+            || !group.label.trim().is_empty()
+        {
+            synonym_groups.push(LexiconSynonymGroupState {
+                label: group.label,
+                usage_notes: group.usage_notes,
+                candidates: group_cands,
+            });
+        }
     }
 
-    // 2. Homophones from existing ruby reading and/or dictionary entry readings.
+    // 2. Collect homophones from existing ruby reading and/or dictionary readings.
     let mut readings = Vec::new();
     if let Some(ruby) = cleaned_ruby {
         readings.push(ruby);
@@ -315,17 +360,18 @@ pub(super) fn build_lexicon_overlay_state(
             readings.push(entry.reading.clone());
         }
     }
+    let mut homophone_candidates = Vec::new();
+    let mut seen_homophones: HashSet<String> = HashSet::new();
+    seen_homophones.insert(query_word.clone());
     for reading in readings {
-        if candidates.len() >= MAX_CANDIDATES {
+        if homophone_candidates.len() >= MAX_HOMOPHONE_CANDIDATES {
             break;
         }
         for entry in lexicon.lookup_by_reading(&reading) {
-            if candidates.len() >= MAX_CANDIDATES {
+            if homophone_candidates.len() >= MAX_HOMOPHONE_CANDIDATES {
                 break;
             }
-            if entry.headword.trim().is_empty()
-                || seen_surfaces.iter().any(|s| s == &entry.headword)
-            {
+            if entry.headword.trim().is_empty() || !seen_homophones.insert(entry.headword.clone()) {
                 continue;
             }
             let note = if !entry.brief_note.trim().is_empty() {
@@ -333,29 +379,61 @@ pub(super) fn build_lexicon_overlay_state(
             } else {
                 entry.definition
             };
-            seen_surfaces.push(entry.headword.clone());
-            candidates.push(LexiconCandidate {
+            homophone_candidates.push(LexiconCandidate {
                 surface: entry.headword,
+                reading: String::new(),
                 kind: LexiconCandidateKind::Homophone,
                 note,
             });
         }
     }
 
-    LexiconOverlayState {
+    let mut unique_surfaces: HashSet<&str> = HashSet::new();
+    for group in &synonym_groups {
+        for cand in &group.candidates {
+            unique_surfaces.insert(cand.surface.as_str());
+        }
+    }
+    for cand in &homophone_candidates {
+        unique_surfaces.insert(cand.surface.as_str());
+    }
+    let total_thesaurus_count = if !unique_surfaces.is_empty() {
+        unique_surfaces.len()
+    } else {
+        synonym_groups.len()
+    };
+
+    let active_tab = if !definitions.is_empty() {
+        LexiconTab::Dictionary
+    } else if !synonym_groups.is_empty() || !homophone_candidates.is_empty() {
+        LexiconTab::Thesaurus
+    } else {
+        LexiconTab::Dictionary
+    };
+
+    let mut state = LexiconOverlayState {
         binding,
         query_word,
         query_reading,
         read_only,
+        active_tab,
         definitions,
-        candidates,
+        dict_scroll_line: 0,
+        synonym_groups,
+        active_group_index: 0,
+        homophone_candidates,
+        candidates: Vec::new(),
         selected_index: 0,
-    }
+        notes_scroll_line: 0,
+        total_thesaurus_count,
+    };
+    rebuild_active_candidates(&mut state);
+    state
 }
 
 impl WriterApp {
-    /// Opens the dictionary/synonym lookup overlay for the current selection
-    /// or word at the caret (bound to `Ctrl+T` in `InputContext::Editor`).
+    /// Opens the dual-tab dictionary/synonym lookup overlay for the current
+    /// selection or word at the caret (bound to `Ctrl+T` / `F3`).
     pub fn open_lexicon_from_cursor(&mut self) -> RefreshMode {
         let _ = self.close_editor_overlay_inner();
         self.menu.close();
@@ -402,221 +480,6 @@ impl WriterApp {
     }
 }
 
-fn digit_index(key: KeyCode) -> Option<usize> {
-    Some(match key {
-        KeyCode::Num1 => 0,
-        KeyCode::Num2 => 1,
-        KeyCode::Num3 => 2,
-        KeyCode::Num4 => 3,
-        KeyCode::Num5 => 4,
-        KeyCode::Num6 => 5,
-        KeyCode::Num7 => 6,
-        KeyCode::Num8 => 7,
-        KeyCode::Num9 => 8,
-        _ => return None,
-    })
-}
-
-pub(super) fn handle_lexicon_key(app: &mut WriterApp, stroke: HardwareKeyStroke) -> ModalKeyResult {
-    if stroke.ctrl || stroke.alt {
-        return ModalKeyResult::Consumed {
-            refresh: RefreshMode::None,
-            decision: KeyDecision::Ignore,
-        };
-    }
-
-    if !stroke.shift && stroke.key == KeyCode::Escape {
-        let _ = app.close_editor_overlay_inner();
-        return ModalKeyResult::CloseOnly {
-            refresh: RefreshMode::ForceFull,
-            decision: KeyDecision::Ignore,
-        };
-    }
-
-    let move_delta = match (stroke.shift, stroke.key) {
-        (false, KeyCode::Up | KeyCode::Left) | (true, KeyCode::Tab) => Some(-1isize),
-        (false, KeyCode::Down | KeyCode::Right | KeyCode::Tab) => Some(1isize),
-        _ => None,
-    };
-    if let Some(delta) = move_delta {
-        let changed = match app.editor_overlay.as_mut() {
-            Some(EditorOverlay::Lexicon(state)) if state.candidates.len() > 1 => {
-                let count = state.candidates.len() as isize;
-                let cur = state.selected_index.min(state.candidates.len() - 1) as isize;
-                state.selected_index = (cur + delta).rem_euclid(count) as usize;
-                true
-            }
-            _ => false,
-        };
-        return ModalKeyResult::Consumed {
-            refresh: if changed {
-                RefreshMode::QualityGc16
-            } else {
-                RefreshMode::None
-            },
-            decision: KeyDecision::Ignore,
-        };
-    }
-
-    if !stroke.shift {
-        if let Some(idx) = digit_index(stroke.key) {
-            let (in_range, read_only) = match app.editor_overlay.as_mut() {
-                Some(EditorOverlay::Lexicon(state)) if idx < state.candidates.len() => {
-                    state.selected_index = idx;
-                    (true, state.read_only)
-                }
-                _ => (false, false),
-            };
-            if !in_range {
-                return ModalKeyResult::Consumed {
-                    refresh: RefreshMode::None,
-                    decision: KeyDecision::Ignore,
-                };
-            }
-            if read_only {
-                let notice = if app.config().draft_focus_mode {
-                    NOTICE_DRAFT_FOCUS_REPLACE
-                } else {
-                    READ_ONLY_NOTICE
-                };
-                app.set_notice(notice);
-                return ModalKeyResult::Consumed {
-                    refresh: RefreshMode::QualityGc16,
-                    decision: KeyDecision::Ignore,
-                };
-            }
-            return apply_selected_lexicon_candidate(app);
-        }
-
-        if stroke.key == KeyCode::Enter {
-            return apply_selected_lexicon_candidate(app);
-        }
-    }
-
-    ModalKeyResult::Consumed {
-        refresh: RefreshMode::None,
-        decision: KeyDecision::Ignore,
-    }
-}
-
-fn apply_selected_lexicon_candidate(app: &mut WriterApp) -> ModalKeyResult {
-    let (binding, replacement, read_only) = match app.editor_overlay.as_ref() {
-        Some(EditorOverlay::Lexicon(state)) => {
-            let Some(cand) = state.candidates.get(state.selected_index) else {
-                return ModalKeyResult::Consumed {
-                    refresh: RefreshMode::None,
-                    decision: KeyDecision::Ignore,
-                };
-            };
-            (state.binding.clone(), cand.surface.clone(), state.read_only)
-        }
-        _ => {
-            return ModalKeyResult::Consumed {
-                refresh: RefreshMode::None,
-                decision: KeyDecision::Ignore,
-            };
-        }
-    };
-
-    if read_only {
-        let notice = if app.config().draft_focus_mode {
-            NOTICE_DRAFT_FOCUS_REPLACE
-        } else {
-            READ_ONLY_NOTICE
-        };
-        app.set_notice(notice);
-        return ModalKeyResult::Consumed {
-            refresh: RefreshMode::QualityGc16,
-            decision: KeyDecision::Ignore,
-        };
-    }
-
-    if app.validate_binding_token(&binding, true).is_err() {
-        let _ = app.close_editor_overlay_inner();
-        app.set_notice(NOTICE_STALE_BINDING);
-        return ModalKeyResult::CloseOnly {
-            refresh: RefreshMode::ForceFull,
-            decision: KeyDecision::Ignore,
-        };
-    }
-
-    let refresh =
-        app.apply_overlay_atomic_replacement(&binding, &replacement, NOTICE_STALE_BINDING);
-    ModalKeyResult::CloseOnly {
-        refresh,
-        decision: KeyDecision::Ignore,
-    }
-}
-
-pub(super) fn handle_lexicon_touch(app: &mut WriterApp, lx: f32, ly: f32) -> ModalTouchResult {
-    let Some(action) = app
-        .last_lexicon_layout()
-        .map(|layout| layout.hit_test(lx, ly))
-    else {
-        return ModalTouchResult::Outside {
-            outcome: TouchOutcome::None,
-            refresh: RefreshMode::None,
-        };
-    };
-
-    #[deny(clippy::wildcard_enum_match_arm)]
-    match action {
-        LexiconTouchAction::Close | LexiconTouchAction::OutsideCard => {
-            let _ = app.close_editor_overlay_inner();
-            ModalTouchResult::Closed {
-                outcome: TouchOutcome::LexiconOverlay(action),
-                refresh: RefreshMode::ForceFull,
-            }
-        }
-        LexiconTouchAction::CardBackground => ModalTouchResult::Outside {
-            outcome: TouchOutcome::LexiconOverlay(action),
-            refresh: RefreshMode::None,
-        },
-        LexiconTouchAction::SelectCandidate(idx) => {
-            let (in_range, read_only) = match app.editor_overlay.as_mut() {
-                Some(EditorOverlay::Lexicon(state)) if idx < state.candidates.len() => {
-                    state.selected_index = idx;
-                    (true, state.read_only)
-                }
-                _ => (false, false),
-            };
-            if !in_range {
-                return ModalTouchResult::Outside {
-                    outcome: TouchOutcome::LexiconOverlay(action),
-                    refresh: RefreshMode::None,
-                };
-            }
-            if read_only {
-                let notice = if app.config().draft_focus_mode {
-                    NOTICE_DRAFT_FOCUS_REPLACE
-                } else {
-                    READ_ONLY_NOTICE
-                };
-                app.set_notice(notice);
-                return ModalTouchResult::Consumed {
-                    outcome: TouchOutcome::LexiconOverlay(action),
-                    refresh: RefreshMode::QualityGc16,
-                };
-            }
-            #[deny(clippy::wildcard_enum_match_arm)]
-            match apply_selected_lexicon_candidate(app) {
-                ModalKeyResult::Consumed { refresh, .. } => ModalTouchResult::Consumed {
-                    outcome: TouchOutcome::LexiconOverlay(action),
-                    refresh,
-                },
-                ModalKeyResult::CloseOnly { refresh, .. } => ModalTouchResult::Closed {
-                    outcome: TouchOutcome::LexiconOverlay(action),
-                    refresh,
-                },
-                ModalKeyResult::CloseAndForward => ModalTouchResult::Closed {
-                    outcome: TouchOutcome::LexiconOverlay(action),
-                    refresh: RefreshMode::ForceFull,
-                },
-            }
-        }
-    }
-}
-
 pub(super) fn render_lexicon_overlay_surface(app: &mut WriterApp) {
     let Some(EditorOverlay::Lexicon(state)) = app.editor_overlay.as_ref().cloned() else {
         app.last_editor_overlay_layout = None;
@@ -636,17 +499,33 @@ pub(super) fn render_lexicon_overlay_surface(app: &mut WriterApp) {
         .iter()
         .map(|cand| LexiconCandidateView {
             surface: &cand.surface,
+            reading: &cand.reading,
             badge: cand.kind.to_ui_badge(),
             note: &cand.note,
         })
         .collect();
+    let active_group = state
+        .synonym_groups
+        .get(state.active_group_index)
+        .map(|group| LexiconSynonymGroupView {
+            index: state.active_group_index,
+            total: state.synonym_groups.len(),
+            label: &group.label,
+            usage_notes: &group.usage_notes,
+        });
     let view = LexiconOverlayView {
         query_word: &state.query_word,
         query_reading: state.query_reading.as_deref(),
         read_only: state.read_only,
+        active_tab: state.active_tab,
+        dict_entry_count: state.definitions.len(),
+        thesaurus_candidate_count: state.total_thesaurus_count,
         entries: &entries,
+        dict_scroll_line: state.dict_scroll_line,
+        active_group,
         candidates: &candidates,
         selected_index: state.selected_index,
+        notes_scroll_line: state.notes_scroll_line,
     };
     let layout = render_lexicon_overlay(app.display.logical_canvas_mut(), &mut app.fonts, &view);
     app.last_editor_overlay_layout = Some(EditorOverlayLayout::Lexicon(layout));

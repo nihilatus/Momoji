@@ -579,31 +579,51 @@ fn ui_symbols_and_rendered_screens_are_covered_by_gothic_font() {
     let lex_cands = [
         LexiconCandidateView {
             surface: "寂寞",
+            reading: "",
             badge: LexiconCandidateBadge::Synonym,
             note: "ひっそり寂しい",
         },
         LexiconCandidateView {
             surface: "無音",
+            reading: "",
             badge: LexiconCandidateBadge::Homophone,
             note: "音がないこと",
         },
     ];
+    let lex_group = LexiconSynonymGroupView {
+        index: 0,
+        total: 1,
+        label: "静けさ",
+        usage_notes: "1. 「静寂」は音のない静けさ。",
+    };
     let lex_view = LexiconOverlayView {
         query_word: "静寂",
         query_reading: Some("せいじゃく"),
         read_only: true,
+        active_tab: LexiconTab::Dictionary,
+        dict_entry_count: lex_entries.len(),
+        thesaurus_candidate_count: lex_cands.len(),
         entries: &lex_entries,
+        dict_scroll_line: 0,
+        active_group: Some(lex_group),
         candidates: &lex_cands,
         selected_index: 0,
+        notes_scroll_line: 0,
     };
     let _ = render_lexicon_overlay(&mut canvas, &mut fonts, &lex_view);
     let lex_empty = LexiconOverlayView {
         query_word: "未登録語",
         query_reading: None,
         read_only: false,
+        active_tab: LexiconTab::Dictionary,
+        dict_entry_count: 0,
+        thesaurus_candidate_count: 0,
         entries: &[],
+        dict_scroll_line: 0,
+        active_group: None,
         candidates: &[],
         selected_index: 0,
+        notes_scroll_line: 0,
     };
     let _ = render_lexicon_overlay(&mut canvas, &mut fonts, &lex_empty);
 
@@ -852,41 +872,74 @@ fn lexicon_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
     let entries = [LexiconEntryView {
         reading: "ばら",
         brief_note: "バラ科の低木",
-        definition: "トゲを持つ美しい花を咲かせる植物。",
+        definition: "トゲを持つ美しい花を咲かせる植物。\n".repeat(12).leak(),
     }];
     let candidates = [
         LexiconCandidateView {
             surface: "ローズ",
+            reading: "",
             badge: LexiconCandidateBadge::Synonym,
             note: "外来語表記",
         },
         LexiconCandidateView {
             surface: "バラ",
+            reading: "",
             badge: LexiconCandidateBadge::Homophone,
             note: "片仮名表記",
         },
     ];
+    let group = LexiconSynonymGroupView {
+        index: 0,
+        total: 2,
+        label: "薔薇の類語",
+        usage_notes: "1. 「薔薇」は一般的な表記。\n2. 「ローズ」は外来語表記。",
+    };
 
     for &(w, h) in &[(1072usize, 1448usize), (1448, 1072), (600, 800), (800, 600)] {
         let mut fonts = SwashFontEngine::empty();
-        for (read_only, use_data) in [(false, true), (true, true), (false, false)] {
+        for (read_only, use_data, tab) in [
+            (false, true, LexiconTab::Dictionary),
+            (true, true, LexiconTab::Thesaurus),
+            (false, true, LexiconTab::Thesaurus),
+            (false, false, LexiconTab::Dictionary),
+        ] {
             let mut canvas = GrayCanvas::new(w, h);
             let view = LexiconOverlayView {
                 query_word: "薔薇",
                 query_reading: if use_data { Some("ばら") } else { None },
                 read_only,
+                active_tab: tab,
+                dict_entry_count: if use_data { entries.len() } else { 0 },
+                thesaurus_candidate_count: if use_data { candidates.len() } else { 0 },
                 entries: if use_data { &entries } else { &[] },
+                dict_scroll_line: 0,
+                active_group: if use_data { Some(group) } else { None },
                 candidates: if use_data { &candidates } else { &[] },
                 selected_index: 0,
+                notes_scroll_line: 0,
             };
             let layout = render_lexicon_overlay(&mut canvas, &mut fonts, &view);
 
-            // Card and close button sit strictly inside screen bounds.
+            // Card, close button, and tab buttons sit strictly inside screen bounds.
             assert!(layout.card.left >= 0.0 && layout.card.top >= 0.0);
             assert!(layout.card.right <= w as f32 && layout.card.bottom <= h as f32);
             assert!(layout
                 .card
                 .contains(layout.close_btn.center_x(), layout.close_btn.center_y()));
+            assert_eq!(
+                layout.hit_test(
+                    layout.dict_tab_btn.center_x(),
+                    layout.dict_tab_btn.center_y()
+                ),
+                LexiconTouchAction::SelectTab(LexiconTab::Dictionary)
+            );
+            assert_eq!(
+                layout.hit_test(
+                    layout.thesaurus_tab_btn.center_x(),
+                    layout.thesaurus_tab_btn.center_y()
+                ),
+                LexiconTouchAction::SelectTab(LexiconTab::Thesaurus)
+            );
 
             // Non-empty dark pixels rendered inside the card frame.
             let mut dark_pixels = 0usize;
@@ -908,7 +961,7 @@ fn lexicon_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
             );
             assert_eq!(layout.hit_test(1.0, 1.0), LexiconTouchAction::OutsideCard);
 
-            if use_data {
+            if use_data && tab == LexiconTab::Thesaurus {
                 assert_eq!(layout.candidate_rows.len(), 2);
                 for (i, row) in layout.candidate_rows.iter().enumerate() {
                     assert!(layout
@@ -919,6 +972,16 @@ fn lexicon_overlay_renders_portrait_landscape_states_with_valid_hit_rects() {
                         LexiconTouchAction::SelectCandidate(i)
                     );
                 }
+                let prev = layout.prev_group_btn.expect("multi-group prev button");
+                let next = layout.next_group_btn.expect("multi-group next button");
+                assert_eq!(
+                    layout.hit_test(prev.center_x(), prev.center_y()),
+                    LexiconTouchAction::PrevGroup
+                );
+                assert_eq!(
+                    layout.hit_test(next.center_x(), next.center_y()),
+                    LexiconTouchAction::NextGroup
+                );
             } else {
                 assert!(layout.candidate_rows.is_empty());
             }

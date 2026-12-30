@@ -1,4 +1,5 @@
 mod ime_eval;
+mod lexicon_compiler;
 mod sim;
 mod verify;
 
@@ -104,6 +105,11 @@ fn main() {
         return;
     }
 
+    if cmd == "compile-lexicon" {
+        lexicon_compiler::run_cli(&args[1..]);
+        return;
+    }
+
     let mut out_dir = PathBuf::from("target/momoji-assets");
     let mut cache_dir = PathBuf::from("target/asset-cache");
 
@@ -144,6 +150,9 @@ fn main() {
             eprintln!("  cargo run -p xtask -- prepare-fonts  [--out-dir <dir>]");
             eprintln!(
                 "  cargo run -p xtask -- compile-mozc   [--out-dir <dir>] [--cache-dir <dir>]"
+            );
+            eprintln!(
+                "  cargo run -p xtask -- compile-lexicon --meikyo <zip> --thesaurus <zip> --out <path>"
             );
             eprintln!("  cargo xtask sim [options]            (pass --help for simulator options)");
             eprintln!(

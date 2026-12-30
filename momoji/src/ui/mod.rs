@@ -19,7 +19,8 @@ pub use furigana_overlay::{
 };
 pub use lexicon_overlay::{
     render_lexicon_overlay, LexiconCandidateBadge, LexiconCandidateRowLayout, LexiconCandidateView,
-    LexiconEntryView, LexiconOverlayLayout, LexiconOverlayView, LexiconTouchAction,
+    LexiconEntryView, LexiconOverlayLayout, LexiconOverlayView, LexiconSynonymGroupView,
+    LexiconTab, LexiconTouchAction,
 };
 pub use outline_view::{
     compute_outline_geometry, hit_test_outline, render_outline_panel, OutlineGeometry,

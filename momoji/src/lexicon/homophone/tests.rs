@@ -156,7 +156,6 @@ fn noop_and_custom_fallback_lexicon_work() {
                     reading: "jia".to_string(),
                     brief_note: "note-甲".to_string(),
                     definition: "def-甲".to_string(),
-                    synonym_group_id: Some(7),
                 }]
             } else {
                 Vec::new()
@@ -174,7 +173,19 @@ fn noop_and_custom_fallback_lexicon_work() {
                 vec![SynonymGroup {
                     group_id: 7,
                     label: "grp".to_string(),
-                    members: vec!["甲".to_string(), "乙".to_string()],
+                    members: vec![
+                        crate::lexicon::SynonymMember {
+                            surface: "甲".to_string(),
+                            reading: String::new(),
+                            usage: String::new(),
+                        },
+                        crate::lexicon::SynonymMember {
+                            surface: "乙".to_string(),
+                            reading: String::new(),
+                            usage: String::new(),
+                        },
+                    ],
+                    usage_notes: String::new(),
                 }]
             } else {
                 Vec::new()

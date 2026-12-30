@@ -69,20 +69,45 @@ pub const FURIGANA_HINT_WITH_EXISTING: &str = "Enter 確定 / 空欄で削除 / 
 pub const FURIGANA_HINT_NEW: &str = "Enter 確定 / Esc 取消";
 
 // Lexicon overlay
+pub const LEXICON_TAB_DICTIONARY: &str = "辞典";
+pub const LEXICON_TAB_THESAURUS: &str = "類語";
 pub const LEXICON_BADGE_SYNONYM: &str = "[類]";
 pub const LEXICON_BADGE_HOMOPHONE: &str = "[同]";
 pub const LEXICON_READ_ONLY_BADGE: &str = "読取専用";
 pub const LEXICON_NOT_FOUND: &str = "辞書の項目が見つかりませんでした";
 pub const LEXICON_NO_DEFINITIONS: &str = "見出し語の解説はありません";
+pub const LEXICON_NO_THESAURUS: &str = "類語・同音語はありません";
 pub const LEXICON_SECTION_READ_ONLY: &str = "類語・同音語（読取専用）";
 pub const LEXICON_SECTION_REPLACE: &str = "置換候補（類語・同音語）";
 pub const LEXICON_NO_CANDIDATES: &str = "置換候補はありません";
+pub const LEXICON_USAGE_PREFIX: &str = "用例: ";
+pub const LEXICON_GROUP_COMMON_PREFIX: &str = "共通: ";
 pub const LEXICON_HINT_READ_ONLY: &str = "↑↓ 閲覧 / Esc 閉じる (読取専用)";
 pub const LEXICON_HINT_REPLACE: &str = "↑↓ 選択 / Enter 置換 / Esc 閉じる";
 pub const LEXICON_HINT_CLOSE: &str = "Esc 閉じる";
+pub const LEXICON_HINT_DICT: &str = "↑↓/PgUp・Dn 閲覧 / Tab 類語 / Esc 閉じる";
+pub const LEXICON_HINT_THESAURUS_REPLACE: &str =
+    "↑↓ 選択 / ←→ 群切替 / Enter 置換 / Tab 辞典 / Esc 閉じる";
+pub const LEXICON_HINT_THESAURUS_READ_ONLY: &str = "↑↓ 閲覧 / ←→ 群切替 / Tab 辞典 / Esc 閉じる";
 
 pub fn format_lexicon_title_with_reading(word: &str, reading: &str) -> String {
     format!("{}（{}）", word, reading)
+}
+
+pub fn format_lexicon_tab_with_count(label: &str, count: usize) -> String {
+    format!("{} ({})", label, count)
+}
+
+pub fn format_lexicon_group_header(index_1based: usize, total: usize, label: &str) -> String {
+    format!("群 {}/{}: {}", index_1based, total, label)
+}
+
+pub fn format_lexicon_page_indicator(cur_page: usize, total_pages: usize) -> String {
+    format!("{}/{}", cur_page, total_pages)
+}
+
+pub fn format_lexicon_entry_heading(reading: &str) -> String {
+    format!("【{}】", reading)
 }
 
 pub fn format_lexicon_entry_line(reading: &str, body_text: &str) -> String {

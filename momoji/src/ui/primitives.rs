@@ -86,3 +86,43 @@ pub(crate) fn truncate_to_width(
     }
     out
 }
+
+/// Wraps `text` into visual lines fitting within `max_width` using grapheme
+/// cluster boundaries and respecting explicit `\n` breaks. Always emits at
+/// least one cluster per line when a line is non-empty so narrow widths never
+/// loop forever.
+pub(crate) fn wrap_text_lines(
+    fonts: &mut SwashFontEngine,
+    text: &str,
+    max_width: f32,
+    size_px: f32,
+    weight_level: i8,
+) -> Vec<String> {
+    if max_width <= 0.0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for raw_line in text.split('\n') {
+        if raw_line.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut used_w = 0.0f32;
+        for cluster in raw_line.graphemes(true) {
+            let cluster_w =
+                fonts.measure_text(cluster, WriterFontFamily::Gothic, size_px, weight_level);
+            if !current.is_empty() && used_w + cluster_w > max_width {
+                lines.push(current);
+                current = String::new();
+                used_w = 0.0;
+            }
+            used_w += cluster_w;
+            current.push_str(cluster);
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    lines
+}
