@@ -329,6 +329,21 @@ fn recovery_dialog_renders_and_hit_tests_buttons() {
         hit_test_recovery_dialog(1448, 1072, 10.0, 10.0),
         RecoveryDialogAction::None
     );
+
+    let layout = compute_recovery_dialog_layout(1448, 1072);
+    assert_eq!(
+        layout.hit_test(layout.accept_btn.center_x(), layout.accept_btn.center_y()),
+        RecoveryDialogAction::Accept
+    );
+    assert_eq!(
+        layout.hit_test(layout.discard_btn.center_x(), layout.discard_btn.center_y()),
+        RecoveryDialogAction::Discard
+    );
+    assert_eq!(
+        layout.hit_test(layout.defer_btn.center_x(), layout.defer_btn.center_y()),
+        RecoveryDialogAction::Defer
+    );
+    assert_eq!(layout.hit_test(10.0, 10.0), RecoveryDialogAction::None);
 }
 
 #[test]

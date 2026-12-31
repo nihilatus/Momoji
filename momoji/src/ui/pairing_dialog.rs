@@ -10,12 +10,29 @@ pub enum PairingDialogAction {
     Cancel,
 }
 
+const CARD_PAD_X: f32 = 28.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PairingDialogLayout {
     pub card: RectF,
     pub header_div_y: f32,
     pub code_box: RectF,
     pub confirm_btn: Option<RectF>,
     pub cancel_btn: RectF,
+}
+
+impl PairingDialogLayout {
+    pub fn hit_test(&self, x: f32, y: f32) -> PairingDialogAction {
+        if let Some(confirm_btn) = self.confirm_btn {
+            if confirm_btn.contains(x, y) {
+                return PairingDialogAction::Confirm;
+            }
+        }
+        if self.cancel_btn.contains(x, y) {
+            return PairingDialogAction::Cancel;
+        }
+        PairingDialogAction::None
+    }
 }
 
 pub fn compute_pairing_dialog_layout(
@@ -31,8 +48,8 @@ pub fn compute_pairing_dialog_layout(
     let top = (h - card_h) * 0.5;
     let card = RectF::new(left, top, left + card_w, top + card_h);
 
-    let inner_left = card.left + 28.0;
-    let inner_right = card.right - 28.0;
+    let inner_left = card.left + CARD_PAD_X;
+    let inner_right = card.right - CARD_PAD_X;
     let header_div_y = card.top + 68.0;
 
     let code_top = header_div_y + 56.0;
@@ -79,8 +96,8 @@ pub fn render_pairing_dialog(
 ) {
     let layout = compute_pairing_dialog_layout(canvas.width, canvas.height, prompt);
     let c = layout.card;
-    let inner_left = c.left + 28.0;
-    let inner_right = c.right - 28.0;
+    let inner_left = c.left + CARD_PAD_X;
+    let inner_right = c.right - CARD_PAD_X;
     let text_clip = RectF::new(inner_left, c.top + 8.0, inner_right, c.bottom - 8.0);
 
     canvas.fill_rect(c, 0xFF);
@@ -189,16 +206,7 @@ pub fn hit_test_pairing_dialog(
     x: f32,
     y: f32,
 ) -> PairingDialogAction {
-    let layout = compute_pairing_dialog_layout(logical_w, logical_h, prompt);
-    if let Some(confirm_btn) = layout.confirm_btn {
-        if confirm_btn.contains(x, y) {
-            return PairingDialogAction::Confirm;
-        }
-    }
-    if layout.cancel_btn.contains(x, y) {
-        return PairingDialogAction::Cancel;
-    }
-    PairingDialogAction::None
+    compute_pairing_dialog_layout(logical_w, logical_h, prompt).hit_test(x, y)
 }
 
 #[cfg(test)]

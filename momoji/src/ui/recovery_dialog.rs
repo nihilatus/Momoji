@@ -13,12 +13,29 @@ pub enum RecoveryDialogAction {
     Defer,
 }
 
+const CARD_PAD_X: f32 = 28.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecoveryDialogLayout {
     pub card: RectF,
     pub header_div_y: f32,
     pub accept_btn: RectF,
     pub discard_btn: RectF,
     pub defer_btn: RectF,
+}
+
+impl RecoveryDialogLayout {
+    pub fn hit_test(&self, x: f32, y: f32) -> RecoveryDialogAction {
+        if self.accept_btn.contains(x, y) {
+            RecoveryDialogAction::Accept
+        } else if self.discard_btn.contains(x, y) {
+            RecoveryDialogAction::Discard
+        } else if self.defer_btn.contains(x, y) {
+            RecoveryDialogAction::Defer
+        } else {
+            RecoveryDialogAction::None
+        }
+    }
 }
 
 pub fn compute_recovery_dialog_layout(logical_w: usize, logical_h: usize) -> RecoveryDialogLayout {
@@ -30,8 +47,8 @@ pub fn compute_recovery_dialog_layout(logical_w: usize, logical_h: usize) -> Rec
     let top = (h - card_h) * 0.5;
     let card = RectF::new(left, top, left + card_w, top + card_h);
 
-    let inner_left = card.left + 28.0;
-    let inner_right = card.right - 28.0;
+    let inner_left = card.left + CARD_PAD_X;
+    let inner_right = card.right - CARD_PAD_X;
     let header_div_y = card.top + 68.0;
 
     let primary_top = card.bottom - 166.0;
@@ -84,8 +101,8 @@ pub fn render_recovery_dialog_with_sheet_cells(
 ) {
     let layout = compute_recovery_dialog_layout(canvas.width, canvas.height);
     let c = layout.card;
-    let inner_left = c.left + 28.0;
-    let inner_right = c.right - 28.0;
+    let inner_left = c.left + CARD_PAD_X;
+    let inner_right = c.right - CARD_PAD_X;
     let text_clip = RectF::new(inner_left, c.top + 8.0, inner_right, c.bottom - 8.0);
 
     // Crisp E-Ink modal card with bold frame
@@ -269,14 +286,5 @@ pub fn hit_test_recovery_dialog(
     x: f32,
     y: f32,
 ) -> RecoveryDialogAction {
-    let layout = compute_recovery_dialog_layout(logical_w, logical_h);
-    if layout.accept_btn.contains(x, y) {
-        RecoveryDialogAction::Accept
-    } else if layout.discard_btn.contains(x, y) {
-        RecoveryDialogAction::Discard
-    } else if layout.defer_btn.contains(x, y) {
-        RecoveryDialogAction::Defer
-    } else {
-        RecoveryDialogAction::None
-    }
+    compute_recovery_dialog_layout(logical_w, logical_h).hit_test(x, y)
 }

@@ -107,17 +107,52 @@ pub(super) fn draw_bar(canvas: &mut GrayCanvas, rect: RectF, ratio: f32) {
     }
 }
 
-pub(super) fn slider_row_rects(
-    left: f32,
-    right: f32,
-    y: f32,
-    h: f32,
-) -> (RectF, RectF, RectF, RectF) {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SliderRowRects {
+    pub reset: RectF,
+    pub minus: RectF,
+    pub bar: RectF,
+    pub plus: RectF,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum SliderHit {
+    Reset,
+    Minus,
+    Plus,
+    Bar(f32),
+}
+
+impl SliderRowRects {
+    pub(super) fn hit_test(self, x: f32, y: f32) -> Option<SliderHit> {
+        if self.reset.contains(x, y) {
+            return Some(SliderHit::Reset);
+        }
+        if self.minus.contains(x, y) {
+            return Some(SliderHit::Minus);
+        }
+        if self.plus.contains(x, y) {
+            return Some(SliderHit::Plus);
+        }
+        if self.bar.contains(x, y) {
+            let ratio = ((x - self.bar.left) / self.bar.width().max(1.0)).clamp(0.0, 1.0);
+            return Some(SliderHit::Bar(ratio));
+        }
+        None
+    }
+}
+
+pub(super) fn slider_row_rects(left: f32, right: f32, y: f32, h: f32) -> SliderRowRects {
     let reset = RectF::new(left, y, left + 96.0, y + h);
     let minus = RectF::new(reset.right + 10.0, y, reset.right + 80.0, y + h);
     let plus = RectF::new(right - 70.0, y, right, y + h);
     let bar = RectF::new(minus.right + 10.0, y + 6.0, plus.left - 10.0, y + h - 6.0);
-    (reset, minus, bar, plus)
+    SliderRowRects {
+        reset,
+        minus,
+        bar,
+        plus,
+    }
 }
 
 pub(super) fn pair_row_rects(left: f32, right: f32, y: f32, h: f32) -> (RectF, RectF) {

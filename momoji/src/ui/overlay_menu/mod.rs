@@ -193,13 +193,83 @@ fn effective_active_tab(state: &OverlayMenuState) -> MenuTab {
     }
 }
 
+enum MenuBodyLayout {
+    Basic(tab_basic::BasicTabLayout),
+    Text(tab_text::TextTabLayout),
+    Input(tab_input::InputTabLayout),
+    Draft(tab_draft::DraftTabLayout),
+    Bluetooth(tab_bluetooth::BluetoothTabLayout),
+}
+
+struct OverlayMenuLayout {
+    chrome: MenuLayout,
+    active_tab: MenuTab,
+    body: MenuBodyLayout,
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn compute_overlay_menu_layout(
+    logical_w: usize,
+    logical_h: usize,
+    state: &OverlayMenuState,
+) -> OverlayMenuLayout {
+    let chrome = compute_menu_layout_for(logical_w, logical_h, state.has_bluetooth);
+    let active_tab = effective_active_tab(state);
+    let body = match active_tab {
+        MenuTab::Basic => MenuBodyLayout::Basic(tab_basic::compute_layout(&chrome)),
+        MenuTab::Text => MenuBodyLayout::Text(tab_text::compute_layout(&chrome)),
+        MenuTab::Input => MenuBodyLayout::Input(tab_input::compute_layout(&chrome, state)),
+        MenuTab::Draft => MenuBodyLayout::Draft(tab_draft::compute_layout(&chrome, state)),
+        MenuTab::Bluetooth => {
+            MenuBodyLayout::Bluetooth(tab_bluetooth::compute_layout(&chrome, state))
+        }
+    };
+    OverlayMenuLayout {
+        chrome,
+        active_tab,
+        body,
+    }
+}
+
+impl OverlayMenuLayout {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn hit_test(&self, state: &OverlayMenuState, x: f32, y: f32) -> MenuTouchAction {
+        if !self.chrome.card.contains(x, y) || self.chrome.close_btn.contains(x, y) {
+            return MenuTouchAction::CloseMenu;
+        }
+        for &(tab, rect) in &self.chrome.tab_btns {
+            if rect.contains(x, y) {
+                return MenuTouchAction::SelectTab(tab);
+            }
+        }
+        if self.chrome.refresh_btn.contains(x, y) {
+            return MenuTouchAction::FullRefresh;
+        }
+        if self.chrome.exit_btn.contains(x, y) {
+            return if state.exit_confirm_armed {
+                MenuTouchAction::ConfirmExit
+            } else {
+                MenuTouchAction::ArmExitConfirm
+            };
+        }
+
+        match &self.body {
+            MenuBodyLayout::Basic(tab) => tab.hit_test(state, x, y),
+            MenuBodyLayout::Text(tab) => tab.hit_test(state, x, y),
+            MenuBodyLayout::Input(tab) => tab.hit_test(x, y),
+            MenuBodyLayout::Draft(tab) => tab.hit_test(state, x, y),
+            MenuBodyLayout::Bluetooth(tab) => tab.hit_test(state, x, y),
+        }
+    }
+}
+
 pub fn render_overlay_menu(
     canvas: &mut GrayCanvas,
     fonts: &mut SwashFontEngine,
     state: &OverlayMenuState,
 ) {
-    let layout = compute_menu_layout_for(canvas.width, canvas.height, state.has_bluetooth);
-    let active_tab = effective_active_tab(state);
+    let full = compute_overlay_menu_layout(canvas.width, canvas.height, state);
+    let layout = &full.chrome;
     let c = layout.card;
 
     // Crisp E-Ink card with double border
@@ -247,17 +317,20 @@ pub fn render_overlay_menu(
         draw_button(
             canvas,
             fonts,
-            ButtonSpec::new(rect, tab.label(), active_tab == tab, 23.0),
+            ButtonSpec::new(rect, tab.label(), full.active_tab == tab, 23.0),
         );
     }
     canvas.draw_hline(c.left + 16.0, c.right - 16.0, layout.tab_div_y, 2.0, 0x00);
 
-    match active_tab {
-        MenuTab::Basic => tab_basic::render(canvas, fonts, &layout, state),
-        MenuTab::Text => tab_text::render(canvas, fonts, &layout, state),
-        MenuTab::Input => tab_input::render(canvas, fonts, &layout, state),
-        MenuTab::Draft => tab_draft::render(canvas, fonts, &layout, state),
-        MenuTab::Bluetooth => tab_bluetooth::render(canvas, fonts, &layout, state),
+    #[deny(clippy::wildcard_enum_match_arm)]
+    match &full.body {
+        MenuBodyLayout::Basic(tab) => tab_basic::render_from_layout(canvas, fonts, tab, state),
+        MenuBodyLayout::Text(tab) => tab_text::render_from_layout(canvas, fonts, tab, state),
+        MenuBodyLayout::Input(tab) => tab_input::render_from_layout(canvas, fonts, tab),
+        MenuBodyLayout::Draft(tab) => tab_draft::render_from_layout(canvas, fonts, tab, state),
+        MenuBodyLayout::Bluetooth(tab) => {
+            tab_bluetooth::render_from_layout(canvas, fonts, tab, state)
+        }
     }
 
     canvas.draw_hline(
@@ -291,32 +364,8 @@ pub fn hit_test_overlay_menu(
     x: f32,
     y: f32,
 ) -> MenuTouchAction {
-    let layout = compute_menu_layout_for(logical_w, logical_h, state.has_bluetooth);
-    let active_tab = effective_active_tab(state);
-    if !layout.card.contains(x, y) || layout.close_btn.contains(x, y) {
-        return MenuTouchAction::CloseMenu;
-    }
-    for &(tab, rect) in &layout.tab_btns {
-        if rect.contains(x, y) {
-            return MenuTouchAction::SelectTab(tab);
-        }
-    }
-    if layout.refresh_btn.contains(x, y) {
-        return MenuTouchAction::FullRefresh;
-    }
-    if layout.exit_btn.contains(x, y) {
-        return if state.exit_confirm_armed {
-            MenuTouchAction::ConfirmExit
-        } else {
-            MenuTouchAction::ArmExitConfirm
-        };
-    }
-
-    match active_tab {
-        MenuTab::Basic => tab_basic::hit_test(&layout, state, x, y),
-        MenuTab::Text => tab_text::hit_test(&layout, state, x, y),
-        MenuTab::Input => tab_input::hit_test(&layout, state, x, y),
-        MenuTab::Draft => tab_draft::hit_test(&layout, state, x, y),
-        MenuTab::Bluetooth => tab_bluetooth::hit_test(&layout, state, x, y),
-    }
+    compute_overlay_menu_layout(logical_w, logical_h, state).hit_test(state, x, y)
 }
+
+#[cfg(test)]
+mod tests;
